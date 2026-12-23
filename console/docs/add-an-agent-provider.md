@@ -221,9 +221,13 @@ server really needs it:
   (`sessionMode` or `sessionConfigOptions`). Where the CLI's auto mode can
   run a risky command unasked, set `new_agent_auto_mode=False` (OpenCode,
   Droid, Copilot); where it has no review to turn on, set `supports_auto_mode=False`
-  (Pi, Kiro, Cline). Set the runtime to match: `acpProviderRuntime(<id>Acp,
-  …, OPT_IN_AUTO_MODE)` or `NO_AUTO_MODE`, and the provider's three auto
-  mode values in `support.json`, which holds the two to each other.
+  (Pi, Kiro, Cline). A provider with no review whose agents would otherwise
+  ask before every action can start them with bypass on, everywhere
+  (`new_agent_auto_approve`, Cursor) or only on a Switch Cloud machine
+  (`new_agent_auto_approve_on_cloud`, Pi). Set the runtime to match:
+  `acpProviderRuntime(<id>Acp, …, OPT_IN_AUTO_MODE)` or `NO_AUTO_MODE`, and
+  the provider's four auto mode values in `support.json`, which holds the two
+  to each other.
 
 The server validates agent definitions, the gateway's provider list and
 `get_advanced_config` from this table, and no migration is needed.
@@ -432,6 +436,15 @@ and DeepSeek Harness). The login is JSON, sealed like any other:
   a Bedrock API key (the bearer token), never IAM access keys. A Vertex AI
   login has no `key`: it carries `project` and `serviceAccount` (a service
   account key's JSON) instead.
+- A Bedrock login that names no model runs on its region's Claude inference
+  profile, from `defaultModel` in
+  `agent-providers/src/providers/default-models.ts`, for every CLI that takes
+  one: `us.` and `eu.` in those regions, `jp.` in Tokyo, `au.` in Sydney and
+  Melbourne, and `global.` everywhere else, the profiles Pi's and Cline's
+  catalogues list (neither has `apac.` ones for current Claude models). Left
+  to its own Bedrock default, a CLI can pick one a key made in another region
+  is refused (Pi's is a `us.` profile). The forms say which model that is, and
+  the box's login check tries the key on it.
 - On Switch Cloud the box's provider gateway holds the key, and a CLI is
   offered only the model providers it can be pointed at the gateway for, with
   no `baseUrl`. Which those are, per CLI, and box model logins (one model
@@ -543,6 +556,19 @@ of these are needed:
        `agent-controller/src/box/kept-logins.ts`), and lets it into a split
        box's agents container only in the variables that function sets
        (`keptLoginVariables`). Removing it withdraws it like any given login.
+       A credential that can take another shape, whose secret goes in other
+       variables (Junie's JetBrains service account), names that shape in
+       the runtime's `loginVariableProbes`. A kind new on Switch Cloud for a
+       provider every server offers (Cursor's API key) goes in the
+       provider's `boxOnly` in agent-providers' `FLAGGED_LOGIN_KINDS` and
+       chat-ui's (core: `cloud.flagged_login_kinds`), offered only with
+       `additional_agent_providers` on; one new everywhere (Antigravity's
+       Gemini API key) in its `everywhere` (core: `flagged_login_kinds`).
+     - **A browser sign-in that ends in a given key** (Copilot's device
+       sign-in): set `box.browserSignIn` and `box.browserSignInLogin` to the
+       kind the sign-in ends in (core: `cloud.browser_sign_in_login`, chat-ui:
+       `CLOUD_SIGN_IN_GIVES_LOGIN`). The controller seals it and it is kept
+       as a given key, as above.
      - **A browser sign-in kept in files** (Cursor, Antigravity): name the
        files the sign-in writes in `KEPT_LOGIN_FILES`
        (`plugins/src/provider-login/browser-sign-in.ts`), and have
@@ -550,6 +576,12 @@ of these are needed:
        `keepLoginFiles`. The controller refuses to start if a provider a box
        signs in that way has no files there. Removing the login signs the
        provider out on the box.
+   - Both: a `kept` provider can still have login kinds the gateway fronts
+     (Muse Code's Meta API key, Antigravity's Vertex AI login). Name each in
+     `box.loginModes` (`{ vertex: 'gateway' }`, core: `login_modes`) and give
+     it a plan in `gatewayPlanFor`, as for a `gateway` provider. The
+     provider's own check runs first, so a sign-in kept on the box wins over a
+     login the gateway fronts.
 3. **What a box offers:** `box.browserSignIn`, and `box.loginKinds` for the
    logins a box may be given. For a `gateway` provider, those are only the
    kinds the gateway fronts. `box.signInProxyHost` is a host its browser
@@ -562,8 +594,11 @@ of these are needed:
    That means `ai-providers` for a host only the gateway calls, or, for one
    the agents' CLI calls itself, `provider-clis` (a kept browser sign-in) or
    a `provider-<id>` part of its own (a kept key: add it to `PROVIDER_PARTS`
-   there). `test_provider_support.py` holds every provider's hosts to those
-   parts. `box.signInProxyHost` is null for a provider a box doesn't sign in
+   there). A host only a flagged provider's browser sign-in reaches, which
+   its agents never call (github.com for Copilot's device sign-in), goes in a
+   part on a split box's controller login alone: add it to
+   `CONTROLLER_PROVIDER_PARTS`. `test_provider_support.py` holds every
+   provider's hosts to those parts. `box.signInProxyHost` is null for a provider a box doesn't sign in
    through a browser.
 
 Hosted metrics still count box providers from their own list,

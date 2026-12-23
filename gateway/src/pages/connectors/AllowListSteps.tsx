@@ -7,7 +7,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import type { WebAllowList } from "../../data/api";
+import type { WebAllowList } from "@switch-console/switch-client/contracts/connectors";
 import { consoleConnectorsLink } from "./connectorProfile";
 
 /**

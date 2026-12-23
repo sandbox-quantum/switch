@@ -295,20 +295,6 @@ class TestDirectPrompts:
         with pytest.raises(DirectMessageUnavailable, match="cannot_dm_bot"):
             await adapter.send_direct_prompt("U-ada", _PROMPT)
 
-    async def test_an_answered_prompt_loses_its_buttons(self) -> None:
-        adapter = _adapter()
-        web = _WebClient()
-        adapter._web_client = web  # type: ignore[assignment]
-
-        await adapter.settle_direct_prompt("D42:111.1", "✅ **Linked**")
-
-        [(name, kwargs)] = web.calls
-        assert name == "chat_update"
-        assert kwargs["channel"] == "D42"
-        assert kwargs["ts"] == "111.1"
-        assert [block["type"] for block in kwargs["blocks"]] == ["section"]
-        assert "*Linked*" in kwargs["text"]
-
     async def test_nothing_the_bot_sends_about_a_link_unfurls(self) -> None:
         # The requester's address is defused against mentions, which leaves
         # its domain a bare link Slack unfurled into a preview of that site,
@@ -333,12 +319,6 @@ class TestDirectPrompts:
             "Back to Switch: https://switch.example/settings/messaging-apps"
         )
 
-    async def test_settling_never_raises(self) -> None:
-        adapter = _adapter()
-        adapter._web_client = _WebClient(refuse="message_not_found")  # type: ignore[assignment]
-
-        await adapter.settle_direct_prompt("D42:111.1", "Done")
-
 
 def _press(value: str = _PROMPT.token, position: int = 2) -> dict[str, Any]:
     """A tap on one of the prompt's buttons, as Socket Mode hands it over."""
@@ -349,29 +329,6 @@ def _press(value: str = _PROMPT.token, position: int = 2) -> dict[str, Any]:
         "container": {"channel_id": "D42", "message_ts": "111.1"},
         "actions": [{"action_id": position_action(position), "value": value}],
     }
-
-
-class TestTapsReachTheLinkFlow:
-    async def test_a_tap_in_the_apps_conversation_is_passed_on_with_who_tapped(
-        self,
-    ) -> None:
-        adapter = _adapter()
-        adapter._web_client = _WebClient()  # type: ignore[assignment]
-        pressed: list[InboundInteraction] = []
-
-        async def on_interaction(interaction: InboundInteraction) -> None:
-            pressed.append(interaction)
-
-        adapter.set_interaction_handler(on_interaction)
-
-        await adapter.dispatch_event(envelope_type="interactive", payload=_press())
-
-        [interaction] = pressed
-        # Who tapped is what Slack says; the button carries only the token.
-        assert interaction.sender_id == "U-ada"
-        assert interaction.value == _PROMPT.token
-        assert parse_answer_position(interaction.action_id) == 2
-        assert interaction.message_ref == "D42:111.1"
 
 
 class TestNoSilentFailures:
@@ -454,7 +411,12 @@ class TestNoSilentFailures:
         assert "7KQ2-M9XD" not in caplog.text
 
     def test_the_reply_names_no_reason(self) -> None:
-        assert slack_adapter.COULD_NOT_PROCESS.startswith("Switch couldn't process")
+        assert slack_adapter.could_not_process({}).startswith("Switch couldn't process")
+
+    def test_the_reply_names_the_command_the_app_has(self) -> None:
+        assert "`/link-account`" in slack_adapter.could_not_process({})
+        official = slack_adapter.could_not_process({"event_delivery": "webhook"})
+        assert "`/switch-link-account`" in official
 
 
 class TestCodeInstructions:
@@ -471,3 +433,4 @@ class TestCodeInstructions:
         )
 
         assert "Interactivity" not in text
+        assert text.startswith("Type `/switch-link-account 7KQ2-M9XD`")

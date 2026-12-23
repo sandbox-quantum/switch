@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -6,14 +6,30 @@ import {
   type DevicePolicy,
   disallowInPolicy,
   emptyDevicePolicy,
+  pieceOf,
+  pieceSize,
+  type SkillIndex,
+  type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LaunchOutcomeUnknown } from './errors';
 import { silentLogger } from './log';
 import { BOX_PROVIDERS } from './providers';
-import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from './reconcile';
+import {
+  definitionProblem,
+  planReconcile,
+  reconcile,
+  type ReconcileDeps,
+  NEWER_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL_CLOUD,
+  UNOBSERVABLE_DETAIL,
+  CONFIG_TOO_LARGE_RETRY_MS,
+  configTooLargeDetail,
+} from './reconcile';
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import { localPieceStore, SkillDelivery } from './skill-delivery';
 import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
 import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
@@ -559,6 +575,44 @@ describe('reconcile', () => {
     expect(launch!.template.start.input.cwd).toBe('/var/lib/agents/agent/repo');
   });
 
+  it('leaves a live host alone while local-app discovery is absent, then restarts once it publishes new endpoints', async () => {
+    let current:
+      | {
+          mcpServers: Record<
+            string,
+            { transport: 'http'; url: string; headers: Record<string, string> }
+          >;
+          connectorMcpServers: string[];
+        }
+      | undefined = {
+      mcpServers: {
+        switch_unreal: { transport: 'http', url: 'http://127.0.0.1:10001/mcp', headers: {} },
+      },
+      connectorMcpServers: [],
+    };
+    const localAppMcp = async () => current;
+    await reconcile(assignment(agent()), { ...deps(), localAppMcp });
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+
+    // Discovery file removed during Console startup/shutdown: do not bounce to empty servers.
+    current = undefined;
+    await reconcile(assignment(agent()), { ...deps(), localAppMcp });
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+
+    // Fresh discovery published on a new port: restart once with the new endpoint.
+    current = {
+      mcpServers: {
+        switch_unreal: { transport: 'http', url: 'http://127.0.0.1:10002/mcp', headers: {} },
+      },
+      connectorMcpServers: [],
+    };
+    await reconcile(assignment(agent()), { ...deps(), localAppMcp });
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(runtime.launches('agent-1')[1]!.template.start.input.mcpServers).toEqual(
+      current.mcpServers
+    );
+  });
+
   it('records a missing provider CLI, and retries on the next pass', async () => {
     missingProvider = true;
     await reconcile(assignment(agent()), deps());
@@ -614,6 +668,87 @@ describe('planReconcile', () => {
       nowMs: 0,
     });
     expect(actions).toEqual([expect.objectContaining({ kind: 'start', restart: true })]);
+  });
+
+  it('restarts a running host whose local tool broker endpoints moved, waiting out an active turn', () => {
+    const live = (localMcpSignature: string | null, busy: string[] = []) => ({
+      ...emptyObservation(),
+      alive: true,
+      flags: { enabled: true, spawn: true },
+      health: {
+        state: 'connected' as const,
+        detail: null,
+        since: '2026-01-01T00:00:00Z',
+        placements: (busy.length > 0 ? { 'session-1': 'room-1' } : {}) as Record<string, string>,
+        busy,
+        sessions: (busy.length > 0 ? { 'session-1': 'active' } : {}) as Record<string, 'active'>,
+        pid: 4242,
+        updatedAt: '2026-01-01T00:00:00Z',
+        current: true,
+      },
+      configured:
+        localMcpSignature === null
+          ? null
+          : {
+              provider: 'claude',
+              cwd: '/data/workspaces/scout',
+              runtimeMode: null,
+              permissionMode: null,
+              localMcpSignature,
+            },
+    });
+    const plan = (observation: ReturnType<typeof live>, desired?: string) =>
+      planReconcile({
+        assignment: assignment(agent()),
+        context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
+        rows: [
+          {
+            agentId: 'agent-1',
+            appliedRevision: 1,
+            changedAt: '2026-01-01T00:00:00Z',
+            failure: null,
+          },
+        ],
+        observations: new Map([['agent-1', observation]]),
+        credentialsChanged: new Set(),
+        ...(desired === undefined ? {} : { localMcpSignatures: new Map([['agent-1', desired]]) }),
+        nowMs: 0,
+      });
+
+    // While a session is mid-turn, hold the restart so an in-flight reply is not cut off.
+    expect(plan(live('old', ['session-1']), 'new')).toEqual([
+      expect.objectContaining({
+        kind: 'hold',
+        agentId: 'agent-1',
+        why: expect.stringContaining('local tool broker endpoints'),
+      }),
+    ]);
+    // Once idle, restart at the same revision.
+    expect(plan(live('old'), 'new')).toEqual([
+      expect.objectContaining({
+        kind: 'start',
+        restart: true,
+        why: 'its local tool broker endpoints changed',
+      }),
+    ]);
+    // Endpoints already current: no restart for them.
+    expect(
+      plan(live('same'), 'same').some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
+    // No signature said (box mode never reports one): held as before.
+    expect(
+      plan(live(null), 'new').some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
+    // No discovery read: held as before.
+    expect(
+      plan(live('old')).some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
   });
 });
 
@@ -844,4 +979,707 @@ describe('syncDefinitionSkills', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("an agent's skills as pieces", () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+  const indexed = (revision = 1) =>
+    agent(
+      { revision },
+      {
+        skill_index: {
+          skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+          own: [0],
+        },
+      }
+    );
+  let fails: boolean;
+  const withSkills = (): ReconcileDeps => ({
+    ...deps(),
+    skills: new SkillDelivery({
+      fetch: async () => {
+        if (fails) throw new Error('down');
+        return piece;
+      },
+      classify: () => 'fetch_failed',
+      refreshAssignment: () => {},
+      now: () => clock,
+      log: silentLogger,
+    }),
+  });
+
+  beforeEach(() => {
+    fails = false;
+    runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
+  });
+
+  it('names them by digest in the config where the host reads pieces', async () => {
+    await reconcile(assignment(indexed()), withSkills());
+    const [launch] = runtime.launches('agent-1');
+    expect(launch!.template.execution!.skillIndex).toEqual({
+      skills: [{ name: 'runbook', digest: piece.digest }],
+      own: [0],
+    });
+    expect(launch!.template.execution).not.toHaveProperty('skills');
+    expect(existsSync(join(dir, 'pieces', 'agent-1', piece.digest, 'SKILL.md'))).toBe(true);
+  });
+
+  it('puts the bodies in the config where it has no store for them', async () => {
+    runtime.skillStore = undefined;
+    await reconcile(assignment(indexed()), withSkills());
+    const [launch] = runtime.launches('agent-1');
+    expect(launch!.template.execution!.skills).toEqual([
+      { name: 'runbook', content: '# Runbook\n' },
+    ]);
+    expect(launch!.template.execution).not.toHaveProperty('skillIndex');
+  });
+
+  it('starts a new agent at once without a skill it can’t get, then adds it once it comes', async () => {
+    const skills = withSkills();
+    fails = true;
+    await reconcile(assignment(indexed()), skills);
+    const [first] = runtime.launches('agent-1');
+    expect(first!.template.execution!.skillIndex!.skills).toEqual([]);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+    expect(skills.skills!.problemsOf('agent-1')).toEqual([
+      { code: 'fetch_failed', names: ['runbook'] },
+    ]);
+    // Not yet due: nothing again.
+    runtime.observation('agent-1').alive = true;
+    fails = false;
+    await reconcile(assignment(indexed()), skills);
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+    clock += 30_000;
+    await reconcile(assignment(indexed()), skills);
+    const last = runtime.launches('agent-1').at(-1)!;
+    expect(last.template.execution!.skillIndex!.skills.map((ref) => ref.name)).toEqual(['runbook']);
+    expect(last.options.restart).toBe(false);
+    expect(skills.skills!.problemsOf('agent-1')).toEqual([]);
+  });
+});
+
+it('rewrites a live agent stuck on a config too large to read, at the revision it has, without stopping it or replacing its identity', async () => {
+  await reconcile(assignment(agent()), deps());
+  const stuck = runtime.observation('agent-1');
+  stuck.alive = true;
+  stuck.configured = null;
+  stuck.configProblem = 'too_large';
+  // An upgrade changes no revision: the agent's is already applied.
+  await reconcile(assignment(agent()), deps());
+  const launches = runtime.launches('agent-1');
+  expect(launches).toHaveLength(2);
+  expect(launches[1]!.options).toMatchObject({ restart: false, replaceIdentity: false });
+  expect(runtime.calls.filter((call) => call.kind === 'stop')).toEqual([]);
+});
+
+it('leaves an agent whose config a newer Switch wrote as it is, and goes on with the others', async () => {
+  const two = () => assignment(agent(), agent({ agent_id: 'agent-2' }, { name: 'other' }));
+  runtime.observation('agent-1').configProblem = 'newer';
+  await reconcile(two(), deps());
+  expect(runtime.launches('agent-1')).toEqual([]);
+  expect(runtime.launches('agent-2')).toHaveLength(1);
+  expect(store.agent('agent-1')?.failure).toEqual({
+    revision: 1,
+    reason: 'internal',
+    detail: NEWER_CONFIG_DETAIL,
+  });
+});
+
+it('clears the failure an unreadable config left once it reads again, without a launch', async () => {
+  await reconcile(assignment(agent()), deps());
+  const running = runtime.observation('agent-1');
+  running.alive = true;
+  running.flags = { enabled: true, spawn: true };
+  running.configProblem = 'newer';
+  await reconcile(assignment(agent()), deps());
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL);
+  // Switch was updated: it reads again, and nothing about the agent changed.
+  running.configProblem = undefined;
+  await reconcile(assignment(agent()), deps());
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  expect(store.agent('agent-1')?.failure).toBeNull();
+});
+
+it('keeps a newer-config problem through an observe that didn’t answer', async () => {
+  await reconcile(assignment(agent()), deps());
+  const running = runtime.observation('agent-1');
+  running.alive = true;
+  running.flags = { enabled: true, spawn: true };
+  running.configProblem = 'newer';
+  await reconcile(assignment(agent()), deps());
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL);
+  // The launcher didn't answer: nothing is known of the config, so nothing changes.
+  runtime.agents.set('agent-1', {
+    ...emptyObservation(),
+    failure: 'The launcher in the agents container is not connected.',
+    unobserved: true,
+  });
+  await reconcile(assignment(agent()), deps());
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL);
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+});
+
+it('words a newer config on a Switch Cloud machine as one updated for its user', async () => {
+  runtime.observation('agent-1').configProblem = 'newer';
+  await reconcile(assignment(agent()), { ...deps(), box: true });
+  expect(store.agent('agent-1')?.failure?.detail).toBe(NEWER_CONFIG_DETAIL_CLOUD);
+  expect(store.agent('agent-1')?.failure?.detail).not.toMatch(/Updating Switch/);
+});
+
+it('stops an agent asked to stop, whatever its config', async () => {
+  await reconcile(assignment(agent()), deps());
+  const running = runtime.observation('agent-1');
+  running.alive = true;
+  running.flags = { enabled: true, spawn: true };
+  running.configProblem = 'newer';
+  await reconcile(assignment(agent({ revision: 2, desired_state: 'stopped' })), deps());
+  expect(runtime.calls.filter((call) => call.kind === 'stop')).toHaveLength(1);
+});
+
+it('stops an agent asked to stop while its files can’t be read, and records it only once stopped', async () => {
+  await reconcile(assignment(agent()), deps());
+  const observe = runtime.observe.bind(runtime);
+  runtime.observe = async (agentId) => {
+    if (agentId === 'agent-1') throw new Error('EACCES');
+    return observe(agentId);
+  };
+  const stop = runtime.stop.bind(runtime);
+  let refuse = true;
+  runtime.stop = async (agentId, options) => {
+    if (refuse) throw new Error('EACCES');
+    return stop(agentId, options);
+  };
+  const stopped = () => assignment(agent({ revision: 2, desired_state: 'stopped' }));
+  await reconcile(stopped(), deps());
+  expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+  refuse = false;
+  await reconcile(stopped(), deps());
+  expect(runtime.calls.filter((call) => call.kind === 'stop').length).toBeGreaterThan(0);
+  expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+});
+
+it('writes a damaged config afresh', async () => {
+  runtime.observation('agent-1').configProblem = 'damaged';
+  await reconcile(assignment(agent()), deps());
+  const [launch] = runtime.launches('agent-1');
+  expect(launch!.options).toMatchObject({ replaceIdentity: true });
+  expect(store.agent('agent-1')?.failure).toBeNull();
+});
+
+it('holds back only an agent whose files can’t be read at all', async () => {
+  const observe = runtime.observe.bind(runtime);
+  runtime.observe = async (agentId) => {
+    if (agentId === 'agent-1') throw new Error('EACCES');
+    return observe(agentId);
+  };
+  await reconcile(assignment(agent(), agent({ agent_id: 'agent-2' }, { name: 'other' })), deps());
+  expect(runtime.launches('agent-1')).toEqual([]);
+  expect(runtime.launches('agent-2')).toHaveLength(1);
+  expect(store.agent('agent-1')?.failure?.detail).toBe(UNOBSERVABLE_DETAIL);
+});
+
+describe('a skill that can’t be got holds back nothing else', () => {
+  const v1 = pieceOf({ name: 'runbook', content: '# Runbook\n', files: { 'steps.md': 'one' } });
+  const v2 = pieceOf({ name: 'runbook', content: '# Runbook, edited\n' });
+  const other = pieceOf({ name: 'checklist', content: '# Checklist\n' });
+  const entry = (piece: SkillPiece) => ({
+    name: piece.name,
+    digest: piece.digest,
+    bytes: pieceSize(piece),
+  });
+  const withSet = (revision: number, pieces: SkillPiece[], definition = {}) =>
+    agent(
+      { revision },
+      {
+        ...definition,
+        skill_index: { skills: pieces.map(entry), own: pieces.map((_, at) => at) },
+      }
+    );
+  const storeDir = () => join(dir, 'pieces', 'agent-1');
+  let failing: Set<string>;
+  let fetches: string[];
+  const delivery = () =>
+    new SkillDelivery({
+      fetch: async (_agentId, ref) => {
+        fetches.push(ref.name);
+        if (failing.has(ref.digest)) throw new Error('404 from a pod that renders it otherwise');
+        return [v1, v2, other].find((piece) => piece.digest === ref.digest)!;
+      },
+      classify: () => 'fetch_failed',
+      refreshAssignment: () => {},
+      now: () => clock,
+      log: silentLogger,
+    });
+  /** The index the last launch wrote, as a store reads it back from beside the config. */
+  /** The index the last launch that went through wrote, as a store reads it back from beside the config. */
+  let written: SkillIndex | null;
+  const lastWritten = () => written;
+  const skillsOf = (at = -1) =>
+    runtime.launches('agent-1').at(at)!.template.execution!.skillIndex!.skills;
+
+  beforeEach(() => {
+    failing = new Set();
+    fetches = [];
+    written = null;
+    const launch = runtime.launch.bind(runtime);
+    runtime.launch = async (agentId, template, options) => {
+      await launch(agentId, template, options);
+      written = structuredClone(template.execution?.skillIndex ?? null);
+    };
+    runtime.skillStore = () => ({
+      ...localPieceStore(storeDir()),
+      written: async () => lastWritten(),
+    });
+  });
+
+  it('keeps the version it has of an edited skill, byte for byte, while another change lands', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    runtime.observation('agent-1').alive = true;
+    const before = readFileSync(join(storeDir(), v1.digest, 'steps.md'));
+    // The edit's piece fails, and the instructions change too.
+    failing.add(v2.digest);
+    await reconcile(assignment(withSet(2, [v2], { instructions: 'Be brief.' })), withSkills);
+    const launch = runtime.launches('agent-1').at(-1)!;
+    expect(launch.template.execution!.instructions).toBe('Be brief.');
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    expect(readFileSync(join(storeDir(), v1.digest, 'steps.md'))).toEqual(before);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+    expect(skills.problemsOf('agent-1')).toEqual([
+      { code: 'fetch_failed', names: ['runbook'], previous: true },
+    ]);
+    // Once due and back, the edit lands.
+    failing.clear();
+    clock += 30_000;
+    await reconcile(assignment(withSet(2, [v2], { instructions: 'Be brief.' })), withSkills);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
+    expect(skills.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('detaches a failing skill at once, mid-backoff', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1, other])), withSkills);
+    runtime.observation('agent-1').alive = true;
+    expect(skillsOf().map((ref) => ref.name)).toEqual(['checklist']);
+    // Detached while its retry waits: applied now, and nothing left to retry.
+    await reconcile(assignment(withSet(2, [other])), withSkills);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+    expect(skills.problemsOf('agent-1')).toEqual([]);
+    expect(skills.retryDue()).toEqual(new Set());
+    clock += 900_000;
+    expect(skills.retryDue()).toEqual(new Set());
+  });
+
+  it('tries a skill again when the launch of its retry went unanswered', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    runtime.observation('agent-1').alive = true;
+    // It comes back, but the launch that would add it goes unanswered.
+    failing.clear();
+    clock += 30_000;
+    runtime.failNextLaunch = new LaunchOutcomeUnknown('timed_out');
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(skills.problemsOf('agent-1')).toEqual([{ code: 'fetch_failed', names: ['runbook'] }]);
+    expect(skills.retryDue()).toEqual(new Set(['agent-1']));
+    // Still due, so tried again, and this time written.
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    expect(runtime.launches('agent-1')).toHaveLength(3);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    expect(skills.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('after a restart, publishes an agent whose pieces don’t match what is assigned, and restores them', async () => {
+    await reconcile(assignment(withSet(1, [v1, other])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    // While the controller was down, a piece was deleted.
+    rmSync(join(storeDir(), other.digest), { recursive: true });
+    const restarted = delivery();
+    fetches = [];
+    await reconcile(assignment(withSet(1, [v1, other])), { ...deps(), skills: restarted });
+    expect(fetches).toEqual(['checklist']);
+    expect(existsSync(join(storeDir(), other.digest, 'SKILL.md'))).toBe(true);
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    // Checked once: another pass with everything there launches nothing.
+    await reconcile(assignment(withSet(1, [v1, other])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+  });
+
+  it('after a restart, still says a skill it kept at its previous version, and tries it again', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    failing.add(v2.digest);
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: delivery() });
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    // A new controller knows nothing but what was written.
+    const restarted = delivery();
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(restarted.problemsOf('agent-1')).toEqual([
+      { code: 'fetch_failed', names: ['runbook'], previous: true },
+    ]);
+    failing.clear();
+    clock += 30_000;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
+  });
+
+  it('after a restart, tries again with backoff when the launch that would add a skill fails, never marking the agent failed', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    failing.add(v2.digest);
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: delivery() });
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    // A new controller, the edit now available, but its one launch fails.
+    failing.clear();
+    const restarted = delivery();
+    runtime.failNextLaunch = new Error('the launcher went away');
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(store.agent('agent-1')?.failure).toBeNull();
+    expect(restarted.problemsOf('agent-1')).toEqual([{ code: 'write_failed', names: ['runbook'] }]);
+    // It waits, then tries again, and lands.
+    const launches = runtime.launches('agent-1').length;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches);
+    clock += 30_000;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches + 1);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v2.digest }]);
+    expect(restarted.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('after a restart, tries again when the launch that would add a skill goes unanswered', async () => {
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    failing.clear();
+    const restarted = delivery();
+    runtime.failNextLaunch = new LaunchOutcomeUnknown('timed_out');
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    const launches = runtime.launches('agent-1').length;
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches + 1);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+  });
+
+  it('after a restart, writes again an index that was deleted', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    // The index beside its config is gone while the controller was down.
+    runtime.skillStore = () => ({ ...localPieceStore(storeDir()), written: async () => null });
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(skillsOf()).toEqual([{ name: 'runbook', digest: v1.digest }]);
+  });
+
+  it('after a restart, retries with backoff and says so when the store can’t be checked', async () => {
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: delivery() });
+    runtime.observation('agent-1').alive = true;
+    let down = true;
+    const real = localPieceStore(storeDir());
+    runtime.skillStore = () => ({
+      ...real,
+      written: async () => lastWritten(),
+      present: async (refs) => {
+        if (down) throw new Error('The launcher did not list the agent’s skills (timed_out).');
+        return real.present(refs);
+      },
+    });
+    const restarted = delivery();
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(restarted.problemsOf('agent-1')).toEqual([{ code: 'check_failed', names: [] }]);
+    expect(store.agent('agent-1')?.failure).toBeNull();
+    // It waits, then checks again once the store answers.
+    const launches = runtime.launches('agent-1').length;
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(runtime.launches('agent-1')).toHaveLength(launches);
+    down = false;
+    clock += 30_000;
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills: restarted });
+    expect(restarted.problemsOf('agent-1')).toEqual([]);
+  });
+
+  it('launches again a revision whose launch died between its config and its index', async () => {
+    const skills = delivery();
+    await reconcile(assignment(withSet(1, [v1])), { ...deps(), skills });
+    runtime.observation('agent-1').alive = true;
+    // The config of revision 2 was written, its index never was: the launch failed.
+    runtime.failNextLaunch = new Error('could not put the skill index in place');
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills });
+    expect(written?.skills).toEqual([{ name: 'runbook', digest: v1.digest }]);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+    // Never recorded applied, so the next pass launches it again, and the pair is in step.
+    clock += LAUNCH_GRACE_MS;
+    await reconcile(assignment(withSet(2, [v2])), { ...deps(), skills });
+    expect(written?.skills).toEqual([{ name: 'runbook', digest: v2.digest }]);
+    expect(store.agent('agent-1')?.appliedRevision).toBe(2);
+    // A controller that crashed in that window instead finds, on its first
+    // check, the written index short of the assignment, and publishes again
+    // ('after a restart, still says a skill it kept at its previous version').
+  });
+
+  it('forgets the retry of an agent removed from this machine', async () => {
+    const skills = delivery();
+    const withSkills = { ...deps(), skills };
+    failing.add(v1.digest);
+    await reconcile(assignment(withSet(1, [v1])), withSkills);
+    clock += 30_000;
+    expect(skills.retryDue()).toEqual(new Set(['agent-1']));
+    await reconcile(assignment(), withSkills);
+    expect(skills.retryDue()).toEqual(new Set());
+  });
+});
+
+it('never writes a config its host could not read back, and says so, leaving the agent as it was', async () => {
+  await reconcile(assignment(agent()), deps());
+  runtime.observation('agent-1').alive = true;
+  const rooms = Object.fromEntries(
+    Array.from({ length: 40 }, (_, at) => [`room-${at}`, { instructions: 'x'.repeat(30 * 1024) }])
+  );
+  const tooLarge = new Map();
+  await reconcile(assignment(agent({ revision: 2 }, { room_settings: rooms })), {
+    ...deps(),
+    configTooLarge: tooLarge,
+  });
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  expect(store.agent('agent-1')?.appliedRevision).toBe(1);
+  expect(store.agent('agent-1')?.failure).toEqual({
+    reason: 'config_too_large',
+    revision: 2,
+    detail: configTooLargeDetail('rooms', true),
+  });
+  // Its rooms are what is large, not its skills.
+  expect(tooLarge.get('agent-1')).toBe('rooms');
+});
+
+it('starts a stopped host on its last settings when its new ones are too large, or says it isn’t running', async () => {
+  await reconcile(assignment(agent()), deps());
+  const firstConfig = runtime.launches('agent-1')[0]!.template;
+  // Stopped and started: its host is down, and the new settings are too large.
+  runtime.observation('agent-1').alive = false;
+  runtime.observation('agent-1').configured = {
+    provider: 'claude',
+    cwd: firstConfig.start.input.cwd,
+    runtimeMode: null,
+    permissionMode: null,
+    localMcpSignature: '',
+  };
+  const big = agent({ revision: 2 }, { instructions: 'x'.repeat(1100 * 1024) });
+  await reconcile(assignment(big), deps());
+  const launches = runtime.launches('agent-1');
+  expect(launches).toHaveLength(2);
+  expect(launches[1]!.template).toEqual(firstConfig);
+  expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', true));
+  // Running on them, the config isn't built again on every pass, only after the wait.
+  runtime.observation('agent-1').alive = true;
+  runtime.observation('agent-1').flags = { enabled: true, spawn: true };
+  const failedAt = store.agent('agent-1')?.changedAt;
+  clock += 60_000;
+  await reconcile(assignment(big), deps());
+  expect(store.agent('agent-1')?.changedAt).toBe(failedAt);
+  clock += CONFIG_TOO_LARGE_RETRY_MS;
+  await reconcile(assignment(big), deps());
+  expect(store.agent('agent-1')?.changedAt).toBe(new Date(clock).toISOString());
+  // Its host dying on them starts again on the next pass, on its last settings.
+  runtime.observation('agent-1').alive = false;
+  await reconcile(assignment(big), deps());
+  expect(runtime.launches('agent-1')).toHaveLength(3);
+  expect(runtime.launches('agent-1')[2]!.template).toEqual(firstConfig);
+  // Where what was written can't be read back, it says it isn't running.
+  runtime.readsWrittenConfig = false;
+  runtime.observation('agent-1').alive = false;
+  await reconcile(
+    assignment(agent({ revision: 3 }, { instructions: 'y'.repeat(1100 * 1024) })),
+    deps()
+  );
+  expect(runtime.launches('agent-1')).toHaveLength(3);
+  expect(store.agent('agent-1')?.failure?.detail).toBe(configTooLargeDetail('instructions', false));
+});
+
+it('fits inline skills for a host that can’t read pieces into the config it reads, saying which it left out', async () => {
+  const big = (name: string) => ({ name, content: 'x'.repeat(300 * 1024) });
+  const skills = new SkillDelivery({
+    fetch: async () => {
+      throw new Error('unused');
+    },
+    classify: () => 'fetch_failed',
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  // No store for its pieces: an older launcher's host.
+  runtime.skillStore = () => null;
+  await reconcile(
+    assignment(agent({}, { skills: [big('one'), big('two'), big('three'), big('four')] })),
+    { ...deps(), skills }
+  );
+  const [launch] = runtime.launches('agent-1');
+  const kept = launch!.template.execution!.skills!.map((s) => s.name);
+  const [problem] = skills.problemsOf('agent-1');
+  // The first ones, in order, as many as fit; the rest named as left out.
+  expect(kept.length).toBeGreaterThan(0);
+  expect([...kept, ...problem!.names]).toEqual(['one', 'two', 'three', 'four']);
+  expect(problem!.code).toBe('launcher_outdated');
+  expect(Buffer.byteLength(JSON.stringify(launch!.template))).toBeLessThanOrEqual(1024 * 1024);
+});
+
+it('keeps the running set’s pieces until a launch that replaces it is written', async () => {
+  const pieceA = pieceOf({ name: 'a', content: '# A\n' });
+  const pieceB = pieceOf({ name: 'b', content: '# B\n' });
+  const pieceC = pieceOf({ name: 'c', content: '# C\n' });
+  const byDigest = new Map([pieceA, pieceB, pieceC].map((p) => [p.digest, p]));
+  const withPiece = (revision: number, piece: SkillPiece) =>
+    agent(
+      { revision },
+      {
+        skill_index: {
+          skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+          own: [0],
+        },
+      }
+    );
+  const storeDir = join(dir, 'pieces', 'agent-1');
+  runtime.skillStore = () => localPieceStore(storeDir);
+  const skills = new SkillDelivery({
+    fetch: async (_agentId, ref) => byDigest.get(ref.digest)!,
+    classify: () => 'fetch_failed',
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  const has = (piece: SkillPiece) => existsSync(join(storeDir, piece.digest));
+  // A runs, twice, so the controller knows the set before.
+  await reconcile(assignment(withPiece(1, pieceA)), withSkills);
+  await reconcile(assignment(withPiece(2, pieceA)), withSkills);
+  // C's launch fails, and fails again on its retry: A is still the running config.
+  runtime.failNextLaunch = new Error('launch failed');
+  await reconcile(assignment(withPiece(3, pieceC)), withSkills);
+  runtime.failNextLaunch = new Error('launch failed');
+  clock += LAUNCH_GRACE_MS;
+  await reconcile(assignment(withPiece(3, pieceC)), withSkills);
+  expect(has(pieceA)).toBe(true);
+  // B is written: C (never run) goes; A stays one set more, for a host still copying it.
+  clock += LAUNCH_GRACE_MS;
+  await reconcile(assignment(withPiece(4, pieceB)), withSkills);
+  expect(runtime.launches('agent-1').at(-1)!.template.execution!.skillIndex!.skills[0]!.name).toBe(
+    'b'
+  );
+  expect(has(pieceA)).toBe(true);
+  expect(has(pieceB)).toBe(true);
+  expect(has(pieceC)).toBe(false);
+});
+
+it('retries an agent already current whose store couldn’t be listed, without failing its revision', async () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+  const indexed = agent(
+    {},
+    {
+      skill_index: {
+        skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+        own: [0],
+      },
+    }
+  );
+  const real = localPieceStore(join(dir, 'pieces', 'agent-1'));
+  let down = false;
+  runtime.skillStore = () => ({
+    ...real,
+    present: async (refs) => {
+      if (down) throw new Error('timed out');
+      return real.present(refs);
+    },
+  });
+  const skills = new SkillDelivery({
+    fetch: async () => piece,
+    classify: () => 'fetch_failed',
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  await reconcile(assignment(indexed), withSkills);
+  // Current, and running: its host restarts (a new login, say) while the store is down.
+  down = true;
+  runtime.observation('agent-1').configProblem = 'too_large';
+  await reconcile(assignment(indexed), withSkills);
+  expect(store.agent('agent-1')?.failure).toBeNull();
+  expect(runtime.launches('agent-1')).toHaveLength(1);
+  // Once due, it is tried again by itself, and goes through.
+  down = false;
+  runtime.observation('agent-1').configProblem = undefined;
+  clock += 30_000;
+  await reconcile(assignment(indexed), withSkills);
+  expect(runtime.launches('agent-1')).toHaveLength(2);
+});
+
+it('names an older host on this machine, not a launcher, when inline skills had to be trimmed for it', async () => {
+  const big = (name: string) => ({ name, content: 'x'.repeat(300 * 1024) });
+  const skills = new SkillDelivery({
+    fetch: async () => {
+      throw new Error('unused');
+    },
+    classify: () => 'fetch_failed',
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
+  await reconcile(assignment(agent()), deps());
+  // Its host outlived a controller update and runs an older bundle.
+  runtime.observation('agent-1').outdated = true;
+  await reconcile(
+    assignment(
+      agent({ revision: 2 }, { skills: [big('one'), big('two'), big('three'), big('four')] })
+    ),
+    { ...deps(), skills }
+  );
+  expect(skills.problemsOf('agent-1').map((p) => p.code)).toEqual(['host_outdated']);
+});
+
+it('counts an unanswered launch as unknown: nothing failed, nothing pruned, and the retry lands', async () => {
+  const pieceA = pieceOf({ name: 'a', content: '# A\n' });
+  const pieceB = pieceOf({ name: 'b', content: '# B\n' });
+  const byDigest = new Map([pieceA, pieceB].map((p) => [p.digest, p]));
+  const withPiece = (revision: number, piece: SkillPiece) =>
+    agent(
+      { revision },
+      {
+        skill_index: {
+          skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+          own: [0],
+        },
+      }
+    );
+  const storeDir = join(dir, 'pieces', 'agent-1');
+  runtime.skillStore = () => localPieceStore(storeDir);
+  const skills = new SkillDelivery({
+    fetch: async (_agentId, ref) => byDigest.get(ref.digest)!,
+    classify: () => 'fetch_failed',
+    refreshAssignment: () => {},
+    now: () => clock,
+    log: silentLogger,
+  });
+  const withSkills = { ...deps(), skills };
+  await reconcile(assignment(withPiece(1, pieceA)), withSkills);
+  await reconcile(assignment(withPiece(2, pieceA)), withSkills);
+  // B's launch goes unanswered: it may still land.
+  runtime.failNextLaunch = new LaunchOutcomeUnknown('timed_out');
+  await reconcile(assignment(withPiece(3, pieceB)), withSkills);
+  expect(store.agent('agent-1')).toMatchObject({ appliedRevision: 2, failure: null });
+  expect(existsSync(join(storeDir, pieceA.digest))).toBe(true);
+  expect(existsSync(join(storeDir, pieceB.digest))).toBe(true);
+  // The next pass launches again, and lands, every piece there.
+  clock += LAUNCH_GRACE_MS;
+  await reconcile(assignment(withPiece(3, pieceB)), withSkills);
+  expect(store.agent('agent-1')).toMatchObject({ appliedRevision: 3, failure: null });
+  expect(runtime.launches('agent-1').at(-1)!.template.execution!.skillIndex!.skills[0]!.name).toBe(
+    'b'
+  );
+  expect(existsSync(join(storeDir, pieceB.digest))).toBe(true);
 });

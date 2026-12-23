@@ -405,3 +405,93 @@ def test_connect_form_names_the_guild_a_server_as_discord_does() -> None:
     schema = DiscordConnectionConfig.model_json_schema()
     assert schema["properties"]["guild_id"]["title"] == "Server ID"
     assert "guild_id" in schema["required"]
+
+
+# ── Batched sync and reconnect ───────────────────────────────────────────────
+
+
+def test_sync_agent_identities_fetches_the_guild_once() -> None:
+    guild = _FakeGuild()
+    adapter = _adapter(guild)
+    fetches = 0
+
+    class _UncachedClient:
+        user = object()
+
+        def get_guild(self, _guild_id: int) -> None:
+            return None
+
+        async def fetch_guild(self, guild_id: int) -> _FakeGuild:
+            nonlocal fetches
+            fetches += 1
+            assert guild_id == GUILD_ID
+            return guild
+
+    adapter._connection._client = _UncachedClient()  # type: ignore[union-attr,assignment]
+    agents = [_agent(f"agent-{i}") for i in range(12)]
+
+    failures = _run(adapter.sync_agent_identities(agents))
+
+    assert failures == []
+    assert fetches == 1
+    assert len(guild.created) == 12
+
+
+def test_sync_agent_identities_reports_all_pending_when_fetch_guild_fails() -> None:
+    adapter = _adapter(_FakeGuild())
+
+    class _FailingClient:
+        user = object()
+
+        def get_guild(self, _guild_id: int) -> None:
+            return None
+
+        async def fetch_guild(self, _guild_id: int) -> _FakeGuild:
+            raise RuntimeError("Session is closed")
+
+    adapter._connection._client = _FailingClient()  # type: ignore[union-attr,assignment]
+    agents = [
+        AgentIdentity(
+            agent_id=f"id-{i}",
+            name=f"agent-{i}",
+            description="",
+            display_name=f"Agent {i}",
+        )
+        for i in range(3)
+    ]
+
+    failures = _run(adapter.sync_agent_identities(agents))
+
+    assert [name for name, _ in failures] == ["agent-0", "agent-1", "agent-2"]
+    assert adapter._agent_labels == {
+        "agent-0": "Agent 0",
+        "agent-1": "Agent 1",
+        "agent-2": "Agent 2",
+    }
+
+
+def test_attach_shared_connection_refires_only_when_generation_advances() -> None:
+    class _Conn:
+        def __init__(self) -> None:
+            self.generation = 1
+
+    adapter = DiscordAdapter(
+        config=DiscordConnectionConfig(guild_id=str(GUILD_ID), event_delivery="shared")
+    )
+    attached = 0
+
+    def _on_attached() -> None:
+        nonlocal attached
+        attached += 1
+
+    adapter.set_on_attached(_on_attached)
+    conn = _Conn()
+
+    adapter.attach_shared_connection(conn)  # type: ignore[arg-type]
+    adapter.attach_shared_connection(conn)  # type: ignore[arg-type]
+    assert attached == 1
+
+    conn.generation = 2
+    adapter.attach_shared_connection(conn)  # type: ignore[arg-type]
+    adapter.attach_shared_connection(conn)  # type: ignore[arg-type]
+    assert attached == 2

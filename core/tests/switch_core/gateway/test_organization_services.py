@@ -505,7 +505,8 @@ class TestWhatThePagesSay:
         github = _by_slug(await _call(harness, admin, "GET", ORGANIZATION))["github"]
         assert (github["category"], github["description"]) == (
             "Source control",
-            "Clone, branch, push and open pull requests in the repository you grant.",
+            "Clone, branch, push, open pull requests and work on issues in the "
+            "repositories you grant.",
         )
 
     async def test_a_person_connected_in_two_workspaces_is_one_person(

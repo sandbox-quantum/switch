@@ -1,4 +1,4 @@
-import type { PieChart, SeriesChart } from '../contracts/ui-spec';
+import type { PieChart, SeriesChart } from '@switch-console/switch-client/contracts/ui-spec';
 import { cn } from '../model/cn';
 
 /**

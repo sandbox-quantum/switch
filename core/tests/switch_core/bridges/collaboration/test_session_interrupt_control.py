@@ -32,9 +32,6 @@ from __future__ import annotations
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import TurnActivity
-from switch_core.bridges.collaboration.session.renderers import (
-    INTERRUPT_LABEL,
-)
 from switch_core.bridges.collaboration.session.renderers.slack import (
     _MAX_POST_BYTES,
     STREAM_SLOTS,
@@ -98,11 +95,7 @@ def _tool(turn_id: str = RUNNING_TURN) -> Item:
 
 
 def _steps(count: int) -> list[Item]:
-    """Enough activity to push a turn across as many section boundaries as it takes.
-
-    A section holds forty-nine cards, so one step is one section, fifty is two,
-    and ninety-nine is the three a stream draws at most.
-    """
+    """`count` calls, all still open: a turn as long as a test needs."""
     return [
         _tool().model_copy(update={"item_id": f"t{n}", "title": f"Read {n}"})
         for n in range(count)
@@ -137,11 +130,9 @@ def _streamed(client: FakeWebClient) -> dict[str, dict[str, Any]]:
 def _control(blocks: list[dict[str, Any]] | dict[str, dict[str, Any]]) -> Any:
     """The stop control's own block as the message holds it, live or spent.
 
-    Found by shape rather than by id, because the id is not fixed: the control
-    moves down the message as the turn grows a section. Everything the turn
-    itself draws is a `plan` or the `context` line above the sections, so
-    whatever is neither is the control's block — the button, or the divider
-    left where one used to be.
+    Found by shape rather than by id. Everything the turn itself draws is a
+    `plan`, so whatever is not is the control's block — the button, or the
+    divider left where one used to be.
     """
     held = list(blocks.values()) if isinstance(blocks, dict) else blocks
     return next((b for b in held if b["type"] not in {"plan", "context"}), None)
@@ -172,7 +163,9 @@ async def test_a_running_turn_gets_a_stop_button_below_its_steps() -> None:
     assert list(drawn)[-1] == control["block_id"]
     assert all(block["type"] == "plan" for block in list(drawn.values())[:-1])
     assert control["type"] == "actions"
-    assert _button(control)["text"]["text"] == INTERRUPT_LABEL
+    assert _button(control)["text"]["text"] == "Stop"
+    # Plain, not red: it sits under the agent's own words.
+    assert "style" not in _button(control)
 
 
 async def test_the_button_carries_the_turn_it_was_drawn_against() -> None:
@@ -192,7 +185,7 @@ async def test_the_button_carries_the_turn_it_was_drawn_against() -> None:
 
 
 async def test_a_queued_turns_control_says_what_it_actually_stops() -> None:
-    """A bare "Stop current work" under a message reading Queued invites the
+    """A bare "Stop" under a message reading Queued invites the
     reader to take it as a cancel of that message, which it is not.
 
     An `actions` block holds interactive elements and nothing else, so the
@@ -209,7 +202,7 @@ async def test_a_queued_turns_control_says_what_it_actually_stops() -> None:
     control = _control(_streamed(client))
     assert control["type"] == "section"
     assert "stays queued" in control["text"]["text"]
-    assert _button(control)["text"]["text"] == INTERRUPT_LABEL
+    assert _button(control)["text"]["text"] == "Stop"
 
 
 async def test_a_session_with_nothing_running_gets_no_control() -> None:
@@ -300,15 +293,10 @@ def test_the_slots_are_the_ids_slack_is_already_holding() -> None:
     )
 
 
-async def test_the_control_moves_down_as_the_turn_grows_a_section() -> None:
-    """Slack fixes a block at the position it was first written, so a control
-    created while the turn had one section can never be got below its second.
-
-    What moves is the content rather than the block. The section the turn has
-    just grown is written over the block the control was in, and a fresh
-    control is created below it — so the control is always the newest block on
-    the message and Slack therefore always draws it last.
-    """
+async def test_the_control_stays_under_the_plan_however_long_the_turn_grows() -> None:
+    """Slack fixes a block at the position it was first written. The turn is
+    one plan block however long it runs, so the control is created under it in
+    the second slot and stays there: always the block Slack draws last."""
     client = FakeWebClient()
     adapter = _adapter(client, streaming=True)
 
@@ -316,41 +304,15 @@ async def test_the_control_moves_down_as_the_turn_grows_a_section() -> None:
         CHANNEL, "Agent", _activity(_turn(), items=_steps(1)), THREAD
     )
     held = _control(_streamed(client))["block_id"]
-
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, _activity(_turn(), items=_steps(50)), THREAD
-    )
-
-    drawn = _streamed(client)
-    assert drawn[held]["type"] == "plan"
-    assert [block["type"] for block in drawn.values()] == ["plan", "plan", "actions"]
-    assert list(drawn)[-1] == _control(drawn)["block_id"]
-
-
-async def test_the_control_is_still_last_on_a_turn_drawn_in_three_blocks() -> None:
-    """The widest a stream gets, and the handoff happening twice: the line
-    saying what is no longer shown, the two sections still kept, and the
-    control under both of them."""
-    client = FakeWebClient()
-    adapter = _adapter(client, streaming=True)
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", _activity(_turn(), items=_steps(1)), THREAD
-    )
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, _activity(_turn(), items=_steps(50)), THREAD
-    )
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, _activity(_turn(), items=_steps(99)), THREAD
-    )
+    for count in (50, 99):
+        await adapter.update_rich(
+            CHANNEL, "Agent", ref, _activity(_turn(), items=_steps(count)), THREAD
+        )
 
     drawn = _streamed(client)
-    assert [block["type"] for block in drawn.values()] == [
-        "context",
-        "plan",
-        "plan",
-        "actions",
-    ]
+    assert held == STREAM_SLOTS[1]
+    assert [block["type"] for block in drawn.values()] == ["plan", "actions"]
+    assert list(drawn)[-1] == _control(drawn)["block_id"] == held
 
 
 async def test_no_block_is_drawn_before_the_turn_has_anything_to_put_in_it() -> None:
@@ -406,12 +368,9 @@ async def test_a_finished_turn_overwrites_its_control_rather_than_omitting_it() 
 
 
 async def test_a_turn_that_ends_retires_the_control_it_last_drew_and_no_other() -> None:
-    """Which block that is depends on how far the turn got before it ended.
-
-    The block the control started in is a section by now, so a rule sent to the
-    id the message opened with would not retire anything — it would rub out a
-    section of the turn and leave the button live below it.
-    """
+    """The rule goes where the control is, and nowhere near the plan: a rule
+    sent to the plan's id would rub out the turn and leave the button live
+    below it."""
     client = FakeWebClient()
     adapter = _adapter(client, streaming=True)
 
@@ -433,7 +392,7 @@ async def test_a_turn_that_ends_retires_the_control_it_last_drew_and_no_other() 
 
     drawn = _streamed(client)
     assert drawn[live] == {"type": "divider", "block_id": live}
-    assert [block["type"] for block in drawn.values()] == ["plan", "plan", "divider"]
+    assert [block["type"] for block in drawn.values()] == ["plan", "divider"]
 
 
 async def test_a_stream_that_never_drew_a_control_is_not_sent_one_to_erase() -> None:

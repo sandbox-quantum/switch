@@ -9,9 +9,10 @@ same function serves both front doors.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallerSession,
     current_call_context,
 )
@@ -68,6 +69,14 @@ def client_txn_id() -> str | None:
     return bound.client_txn_id if bound is not None else None
 
 
+def caller_switch_url() -> str:
+    """The address this call reached Switch at (`CallContext.switch_url`)."""
+    bound = current_call_context()
+    if bound is None or bound.switch_url is None:
+        raise ValueError("Switch could not tell which address this call reached it at.")
+    return bound.switch_url
+
+
 def caller_session() -> CallerSession | None:
     """The SDK session this call was made by, when the caller named one.
 
@@ -95,7 +104,7 @@ def counting_reader() -> Reader | None:
     return Reader(id=key, is_session=False) if key is not None else None
 
 
-async def bound_rooms() -> set[str]:
+async def bound_rooms(protocol: AgentCore | None = None) -> set[str]:
     """The rooms this caller is bound to, empty when it is bound to none.
 
     A caller that named its session is answered from that session's own
@@ -117,13 +126,13 @@ async def bound_rooms() -> set[str]:
     if not key:
         return set()
 
-    protocol = get_protocol()
-    connection = protocol.connections.get(key)
+    proto = protocol if protocol is not None else get_protocol()
+    connection = proto.connections.get(key)
     if connection is not None and connection.rooms:
         return set(connection.rooms)
 
-    async with protocol.session_factory() as db:
-        result = await protocol.agent_session_store.get_connected_room(db, key)
+    async with proto.session_factory() as db:
+        result = await proto.agent_session_store.get_connected_room(db, key)
     if result is None:
         return set()
     _, room_id = result
@@ -157,6 +166,43 @@ def sole_connected_room(rooms: set[str]) -> str:
             "— pass the room explicitly or use a single-room connection."
         )
     return next(iter(rooms))
+
+
+@dataclass(frozen=True)
+class PostingRoom:
+    """Where a post is going, and whether the caller is posting from outside it."""
+
+    room_id: str
+    origin_room_id: str | None
+    cross_room: bool
+
+
+def classify_posting_room(target_room_id: str, connected: set[str]) -> PostingRoom:
+    """Whether posting to `target_room_id` is from outside `connected`."""
+    if target_room_id in connected:
+        return PostingRoom(
+            room_id=target_room_id, origin_room_id=None, cross_room=False
+        )
+    origin = next(iter(connected)) if len(connected) == 1 else None
+    return PostingRoom(room_id=target_room_id, origin_room_id=origin, cross_room=True)
+
+
+async def posting_room(room_id: str | None) -> PostingRoom:
+    """The room a post goes to: `room_id` when the caller named one it is a
+    member of, else the room it is connected to.
+
+    Naming a room lets a session post somewhere else without moving there:
+    connecting to post would take that room from the session attending it,
+    and leave this one away from its own room until it came back.
+    """
+    if room_id is None:
+        return PostingRoom(
+            room_id=await require_connected_room(),
+            origin_room_id=None,
+            cross_room=False,
+        )
+    await get_protocol().require_room_member(get_agent_id(), room_id)
+    return classify_posting_room(room_id, await bound_rooms())
 
 
 async def connected_room() -> str | None:

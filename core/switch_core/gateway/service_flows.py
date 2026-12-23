@@ -259,14 +259,29 @@ def opened_elsewhere(request: Request, callback: str, name: str) -> str | None:
     The vendor returns the browser to `callback`, where the Switch session it
     must carry is only if the page is open on that host too: a cookie is the
     host's, whatever the port. The dashboard's POST names the page's origin.
+    Both addresses are named: the person is already on a Switch address, so
+    naming only the other reads as being told to go where they are. Where a
+    proxy sends the callback's host on to the page's, opening it lands right
+    back here, so the last sentence says who can put the two on one address.
     """
     origin = request.headers.get("origin")
-    if origin is None or urlsplit(origin).hostname == urlsplit(callback).hostname:
+    if origin is None:
         return None
-    where = f"{urlsplit(callback).scheme}://{urlsplit(callback).netloc}"
+    page, back = urlsplit(origin), urlsplit(callback)
+    if page.hostname == back.hostname:
+        return None
+    where = f"{back.scheme}://{back.netloc}"
+    if not page.hostname:
+        return (
+            f"This page is open at another address; {name} returns sign-ins to "
+            f"{where}. Open Switch at {where} and connect from there."
+        )
+    here = f"{page.scheme}://{page.netloc}"
     return (
-        f"{name} returns sign-ins to Switch at {where}, and this page is open at "
-        f"another address. Open Switch at {where} and connect from there."
+        f"You're on {here}; {name} returns sign-ins to {where}. "
+        f"Open Switch at {where} and connect from there. If that brings you "
+        f"back here, ask whoever runs Switch to have {name} return sign-ins "
+        f"to {here}."
     )
 
 
@@ -764,12 +779,14 @@ async def _connect(
     account, signed_in = exchange.account, exchange.signed_in
     # The entries that sign in through the same app reach the same account
     # at the vendor (and, at Google, the same grant): one Switch user holds it.
-    app = app_owner(broker.catalog[service].definition)
+    app = app_owner(broker.definition(service))
     same_app = [
         slug
         for slug, entry in broker.catalog.items()
         if app_owner(entry.definition) == app
     ]
+    if service not in same_app:
+        same_app.append(service)
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"service-link:{require_tenant_id()}:{app}"},
@@ -792,7 +809,7 @@ async def _connect(
             + (
                 ""
                 if holder.service == service
-                else f", through {broker.catalog[holder.service].definition.name}"
+                else f", through {broker.definition(holder.service).name}"
             )
             + ". Remove that link first."
         )

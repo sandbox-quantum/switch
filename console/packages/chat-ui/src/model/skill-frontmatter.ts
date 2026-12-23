@@ -47,6 +47,47 @@ export function validateSkillDescriptionInput(value: string): string | null {
   return null;
 }
 
+/** YAML's double-quoted escapes, each as the character it stands for. */
+const DOUBLE_QUOTED_ESCAPES: Record<string, string> = {
+  '0': '\0',
+  a: '\x07',
+  b: '\b',
+  t: '\t',
+  '\t': '\t',
+  n: '\n',
+  v: '\v',
+  f: '\f',
+  r: '\r',
+  e: '\x1b',
+  ' ': ' ',
+  '"': '"',
+  '/': '/',
+  '\\': '\\',
+  N: '\x85',
+  _: '\xa0',
+  L: '\u2028',
+  P: '\u2029',
+};
+
+/**
+ * The text of a double-quoted YAML scalar, with every escape YAML defines read
+ * back: the server writes a duplicated skill's name and description this way
+ * (`\xNN`, `\uNNNN`, `\_`, …), and an edit of the SKILL.md text must keep them.
+ */
+function unescapeDoubleQuoted(inner: string): string {
+  return inner.replace(
+    /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[\s\S])/g,
+    (match, esc: string) => {
+      if (esc.length > 1) {
+        const code = parseInt(esc.slice(1), 16);
+        // Past the last code point it isn't a character: leave it as written.
+        return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+      }
+      return DOUBLE_QUOTED_ESCAPES[esc] ?? match;
+    }
+  );
+}
+
 function unquoteYamlScalar(raw: string): string {
   const s = raw.trim();
   if (
@@ -54,49 +95,67 @@ function unquoteYamlScalar(raw: string): string {
     (s.startsWith("'") && s.endsWith("'") && s.length >= 2)
   ) {
     const inner = s.slice(1, -1);
-    return s.startsWith('"')
-      ? inner.replace(/\\([\\"nrt])/g, (_m, ch: string) => {
-          switch (ch) {
-            case 'n':
-              return '\n';
-            case 'r':
-              return '\r';
-            case 't':
-              return '\t';
-            case '"':
-              return '"';
-            case '\\':
-              return '\\';
-            default:
-              return ch;
-          }
-        })
-      : inner.replace(/''/g, "'");
+    return s.startsWith('"') ? unescapeDoubleQuoted(inner) : inner.replace(/''/g, "'");
   }
   return s;
+}
+
+/** Characters YAML won't print as they are in a scalar: C0 and C1 controls,
+ * DEL, NEL, the line and paragraph separators, the byte-order mark, U+FFFE/F. */
+const UNPRINTABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/;
+
+const ESCAPE_AS: Record<string, string> = {
+  '\\': '\\\\',
+  '"': '\\"',
+  '\0': '\\0',
+  '\x07': '\\a',
+  '\b': '\\b',
+  '\t': '\\t',
+  '\n': '\\n',
+  '\v': '\\v',
+  '\f': '\\f',
+  '\r': '\\r',
+  '\x1b': '\\e',
+  '\x85': '\\N',
+  '\u2028': '\\L',
+  '\u2029': '\\P',
+};
+
+/** `value` as a YAML double-quoted scalar, every unprintable character
+ * escaped, as the server writes one (core `_yaml_double_quoted`). */
+function escapeDoubleQuoted(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ESCAPE_AS[ch]) out += ESCAPE_AS[ch];
+    else if (code >= 0xd800 && code <= 0xdfff) out += '\\uFFFD';
+    else if (UNPRINTABLE.test(ch)) {
+      out +=
+        code > 0xff
+          ? `\\u${code.toString(16).toUpperCase().padStart(4, '0')}`
+          : `\\x${code.toString(16).toUpperCase().padStart(2, '0')}`;
+    } else out += ch;
+  }
+  return `"${out}"`;
 }
 
 function formatYamlScalar(value: string): string {
   if (!value) return '""';
   const needsQuote =
     /[\r\n]/.test(value) ||
+    UNPRINTABLE.test(value) ||
+    /[\ud800-\udfff]/.test(value) ||
     /^[-?:,[\]{}#&*!|>'"%@`]/.test(value) ||
     value.includes(': ') ||
+    value.includes(':\t') ||
     value.includes(' #') ||
     value.endsWith(':') ||
     value !== value.trim() ||
     /^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value) ||
     /^[+-]?(?:0x[0-9a-f]+|0o[0-7]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.inf|\.nan)$/i.test(value) ||
-    /^\d{4}-\d{2}-\d{2}(?:[tT ].*)?$/.test(value);
-  if (needsQuote) {
-    const escaped = value
-      .replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"')
-      .replace(/\n/g, '\\n')
-      .replace(/\r/g, '\\r');
-    return `"${escaped}"`;
-  }
-  return value;
+    /^\d{4}-\d{2}-\d{2}(?:[tT ].*)?$/.test(value) ||
+    YAML_NON_STRING_PLAIN.some((re) => re.test(value));
+  return needsQuote ? escapeDoubleQuoted(value) : value;
 }
 
 export function parseSkillFrontmatter(content: string): {

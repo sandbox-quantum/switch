@@ -47,6 +47,12 @@ class FakeVendor:
         self.lifetime = timedelta(hours=1)
         self.refreshed_lifetime = timedelta(hours=8)
         self.revocable = True
+        # What each minted token says it was made without
+        # (`IssuedToken.withheld`).
+        self.withheld: list[dict[str, Any]] = []
+        # The reach each minted token says it was made with, where that is not
+        # what was asked for (GitHub's, made without Issues).
+        self.minted: dict[str, Any] | None = None
         # Hands out the owner's own access token, as a pass-through vendor's
         # adapter does, rather than minting one.
         self.pass_through = False
@@ -97,6 +103,8 @@ class FakeVendor:
                 expires_at=access.expires_at,
                 resources={},
                 revocable=self.revocable,
+                reach=request.reach,
+                withheld=[],
             )
         token = f"ghs_{uuid.uuid4().hex}"
         self.issued.append((access.token, token))
@@ -105,6 +113,8 @@ class FakeVendor:
             expires_at=datetime.now(UTC) + self.lifetime,
             resources=dict(request.resources),
             revocable=self.revocable,
+            reach=request.reach if self.minted is None else dict(self.minted),
+            withheld=list(self.withheld),
         )
 
     async def revoke_issued(self, token: str) -> None:
@@ -409,6 +419,9 @@ class FakeOAuthServer:
         }
         # Leaves `active` out of the introspection answer.
         self.introspect_without_active = False
+        # A token answer names no expiry, and introspection gives the token's
+        # `exp` instead, as Salesforce's opaque tokens are.
+        self.undated = False
         # Fields every token response carries beside the tokens.
         self.token_extras: dict[str, Any] = {}
         # Credentials people paste rather than sign in for, each with whether
@@ -443,7 +456,7 @@ class FakeOAuthServer:
             client_id=query["client_id"],
             redirect_uri=query["redirect_uri"],
             challenge=query["code_challenge"],
-            scopes=query["scope"].split(),
+            scopes=query.get("scope", "").split(),
             resource=query.get("resource"),
         )
         separator = "&" if "?" in query["redirect_uri"] else "?"
@@ -458,7 +471,7 @@ class FakeOAuthServer:
         return {
             "access_token": access,
             "token_type": "Bearer",
-            "expires_in": self.lifetime,
+            **({} if self.undated else {"expires_in": self.lifetime}),
             "refresh_token": refresh,
             "scope": " ".join(scopes),
             **self.token_extras,
@@ -625,6 +638,7 @@ class FakeOAuthServer:
             "active": True,
             "scope": " ".join(scopes),
             "token_type": "bearer",
+            **({"exp": int(time.time()) + self.lifetime} if self.undated else {}),
             **self.introspected,
         }
         if self.introspect_without_active:

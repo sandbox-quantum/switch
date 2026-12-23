@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, SecretStr
 
 from switch_core.sessions.attachments import normalise_mime_type
 
@@ -358,10 +358,39 @@ class InboundInteraction(BaseModel):
     interaction_id: str | None = None
 
 
+class SecretForm(BaseModel):
+    """The form an agent's owner answers its secret request in, on a platform
+    that opens one (`PlatformAdapter.opens_secret_forms`). Everything shown
+    is for the owner's eyes: they asked to see it by pressing Answer."""
+
+    request_id: str
+    agent_name: str
+    name: str
+    purpose: str
+
+
+class InboundSecretAnswer(BaseModel):
+    """A submitted `SecretForm`. The value is a `SecretStr`, so neither a
+    repr nor a validation error ever shows it."""
+
+    channel_id: str
+    sender_id: str
+    sender_name: str
+    # Where a reply goes beside the press, as `InboundInteraction.thread_ref`.
+    thread_ref: str | None
+    request_id: str
+    value: SecretStr
+
+
 class InboundAgentJoin(BaseModel):
     channel_id: str
     channel_type: ChannelType
     agent_name: str
+    # Whether the add is judged as an invite from a chat account nobody can
+    # name: where anyone in the channel may add an agent's account and the
+    # platform doesn't say who did (Zulip). The room then takes in only an
+    # agent anyone may address, and offers to invite any other.
+    adder_unknown: bool
     channel_name: str | None = None
     # The platform account that added the agent, where the platform says.
     added_by_external_user_id: str | None = None

@@ -26,6 +26,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function runtime(): SplitRuntime {
   const link = {
+    launcherFeatures: new Set<string>() as ReadonlySet<string>,
     order: async (order: Omit<LauncherOrder, 'id'>) => {
       orders.push(order);
       return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;
@@ -70,6 +71,8 @@ describe('SplitRuntime skills', () => {
   it('has the launcher write the agents’ skills, in their own folder on the agents’ volume', async () => {
     const r = runtime();
     expect(r.skillsAtLaunch).toBe(true);
+    // Its hosts end their sessions with them: the controller opens their secrets over the hub.
+    expect(r.hubSecrets).toBe(true);
     await r.writeCredentials(AGENT, credentials);
     const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
     await r.launch(AGENT, template(), {
@@ -179,7 +182,10 @@ describe('LaunchGate', () => {
 
   it('holds a launch back while the agent is failed or backing off', async () => {
     const gate = new LaunchGate(() => 0);
-    const link = { order: async () => ({ kind: 'reply', id: 1, ok: true }) as Reply };
+    const link = {
+      launcherFeatures: new Set<string>(),
+      order: async () => ({ kind: 'reply', id: 1, ok: true }) as Reply,
+    };
     let made: SplitRuntime | null = null;
     const r = new SplitRuntime({
       runner: new LauncherRunner({
@@ -209,6 +215,7 @@ describe('SplitRuntime.probe', () => {
         ? { ok: true, readiness: { status: 'authenticated', message: 'ok', models: [] } }
         : { ok: true };
     const link = {
+      launcherFeatures: new Set<string>(),
       order: async (order: Omit<LauncherOrder, 'id'>) => {
         orders.push(order);
         return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;

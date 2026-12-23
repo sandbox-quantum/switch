@@ -22,8 +22,10 @@ import {
   type SignInCheckInput,
 } from '../readiness';
 import {
+  DSH_GIVEN_LOGIN,
   DSH_LOGIN_ROUTE,
   DSH_ROUTE_KEYS,
+  dshGivenLoginPatch,
   dshRoutePatch,
   parseDshLoginRoute,
   type DshLoginRoute,
@@ -220,8 +222,9 @@ function routeKey(route: DshLoginRoute): string {
  * (`deepseek-official`) signs in with, in its own order: the saved
  * credentials, the environment, the project's `.env`, then the harness home's
  * `.env`. A saved key wins over the environment's, so a DEEPSEEK_API_KEY
- * given through Switch is unused while one is saved, which the check warns
- * of. The key itself is never read out here; a login given or rechecked is
+ * set on the machine is unused while one is saved, which the check warns of.
+ * A login given through Switch (`DSH_GIVEN_LOGIN`) is not: its sessions do not
+ * load the saved credentials. The key itself is never read out here; a login given or rechecked is
  * tried with one request (`verifyDshSignIn`). A model provider's key given
  * through Switch (`DSH_LOGIN_ROUTE`) routes the sessions to that provider
  * instead. A profile the person routed to another provider (Amazon Bedrock,
@@ -246,7 +249,18 @@ async function dshSignInReadiness(input: {
 }): Promise<ProviderReadiness> {
   const home = dshHome(input.env, input.cwd);
   const file = join(home, '.credentials.yaml');
-  const saved = await optionalFile(file);
+  // A login given through Switch: the sessions do not load the saved credentials at all.
+  if (input.env[DSH_GIVEN_LOGIN] && !input.env[DSH_LOGIN_ROUTE]?.trim())
+    return input.env[KEY]?.trim()
+      ? readiness(
+          'authenticated',
+          'Signs in with the DeepSeek API key given through Switch; Recheck tries it with one request.'
+        )
+      : readiness(
+          'unauthenticated',
+          `DeepSeek Harness was given a login through Switch, but not its ${KEY}. Give the login again.`
+        );
+  const saved = input.env[DSH_GIVEN_LOGIN] ? null : await optionalFile(file);
   const credentials = saved === null ? null : parseDshCredentials(saved);
   if (credentials && !credentials.usable)
     return readiness(
@@ -403,7 +417,11 @@ export const DSH_SAVED_CREDENTIALS_PATCH = '- id: credentials\n  disabled: false
 export async function verifyDshSignIn(input: SignInCheckInput): Promise<ProviderReadiness> {
   const directory = dshStateDirectory(input.env);
   await privateDirectory(directory);
-  const patches = [await statePatch(directory, 'credentials', DSH_SAVED_CREDENTIALS_PATCH)];
+  // A login given through Switch is tried from the environment alone, as the
+  // headless profile ships, since the sessions do not load the saved credentials.
+  const patches = input.env[DSH_GIVEN_LOGIN]
+    ? []
+    : [await statePatch(directory, 'credentials', DSH_SAVED_CREDENTIALS_PATCH)];
   const route = parseDshLoginRoute(input.env[DSH_LOGIN_ROUTE]);
   if (route && route !== 'invalid')
     patches.push(await statePatch(directory, 'route', dshRoutePatch(route)));
@@ -523,9 +541,17 @@ async function statePatch(directory: string, kind: string, text: string): Promis
 export const DSH_SETTINGS_PATCH = '- id: tool-bash\n  config:\n    enableRunInBackground: false\n';
 
 /**
+ * The credential store a session on a login given through Switch reads
+ * instead of the person's own, in Switch's state directory: never written by
+ * Switch, so it holds no key, and the given one in the environment wins.
+ */
+const GIVEN_LOGIN_CREDENTIALS = 'given-login.credentials.yaml';
+
+/**
  * The `--patch` overlays a session launches with: {@link DSH_SETTINGS_PATCH},
  * the route of a model provider's key given through Switch
- * ({@link dshRoutePatch}), and when gated one that mounts {@link DSH_ASK_GATE}
+ * ({@link dshRoutePatch}), the credential store of a login given through
+ * Switch ({@link dshGivenLoginPatch}), and when gated one that mounts {@link DSH_ASK_GATE}
  * and makes the ACP bridge wait for it, last. Rewritten on every launch, so an
  * edited copy does not survive one.
  */
@@ -546,6 +572,14 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
       'The model provider login Switch gave DeepSeek Harness names a route this version of Switch does not read. Give the login again.'
     );
   if (route) patches.push(await statePatch(directory, 'route', dshRoutePatch(route)));
+  if (env[DSH_GIVEN_LOGIN])
+    patches.push(
+      await statePatch(
+        directory,
+        'given-login',
+        dshGivenLoginPatch(join(directory, GIVEN_LOGIN_CREDENTIALS))
+      )
+    );
   if (gated) {
     const plugin = join(directory, `ask-gate-${version}.mjs`);
     const patch = join(directory, `ask-gate-${version}.patch.yml`);
@@ -607,7 +641,7 @@ export async function dshVersion(binaryPath: string, input: AcpLaunchInput): Pro
     env: input.env,
     timeout: 15000,
   });
-  return stdout.trim().split(/\s+/).at(-1) ?? '';
+  return dshPrintedVersion(stdout) ?? '';
 }
 
 const fold = (path: string) => {

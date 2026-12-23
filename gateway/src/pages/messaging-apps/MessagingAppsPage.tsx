@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link, Plus, RotateCw, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
+import { Bot, Copy, ExternalLink, KeyRound, Link, Plus, RotateCw, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -12,29 +12,28 @@ import {
   Typography,
 } from "@mui/material";
 import type { ConnectedMessagingApp } from "@switch-console/chat-ui/components/connect-messaging-app";
+import type { BridgeConfigField } from "@switch-console/chat-ui/contracts/switch-servers";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
+import { bridgeConfigFields } from "@switch-console/chat-ui/model/connect-messaging-app";
+import { offersTokenReplacement, tokenFields } from "@switch-console/chat-ui/model/replace-token";
+import { offersAgentBots } from "@switch-console/chat-ui/model/zulip-agent-bots";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
 import PageHeader from "../../components/PageHeader";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
-import {
-  type BridgeDetail,
-  type BridgeUpdateInput,
-  type InstalledApp,
-  beginAppInstall,
-  fetchBridges,
-  fetchUnconfirmedLinks,
-  requireLinkConfirmation,
-  restartBridge,
-  type UnconfirmedLink,
-  updateBridge,
-} from "../../data/api";
+import type {
+  BridgeDetail,
+  BridgeUpdateInput,
+  InstalledApp,
+  UnconfirmedLink,
+} from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab, whenBack } from "../../data/installTab";
-import { useBridges, useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
+import { useBridges, useBridgeTypes, useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
 import AttentionBanner from "../collaborations/AttentionBanner";
@@ -42,8 +41,10 @@ import DeleteConnectionText from "../collaborations/DeleteConnectionText";
 import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
 import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
+import ReplaceTokenDialog from "../collaborations/ReplaceTokenDialog";
 import TeamPlacementNotice from "../collaborations/TeamPlacementNotice";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
+import ZulipAgentBotsDialog from "../collaborations/ZulipAgentBotsDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
@@ -159,7 +160,7 @@ export default function MessagingAppsPage() {
         while (reads < NEW_APP_READS && app?.status !== "active") {
           if (reads > 0) await new Promise((resolve) => setTimeout(resolve, NEW_APP_READ_GAP_MS));
           if (!alive.current) return;
-          app = ((await fetchBridges()) ?? []).find((b) => b.bridge_id === added.bridgeId);
+          app = ((await messagingClient.bridges()) ?? []).find((b) => b.bridge_id === added.bridgeId);
           reads += 1;
         }
       } catch (e) {
@@ -209,6 +210,7 @@ export default function MessagingAppsPage() {
           workspaceName={workspaceName}
           bridges={bridges}
           installs={installs ?? NO_INSTALLS}
+          installsKnown={installs !== null}
           loading={loading && bridges === null}
           failed={appsFailed}
           staleError={bridges !== null ? loadError : null}
@@ -252,6 +254,7 @@ function ConnectedApps({
   workspaceName,
   bridges,
   installs,
+  installsKnown,
   loading,
   failed,
   staleError,
@@ -263,6 +266,8 @@ function ConnectedApps({
   /** The live and ended installs of this deployment's own apps, which decide
    * whether an app is disconnected or deleted. */
   installs: InstalledApp[];
+  /** Whether `installs` was read, rather than standing in for installs not known. */
+  installsKnown: boolean;
   loading: boolean;
   failed: boolean;
   /** A re-read that failed after the list loaded, which still shows. */
@@ -271,12 +276,18 @@ function ConnectedApps({
   onChanged: () => void;
 }) {
   const { data: installablePlatforms } = useInstallablePlatforms();
+  const { data: bridgeTypes } = useBridgeTypes();
   const [savingId, setSavingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
+  const [agentBotsTarget, setAgentBotsTarget] = useState<BridgeDetail | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<{
+    bridge: BridgeDetail;
+    fields: BridgeConfigField[];
+  } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
@@ -305,7 +316,7 @@ function ConnectedApps({
     void Promise.all(
       managedKey.split(",").map(async (id) => {
         try {
-          return [id, { links: await fetchUnconfirmedLinks(id) }] as const;
+          return [id, { links: await messagingClient.unconfirmedLinks(id) }] as const;
         } catch (e) {
           return [id, { error: e instanceof Error ? e.message : String(e) }] as const;
         }
@@ -322,7 +333,7 @@ function ConnectedApps({
     async (app: BridgeDetail, update: BridgeUpdateInput) => {
       setSavingId(app.bridge_id);
       try {
-        await updateBridge(app.bridge_id, update);
+        await messagingClient.updateBridge(app.bridge_id, update);
       } catch (e) {
         setNotice({ severity: "error", text: e instanceof Error ? e.message : "Failed to save the change" });
       } finally {
@@ -339,7 +350,7 @@ function ConnectedApps({
     const tab = openInstallTab();
     setApprovingId(app.bridge_id);
     try {
-      tab.open(await beginAppInstall(app.bridge_type));
+      tab.open(await messagingClient.beginAppInstall(app.bridge_type));
       whenBack(onChanged);
     } catch (e) {
       tab.cancel();
@@ -352,7 +363,7 @@ function ConnectedApps({
   const restart = async (app: BridgeDetail) => {
     setRestartingId(app.bridge_id);
     try {
-      await restartBridge(app.bridge_id);
+      await messagingClient.restartBridge(app.bridge_id);
       setNotice({ severity: "success", text: `Restarted ${app.display_name}.` });
     } catch (e) {
       setNotice({
@@ -369,7 +380,7 @@ function ConnectedApps({
   // list shown: links confirmed since the page loaded drop out of it.
   const reviewOlderLinks = async (app: BridgeDetail) => {
     try {
-      const links = await fetchUnconfirmedLinks(app.bridge_id);
+      const links = await messagingClient.unconfirmedLinks(app.bridge_id);
       setOlderLinks((current) => ({ ...current, [app.bridge_id]: { links } }));
       if (links.length > 0) setOlderTarget({ app, links });
       else setNotice({ severity: "success", text: `No older links are left in ${app.display_name}.` });
@@ -453,6 +464,36 @@ function ConnectedApps({
           });
         }
       }
+      const tokens = tokenFields(
+        row.bridge_type,
+        bridgeConfigFields(bridgeTypes?.find((type) => type.key === row.bridge_type)?.config_schema ?? {}),
+      );
+      const installState = !installsKnown
+        ? undefined
+        : installs.some((i) => i.bridge_id === row.bridge_id && i.status === "active")
+          ? "installed"
+          : "not-installed";
+      if (
+        row.can_manage &&
+        offersTokenReplacement(
+          { teamPlacementSupported: row.team_placement_supported, channelIdsRefused: row.channel_ids_refused ?? null },
+          tokens,
+          installState,
+        )
+      ) {
+        actions.push({
+          label: tokens.length === 1 ? "Replace token…" : "Replace tokens…",
+          icon: <KeyRound size={18} />,
+          onClick: () => setReplaceTarget({ bridge: row, fields: tokens }),
+        });
+      }
+      if (row.can_manage && offersAgentBots(row.bridge_type)) {
+        actions.push({
+          label: "Agent bots…",
+          icon: <Bot size={18} />,
+          onClick: () => setAgentBotsTarget(row),
+        });
+      }
       if (row.can_manage) {
         actions.push({
           label: restartingId === row.bridge_id ? "Restarting…" : "Restart",
@@ -483,7 +524,7 @@ function ConnectedApps({
       }
       return actions;
     },
-    [olderLinks, installs, restartingId],
+    [olderLinks, installs, installsKnown, bridgeTypes, restartingId],
   );
 
   const columns = useMemo<TableColumn<AppRow>[]>(
@@ -634,7 +675,7 @@ function ConnectedApps({
             pinnedRight={PINNED}
             emptyState={
               <TableEmptyState title="No messaging apps yet">
-                Add one to bring a Slack, Mattermost, Discord, Teams or Telegram workspace into rooms.
+                Add one to bring your team's chat app into rooms.
               </TableEmptyState>
             }
           />
@@ -643,6 +684,22 @@ function ConnectedApps({
 
       <AddToChatDialog bridge={installTarget} onClose={() => setInstallTarget(null)} />
       <TeamsPlacementDialog bridge={teamsTarget} onClose={() => setTeamsTarget(null)} onChanged={onChanged} />
+      <ReplaceTokenDialog
+        target={replaceTarget}
+        onClose={() => setReplaceTarget(null)}
+        onReplaced={(text) => {
+          setNotice({ severity: "success", text });
+          onChanged();
+        }}
+      />
+      <ZulipAgentBotsDialog
+        bridge={agentBotsTarget}
+        onClose={() => setAgentBotsTarget(null)}
+        onSaved={(text) => {
+          setNotice({ severity: "success", text });
+          onChanged();
+        }}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -681,7 +738,7 @@ function ConnectedApps({
         onConfirm={async () => {
           if (olderTarget === null) return;
           // Exactly the links listed here, not whichever are unconfirmed by now.
-          const moved = await requireLinkConfirmation(olderTarget.app.bridge_id, olderTarget.links);
+          const moved = await messagingClient.requireLinkConfirmation(olderTarget.app.bridge_id, olderTarget.links);
           setNotice({
             severity: "success",
             text:

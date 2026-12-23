@@ -30,7 +30,7 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS, PLUGINS
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
@@ -63,6 +63,7 @@ GATES = {require_box_cluster, require_box_cluster_here}
 # them from it can't pass for "nothing new", and a route added or dropped
 # without meaning to fails here too.
 NEW_ROUTES = {
+    ("gateway", "POST", "/hosted-machines/{machine_id}/update"),
     (
         "agent_bridge",
         "POST",
@@ -102,6 +103,7 @@ NEW_ROUTES = {
     ("gateway", "POST", "/hosted-provisioner/pool/{pool_box_id}/gone"),
     ("gateway", "POST", "/hosted-provisioner/removals/claim"),
     ("gateway", "POST", "/hosted-provisioner/removals/listed"),
+    ("gateway", "POST", "/hosted-provisioner/rollout/health"),
     ("gateway", "GET", "/hosted-provisioner/removals/{machine_id}"),
     ("gateway", "POST", "/hosted-provisioner/removals/{machine_id}/gone"),
     ("gateway", "GET", "/shared-cloud/audit-events"),
@@ -117,9 +119,10 @@ NEW_ROUTES = {
 # Routes upstream lacks that are not box routes: the browser sign-in on a
 # machine, which a person's own machine uses with no box cluster too, and the
 # record that a person saw the Free Beta notice, and waking a person's
-# sleeping machine when they come back, which a v1 machine takes too. These
-# carry no gate.
+# sleeping machine when they come back, which a v1 machine takes too, and the
+# release Switch Console installs on an SSH host. These carry no gate.
 NOT_BOX_ROUTES = {
+    ("gateway", "GET", "/management/controller-release"),
     ("agent_bridge", "PUT", "/v1/management/operations/{operation_id}/provider-login"),
     (
         "gateway",
@@ -134,21 +137,50 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/check"),
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/drop"),
     ("gateway", "GET", "/service-connections/{service}/tool-levels"),
+    ("gateway", "GET", "/agent-secrets"),
+    ("gateway", "POST", "/agent-secrets"),
+    ("gateway", "GET", "/agent-secrets/deliveries"),
+    ("gateway", "GET", "/agent-secrets/requests"),
+    ("gateway", "POST", "/agent-secrets/requests/{request_id}/decline"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/note"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/expiry"),
+    ("gateway", "DELETE", "/agent-secrets/{secret_id}"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/grants/{agent_id}"),
+    ("gateway", "DELETE", "/agent-secrets/{secret_id}/grants/{agent_id}"),
+    ("agent_bridge", "GET", "/agents/{agent_id}/secret-grants"),
+    ("agent_bridge", "POST", "/agents/{agent_id}/secret-deliveries"),
     ("gateway", "GET", "/service-connections/{service}/client-metadata.json"),
     ("gateway", "POST", "/chats/{room_id}/cards/{card_id}/press"),
     ("gateway", "PUT", "/rooms/{room_id}/agents/{agent_id}/settings"),
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
     ("gateway", "GET", "/skills/limits"),
+    ("gateway", "GET", "/skills/sharing-setting"),
+    ("gateway", "PUT", "/skills/sharing-setting"),
+    ("gateway", "GET", "/skills/removal-notices"),
+    ("gateway", "DELETE", "/skills/removal-notices/{notice_id}"),
+    ("gateway", "GET", "/skills/{skill_id}/removal-preview"),
+    ("gateway", "POST", "/skills/{skill_id}/remove-from-workspace"),
     ("gateway", "POST", "/skills/import"),
     ("gateway", "GET", "/skills/{skill_id}"),
     ("gateway", "PATCH", "/skills/{skill_id}"),
     ("gateway", "DELETE", "/skills/{skill_id}"),
     ("gateway", "POST", "/skills/{skill_id}/reimport"),
+    ("gateway", "POST", "/skills/{skill_id}/share"),
+    ("gateway", "POST", "/skills/{skill_id}/unshare"),
+    ("gateway", "POST", "/skills/{skill_id}/duplicate"),
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
+    ("gateway", "GET", "/agents/{agent_id}/room-skills"),
+    ("gateway", "GET", "/rooms/{room_id}/skills"),
+    ("gateway", "GET", "/skills/{skill_id}/room-candidates"),
+    ("gateway", "POST", "/rooms/{room_id}/skills/{skill_id}"),
+    ("gateway", "DELETE", "/rooms/{room_id}/skills/{skill_id}"),
     ("gateway", "POST", "/collaborations/{bridge_id}/restart"),
+    ("gateway", "POST", "/collaborations/setup/zulip/server"),
+    ("gateway", "POST", "/collaborations/setup/zulip/check"),
+    ("gateway", "POST", "/collaborations/setup/zulip/account"),
     ("gateway", "POST", "/custom-connectors"),
     ("gateway", "POST", "/custom-connectors/icon"),
     ("gateway", "POST", "/custom-connectors/inspect"),
@@ -158,6 +190,36 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/custom-connectors/{slug}/connect"),
     ("gateway", "GET", "/custom-connectors/{slug}/tools"),
     ("gateway", "PATCH", "/organizations/current/guardrails"),
+    # Plug-ins and the items they keep in rooms (the `plugins` flag).
+    ("gateway", "GET", "/plugins"),
+    ("gateway", "POST", "/plugins"),
+    ("gateway", "GET", "/plugins/{slug}"),
+    ("gateway", "PUT", "/plugins/{slug}"),
+    ("gateway", "PATCH", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/cover"),
+    ("gateway", "PUT", "/plugins/{slug}/cover"),
+    ("gateway", "DELETE", "/plugins/{slug}/cover"),
+    ("gateway", "PUT", "/plugins/{slug}/setup"),
+    ("gateway", "DELETE", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/manifest"),
+    ("gateway", "POST", "/plugins/{slug}/secret"),
+    ("gateway", "POST", "/plugins/{slug}/actions/{name}"),
+    ("gateway", "GET", "/plugins/drafts"),
+    ("gateway", "POST", "/plugins/packages"),
+    ("gateway", "GET", "/plugins/{slug}/versions"),
+    ("gateway", "POST", "/plugins/{slug}/versions/{version}/live"),
+    ("gateway", "DELETE", "/plugins/{slug}/versions/{version}"),
+    ("gateway", "GET", "/chats/{room_id}/items"),
+    ("gateway", "POST", "/chats/{room_id}/items"),
+    ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
+    ("gateway", "POST", "/chats/{room_id}/items/{item_id}/pass"),
+    # A controller downloads its agents' skills, one piece at a time, on every
+    # kind of machine, with or without a box cluster.
+    (
+        "agent_bridge",
+        "GET",
+        "/v1/management/controllers/{controller_id}/agents/{agent_id}/skills/{digest}",
+    ),
 }
 
 
@@ -182,8 +244,12 @@ def _gated(dependant: Dependant | None) -> bool:
 
 def _apps() -> dict[str, Any]:
     # Flags that mount routes are on, so the walk sees every route.
-    gateway = _app(feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS}")
+    gateway = _app(
+        feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS},{PLUGINS}"
+    )
     mount_gateway_routes(gateway)  # as `Management.install` does
+    bridge_config = _bridge_config()
+    bridge_config.feature_flags = {AGENT_SECRETS: True}
     bridge, _ = create_agent_bridge_app(
         agent_store=object(),  # type: ignore[arg-type]
         agent_session_store=object(),  # type: ignore[arg-type]
@@ -199,7 +265,7 @@ def _apps() -> dict[str, Any]:
         external_user_store=object(),  # type: ignore[arg-type]
         bridge_store=object(),  # type: ignore[arg-type]
         session_factory=object(),
-        config=_bridge_config(),
+        config=bridge_config,
         approval_outcomes=object(),  # type: ignore[arg-type]
         controller_auth=None,
         trust_client=NullTrustClient(),
@@ -304,6 +370,7 @@ WORKER_AUTH = {
     ("POST", "/hosted-provisioner/claim"): provisioner_session,
     ("POST", "/hosted-provisioner/removals/claim"): provisioner_session,
     ("POST", "/hosted-provisioner/removals/{machine_id}/gone"): provisioner_session,
+    ("POST", "/hosted-provisioner/rollout/health"): provisioner_session,
     ("GET", "/hosted-provisioner/pool/retiring"): reaper_session,
     ("POST", "/hosted-provisioner/pool/{pool_box_id}/gone"): reaper_session,
     ("POST", "/hosted-provisioner/removals/listed"): remover_session,
@@ -318,6 +385,8 @@ PREFIX_AUTH = [
     ("/tenants/", require_workspace_admin),
     # Agent management's box-only routes: the owner's own session.
     ("/management/controllers/", get_current_user),
+    # A cloud device's owner updating it now: their own session.
+    ("/hosted-machines/", get_current_user),
 ]
 
 

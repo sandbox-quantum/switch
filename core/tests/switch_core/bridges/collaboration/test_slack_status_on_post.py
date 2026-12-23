@@ -4,8 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from slack_sdk.errors import SlackApiError
 
-from switch_core.bridges.collaboration.adapter import TurnActivity
+from switch_core.bridges.collaboration.adapter import (
+    RichContentThrottled,
+    TurnActivity,
+)
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -124,3 +128,56 @@ async def test_a_status_alone_left_by_an_earlier_process_is_deleted(adapter):
     await adapter.show_status_on_post("C1", POST, None)
     assert adapter._web_client.chat_delete.await_args.kwargs["ts"] == "1.5"
     assert adapter._web_client.chat_update.await_count == 0
+
+
+def _rate_limit_error(retry_after: int = 45) -> SlackApiError:
+    response = SimpleNamespace(
+        status_code=429,
+        headers={"Retry-After": str(retry_after)},
+        get=lambda key, default=None: "ratelimited" if key == "error" else default,
+    )
+    return SlackApiError("ratelimited", response)
+
+
+async def test_show_status_on_post_rate_limit_starts_cooldown_and_raises_throttled(
+    adapter,
+):
+    adapter._web_client.chat_update = AsyncMock(side_effect=_rate_limit_error(45))
+    adapter._web_client.chat_postMessage = AsyncMock(
+        return_value={"ok": True, "ts": "2.0"}
+    )
+
+    with pytest.raises(RichContentThrottled) as exc_info:
+        await adapter.show_status_on_post("C1", POST, _running())
+    assert exc_info.value.retry_after == 45.0
+    assert adapter.rich_updates_held_for() > 0
+
+    with pytest.raises(RichContentThrottled):
+        await adapter.show_status_on_post("C1", POST, _running())
+    assert adapter._web_client.chat_update.await_count == 1
+
+    with pytest.raises(RichContentThrottled):
+        await adapter.post_status("C1", "helper", _running(), None)
+    assert adapter._web_client.chat_postMessage.await_count == 0
+
+
+async def test_post_before_status_rate_limit_starts_cooldown_and_raises_throttled(
+    adapter,
+):
+    adapter._web_client.conversations_replies = AsyncMock(
+        side_effect=_rate_limit_error(30)
+    )
+
+    with pytest.raises(RichContentThrottled) as exc_info:
+        await adapter.show_status_on_post("C1", POST, _running())
+    assert exc_info.value.retry_after == 30.0
+    assert adapter.rich_updates_held_for() > 0
+
+
+async def test_remove_publication_rate_limit_starts_cooldown(adapter):
+    adapter._web_client.chat_delete = AsyncMock(side_effect=_rate_limit_error(20))
+
+    with pytest.raises(RichContentThrottled) as exc_info:
+        await adapter.remove_publication("C1", POST)
+    assert exc_info.value.retry_after == 20.0
+    assert adapter.rich_updates_held_for() > 0

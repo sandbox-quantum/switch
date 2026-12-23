@@ -6,12 +6,13 @@ import type {
   ServiceConnection,
   ServiceGrant,
   ServiceInWorkspace,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";
 import { accountChangedIntro } from "./GrantReach";
 import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
+import { agentListEntry } from "../../test/agentFixtures";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -439,8 +440,8 @@ describe("a connector's page", () => {
       {
         "PUT /agents/a2/service-grants/example": { grant: grant(), warning: null },
         "GET /agents": [
-          { id: "a1", connector_type: "Codex CLI", icon_url: "https://example.com/builder.png" },
-          { id: "a2", connector_type: "Claude Code", icon_url: "https://example.com/planner.png" },
+          agentListEntry({ id: "a1", connector_type: "Codex CLI", icon_url: "https://example.com/builder.png"  }),
+          agentListEntry({ id: "a2", connector_type: "Claude Code", icon_url: "https://example.com/planner.png"  }),
         ],
       },
     );
@@ -662,7 +663,7 @@ describe("a connector's page", () => {
       },
       {
         "DELETE /service-connections/example/people/u2": { warning: null },
-        "GET /agents": [{ id: "b1", connector_type: "Codex CLI" }],
+        "GET /agents": [agentListEntry({ id: "b1", connector_type: "Codex CLI" })],
       },
     );
     renderPage();
@@ -702,6 +703,54 @@ describe("a connector's page", () => {
 
     const bob = await screen.findByTestId("connected-u2");
     expect(within(bob).getByText("Suspended")).toBeTruthy();
+  });
+
+  it("says on its card what a grant goes without, and links where that is added", async () => {
+    signedIn();
+    const withheld = grant({
+      service: "github",
+      resources: { installation_id: 7, repository_ids: [70], repository_names: ["example-org/project"] },
+      reach: {
+        state: "ok",
+        checked_at: null,
+        repositories: [{ id: 70, name: "example-org/project", state: "ok", reason: null, fix_url: null }],
+      },
+      withheld_permissions: [
+        {
+          permission: "issues",
+          level: "write",
+          given: null,
+          missing_from: "app",
+          account: "example-org",
+          url: "https://github.com/organizations/example-org/settings/apps/example-switch",
+        },
+      ],
+    });
+    server(
+      serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
+      [agent({ agent_id: "a1", name: "builder", granted: true, grant: withheld })],
+      null,
+      {
+        "GET /provider-connections/github": {
+          status: "connected",
+          method: "oauth",
+          login: "ada-gh",
+          install_url: "https://github.com/apps/example/installations/new",
+          sso_hidden_organizations: [],
+          installations: [{ id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] }],
+        },
+      },
+    );
+    renderPage("github");
+
+    const card = await screen.findByTestId("connector-agent-a1");
+    const line = within(card).getByTestId("connector-agent-withheld-a1");
+    expect(line.textContent).toContain("No Issues for now");
+    expect(line.getAttribute("title")).toContain("the Switch GitHub App doesn't ask for it yet");
+    expect(within(line).getByRole("link", { name: "App settings" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/example-org/settings/apps/example-switch",
+    );
+    expect(within(card).queryByTestId("connector-agent-warning-a1")).toBeNull();
   });
 
   it("marks a grant short of repositories, and fixes it from its card", async () => {
@@ -1478,6 +1527,38 @@ describe("connecting from a connector's page", () => {
     await waitFor(() => expect(screen.getByTestId("query").textContent).toBe(""));
   });
 
+  it("opens Add agent once the sign-in it came back from connected", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, status: "active", can_revoke: true }), [agent()], null, {
+      "GET /service-connections/example/flows/flow-1": { status: "connected", account: null, error: null, warning: null },
+      "DELETE /service-connections/example/flows/flow-1": {},
+    });
+    renderPage("example", null, "?sign_in=flow-1");
+
+    expect(await screen.findByRole("dialog", { name: "Add an agent to Example" })).toBeTruthy();
+  });
+
+  it("opens Add agent as it arrives just connected, says what connecting said, and forgets it", async () => {
+    signedIn();
+    server(serviceConnection({ status: "active", can_revoke: true }), [agent()]);
+    renderPage("example", { toast: "Connected Example.", notice: "Example limits this key to reading." }, "?addAgents=1");
+
+    expect(await screen.findByRole("dialog", { name: "Add an agent to Example" })).toBeTruthy();
+    expect(screen.getByText("Connected Example.")).toBeTruthy();
+    expect(screen.getByText("Example limits this key to reading.")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("query").textContent).toBe(""));
+  });
+
+  it("opens nothing as it arrives just connected when there is no agent to add", async () => {
+    signedIn();
+    server(serviceConnection({ status: "active", can_revoke: true }), [agent({ granted: true, grant: grant() })]);
+    renderPage("example", null, "?addAgents=1");
+
+    expect(await screen.findByTestId("connector-agent-a1")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("query").textContent).toBe(""));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("says why a sign-in failed on the way back", async () => {
     signedIn();
     server(serviceConnection({ web_sign_in: true }), [], null, {
@@ -2054,6 +2135,23 @@ describe("a custom connector's page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
     expect(calls).toContainEqual({ method: "DELETE", path: "/custom-connectors/custom-0a1b2c3d", body: undefined });
+  });
+
+  it("opens Add agent once connected here", async () => {
+    signedIn();
+    let connection = { ...custom({ audience: "personal" }), auth_type: "none" as const };
+    server(connection, [agent()], null, {
+      "GET /service-connections": () => ({ connections: [connection] }),
+      "POST /custom-connectors/custom-0a1b2c3d/connect": () => {
+        connection = { ...connection, status: "active" as const, can_revoke: true };
+        return null;
+      },
+      "GET /custom-connectors/custom-0a1b2c3d/tools": { tools: [] },
+    });
+    renderPage("custom-0a1b2c3d");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Acme CRM" }));
+    expect(await screen.findByRole("dialog", { name: "Add an agent to Acme CRM" })).toBeTruthy();
   });
 
   it("says what Switch could not revoke once it is removed, before leaving", async () => {

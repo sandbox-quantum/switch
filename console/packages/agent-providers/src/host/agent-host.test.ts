@@ -2,13 +2,15 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as runtime from '@sandboxaq/switch-agent-runtime';
 import type { AgentBridgeEvent, SwitchEventStreamDeps } from '@sandboxaq/switch-agent-runtime';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateSealingKeyPair } from '../sealed-login';
+import { sealAgentSecret, type SecretScope } from '../sealed-secret';
 import { removeTestRoot } from '../testing/remove-test-root';
 import {
   MAX_HOST_RESTARTS,
@@ -18,6 +20,7 @@ import {
   runAgentHost,
   AgentHostAssignments,
   definitionChanged,
+  sessionConfigAt,
   supersededSessions,
   withDefinitionOf,
 } from './agent-host';
@@ -32,8 +35,15 @@ import {
   STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
   WAITING_FOR_A_SESSION_MESSAGE,
 } from './session-room';
+import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
 import type * as sessionServices from './session-services';
 import { sharedConfigSchema } from './shared-config';
+import {
+  SKILL_INDEX_FILE,
+  splitSkillIndex,
+  withSkillIndexFile,
+  writeSkillIndexFile,
+} from './skill-index-file';
 import { clearTakenOver, recordTakenOver } from './taken-over';
 import { SESSION_STARTING_MESSAGE, WatcherControl } from './watcher-tools';
 
@@ -192,7 +202,10 @@ function sessionHosts() {
     ask: async (
       root: string,
       identity: { agentId: string; sessionId: string },
-      ask: { type: 'tools' } | { type: 'tool'; name: string; arguments: Record<string, unknown> }
+      ask:
+        | { type: 'tools' }
+        | { type: 'agent-secrets' }
+        | { type: 'tool'; name: string; arguments: Record<string, unknown> }
     ) => {
       const child = children.get(root)!;
       child.emit('message', {
@@ -835,6 +848,93 @@ it('routes to the session Console moved the room to, and tells Switch where ever
   expect(JSON.parse(await readFile(join(root, 'placements.json'), 'utf8'))).toEqual({
     placements: { [placed.sessionId]: 'room' },
   });
+});
+
+/** A message nobody asked the agent, passed to it while it works in the room. */
+const passedAsContext = (sequence: number, roomId: string): AgentBridgeEvent => ({
+  type: 'message',
+  room_id: roomId,
+  sequence,
+  payload: {
+    addressed: false,
+    context: true,
+    sender: '@someone:example.test',
+    sender_name: 'Someone',
+    message_id: `context-${sequence}`,
+    body: 'The deploy moved to Friday',
+    timestamp: sequence,
+  },
+});
+
+const roomContext = {
+  messages: [
+    {
+      id: '$earlier',
+      thread_id: null,
+      sender: '@someone:example.test',
+      sender_name: 'Someone',
+      body: 'Settled in another topic',
+      timestamp: 0,
+      attachments: [],
+    },
+  ],
+  earlier: 0,
+  reason: null,
+};
+
+it('passes a room message as context to the busy session attending the room, and starts nothing for it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-context-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const placed = await existing(root, config);
+  const hosts = sessionHosts();
+  const control = new WatcherControl();
+
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await control.place(placed.sessionId, 'room');
+    // Nothing runs the room's session yet: the message waits for nobody.
+    await streams[0]!.onEvent!(passedAsContext(1, 'room'));
+    await streams[0]!.onEvent!({ ...addressed(2, 'room'), room_context: roomContext });
+    await eventually(() => settled(root));
+    hosts.busy(placed.sessionRoot, true);
+    await streams[0]!.onEvent!(passedAsContext(3, 'room'));
+    // A room no session attends: nothing is started for it.
+    await streams[0]!.onEvent!(passedAsContext(4, 'other'));
+    hosts.busy(placed.sessionRoot, false);
+    await streams[0]!.onEvent!(passedAsContext(5, 'room'));
+  } finally {
+    abort.abort();
+    await run;
+  }
+
+  expect(hosts.to(placed.sessionRoot)).toMatchObject([
+    {
+      type: 'room',
+      handoff: { sequence: 2, messageId: 'message-2', event: { room_context: roomContext } },
+    },
+    {
+      type: 'context',
+      roomId: 'room',
+      event: { type: 'message', payload: { context: true, message_id: 'context-3' } },
+    },
+  ]);
+  expect(
+    new Set(
+      vi.mocked(ensureSharedProcess).mock.calls.map((call) => call[0].config.session.sessionId)
+    )
+  ).toEqual(new Set([placed.sessionId]));
+  expect((await AgentHostAssignments.open(root)).sessions()).toEqual([]);
 });
 
 it('warms a room once: starts its session unasked, and the first message goes to it', async () => {
@@ -1526,6 +1626,73 @@ it('starts the session serving a room again when its host has gone, instead of a
   expect((await AgentHostAssignments.open(root)).sessions()).toHaveLength(1);
 });
 
+it("runs a session with its agent's skills and its room's, named by digest and never the index", () => {
+  const root = '/state';
+  const template = watchable(root);
+  const digest = (n: number) => String(n).repeat(64);
+  template.execution!.skillIndex = {
+    skills: [
+      { name: 'runbook', digest: digest(1) },
+      { name: 'deploy', digest: digest(2) },
+      { name: 'runbook', digest: digest(3) },
+    ],
+    own: [0],
+    rooms: { 'room-ops': [1, 2] },
+  };
+  const saved = watchable(root);
+  saved.session = { ...saved.session, agentId: template.session.agentId, sessionId: 's' };
+  saved.start.input.sessionId = 's';
+
+  const inRoom = withDefinitionOf(saved, template, 'room-ops');
+  const elsewhere = withDefinitionOf(saved, template, 'room-other');
+
+  // The agent's own first; a room skill of a name already taken is left out.
+  expect(inRoom.execution!.skillRefs).toEqual([
+    { name: 'runbook', digest: digest(1) },
+    { name: 'deploy', digest: digest(2) },
+  ]);
+  expect(elsewhere.execution!.skillRefs).toEqual([{ name: 'runbook', digest: digest(1) }]);
+  expect(inRoom.execution).not.toHaveProperty('skillIndex');
+  expect(inRoom.execution).not.toHaveProperty('skills');
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(false);
+  // Only the session whose room's list changed has a new definition.
+  template.execution!.skillIndex.rooms!['room-ops'] = [1];
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(false);
+  template.execution!.skillIndex.skills[1] = { name: 'deploy', digest: digest(4) };
+  expect(definitionChanged(inRoom, template, 'room-ops')).toBe(true);
+  expect(definitionChanged(elsewhere, template, 'room-other')).toBe(false);
+});
+
+it('keeps a saved session whose skills live beside its config in step with its template', async () => {
+  const sessions = await mkdtemp(join(tmpdir(), 'saved-skills-'));
+  try {
+    const template = watchable('/state');
+    const digest = (n: number) => String(n).repeat(64);
+    template.execution!.skillIndex = {
+      skills: [{ name: 'runbook', digest: digest(1) }],
+      own: [0],
+    };
+    const fresh = watchable('/state');
+    fresh.session = { ...fresh.session, agentId: template.session.agentId, sessionId: 's' };
+    fresh.start.input.sessionId = 's';
+    const config = withDefinitionOf(fresh, template, null);
+    const root = join(sessions, 's');
+    await mkdir(root, { recursive: true });
+    // As `launch` writes it: the config, and its skills beside it.
+    const { config: onDisk, skills } = splitSkillIndex(config);
+    await writeSkillIndexFile(root, skills);
+    await writeFile(join(root, 'config.json'), JSON.stringify(onDisk));
+    // Written with its skills beside it and read back the same: nothing to redo.
+    const saved = await sessionConfigAt(root);
+    expect(definitionChanged(saved!, template, null)).toBe(false);
+    // A skill that did change is still seen.
+    template.execution!.skillIndex.skills[0] = { name: 'runbook', digest: digest(2) };
+    expect(definitionChanged(saved!, template, null)).toBe(true);
+  } finally {
+    await rm(sessions, { recursive: true, force: true });
+  }
+});
+
 it("runs a session in a room where its agent has settings of its own under that room's definition", () => {
   const root = '/state';
   const template = watchable(root);
@@ -1669,6 +1836,45 @@ it('gives a session the credentials and binary of whoever runs its watcher now',
     credentialsPath: '/data/agents/agent-1/credentials.json',
     binaryPath: '/usr/local/bin/claude',
   });
+});
+
+it('brings a session onto its watcher template’s updated mcpServers and connectorMcpServers', () => {
+  const root = '/state';
+  const template = watchable(root);
+  template.start.input.mcpServers = {
+    switch_blender: {
+      transport: 'http',
+      url: 'http://127.0.0.1:2222/mcp',
+      headers: { Authorization: 'Bearer NEW' },
+    },
+    switch_blender_guarded: {
+      transport: 'http',
+      url: 'http://127.0.0.1:2223/mcp',
+      headers: { Authorization: 'Bearer NEW_GUARDED' },
+    },
+  };
+  template.start.input.connectorMcpServers = ['switch_blender_guarded'];
+
+  const saved = watchable(root);
+  saved.session = {
+    ...saved.session,
+    agentId: template.session.agentId,
+    sessionId: 'room-session',
+  };
+  saved.start.input.mcpServers = {
+    switch_blender: {
+      transport: 'http',
+      url: 'http://127.0.0.1:1111/mcp',
+      headers: { Authorization: 'Bearer OLD' },
+    },
+  };
+  delete saved.start.input.connectorMcpServers;
+
+  expect(definitionChanged(saved, template, null)).toBe(true);
+  const refreshed = withDefinitionOf(saved, template, null);
+  expect(refreshed.start.input.mcpServers).toEqual(template.start.input.mcpServers);
+  expect(refreshed.start.input.connectorMcpServers).toEqual(['switch_blender_guarded']);
+  expect(definitionChanged(refreshed, template, null)).toBe(false);
 });
 
 it('leaves a session that runs as a definition file on disk as the agent it runs as', () => {
@@ -2122,6 +2328,229 @@ it('checks granted services without reading the agent’s config.json again unti
     abort.abort();
     await run;
     grantsNow.shape = null;
+  }
+});
+
+it.each([0, 1])(
+  'stops a session holding a secret its owner revoked at the next grants check, saying why once, and removes its secret files, after %i failed stop(s)',
+  async (failing) => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-secret-revoked-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const session = await existing(root, config);
+    await assignTo(root, config, 1, 'room', session.sessionId);
+    const scope: SecretScope = {
+      controllerId: 'controller-1',
+      agentId: config.session.agentId,
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      expiresAt: null,
+      delivery: 'env',
+    };
+    const granted = {
+      grant_id: 'grant-1',
+      revision: 1,
+      scope,
+      sealed: sealAgentSecret({
+        publicKey: generateSealingKeyPair().publicKey,
+        scope,
+        value: 'example-secret-value',
+      }),
+    };
+    const switchGrants = { now: [granted] as unknown[], reads: 0 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (url) => {
+        if (!String(url).endsWith('/secret-grants')) return Response.json({ recorded: 1 });
+        switchGrants.reads++;
+        return Response.json({ grants: switchGrants.now });
+      })
+    );
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const hosts = sessionHosts();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let failures = failing;
+    const stop = vi.fn(async (sessionRoot: string) => {
+      if (failures-- > 0) throw new Error('the host would not stop');
+      hosts.exit(sessionRoot);
+    });
+    hosts.supervision.stop = stop;
+    await hosts.start(session.sessionRoot);
+    hosts.busy(session.sessionRoot, false);
+    const openStream: OpenAgentStream = Object.assign(
+      (deps: AgentStreamDeps) => openSwitchStream(deps),
+      {
+        openSecret: Object.assign(async () => 'example-secret-value', {
+          controllerId: 'controller-1',
+        }),
+      }
+    );
+
+    const abort = new AbortController();
+    const run = runAgentHost(
+      root,
+      config,
+      abort.signal,
+      hosts.supervision,
+      new WatcherControl(),
+      openStream
+    );
+    try {
+      await eventually(() => streams.length === 1);
+      // Several checks (every 20 ms here) with no session holding a secret read none.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(switchGrants.reads).toBe(0);
+      const answer = await hosts.ask(
+        session.sessionRoot,
+        { agentId: config.session.agentId, sessionId: session.sessionId },
+        { type: 'agent-secrets' }
+      );
+      expect(answer).toMatchObject({ ok: true, value: { secrets: [{ grantId: 'grant-1' }] } });
+      await createSessionSecretsDir('controller-1', session.sessionId);
+      switchGrants.now = [];
+      await eventually(() => stop.mock.calls.length === failing + 1);
+      expect(new Set(stop.mock.calls.map(([sessionRoot]) => sessionRoot))).toEqual(
+        new Set([session.sessionRoot])
+      );
+      expect(hosts.to(session.sessionRoot).filter((request) => request?.type === 'notice')).toEqual(
+        [
+          {
+            type: 'notice',
+            message: expect.stringMatching(
+              /holds the secret EXAMPLE_API_KEY and its owner revoked it/
+            ),
+          },
+        ]
+      );
+      expect(error).toHaveBeenCalledTimes(failing);
+      await eventually(async () => {
+        try {
+          await stat(sessionSecretsDir('controller-1', session.sessionId));
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      // Its leases went with it: no more reads, and no second stop.
+      const reads = switchGrants.reads;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(switchGrants.reads).toBe(reads);
+      expect(stop).toHaveBeenCalledTimes(failing + 1);
+    } finally {
+      abort.abort();
+      await run;
+    }
+  }
+);
+
+it('hands a running session a secret given after it started, records it, and stops the session when it is revoked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-secret-live-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const session = await existing(root, config);
+  await assignTo(root, config, 1, 'room', session.sessionId);
+  const scope: SecretScope = {
+    controllerId: 'controller-1',
+    agentId: config.session.agentId,
+    secretId: 'secret-1',
+    name: 'EXAMPLE_LIVE_KEY',
+    expiresAt: null,
+    delivery: 'env',
+  };
+  const granted = {
+    grant_id: 'grant-1',
+    revision: 1,
+    scope,
+    sealed: sealAgentSecret({
+      publicKey: generateSealingKeyPair().publicKey,
+      scope,
+      value: 'example-live-value',
+    }),
+  };
+  const switchGrants = { now: [] as unknown[] };
+  const recorded: unknown[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/secret-grants'))
+        return Response.json({ grants: switchGrants.now });
+      if (String(url).endsWith('/secret-deliveries')) recorded.push(JSON.parse(String(init?.body)));
+      return Response.json({ recorded: 1 });
+    })
+  );
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const hosts = sessionHosts();
+  const stop = vi.fn(async (sessionRoot: string) => {
+    hosts.exit(sessionRoot);
+  });
+  hosts.supervision.stop = stop;
+  await hosts.start(session.sessionRoot);
+  hosts.busy(session.sessionRoot, false);
+  const openStream: OpenAgentStream = Object.assign(
+    (deps: AgentStreamDeps) => openSwitchStream(deps),
+    {
+      openSecret: Object.assign(async () => 'example-live-value', { controllerId: 'controller-1' }),
+    }
+  );
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    const answer = await hosts.ask(
+      session.sessionRoot,
+      { agentId: config.session.agentId, sessionId: session.sessionId },
+      { type: 'agent-secrets' }
+    );
+    expect(answer).toMatchObject({
+      ok: true,
+      value: { controllerId: 'controller-1', secrets: [] },
+    });
+    switchGrants.now = [granted];
+    const handed = () =>
+      hosts.to(session.sessionRoot).filter((request) => request?.type === 'agent-secret');
+    await eventually(() => handed().length === 1);
+    expect(handed()[0]).toEqual({
+      type: 'agent-secret',
+      secret: { grantId: 'grant-1', scope, value: 'example-live-value' },
+    });
+    expect(recorded).toEqual([
+      { session_id: session.sessionId, deliveries: [{ grant_id: 'grant-1', revision: 1 }] },
+    ]);
+    expect(hosts.links.redactions.text('example-live-value')).toBe('[REDACTED]');
+    // Offered once: later checks hand it nothing more.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(handed()).toHaveLength(1);
+    await createSessionSecretsDir('controller-1', session.sessionId);
+    switchGrants.now = [];
+    await eventually(() => stop.mock.calls.length === 1);
+    expect(hosts.to(session.sessionRoot).filter((request) => request?.type === 'notice')).toEqual([
+      {
+        type: 'notice',
+        message: expect.stringMatching(
+          /holds the secret EXAMPLE_LIVE_KEY and its owner revoked it/
+        ),
+      },
+    ]);
+    await eventually(async () => {
+      try {
+        await stat(sessionSecretsDir('controller-1', session.sessionId));
+        return false;
+      } catch {
+        return true;
+      }
+    });
+  } finally {
+    abort.abort();
+    await run;
   }
 });
 
@@ -3229,4 +3658,251 @@ describe('room for sessions on this machine', () => {
     );
     expect(vi.mocked(ensureSharedProcess)).toHaveBeenCalledTimes(1);
   });
+});
+
+it('restarts idle sessions written by the real launch only when their skills really change', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-sync-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const digest = (n: number) => String(n).repeat(64);
+  const index = (d: number) => ({
+    skills: [
+      { name: 'runbook', digest: digest(d) },
+      { name: 'room-only', digest: digest(7) },
+    ],
+    own: [0],
+    rooms: { room: [1] },
+  });
+  await writeSkillIndexFile(root, { index: index(1) });
+  const template = await withSkillIndexFile(root, config);
+  const actual = await vi.importActual<typeof import('./launch')>('./launch');
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const a = await existing(root, config);
+  const b = await existing(root, config);
+  // Each session as the real launch writes it under the template: its skills beside its config.
+  for (const [s, room] of [
+    [a, 'room'],
+    [b, null],
+  ] as const) {
+    const saved = sharedConfigSchema.parse(
+      JSON.parse(await readFile(join(s.sessionRoot, 'config.json'), 'utf8'))
+    );
+    await rm(join(s.sessionRoot, 'config.json'));
+    await actual.ensureSharedProcess({
+      root: s.sessionRoot,
+      config: withDefinitionOf(saved, template, room),
+      resuming: false,
+      watcher: false,
+      restart: false,
+      supervision: hosts.supervision,
+      startSource: null,
+    });
+    await startedWith(s.sessionRoot, '[]');
+  }
+  await assignTo(root, config, 1, 'room', a.sessionId);
+  await assignTo(root, config, 2, 'elsewhere', b.sessionId);
+  grantsNow.shape = '[]';
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await hosts.start(a.sessionRoot);
+  await hosts.start(b.sessionRoot);
+  hosts.busy(a.sessionRoot, false);
+  hosts.busy(b.sessionRoot, false);
+  const restarted: string[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(async (input) => {
+    restarted.push(input.root);
+    return actual.ensureSharedProcess(input);
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    template,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    // About 30 definition checks with nothing changed: nothing restarts.
+    await settle();
+    expect(restarted).toEqual([]);
+    // A skill edited: each session is redone once, then left alone.
+    await writeSkillIndexFile(root, { index: index(2) });
+    await writeFile(join(root, 'config.json.next'), JSON.stringify(config));
+    await replaceFile(join(root, 'config.json.next'), join(root, 'config.json'));
+    await settle();
+    const once = restarted.length;
+    expect(new Set(restarted)).toEqual(new Set([a.sessionRoot, b.sessionRoot]));
+    await settle();
+    expect(restarted).toHaveLength(once);
+    // Something at a session's index path that can't be written: no temp files pile up.
+    await rm(join(a.sessionRoot, SKILL_INDEX_FILE));
+    await mkdir(join(a.sessionRoot, SKILL_INDEX_FILE));
+    await settle();
+    const leftovers = (await readdir(a.sessionRoot)).filter((name) =>
+      name.startsWith(`${SKILL_INDEX_FILE}.`)
+    );
+    expect(leftovers).toEqual([]);
+  } finally {
+    abort.abort();
+    await run;
+    grantsNow.shape = null;
+  }
+});
+
+it('restarts a session moved to another room with that room’s skills, once idle', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-moved-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const digest = (n: number) => String(n).repeat(64);
+  await writeSkillIndexFile(root, {
+    index: {
+      skills: [
+        { name: 'deploy', digest: digest(1) },
+        { name: 'deploy', digest: digest(2) },
+      ],
+      own: [],
+      rooms: { room: [0], elsewhere: [1] },
+    },
+  });
+  const template = await withSkillIndexFile(root, config);
+  const actual = await vi.importActual<typeof import('./launch')>('./launch');
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const a = await existing(root, config);
+  const saved = sharedConfigSchema.parse(
+    JSON.parse(await readFile(join(a.sessionRoot, 'config.json'), 'utf8'))
+  );
+  await rm(join(a.sessionRoot, 'config.json'));
+  await actual.ensureSharedProcess({
+    root: a.sessionRoot,
+    config: withDefinitionOf(saved, template, 'room'),
+    resuming: false,
+    watcher: false,
+    restart: false,
+    supervision: hosts.supervision,
+    startSource: null,
+  });
+  await startedWith(a.sessionRoot, '[]');
+  await assignTo(root, config, 1, 'room', a.sessionId);
+  // No grants check redefines anything here: only the move can.
+  grantsNow.shape = null;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await hosts.start(a.sessionRoot);
+  hosts.busy(a.sessionRoot, false);
+  const restarted: { root: string; refs: unknown }[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(async (input) => {
+    restarted.push({ root: input.root, refs: input.config.execution?.skillRefs });
+    return actual.ensureSharedProcess(input);
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const control = new WatcherControl();
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    template,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await settle();
+    expect(restarted).toEqual([]);
+    // Moved to a room whose deploy is another skill: it is restarted with
+    // that room's, so the one on its disk is never taken for it.
+    await control.place(a.sessionId, 'elsewhere');
+    await eventually(() => restarted.length === 1);
+    expect(restarted[0]).toEqual({
+      root: a.sessionRoot,
+      refs: [{ name: 'deploy', digest: digest(2) }],
+    });
+  } finally {
+    abort.abort();
+    await run;
+  }
+});
+
+it('restarts a session displaced from its room and placed in another with that room’s skills', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-displaced-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const digest = (n: number) => String(n).repeat(64);
+  await writeSkillIndexFile(root, {
+    index: {
+      skills: [
+        { name: 'deploy', digest: digest(1) },
+        { name: 'deploy', digest: digest(2) },
+      ],
+      own: [],
+      rooms: { room: [0], elsewhere: [1] },
+    },
+  });
+  const template = await withSkillIndexFile(root, config);
+  const actual = await vi.importActual<typeof import('./launch')>('./launch');
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const first = await existing(root, config);
+  const second = await existing(root, config);
+  for (const s of [first, second]) {
+    const saved = sharedConfigSchema.parse(
+      JSON.parse(await readFile(join(s.sessionRoot, 'config.json'), 'utf8'))
+    );
+    await rm(join(s.sessionRoot, 'config.json'));
+    await actual.ensureSharedProcess({
+      root: s.sessionRoot,
+      config: withDefinitionOf(saved, template, 'room'),
+      resuming: false,
+      watcher: false,
+      restart: false,
+      supervision: hosts.supervision,
+      startSource: null,
+    });
+    await startedWith(s.sessionRoot, '[]');
+  }
+  await assignTo(root, config, 1, 'room', first.sessionId);
+  grantsNow.shape = null;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const s of [first, second]) {
+    await hosts.start(s.sessionRoot);
+    hosts.busy(s.sessionRoot, false);
+  }
+  const restarted: { root: string; refs: unknown }[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(async (input) => {
+    restarted.push({ root: input.root, refs: input.config.execution?.skillRefs });
+    return actual.ensureSharedProcess(input);
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const control = new WatcherControl();
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    template,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await settle();
+    expect(restarted).toEqual([]);
+    // The second takes the room; the first, out of it, is then put in another.
+    await control.place(second.sessionId, 'room');
+    await control.place(first.sessionId, 'elsewhere');
+    await eventually(() => restarted.some((r) => r.root === first.sessionRoot));
+    expect(restarted.find((r) => r.root === first.sessionRoot)).toEqual({
+      root: first.sessionRoot,
+      refs: [{ name: 'deploy', digest: digest(2) }],
+    });
+  } finally {
+    abort.abort();
+    await run;
+  }
 });

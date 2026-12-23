@@ -10,6 +10,9 @@ import {
   type DeviceConsentNeed,
   emptyDevicePolicy,
   openHubStream,
+  pieceOf,
+  pieceSize,
+  sealAgentSecret,
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
@@ -29,8 +32,10 @@ import { silentLogger } from './log';
 import { ProviderRechecks } from './provider-rechecks';
 import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
-import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
+import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import { localPieceStore } from './skill-delivery';
+import type { Confirmation } from './start-guard';
 import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
@@ -220,6 +225,127 @@ afterEach(async () => {
 });
 
 describe('runController', () => {
+  it('reports it delivers secrets wherever it keeps a sealing key, its agents in process or not', async () => {
+    const features = async (overrides: Partial<ControllerDeps>) => {
+      core.statusReports.length = 0;
+      stop = new AbortController();
+      running = runController({ ...deps(), ...overrides }, stop.signal);
+      await waitFor(() => core.statusReports.length > 0, 'a status report');
+      const reported = core.statusReports.at(-1)!.controller.features;
+      stop.abort();
+      await running;
+      running = null;
+      return reported;
+    };
+    const withSecrets = [
+      'provider.login.browser',
+      'skills.isolated',
+      'skills.pieces',
+      'skills.rooms',
+      'provider.login.kiro_choice',
+      'agent.secrets',
+      'controller.unsupervised',
+    ];
+    expect(await features({})).toEqual(withSecrets);
+    runtime.hubSecrets = true;
+    expect(await features({})).toEqual(withSecrets);
+    // A credential handed over with no sealing key: nothing to open secrets with.
+    const memory = new MemorySecretStore(
+      { [CONTROLLER_CREDENTIAL]: core.credential },
+      'handed over on stdin'
+    );
+    expect(await features({ secrets: memory })).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'skills.pieces',
+      'skills.rooms',
+      'provider.login.kiro_choice',
+      'controller.unsupervised',
+    ]);
+  });
+
+  it('opens a secret over the hub for the agent the hub connection is signed for', async () => {
+    runtime.hubSecrets = true;
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const credentials = runtime.credentials.get('agent-1')!;
+    // A runtime whose hosts open secrets over the hub is told which controller does.
+    expect(credentials.controllerId).toBe(core.controllerId);
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const host = new AbortController();
+    const openStream = openHubStream(credentials.hub, undefined, {
+      controllerId: credentials.controllerId!,
+    });
+    openStream({
+      creds: { agentId: 'agent-1', apiEndpoint: credentials.endpoint, token: credentials.token },
+      connectionId: 'hub-host',
+      scope: 'all',
+      filter: 'addressed',
+      rooms: [],
+      onEvent: async () => {},
+      onGap: async () => {},
+      onEvicted: () => {},
+      log: quiet,
+      signal: host.signal,
+    }).start();
+    watchers.push(host);
+    const openSecret = openStream.openSecret!;
+    await waitFor(() => reportsFor('agent-1').at(-1)?.attached === true, 'the host on the hub');
+    expect(await openSecret({ scope, sealed: sealAgentSecret({ publicKey, scope, value }) })).toBe(
+      value
+    );
+    const other = { ...scope, agentId: 'agent-2' };
+    await expect(
+      openSecret({ scope: other, sealed: sealAgentSecret({ publicKey, scope: other, value }) })
+    ).rejects.toThrow(/another agent \(agent-2\)/);
+  });
+
+  it("opens an agent's secret with this machine's key only for this controller and that agent", async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const sealedFor = (sealedScope: typeof scope) => ({
+      scope: sealedScope,
+      sealed: sealAgentSecret({ publicKey, scope: sealedScope, value }),
+    });
+    expect(await openSecret(sealedFor(scope))).toBe(value);
+    // Its sessions' secret files are kept under this controller's own id.
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    // Switch naming another agent or machine is refused before anything is opened.
+    await expect(openSecret(sealedFor({ ...scope, agentId: 'agent-2' }))).rejects.toThrow(
+      /another agent \(agent-2\)/
+    );
+    await expect(
+      openSecret(sealedFor({ ...scope, controllerId: 'controller-other' }))
+    ).rejects.toThrow(/another machine \(controller-other\)/);
+    await expect(runtime.openStream!('agent-2').openSecret!(sealedFor(scope))).rejects.toThrow(
+      /another agent \(agent-1\)/
+    );
+    // An in-process runtime's credentials name no controller: its hosts are handed the opener.
+    expect(runtime.credentials.get('agent-1')!.controllerId).toBeUndefined();
+  });
+
   it('starts the agent pointed at its relay, relays its events, confirms them upstream, and exits when revoked', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -946,6 +1072,7 @@ describe('the release Switch names', () => {
       installer,
       download: async () => join(dir, 'never-written.tgz'),
       attempts: { last: () => attempt, save: (saved) => void (attempt = saved) },
+      guard: null,
       supervised: true,
       log: silentLogger,
       now: Date.now,
@@ -965,6 +1092,39 @@ describe('the release Switch names', () => {
     const { updater, installed } = selfUpdate();
     running = runController({ ...deps(), selfUpdate: updater }, stop.signal);
     expect(await running).toBe('restarting');
+    expect(installed).toEqual(['0.2.0']);
+  });
+
+  it('confirms the update to this release before it takes an offer, and takes none until a confirm has run and no revert is under way', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    core.controllerRelease = release;
+    // Three answers are needed. The reports starting up sends may be fewer
+    // when they come close together (a loaded CI runner), and the next
+    // periodic one would be a minute off: a second keeps the test short.
+    core.reportWithinS = 1;
+    const { updater, installed } = selfUpdate();
+    // A confirm that throws is tried again on the next answer, as is one under way.
+    const answers: (Confirmation | Error)[] = [new Error('EACCES'), 'reverting', 'none'];
+    const confirmations: string[] = [];
+    running = runController(
+      {
+        ...deps(),
+        selfUpdate: updater,
+        confirmUpdate: async () => {
+          confirmations.push(`confirm with ${installed.length} installed`);
+          const answer = answers.shift() ?? 'none';
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      },
+      stop.signal
+    );
+    expect(await running).toBe('restarting');
+    expect(confirmations).toEqual([
+      'confirm with 0 installed',
+      'confirm with 0 installed',
+      'confirm with 0 installed',
+    ]);
     expect(installed).toEqual(['0.2.0']);
   });
 
@@ -1003,6 +1163,163 @@ describe('the release Switch names', () => {
     health.busy = [];
     expect(await running).toBe('restarting');
     expect(installed).toEqual(['0.2.0']);
+  });
+
+  /**
+   * A controller whose agent's one skill can't be got at first, with only the
+   * status poll ticking, at a clock the test sets (the resync is a minute
+   * away), and every assignment pull and piece download counted.
+   */
+  async function waitingOnASkill() {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const at = { clock: Date.now(), failPulls: false };
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    const asked: string[] = [];
+    let pulls = 0;
+    const base = deps();
+    const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
+    runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
+    const entry = (revision: number, desired_state: 'running' | 'stopped' = 'running') =>
+      agent(revision, {
+        desired_state,
+        definition: {
+          ...agent(revision).definition,
+          skill_index: {
+            skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+            own: [0],
+          },
+        },
+      });
+    core.setAssignment({ revision: 1, agents: [entry(1)] });
+    running = runController(
+      {
+        ...base,
+        timing,
+        now: () => at.clock,
+        fetch: (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url.includes(`/skills/${piece.digest}`)) asked.push(url);
+          if (url.endsWith('/assignment')) {
+            pulls += 1;
+            if (at.failPulls) return Promise.reject(new TypeError('fetch failed'));
+          }
+          return fetch(input, init);
+        },
+      },
+      stop.signal
+    );
+    // Not there yet: the agent starts without it, and the skill waits out its backoff.
+    await waitFor(() => runtime.launches('agent-1').length === 1 && asked.length === 1, 'a launch');
+    expect(runtime.launches('agent-1')[0]!.template.execution?.skillIndex?.skills ?? []).toEqual(
+      []
+    );
+    // Polls until nothing it reports changes, so no reconcile comes from a status change.
+    const poll = async (times: number) => {
+      for (let tick = 0; tick < times; tick++) {
+        vi.advanceTimersByTime(timing.statusPollMs);
+        await delay(50);
+      }
+    };
+    await poll(10);
+    expect(asked).toHaveLength(1);
+    return { at, piece, asked, pulls: () => pulls, entry, poll };
+  }
+
+  it('tries a skill that couldn’t be got again once its backoff is over, without waiting for a resync', async () => {
+    const { at, piece, asked, poll } = await waitingOnASkill();
+    core.skillPieces.set(piece.digest, {
+      body: JSON.stringify({
+        name: piece.name,
+        digest: piece.digest,
+        files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+      }),
+    });
+    at.clock += 31_000;
+    await poll(10);
+    expect(asked).toHaveLength(2);
+    await waitFor(
+      () =>
+        runtime.launches('agent-1').at(-1)!.template.execution?.skillIndex?.skills?.[0]?.digest ===
+        piece.digest,
+      'the agent given the skill',
+      3_000
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('doesn’t wake to pull for a skill retry of an agent it wouldn’t start', async () => {
+    const { at, pulls, entry, poll } = await waitingOnASkill();
+    // Stopped since: its retry stays due, but no reconcile would start it.
+    core.setAssignment({ revision: 2, agents: [entry(2, 'stopped')] });
+    at.clock += 31_000;
+    await poll(10);
+    await waitFor(() => !runtime.observation('agent-1').alive, 'the agent stopped', 3_000);
+    const settled = pulls();
+    for (let round = 0; round < 6; round++) {
+      at.clock += 31_000;
+      await poll(5);
+    }
+    expect(pulls()).toBe(settled);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('wakes for a parked agent’s skill retry again once a start outside the plan tried it', async () => {
+    const { at, piece, asked, poll } = await waitingOnASkill();
+    // Taken over elsewhere: its retry comes due, but no reconcile starts it, so it is parked.
+    const observed = runtime.observation('agent-1');
+    observed.alive = false;
+    observed.takenOver = { at: 'x', reason: 'Console on laptop', connectionId: 'c' };
+    at.clock += 31_000;
+    await poll(10);
+    expect(asked).toHaveLength(1);
+    // Its owner restarts it: a start that isn't a reconcile's plan, and the skill is tried.
+    core.addOperation({
+      id: 'op-restart',
+      kind: 'agent.restart',
+      agent_id: 'agent-1',
+      params: {},
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-restart',
+      kind: 'agent.restart',
+      agent_id: 'agent-1',
+    });
+    await waitFor(() => core.results.has('op-restart') && asked.length === 2, 'the restart');
+    // Until nothing it reports changes, so no reconcile comes from a status change.
+    await poll(10);
+    expect(asked).toHaveLength(2);
+    core.skillPieces.set(piece.digest, {
+      body: JSON.stringify({
+        name: piece.name,
+        digest: piece.digest,
+        files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+      }),
+    });
+    // Its next try follows its backoff (60 s), not the ten-minute resync.
+    at.clock += 61_000;
+    await poll(10);
+    expect(asked).toHaveLength(3);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('doesn’t wake to pull for a skill retry while the last pull failed', async () => {
+    const { at, pulls, poll } = await waitingOnASkill();
+    at.failPulls = true;
+    at.clock += 31_000;
+    await poll(5);
+    // One try when the retry came due; it failed, so no more every 30 s.
+    const tried = pulls();
+    for (let round = 0; round < 6; round++) {
+      at.clock += 31_000;
+      await poll(5);
+    }
+    expect(pulls()).toBe(tried);
+    stop.abort();
+    expect(await running).toBe('stopped');
   });
 
   it('reports at the attached floor once a report taken after the socket attached went out', async () => {
@@ -1196,7 +1513,7 @@ describe('ensureRelayCredentials', () => {
   it('rewrites the file, keeping its token, when the given login changes', async () => {
     const runtime = new FakeRuntime();
     const { relay } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
     expect(await ensureRelayCredentials('agent-1', login, deps)).toBe(true);
@@ -1225,7 +1542,7 @@ describe('ensureRelayCredentials', () => {
   it('removes what the agent host wrote of a login withdrawn or replaced, and only then', async () => {
     const runtime = new FakeRuntime();
     const { relay } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
     const forgotten = () => runtime.calls.filter((call) => call.kind === 'forgetProviderLogin');
     await ensureRelayCredentials('agent-1', null, deps);
     await ensureRelayCredentials('agent-1', login, deps);
@@ -1252,7 +1569,7 @@ describe('ensureRelayCredentials', () => {
       error: (message: string, fields?: Record<string, unknown>) =>
         void errors.push({ message, fields }),
     };
-    const deps = { runtime, relay, log };
+    const deps = { runtime, relay, log, controllerId: 'controller-1' };
     await ensureRelayCredentials('agent-1', login, deps);
     runtime.failNextForget = new Error('EACCES: permission denied');
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
@@ -1263,5 +1580,22 @@ describe('ensureRelayCredentials', () => {
         fields: { agentId: 'agent-1', provider: 'claude', error: 'EACCES: permission denied' },
       },
     ]);
+  });
+
+  it('names this controller in the file only for a runtime that opens secrets over the hub', async () => {
+    const runtime = new FakeRuntime();
+    const { relay } = fakeRelay();
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')!.controllerId).toBeUndefined();
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
+    runtime.hubSecrets = true;
+    // Rewritten once, keeping its token, then current.
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')).toMatchObject({
+      token: 'swlr_1',
+      controllerId: 'controller-1',
+    });
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
   });
 });

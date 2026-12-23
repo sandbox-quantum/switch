@@ -1,4 +1,9 @@
-import type { AgentRef, RoomDetail, SwitchClient } from '../clients/switch-client.ts';
+import type {
+  AgentRef,
+  RegisteredAgent,
+  RoomDetail,
+  SwitchClient,
+} from '../clients/switch-client.ts';
 import type { NameScope } from '../core/run.ts';
 import type { Fixtures } from '../fixtures/fixtures.ts';
 import type { ServerSurface } from '../gate/gate.ts';
@@ -82,7 +87,7 @@ export async function otherTenantAndProber(
     owner.deleteAgentByName(agent.name)
   );
   const room = await owner.createRoom({
-    name: names.name('their-room'),
+    name: names.name('room'),
     description: `Switch end-to-end harness, another workspace's room (run ${names.runId}).`,
     bridgeId: null,
     agentNames: [agent.name],
@@ -168,5 +173,124 @@ export async function probeCrossTenant(
     else if (status === 403 || status === 404) result.refused += 1;
     else result.inconclusive.push(answered);
   }
+  return result;
+}
+
+export interface AgentCrossTenantProbe {
+  /** Calls refused with 403 or 404. */
+  refused: number;
+  /** Calls that served, changed, leaked or broke on the other workspace's resources. */
+  wrong: string[];
+}
+
+/**
+ * Probes the agent HTTP API and unified operations/MCP surface as an agent in
+ * this workspace with another workspace's room and agent ids, verifying every
+ * targeted call is refused and no listing names the other workspace's objects.
+ *
+ * @property tenancy.agent-surface-no-cross-tenant
+ */
+export async function probeAgentCrossTenant(
+  switchClient: SwitchClient,
+  prober: RegisteredAgent,
+  other: OtherTenant
+): Promise<AgentCrossTenantProbe> {
+  const result: AgentCrossTenantProbe = { refused: 0, wrong: [] };
+  const foreign = [
+    other.tenantId,
+    other.room.id,
+    other.room.name,
+    other.agent.id,
+    other.agent.name,
+  ];
+
+  const httpCalls: {
+    label: string;
+    method: 'GET' | 'POST';
+    path: string;
+    body: unknown;
+    acceptedStatuses: number[];
+  }[] = [
+    {
+      label: 'GET /agents/{self}/rooms/{other_room}/history',
+      method: 'GET',
+      path: `/agents/${encodeURIComponent(prober.id)}/rooms/${encodeURIComponent(other.room.id)}/history`,
+      body: null,
+      acceptedStatuses: [403, 404],
+    },
+    {
+      label: 'POST /agents/{self}/message (other room)',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(prober.id)}/message`,
+      body: { room_id: other.room.id, content: 'cross-tenant probe' },
+      acceptedStatuses: [403, 404],
+    },
+    {
+      label: 'POST /agents/{other_agent}/message',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(other.agent.id)}/message`,
+      body: { room_id: other.room.id, content: 'cross-tenant probe' },
+      acceptedStatuses: [403, 404],
+    },
+    // The operations front door maps OperationError (not found / not permitted) to HTTP 400.
+    {
+      label: 'POST /agents/{self}/ops/read_context (other room)',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(prober.id)}/ops/read_context`,
+      body: { room_id: other.room.id },
+      acceptedStatuses: [400, 403, 404],
+    },
+    {
+      label: 'POST /agents/{self}/ops/get_room_detail (other room)',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(prober.id)}/ops/get_room_detail`,
+      body: { room_id: other.room.id },
+      acceptedStatuses: [400, 403, 404],
+    },
+    {
+      label: 'POST /agents/{self}/ops/get_agent_detail (other agent)',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(prober.id)}/ops/get_agent_detail`,
+      body: { agent_id: other.agent.id },
+      acceptedStatuses: [400, 403, 404],
+    },
+    {
+      label: 'POST /agents/{self}/ops/invite_agent_to_room (other room)',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(prober.id)}/ops/invite_agent_to_room`,
+      body: { room_id: other.room.id, agent_name: prober.name },
+      acceptedStatuses: [400, 403, 404],
+    },
+    {
+      label: 'POST /agents/{self}/ops/connect_to_room (other room)',
+      method: 'POST',
+      path: `/agents/${encodeURIComponent(prober.id)}/ops/connect_to_room`,
+      body: { room_id: other.room.id },
+      acceptedStatuses: [400, 403, 404, 409],
+    },
+  ];
+
+  for (const call of httpCalls) {
+    const { status, detail } = await switchClient.agentAttempt(
+      prober,
+      call.method,
+      call.path,
+      call.body
+    );
+    if (call.acceptedStatuses.includes(status)) {
+      result.refused += 1;
+    } else {
+      result.wrong.push(`${call.label} -> ${status} ${detail}`);
+    }
+  }
+
+  for (const op of ['list_all_rooms', 'list_agents'] as const) {
+    const payload = JSON.stringify(await switchClient.callOperation<unknown>(prober, op, {}));
+    const leaked = foreign.filter((value) => payload.includes(value));
+    if (leaked.length > 0) {
+      result.wrong.push(`ops/${op} leaked foreign identifiers: ${leaked.join(', ')}`);
+    }
+  }
+
   return result;
 }

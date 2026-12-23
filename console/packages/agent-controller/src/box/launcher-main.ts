@@ -7,6 +7,7 @@ import {
   CONTROL_FILE,
   ensureSharedProcess,
   sharedConfigSchema,
+  SKILL_PIECES_DIR,
 } from '@switch-console/agent-providers';
 import {
   macEquals,
@@ -193,6 +194,7 @@ export async function runLauncher(
       workspacesRoot: flag(argv, '--workspaces'),
       dataRoot: dataDir,
       credentialsPath: (agentId) => layout.agentCredentials(agentId),
+      skillStore: (agentId) => join(layout.watcherRoot(agentId), SKILL_PIECES_DIR),
       signal: (pid, name) => process.kill(pid, name),
       version: defaults.version,
       // The file name only: a path isn't safe to log on the other side.

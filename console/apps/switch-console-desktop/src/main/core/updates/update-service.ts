@@ -1,4 +1,5 @@
 import type { IDisposable, IInitializable } from '@switch-console/shared';
+import { app } from 'electron';
 import _electronUpdater, {
   type ProgressInfo,
   type UpdateInfo,
@@ -96,7 +97,7 @@ export interface UpdateState {
   releaseNotes?: string;
 }
 
-class UpdateService implements IInitializable, IDisposable {
+export class UpdateService implements IInitializable, IDisposable {
   private updateState: UpdateState;
   private checkTimer?: NodeJS.Timeout;
   private currentCheckPromise: Promise<UpdateInfo | null> | null = null;
@@ -132,7 +133,9 @@ class UpdateService implements IInitializable, IDisposable {
     const handover = await pendingInstall.take();
     if (handover) this.reportHandover(handover);
 
-    if (import.meta.env.DEV) {
+    // A build run from a checkout (not packaged) has no release to update to: checking
+    // would only end in "Update failed". It stays inert, as in dev, harness aside.
+    if (import.meta.env.DEV || !app.isPackaged) {
       this.setupDevHarness();
       return;
     }

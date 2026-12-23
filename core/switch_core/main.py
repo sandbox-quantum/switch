@@ -223,6 +223,7 @@ from switch_core.decision.routing_gauge import (
     ROUTING_SAMPLE_SECONDS,
     RoomRoutingGauge,
 )
+from switch_core.decision.settings import DecisionAvailability
 from switch_core.decision.setup import build_decision_client
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.fan_out import FanOutLimits
@@ -236,7 +237,7 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import CUSTOM_CONNECTORS, plugins_enabled
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -270,6 +271,15 @@ from switch_core.organization_directory import LocalDirectory, OrganizationDirec
 from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
+from switch_core.plugins.hosted import create_hosted_router, workspace_admins
+from switch_core.plugins.items import RoomItems
+from switch_core.plugins.kept_store import create_kept_store_router
+from switch_core.plugins.notices import create_plugin_notice_router
+from switch_core.plugins.packages import PluginPackages
+from switch_core.plugins.publishing import create_package_publish_router
+from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
+from switch_core.plugins.relay import create_plugin_relay_router
+from switch_core.plugins.service import Plugins
 from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
@@ -291,6 +301,7 @@ from switch_core.session_activity.maintenance import own_restart_sweep
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
+from switch_core.skill_storage import drain_skill_storage, probe_skill_storage
 from switch_core.telemetry.messages import MessageTelemetry
 from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
@@ -307,8 +318,16 @@ from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
-from switch_core.visibility.box_update_notice import notify_box_update
-from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
+from switch_core.visibility.box_update_notice import (
+    notify_box_update,
+    notify_update_now_ended,
+)
+from switch_core.visibility.box_update_now import update_now_pass
+from switch_core.visibility.box_updates import (
+    StopLimits,
+    UpdateTarget,
+    box_update_pass,
+)
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_mirror import WorkOSMirror, own_workos_mirror
@@ -954,7 +973,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Membership changes made in other processes reach the clients here over
     # the signal bus (`transport/membership_signals.py`).
     invites = InviteBus()
-    ephemeral = EphemeralBus()
+    ephemeral = EphemeralBus(signal_bus)
 
     # ── Stores ───────────────────────────────────────────────────────────────
     agent_store = AgentStore()
@@ -1539,7 +1558,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     room_service.on_room_agents_changed(chat_service.sync_rooms)
     protocol.set_room_agents_listener(room_service.room_agents_changed)
     protocol.set_agent_profile_listener(chat_service.agent_changed)
-    protocol.set_member_adder(chat_service.admit_member, chat_service.require_can_join)
+    protocol.set_member_adder(
+        chat_service.admit_member, chat_service.require_can_join, chat_service.post_as
+    )
     chat_service.on_agent_room_changed(room_changes.rooms_changed)
     room_service.on_room_changed(chat_service.room_changed, chat_service.rooms_changed)
 
@@ -1653,6 +1674,79 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         ),
         tags=["bridge-webhooks"],
     )
+    # Beside the webhooks, for the same reason: a plugin reaches Switch from
+    # outside, with no session, and proves itself with its own secret.
+    room_items = RoomItems(
+        session_factory=session_factory,
+        router=router,
+        keyring=config.keyring,
+        apps_url=config.plugin_apps_url,
+    )
+    gateway_app.state.room_items = room_items
+    protocol.room_items = room_items
+    protocol.decisions = DecisionAvailability.from_config(config)
+    plugins = Plugins(
+        session_factory=session_factory,
+        keyring=config.keyring,
+        urls=gateway_app.state.app_urls,
+        apps_url=config.plugin_apps_url,
+    )
+    gateway_app.state.plugins = plugins
+    plugin_packages = PluginPackages(
+        plugins=plugins,
+        keyring=config.keyring,
+        apps_url=config.plugin_apps_url,
+        max_bytes=config.plugin_relay_max_bytes,
+    )
+    gateway_app.state.plugin_packages = plugin_packages
+    protocol.plugins = plugins
+    protocol.plugin_packages = plugin_packages
+    if plugins_enabled(config.feature_flags):
+        agent_bridge_app.include_router(
+            create_plugin_notice_router(room_items), tags=["plugins"]
+        )
+        # Agents reach plug-ins' stores through here, wherever they run.
+        agent_bridge_app.include_router(
+            create_plugin_relay_router(
+                room_items,
+                guarded_async_client(
+                    config.outbound_policy, timeout=RELAY_TIMEOUT_SECONDS
+                ),
+                config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
+        )
+        # The stores Switch keeps itself, and the screens it hosts: the
+        # second only ever answers on the apps address.
+        agent_bridge_app.include_router(
+            create_kept_store_router(
+                room_items,
+                session_factory,
+                apps_url=config.plugin_apps_url,
+                max_bytes=config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
+        )
+        agent_bridge_app.include_router(
+            create_hosted_router(
+                session_factory,
+                apps_url=config.plugin_apps_url,
+                keyring=config.keyring,
+                viewer_of=workspace_admins(session_factory, user_store, config),
+            ),
+            tags=["plugins"],
+        )
+        # An agent's upload of a hosted plug-in's package, with a publish
+        # pass in place of a session.
+        agent_bridge_app.include_router(
+            create_package_publish_router(
+                plugin_packages,
+                session_factory,
+                keyring=config.keyring,
+                user_store=user_store,
+            ),
+            tags=["plugins"],
+        )
 
     management.install(
         agent_bridge_app=agent_bridge_app,
@@ -1684,11 +1778,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     agent_bridge_app.mount("/gateway", gateway_app)
 
-    # ── Ensure system clients exist ─────────────────────────────────────────
+    # ── Ensure system clients exist ────────────────────────────────────────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
+    # Read once now, so a database that cannot answer stops the start rather
+    # than the first browser request that needs a plug-in's origin.
+    await gateway_app.state.app_urls.urls()
 
     probes = RuntimeProbes(
         listener_connected=message_listener.connected.is_set,
@@ -1792,6 +1889,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.authkit = authkit
     identity_sessions = IdentitySessions(session_factory, authkit, config.keyring)
     gateway_app.state.identity_sessions = identity_sessions
+    # A hosted plug-in's preview reads the session cookie on the root app.
+    agent_bridge_app.state.identity_sessions = identity_sessions
     gateway_app.state.decision_client = decision_client
     # A custom connector added, changed or removed, seen by every process.
     if custom_connectors is not None:
@@ -1843,6 +1942,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # A background task's exception nobody retrieved is counted
             # before asyncio logs it as it always has.
             install_task_exception_counter(asyncio.get_running_loop())
+            await probe_skill_storage(config)
             observability = start_observability(
                 config=config,
                 version=switch_core_version(),
@@ -1955,6 +2055,26 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         else None,
                     ),
                     getattr(gateway_app.state, "keyed_id_key", None),
+                    StopLimits(
+                        quiet=config.hosted_box_update_stops_per_sweep,
+                        deadline=config.hosted_box_update_deadline_stops_per_sweep,
+                        critical=config.hosted_box_update_critical_stops_per_sweep,
+                    ),
+                ),
+                # Owners' updates of their cloud devices under way: waited
+                # on, slept, moved, woken.
+                update_now=update_now_pass(
+                    session_factory,
+                    router.post_as_agent,
+                    # Its owner emailed when it doesn't finish.
+                    partial(
+                        notify_update_now_ended,
+                        session_factory,
+                        SmtpInviteMailer.from_config(config)
+                        if config.invite_email_enabled
+                        else None,
+                    ),
+                    getattr(gateway_app.state, "keyed_id_key", None),
                 ),
             )
             # A pause or resume Core stopped part-way through is recorded
@@ -2041,6 +2161,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 # Last of them: what the router and the bus handed it is sent,
                 # for a few seconds at most, before the pool closes.
                 await announcer.stop()
+                await drain_skill_storage(timeout=5.0)
                 # Before the operational flush, and bounded: the whole
                 # teardown runs inside `_FORCED_EXIT_GRACE_SECONDS` and a
                 # product event is the least valuable thing in it.

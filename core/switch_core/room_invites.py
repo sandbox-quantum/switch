@@ -22,6 +22,9 @@ restricted agent a view of a room its owner never chose.
 - Someone posting `!invite-agent` is in the channel, so counts as in the room
   whether or not their chat account is linked to a Switch user; the policy
   then decides, which for an unlinked poster means only open agents.
+- An agent's own account added to a channel on a platform that doesn't say
+  by whom (`unnamed_inviter_may_invite`) is judged as an unlinked poster:
+  only an agent anyone may address there comes in.
 
 Each refusal says why in plain words, the same on every path.
 
@@ -107,6 +110,27 @@ async def chat_invite_refusal(
             "Switch user yet: link it in Switch Console and try again."
         )
     return refusal
+
+
+async def unnamed_inviter_may_invite(
+    resolver: AddressingResolver,
+    session: AsyncSession,
+    *,
+    target: Agent,
+    room_id: str,
+) -> bool:
+    """Whether someone Switch cannot name may bring `target` into the room:
+    an agent anyone may address there, as a chat account nobody linked is
+    judged (`chat_invite_refusal`)."""
+    return parse_policy(target.addressing_policy).allows(
+        room_id=room_id,
+        group_id=await resolver.group_of(session, room_id),
+        sender_kind="user",
+        sender_id="",
+        sender_user_ids=[],
+        sender_owner_user_id=None,
+        owner_user_id=target.owner_id,
+    )
 
 
 class InviteRefused(PermissionError):

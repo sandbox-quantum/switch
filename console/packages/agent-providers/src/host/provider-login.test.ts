@@ -50,12 +50,16 @@ describe('provider logins handed to an agent host', () => {
     expect(providerLoginEnvironment('/root', login)).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-given',
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(providerLoginEnvironment('/root', { ...login, kind: 'api-key' })).toEqual({
       ANTHROPIC_API_KEY: 'sk-ant-oat-given',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
@@ -66,7 +70,7 @@ describe('provider logins handed to an agent host', () => {
     ).toEqual({ CODEX_HOME: join('/root', 'provider-home') });
     expect(
       providerLoginEnvironment('/root', { ...login, provider: 'opencode', kind: 'auth-json' })
-    ).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
+    ).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data'), OPENCODE_API_KEY: '' });
   });
 
   it("gives every key to Cursor's variable while grok_build is off, as before", () => {
@@ -102,6 +106,8 @@ describe('provider logins handed to an agent host', () => {
       CLOUD_ML_REGION: 'global',
       GOOGLE_APPLICATION_CREDENTIALS: join('/root', 'provider-home', 'google-credentials.json'),
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -149,6 +155,31 @@ describe('provider logins handed to an agent host', () => {
       }).success
     ).toBe(false);
   });
+
+  it('takes Antigravity’s Vertex AI login only at global, us or eu, saying why', () => {
+    const at = (provider: 'claude' | 'antigravity', region: string) => ({
+      ...login,
+      provider,
+      kind: 'vertex' as const,
+      credential: JSON.stringify({
+        ...JSON.parse(vertexCredentialFixture()),
+        region,
+      }),
+    });
+    for (const region of ['global', 'us', 'eu'])
+      expect(hostedCredentialSchema.safeParse(at('antigravity', region)).success, region).toBe(
+        true
+      );
+    for (const region of ['europe-west1', 'us-central1', 'asia']) {
+      const parsed = hostedCredentialSchema.safeParse(at('antigravity', region));
+      expect(parsed.success, region).toBe(false);
+      expect(parsed.error?.issues[0]?.message).toMatch(
+        new RegExp(`only at location global, us or eu.*not at ${region}`)
+      );
+      // Claude Code takes any region.
+      expect(hostedCredentialSchema.safeParse(at('claude', region)).success, region).toBe(true);
+    }
+  });
 });
 
 describe("Claude Code's Amazon Bedrock login on a machine of the person's own", () => {
@@ -169,12 +200,15 @@ describe("Claude Code's Amazon Bedrock login on a machine of the person's own", 
     expect(hostedCredentialSchema.safeParse(bedrock(credential)).success).toBe(true);
     expect(providerLoginEnvironment('/root', bedrock(credential) as never)).toEqual({
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '1',
       AWS_BEARER_TOKEN_BEDROCK: 'ABSK-given',
       AWS_REGION: 'eu-central-1',
       ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+      ANTHROPIC_BEDROCK_REGION_PREFIX: 'eu',
     });
     const env: Record<string, string> = { ANTHROPIC_API_KEY: 'inherited' };
     applyHostedProvider(env, bedrock(credential) as never, '/root');

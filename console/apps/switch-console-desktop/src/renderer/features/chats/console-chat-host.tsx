@@ -1,11 +1,15 @@
 import { dropMedia } from '@switch-console/chat-ui/components/chat-attachments';
 import { type ChatHost, ChatHostProvider } from '@switch-console/chat-ui/host';
 import { CONSOLE_LINK_PREFIX } from '@switch-console/chat-ui/model/console-links';
+import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
+import { catalogKey } from '@renderer/features/connectors/connectors-queries';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
+import { ChatSecretRequest } from '@renderer/features/managed-agents/chat-secret-request';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
 import { useAskBuddy } from '@renderer/features/switch-buddy/use-ask-buddy';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
+import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useAgentAccent } from '@renderer/lib/components/agent-accent';
@@ -30,6 +34,18 @@ events.on(chatRemovedChannel, ({ serverId, roomId, reason }) => {
   if (reason === 'access') dropMedia((s, r) => s === serverId && r === roomId);
 });
 events.on(chatResetChannel, ({ serverId }) => dropMedia((s) => s === serverId));
+
+/** A custom connector's name, read from the workspace catalog only once a call to one is drawn. */
+function useConnectorName(serverId: string, slug: string | null): string | null {
+  const workspaceId = workspacesStore.idOnServerInScope(serverId);
+  const catalog = useQuery({
+    queryKey: catalogKey(workspaceId ?? ''),
+    queryFn: () => rpc.workspaces.getServiceConnections(workspaceId as string),
+    enabled: slug !== null && workspaceId !== null,
+    retry: false,
+  });
+  return catalog.data?.find((entry) => entry.slug === slug)?.name ?? null;
+}
 
 /** The chat UI as Switch Console draws it, reaching Switch through the main process. */
 export const consoleChatHost: ChatHost = {
@@ -64,10 +80,14 @@ export const consoleChatHost: ChatHost = {
   hasBridgeIcon,
   useChatPeople,
   useGroupChats: (serverId) => useFeatureFlags(serverId).group_chats,
+  useConnectorName,
+  // Reads only from already-loaded chat and room lists; never fetches by id.
+  roomName: (roomId) => chatsStore.chat(roomId)?.name ?? switchRoomsStore.roomNameById(roomId),
   useDarkMode: () => useTheme().effectiveTheme === 'emdark',
   useAgentAccent,
   AgentAvatar,
   BridgeIcon,
+  AnswerSecretRequest: ChatSecretRequest,
   confirm: (opts) =>
     new Promise<boolean>((resolve) => {
       showModal('confirmActionModal', {

@@ -316,4 +316,12 @@ def render(meta: dict, phases: list[dict], teardown: dict | None) -> str:
             f"Left behind: {teardown.get('left_agents')} agents, {teardown.get('left_rooms')} active rooms, "
             f"{teardown.get('left_keys')} keys.",
         ]
+        rows = teardown.get("rows_left")
+        if rows is not None:
+            lines.append(
+                f"Left in the database: {rows.get('agents')} agents, "
+                f"{rows.get('agent_clients_without_an_agent')} agent clients with no agent, "
+                f"{rows.get('api_keys')} keys, {rows.get('rooms_active')} active rooms "
+                f"({rows.get('rooms_archived')} archived rooms stay, with their messages)."
+            )
     return "\n".join(lines) + "\n"

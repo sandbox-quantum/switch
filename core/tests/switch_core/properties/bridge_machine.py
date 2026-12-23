@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from switch_core.clients import workspace_consumer
 from switch_core.db.engine import create_session_factory
-from switch_core.db.models import TENANT_ZERO_ID, Message
+from switch_core.db.models import TENANT_ZERO_ID, ExternalUser, Message
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import empty_the_database
 from tests.switch_core.bridges.collaboration.bridge_processes import (
@@ -392,6 +392,20 @@ class BridgeRoundTrips(RuleBasedStateMachine):
                 f"{posted.text!r}, delivered {posted.deliveries} times, is in the "
                 f"room {bodies[posted.text]} times"
             )
+        expected_users = {"U1"} if self.world.posted else set()
+        async with self.session_factory() as session:
+            ext_users = list(
+                await session.scalars(
+                    select(ExternalUser.external_user_id).where(
+                        ExternalUser.bridge_id == self.bridge.bridge_id
+                    )
+                )
+            )
+        assert (
+            len(ext_users) == len(expected_users) and set(ext_users) == expected_users
+        ), (
+            f"external users {ext_users!r} do not match expected {sorted(expected_users)!r}"
+        )
 
 
 def machine_on(url: str) -> type[BridgeRoundTrips]:

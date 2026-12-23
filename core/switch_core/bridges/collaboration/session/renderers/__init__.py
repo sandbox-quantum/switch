@@ -34,6 +34,19 @@ from .subagents import is_tool_call
 # redraws and read as a card that had stopped.
 RUNNING_CLOCK_SECONDS = 60
 
+
+def format_clock(seconds: float) -> str:
+    """A clock reading as a reader says it: `45s`, `2m 15s`, `12m`, `1h 5m`."""
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    if minutes:
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    return f"{secs}s"
+
+
 # Where the turn itself has got to. One message per turn is edited in place, so
 # without this a turn that finished and a turn that stalled read identically:
 # the same tool log, the last line still marked in progress, and nothing to say
@@ -103,7 +116,7 @@ def turn_state(
         state = QUEUED_BEHIND
     if turn.status not in TURN_ENDED:
         if elapsed_seconds is not None and running_clock == "exact":
-            state = f"{state} {_format_duration(elapsed_seconds)}"
+            state = f"{state} {format_duration(elapsed_seconds)}"
         elif elapsed_seconds is not None and elapsed_seconds >= RUNNING_CLOCK_SECONDS:
             state = f"{state} {int(elapsed_seconds // RUNNING_CLOCK_SECONDS)}m"
     else:
@@ -132,14 +145,14 @@ def is_steered(item: Item) -> bool:
 def _worked_for(elapsed_seconds: float, items: list[Item], *, tool_detail: bool) -> str:
     """How long a turn ran, and how much of that was tool calls."""
     calls = sum(1 for item in items if is_tool_call(item))
-    worked = f"Worked for {_format_duration(elapsed_seconds)}."
+    worked = f"Worked for {format_duration(elapsed_seconds)}."
     if not calls or not tool_detail:
         return worked
     noun = "call" if calls == 1 else "calls"
     return f"{worked} {calls} tool {noun}."
 
 
-def _format_duration(elapsed_seconds: float) -> str:
+def format_duration(elapsed_seconds: float) -> str:
     """Minutes and seconds, dropping the minutes when there are none."""
     total = max(int(elapsed_seconds), 0)
     minutes, seconds = divmod(total, 60)

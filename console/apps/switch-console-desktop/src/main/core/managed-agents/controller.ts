@@ -1,19 +1,33 @@
 import {
+  MAX_SECRET_VALUE_BYTES,
   bedrockLoginCredential,
   modelKeyLoginCredential,
   modelKeyRefusal,
   parseGoogleCredentials,
   parseModelKeyLogin,
   type ProviderLogin,
+  sealAgentSecret,
   sealProviderLogin,
+  type SecretScope,
+  secretNameProblem,
   signsInThroughVertex,
+  validateSecretScope,
   VERTEX_PROVIDERS_ONLY,
   vertexLoginCredential,
 } from '@switch-console/agent-providers';
 import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  AgentSecretRequest,
+  GiveAgentSecretInput,
+  SecretAnswerResult,
+  SecretExpiryChange,
+} from '@switch-console/chat-ui/contracts/agent-secrets';
+import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
+import type { KiroSignInChoice } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
   boxModelLoginSupport,
   boxModelProviders,
@@ -29,7 +43,14 @@ import { embeddedControllerService } from '@main/core/embedded-controller/embedd
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
 import {
   AgentManagementUnavailableError,
+  createAgentSecret,
   deleteAgent,
+  deleteAgentSecret,
+  declineAgentSecretRequest,
+  deleteAgentSecretGrant,
+  fetchAgentSecretDeliveries,
+  fetchAgentSecretRequests,
+  fetchAgentSecrets,
   fetchAdvancedConfigSchema,
   fetchMachineBrowserSignIn,
   fetchMachineGivenLogins,
@@ -44,8 +65,11 @@ import {
   recheckMachineProvider,
   type ManagementController,
   managementErrorMessage,
+  putAgentSecretGrant,
   revokeManagementController,
   sendMachineSignInCode,
+  setAgentSecretExpiry,
+  setAgentSecretNote,
   setManagedAgentDesiredState,
   startMachineBrowserSignIn,
   updateManagedAgent,
@@ -89,6 +113,7 @@ import {
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
+import { managedAgentView } from './managed-agent-view';
 import {
   type LocalControllers,
   machineDetails,
@@ -108,15 +133,23 @@ import {
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 async function localControllersOn(serverId: string): Promise<LocalControllers> {
-  const [thisComputer, hosts, thisComputerKey] = await Promise.all([
+  const [thisComputer, hosts, cleanups, thisComputerKey] = await Promise.all([
     embeddedControllerService.enrolledControllerId(serverId),
     hostControllerService.recordsOn(serverId),
+    hostControllerService.cleanupsOn(serverId),
     embeddedControllerService.sealingPublicKey(serverId).catch(() => null),
   ]);
   return {
     thisComputer,
     thisComputerKeyed: thisComputerKey !== null,
-    sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+    sshHosts: [
+      ...hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+      ...cleanups.map(({ controllerId, sshHost }) => ({
+        controllerId,
+        sshHost,
+        cleanup: true as const,
+      })),
+    ],
   };
 }
 
@@ -155,6 +188,19 @@ async function sealingKeyFor(
       machineLocal(controller, local)
     ),
   };
+}
+
+export const CANNOT_DELIVER_SECRETS =
+  "This machine's agent controller is too old to deliver secrets; update it.";
+
+/** `sealingKeyFor`, refused for a machine whose controller does not report delivering secrets. */
+async function secretSealingKeyFor(
+  server: SwitchServer,
+  machineId: string
+): Promise<{ controller: ManagementController; key: ResolvedSealingKey }> {
+  const found = await sealingKeyFor(server, machineId);
+  if (found.key.state === 'refused' || found.controller.deliversSecrets) return found;
+  return { ...found, key: { state: 'refused', reason: CANNOT_DELIVER_SECRETS } };
 }
 
 /** The owner's controllers on a server, as `view` makes them; null without agent management. */
@@ -225,44 +271,18 @@ export const managedAgentsController = createRPCController({
         if (error instanceof AgentManagementUnavailableError) return null;
         throw error;
       }
-      return agents.map((agent): ManagedAgentView => {
-        const machine =
+      return agents.map((agent) =>
+        managedAgentView(
+          serverId,
+          workspace.id,
+          agent,
           agent.machine !== undefined
             ? agent.machine
             : agent.controllerId
               ? machines.get(agent.controllerId)
-              : undefined;
-        return {
-          serverId,
-          workspaceId: workspace.id,
-          agentId: agent.agentId,
-          name: agent.name,
-          displayName: agent.displayName,
-          iconUrl: agent.iconUrl,
-          description: agent.description,
-          machine: machine
-            ? { id: machine.id, name: machine.name, kind: machine.kind, state: machine.state }
-            : null,
-          desiredState: agent.desiredState,
-          revision: agent.revision,
-          ...(agent.canEdit !== undefined ? { canEdit: agent.canEdit } : {}),
-          ...(agent.controllerSupportsSkills !== undefined
-            ? { controllerSupportsSkills: agent.controllerSupportsSkills }
-            : {}),
-          ...(agent.template !== undefined ? { template: agent.template } : {}),
-          definition: {
-            provider: agent.provider,
-            model: agent.model,
-            advancedConfig: agent.advancedConfig,
-            instructions: agent.instructions,
-            autoMode: agent.autoMode,
-            autoApprove: agent.autoApprove,
-            directory: agent.directory,
-            isolation: agent.isolation,
-          },
-          status: agent.status,
-        };
-      });
+              : undefined
+        )
+      );
     });
   },
 
@@ -371,6 +391,122 @@ export const managedAgentsController = createRPCController({
       return { operationId };
     }),
 
+  /** The owner's secrets with their grants, never a value; null when the server keeps none. */
+  agentSecrets: (serverId: string): Promise<AgentSecret[] | null> =>
+    withReachableServerWorkspaceSession(serverId, fetchAgentSecrets),
+
+  /** The newest deliveries of the owner's secrets into agent sessions, newest first. */
+  agentSecretDeliveries: (serverId: string): Promise<AgentSecretDelivery[]> =>
+    withReachableServerWorkspaceSession(serverId, fetchAgentSecretDeliveries),
+
+  /** The secrets the owner's agents asked for; null when the server takes no requests. */
+  agentSecretRequests: (serverId: string): Promise<AgentSecretRequest[] | null> =>
+    withReachableServerWorkspaceSession(serverId, fetchAgentSecretRequests),
+
+  /** Declines a secret one of the owner's agents asked for; Switch tells the agent. */
+  declineAgentSecretRequest: (params: {
+    serverId: string;
+    requestId: string;
+  }): Promise<SecretAnswerResult> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) => ({
+      agentTold: (await declineAgentSecretRequest(server, params.requestId)).agent_told,
+    })),
+
+  /** `machineSealingKey` for a secret: refused too where the machine cannot deliver one. */
+  secretSealingKey: (params: { serverId: string; machineId: string }): Promise<MachineSealingKey> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      sealingKeyView((await secretSealingKeyFor(server, params.machineId)).key)
+    ),
+
+  /** Why `name` cannot carry a secret, or null when it can. */
+  secretNameProblem: async (name: string): Promise<string | null> => secretNameProblem(name),
+
+  /**
+   * Gives one of the owner's agents a secret, sealed here to its machine's
+   * key exactly as `giveMachineLogin` seals a login, for a scope naming the
+   * machine, agent, secret and delivery and the expiry as Switch stored it.
+   * A secret the owner already has by name is reused; any other is created
+   * first. The value is not kept once sealed.
+   */
+  giveAgentSecret: (params: {
+    serverId: string;
+    agentId: string;
+    machineId: string;
+    fingerprint: string;
+    secret: GiveAgentSecretInput;
+  }): Promise<SecretAnswerResult> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      const given = params.secret;
+      const { controller, key } = await secretSealingKeyFor(server, params.machineId);
+      const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
+      if (!given.value || Buffer.byteLength(given.value, 'utf8') > MAX_SECRET_VALUE_BYTES)
+        throw new Error(`A secret's value must be 1 to ${MAX_SECRET_VALUE_BYTES} bytes.`);
+      const scopeFor = (secretId: string, expiresAt: string | null): SecretScope => ({
+        controllerId: controller.id,
+        agentId: params.agentId,
+        secretId,
+        name: given.name,
+        delivery: given.delivery,
+        expiresAt,
+      });
+      // Checked before a new secret is created, so a refused grant leaves none behind.
+      validateSecretScope(scopeFor('new', given.expiresAt));
+      const secrets = await fetchAgentSecrets(server);
+      if (secrets === null) throw new Error(`${server.name} keeps no agent secrets; update it.`);
+      const secret =
+        secrets.find((candidate) => candidate.name === given.name) ??
+        (await createAgentSecret(server, {
+          name: given.name,
+          note: given.note,
+          expires_at: given.expiresAt,
+        }));
+      // Switch compares the sealed expiry with the one it stored, so it is sealed as Switch wrote it.
+      const scope = scopeFor(secret.id, secret.expires_at);
+      const sealed = sealAgentSecret({ publicKey, scope, value: given.value });
+      if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
+      const granted = await putAgentSecretGrant(server, secret.id, params.agentId, {
+        delivery: given.delivery,
+        scope,
+        sealed,
+      });
+      return { agentTold: granted.answered_request?.agent_told ?? null };
+    }),
+
+  /** Takes a secret back from an agent; its running sessions holding it are ended. */
+  revokeAgentSecret: (params: {
+    serverId: string;
+    secretId: string;
+    agentId: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      deleteAgentSecretGrant(server, params.secretId, params.agentId)
+    ),
+
+  setAgentSecretNote: (params: {
+    serverId: string;
+    secretId: string;
+    note: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      setAgentSecretNote(server, params.secretId, params.note)
+    ),
+
+  /** Changes when a secret expires, revoking it from every agent that holds it. */
+  setAgentSecretExpiry: (params: {
+    serverId: string;
+    secretId: string;
+    expiresAt: string | null;
+  }): Promise<SecretExpiryChange> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      setAgentSecretExpiry(server, params.secretId, params.expiresAt)
+    ),
+
+  /** Deletes a secret, revoking it from every agent it was given to. */
+  deleteAgentSecret: (params: { serverId: string; secretId: string }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      deleteAgentSecret(server, params.secretId)
+    ),
+
   /**
    * Gives one of the owner's Switch Cloud boxes a model login of its own,
    * for every provider there that can use that model provider: a
@@ -468,9 +604,18 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     machineId: string;
     provider: AgentProviderId;
+    /** Kiro: the account to sign in with; its default, a Builder ID, without. */
+    kiro?: KiroSignInChoice;
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
-      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+      inSwitchsWords(() =>
+        startMachineBrowserSignIn(
+          server,
+          params.machineId,
+          params.provider,
+          params.kiro ? { kiro: params.kiro } : {}
+        )
+      )
     ),
 
   /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */

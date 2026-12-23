@@ -97,10 +97,37 @@ describe("a token's expiry", () => {
         useUntil: Date.parse('2026-11-02T13:59:59Z'),
         grantRevision: 3,
         missingRepositories: [],
+        withheld: [],
       });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps the permissions the token was made without, and what it got of each', async () => {
+    const issued = await answered({
+      token: 'synthetic-installation-token',
+      expires_at: '2026-10-08T13:00:00Z',
+      withheld_permissions: [
+        {
+          permission: 'issues',
+          level: 'write',
+          given: 'read',
+          missing_from: 'installation',
+          account: 'example-org',
+          url: 'https://github.com/organizations/example-org/settings/installations/1',
+        },
+      ],
+    });
+    expect(issued).toMatchObject({ withheld: [{ permission: 'issues', given: 'read' }] });
+  });
+
+  it('reads a token from a Switch from before it said what one was made without', async () => {
+    const issued = await answered({
+      token: 'synthetic-installation-token',
+      expires_at: '2026-10-08T13:00:00Z',
+    });
+    expect(issued).toMatchObject({ withheld: [] });
   });
 
   it('refuses a token with no expiry that does not say when to ask again', async () => {
@@ -449,13 +476,13 @@ describe('readServiceGrants', () => {
     };
     const grant = { ...GITHUB, service: 'example', resources: {}, cli_tools: [cli] };
     expect(await readServiceGrants(SWITCH, answering(200, { grants: [grant] }))).toEqual([
-      { ...grant, cli_tools: [{ ...cli, env: null }] },
+      { ...grant, cli_tools: [{ ...cli, env: null, commands: null }] },
     ]);
     const shell = { ...grant, cli_tools: [{ ...cli, binary: 'sh -c' }] };
     await expect(readServiceGrants(SWITCH, answering(200, { grants: [shell] }))).rejects.toThrow();
 
     const env = { EXCLI_API_KEY: '{api_key}', EXCLI_SITE: 'https://api.{site}' };
-    const keyed = { ...grant, cli_tools: [{ ...cli, token_env: null, env }] };
+    const keyed = { ...grant, cli_tools: [{ ...cli, token_env: null, env, commands: null }] };
     expect(await readServiceGrants(SWITCH, answering(200, { grants: [keyed] }))).toEqual([keyed]);
     for (const tool of [
       { ...cli, env },

@@ -7,6 +7,8 @@
   "object": {
     "apiVersion": "v1",
     "data": {
+      "press_held": "{\"image\":\"\",\"namespaces\":[\"agents-box-k1-0000000000000000\"]}",
+      "progress": "{\"image\":\"\"}",
       "state": "{\"image\":\"\"}"
     },
     "kind": "ConfigMap",
@@ -20,6 +22,8 @@
     "body": {
       "apiVersion": "v1",
       "data": {
+        "press_held": "{\"image\":\"\",\"namespaces\":[\"agents-box-k1-0000000000000000\"]}",
+        "progress": "{\"image\":\"\"}",
         "state": "{\"image\":\"\"}"
       },
       "kind": "ConfigMap",
@@ -164,6 +168,7 @@
       "object": {
         "apiVersion": "v1",
         "data": {
+          "progress": "{\"image\":\"\"}",
           "state": "{\"image\":\"\"}"
         },
         "kind": "ConfigMap",

@@ -47,6 +47,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_updates import (
     CUT_IN,
+    DEADLINES,
     TURN_QUIET,
     StoredPendingUpdates,
     TurnActivity,
@@ -107,6 +108,9 @@ class HostedUpdate(HostedMachine):
             for name in PEOPLE
         ]
         self.target: UpdateTarget | None = None
+        # Every update published, oldest first: a box is handled at the highest
+        # urgency among those it hasn't had (Niall's stacked rule).
+        self.targets: list[UpdateTarget] = []
         self.told: Counter[tuple[str, str]] = Counter()
 
     async def _box(self, person: User) -> Box:
@@ -139,6 +143,7 @@ class HostedUpdate(HostedMachine):
     def an_update_is_published(self, severity: str) -> None:
         image = IMAGES[0] if self.target is None else IMAGES[1]
         self.target = UpdateTarget(image, severity, datetime.now(UTC))  # type: ignore[arg-type]
+        self.targets.append(self.target)
 
     # ── The boxes ─────────────────────────────────────────────────────────
 
@@ -233,10 +238,35 @@ class HostedUpdate(HostedMachine):
         self.told[(box.machine_id, self.target.image)] += 1
         note("an owner is told of an update")
 
+    def _as_handled(self, running: str | None) -> tuple[str, datetime]:
+        """The urgency a box running `running` is handled at, and its deadline:
+        the highest urgency among the updates it hasn't had, with the newest
+        update's deadline counted at that urgency, never later than any of
+        those updates' own (the model's own reading of the stacked rule)."""
+        assert self.target is not None
+        on = max(
+            (i for i, t in enumerate(self.targets) if running == digest_of(t.image)),
+            default=-1,
+        )
+        missed = self.targets[on + 1 :] or [self.target]
+        rank = {"low": 0, "high": 1, "critical": 2}
+        severity = max((t.severity for t in missed), key=rank.__getitem__)
+        newest = missed[-1]
+        deadline = min(
+            [newest.published_at + DEADLINES[severity], *(t.deadline() for t in missed)]
+        )
+        return severity, deadline
+
     @rule()
     def the_update_sweep_runs(self) -> None:
         turns = {box.machine_id: box.turn for box in self.boxes}
         by_id = {box.machine_id: box for box in self.boxes}
+        running = {
+            box.machine_id: (
+                (self.run(self._machine(box)).heartbeat or {}).get(BOX_KEY) or {}
+            ).get("image")
+            for box in self.boxes
+        }
         now = datetime.now(UTC)
         result = self.run(
             sweep_box_updates(
@@ -254,7 +284,7 @@ class HostedUpdate(HostedMachine):
                 note("a stop waits for a turn")
         for machine_id in result.stopped:
             assert self.target is not None
-            deadline = self.target.deadline()
+            severity, deadline = self._as_handled(running[machine_id])
             if not turns[machine_id]:
                 box = by_id[machine_id]
                 is_quiet = now - box.started_at >= TURN_QUIET and (
@@ -263,7 +293,11 @@ class HostedUpdate(HostedMachine):
                 assert is_quiet or now >= deadline, (
                     f"{machine_id} was stopped before its deadline without being quiet"
                 )
-                if now >= deadline and not is_quiet and self.target.tells_owners():
+                if (
+                    now >= deadline
+                    and not is_quiet
+                    and UpdateTarget(self.target.image, severity, now).tells_owners()  # type: ignore[arg-type]
+                ):
                     assert self.told[(machine_id, self.target.image)] == 1, (
                         f"{machine_id} was stopped at its deadline before its owner was told"
                     )
@@ -271,7 +305,7 @@ class HostedUpdate(HostedMachine):
                 continue
             grace_over = now >= deadline + CUT_IN
             assert grace_over, (
-                f"a {self.target.severity} update stopped {machine_id} mid-turn, "
+                f"a box handled as {severity} was stopped mid-turn ({machine_id}), "
                 f"{now - deadline} past its deadline"
             )
             note("a critical update cuts into a turn past its grace")
@@ -301,10 +335,11 @@ class HostedUpdate(HostedMachine):
             box.started_at -= by
             if box.last_turn_at is not None:
                 box.last_turn_at -= by
+        self.targets = [
+            UpdateTarget(t.image, t.severity, t.published_at - by) for t in self.targets
+        ]
         if self.target is not None:
-            self.target = UpdateTarget(
-                self.target.image, self.target.severity, self.target.published_at - by
-            )
+            self.target = self.targets[-1]
 
 
 def machine_on(url: str) -> type[HostedUpdate]:

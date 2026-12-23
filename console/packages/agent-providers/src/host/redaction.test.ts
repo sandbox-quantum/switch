@@ -91,13 +91,23 @@ describe('values added as they are issued', () => {
     const redactor = new LogRedactor(() => values);
     const before = redactor.push(Buffer.from('early synthetic-issued '));
     values.push('synthetic-issued');
-    const after = Buffer.concat([
-      redactor.push(Buffer.from('later synthetic-iss')),
-      redactor.push(Buffer.from('ued done')),
-      redactor.finish(),
-    ]);
+    const first = redactor.push(Buffer.from('later synthetic-iss'));
+    const second = redactor.push(Buffer.from('ued done '));
+    values.push('second-synthetic-secret');
+    const third = redactor.push(Buffer.from('next second-synthetic-secret and synthetic-issued'));
+    const after = Buffer.concat([first, second, third, redactor.finish()]);
     expect(before.toString()).toBe('early synthetic-issued ');
-    expect(after.toString()).toBe('later [REDACTED] done');
+    expect(after.toString()).toBe('later [REDACTED] done next [REDACTED] and [REDACTED]');
+  });
+
+  it('scrubs updated values when secrets change without changing count', () => {
+    let current = ['first-secret-value'];
+    const redactor = new LogRedactor(() => current);
+    const first = redactor.push(Buffer.from('a first-secret-value '));
+    current = ['rotated-secret-value'];
+    const second = redactor.push(Buffer.from('b rotated-secret-value'));
+    const output = Buffer.concat([first, second, redactor.finish()]);
+    expect(output.toString()).toBe('a [REDACTED] b [REDACTED]');
   });
 
   it('scrubs an issued token in each form it can be written in, through any JSON value', () => {

@@ -10,13 +10,13 @@ import {
 } from '@switch-console/chat-ui/components/chat-actions';
 import { ChatPanel } from '@switch-console/chat-ui/components/chat-panel';
 import { ChatRow, RoomRow, UnsavedChatRow } from '@switch-console/chat-ui/components/chat-row';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import { useChatHost } from '@switch-console/chat-ui/host';
 import { agentConversations } from '@switch-console/chat-ui/model/agent-conversations';
 import { isConsoleDirectChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { buddySetupCardsEnabled } from '@switch-console/chat-ui/model/buddy-setup-step';
 import { roomActivityAt } from '@switch-console/chat-ui/model/room-order';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef } from 'react';
 import { useOpenGroupAsRoom } from '@renderer/features/chats/console-chat-redirect';
@@ -33,10 +33,14 @@ import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider
 import { showModal } from '@renderer/lib/modal/modal-provider';
 import { EmptyState } from '@renderer/lib/ui/empty-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
-import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
+import {
+  serverSupportsSkills,
+  serverSupportsSkillsSharing,
+} from '@shared/core/switch-servers/gateway-compatibility';
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
+import { AgentSecretsTab, useAgentSecrets } from './agent-secrets-tab';
 import {
   type AgentSection,
   agentSections,
@@ -65,11 +69,18 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
+  const secrets = useAgentSecrets(serverId);
   const skillsSupported =
     flags.skills === true &&
     serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
   const isOwner = agent !== null && agent.canEdit !== false;
-  const sections = agentSections(flags.service_connections, grants.data, skillsSupported, isOwner);
+  const sections = agentSections(
+    flags.service_connections,
+    grants.data,
+    flags.agent_secrets === true ? secrets.data : null,
+    skillsSupported,
+    isOwner
+  );
   return { sections, section: shownAgentSection(chosen, sections) };
 }
 
@@ -313,6 +324,8 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
       <div className="relative flex min-w-0 flex-1 flex-col">
         {section === 'settings' ? (
           <ManagedAgentPage agent={agent} serviceGrants={!sections.includes('connections')} />
+        ) : section === 'secrets' ? (
+          <AgentSecretsTab agent={agent} />
         ) : section === 'skills' ? (
           <AgentSkillsTab
             key={agentId}
@@ -322,6 +335,10 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
             agentName={managedAgentLabel(agent)}
             machine={agent.machine}
             controllerSupportsSkills={agent.controllerSupportsSkills}
+            skillsNote={agent.skillsNote}
+            sharing={serverSupportsSkillsSharing(
+              switchServersStore.statusFor(serverId)?.user?.server
+            )}
           />
         ) : section === 'connections' ? (
           <AgentConnectionsTab

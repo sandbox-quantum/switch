@@ -108,6 +108,17 @@ vi.mock('@main/core/dependencies/host-dependency-store', () => ({
 vi.mock('@main/core/providers/plugin-registry', () => ({
   getPlugin: () => ({ behavior: mocks.behavior }),
 }));
+vi.mock('@main/core/feature-flags/feature-flags', () => ({
+  featureFlagsService: {
+    get: () => ({ flags: { local_apps: false } }),
+    anyEnabled: () => false,
+  },
+}));
+vi.mock('@main/core/local-apps/service', () => ({
+  localAppsService: {
+    provisionSessionMcpServers: vi.fn(async () => ({ mcpServers: {}, connectorMcpServers: [] })),
+  },
+}));
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn(), error: vi.fn() } }));
 
 const { SharedAgentRuntime, buildSharedHostConfig } = await import('./shared-agent-runtime');

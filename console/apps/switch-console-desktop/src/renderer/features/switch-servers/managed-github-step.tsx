@@ -306,9 +306,9 @@ export function ManagedGitHubStep({
                 <div className="space-y-1">
                   <h3 className="text-sm font-medium">Let agents work on your code</h3>
                   <p className="text-xs text-foreground-muted">
-                    Repository contents and pull request access let agents clone code, push
-                    branches, and open pull requests. Review the permissions on GitHub before
-                    approving.
+                    Repository contents, pull request and issue access let agents clone code, push
+                    branches, open pull requests, and work on issues. Review the permissions on
+                    GitHub before approving.
                   </p>
                 </div>
               </div>

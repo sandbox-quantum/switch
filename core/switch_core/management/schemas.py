@@ -15,6 +15,7 @@ same files.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -31,7 +32,11 @@ from pydantic import (
 )
 
 from switch_core.box_cluster import box_cluster_on
-from switch_core.config import ControllerRelease
+from switch_core.config import (
+    ControllerRelease,
+    compare_release_versions,
+    release_line,
+)
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -41,9 +46,21 @@ from switch_core.db.models import (
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.device_identity import DEVICE_ID_PATTERN
-from switch_core.management.sealed_logins import PublicKey, key_id
+from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
+from switch_core.providers.advanced_fields import COMPACT_AT_TOKENS_KEY
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.sealed_envelope import key_id
+from switch_core.skill_delivery import (
+    SkillPiece,
+    build_skill_index,
+    definition_skills,
+    definition_skills_bytes,
+    device_skill_problems,
+    is_unavailable,
+    skill_list_note,
+)
+from switch_core.skill_delivery import skill_pieces as _skill_pieces
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 from switch_core.skill_validation import (
     merge_assignment_skills as _merge_assignment_skills,
@@ -81,15 +98,32 @@ CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
+# A Kiro browser sign-in takes `params.kiro`, the account to sign in with.
+KIRO_CHOICE_FEATURE = "provider.login.kiro_choice"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It takes skills as pieces: an index of names and digests in its assignment,
+# each piece downloaded by digest (`skill_delivery`), instead of inline bodies.
+SKILL_PIECES_FEATURE = "skills.pieces"
+ROOM_SKILLS_FEATURE = "skills.rooms"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
+# It runs Antigravity on a Vertex AI login, its own or the box's, through its
+# provider gateway.
+ANTIGRAVITY_VERTEX_FEATURE = "provider.antigravity_vertex"
 # It runs a `controller.restart`: something restarts it once it ends (Switch
 # Console, or a service), which a controller run by hand lacks.
 RESTART_FEATURE = "controller.restart"
 # It refuses a `controller.restart` (`not_supervised`): it runs by hand, so
 # ending it would only stop it. Today's and older releases say neither.
 UNSUPERVISED_FEATURE = "controller.unsupervised"
+
+# The first agent controller that takes `compactAtTokens` in an agent's
+# advanced configuration (#2779, the dev build of 1aad61823f). An older one
+# refuses a key it does not know and marks the agent's definition invalid, so
+# its assignment leaves the key out (`takes_compact_at_tokens`). This assumes
+# every controller at or above it contains #2779: a release cut from a branch
+# without 1aad61823f would get the key and mark agents invalid again.
+COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION = "0.33.5-dev.1036"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -621,6 +655,58 @@ class SignInCodeRequest(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+# An AWS region's name, as Kiro's Identity Center region is given.
+_AWS_REGION_PATTERN = r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$"
+
+
+class KiroSignInChoice(BaseModel):
+    """Which account a Kiro browser sign-in is with, as `kiro-cli login`
+    offers them by device flow: an AWS Builder ID, Google, GitHub, or the
+    organization's IAM Identity Center at its start URL and region."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    via: Literal["builder-id", "google", "github", "identity-center"]
+    start_url: str | None = Field(default=None, max_length=512)
+    region: str | None = Field(default=None, pattern=_AWS_REGION_PATTERN)
+
+    @field_validator("start_url", "region", mode="before")
+    @classmethod
+    def _trimmed(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _identity_center_has_where(self) -> Self:
+        if self.via == "identity-center":
+            if not self.start_url or not self.start_url.startswith("https://"):
+                raise ValueError(
+                    "An Identity Center sign-in needs its start URL, an https:// address."
+                )
+            if not self.region:
+                raise ValueError("An Identity Center sign-in needs its region.")
+        elif self.start_url is not None or self.region is not None:
+            raise ValueError(
+                "Only an Identity Center sign-in takes a start URL and region."
+            )
+        return self
+
+    def as_param(self) -> dict[str, str]:
+        """The operation's `params.kiro`."""
+        if self.via == "identity-center":
+            assert self.start_url is not None and self.region is not None
+            return {"via": self.via, "start_url": self.start_url, "region": self.region}
+        return {"via": self.via}
+
+
+class StartBrowserLoginRequest(BaseModel):
+    """What a browser sign-in is started with: for Kiro, the account chosen;
+    nothing otherwise."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kiro: KiroSignInChoice | None = None
+
+
 class OperationFailure(_ControllerBody):
     code: str = Field(max_length=MAX_OPERATION_CODE_CHARS)
     message: str
@@ -850,6 +936,9 @@ def assignment_entry(
     workspace_archived: bool,
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
+    skill_pieces: bool = False,
+    compact_at_tokens: bool,
+    room_skill_pieces: Mapping[str, Sequence[SkillPiece]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -866,11 +955,57 @@ def assignment_entry(
 
     `room_settings` are what the agent runs with in particular rooms
     (`room_settings.py`), by room id, sent only when there are any: a
-    controller from before them drops the field unread."""
+    controller from before them drops the field unread.
+
+    With `skill_pieces` (a controller that reports `skills.pieces`), the
+    agent's skills go as `skill_index`, names and digests only, always present
+    even when empty; the controller downloads each piece it lacks. Otherwise
+    they go inline as `skills`, as before. An attached skill whose stored
+    files couldn't be read or rendered (`unavailable_skill`) keeps its place
+    under the skill limit, and is named in the index only. `room_skill_pieces`
+    are the room skills it gets on its device, by room id, for a controller
+    that also reports `skills.rooms`: they join the index's pool and its
+    `rooms` map, never inline.
+
+    Without `compact_at_tokens` (a controller older than the setting),
+    `compactAtTokens` is left out of the advanced configuration, the room
+    settings' included, so the controller doesn't refuse the definition."""
     definition = row.definition
+    advanced_config = definition.get("advanced_config", {})
+    if not compact_at_tokens:
+        advanced_config = _without_compact_at_tokens(advanced_config)
+        room_settings = {
+            room_id: {
+                **settings,
+                "advanced_config": _without_compact_at_tokens(
+                    settings["advanced_config"]
+                ),
+            }
+            if "advanced_config" in settings
+            else settings
+            for room_id, settings in room_settings.items()
+        }
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
     )
+    skills_field: dict[str, Any]
+    if skill_pieces:
+        # A skill whose stored files can't be read now stays named, by a
+        # digest no piece has: the controller keeps the version it has and
+        # says the skill failed, rather than publishing the agent without it.
+        skills_field = {
+            "skill_index": build_skill_index(
+                _skill_pieces(effective_skills),
+                unavailable=[
+                    str(s["name"]) for s in effective_skills if is_unavailable(s)
+                ],
+                rooms=room_skill_pieces,
+            )
+        }
+    else:
+        # An older controller drops a skill it can't be sent, as before.
+        inline = [s for s in effective_skills if not is_unavailable(s)]
+        skills_field = {"skills": inline} if inline else {}
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
@@ -883,9 +1018,9 @@ def assignment_entry(
             "icon_url": agent.icon_url,
             "provider": definition["provider"],
             "model": definition.get("model"),
-            "advanced_config": definition.get("advanced_config", {}),
+            "advanced_config": advanced_config,
             "instructions": definition.get("instructions", ""),
-            **({"skills": effective_skills} if effective_skills else {}),
+            **skills_field,
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
@@ -893,6 +1028,10 @@ def assignment_entry(
             **({"room_settings": room_settings} if room_settings else {}),
         },
     }
+
+
+def _without_compact_at_tokens(config: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in config.items() if key != COMPACT_AT_TOKENS_KEY}
 
 
 def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
@@ -983,8 +1122,37 @@ def release_for(
     controller: AgentController, release: ControllerRelease | None
 ) -> ControllerRelease | None:
     """The release this controller is told to run. None for one Switch Console
-    updates, whatever is set."""
-    return None if updated_by_console(controller) else release
+    updates, whatever is set, and for one whose reported version isn't on the
+    release's line (`release_line`): a dev build is never named a stable
+    release, nor the reverse, and a controller that reported no readable
+    version is named nothing."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    return (
+        release
+        if running is not None and running == release_line(release.version)
+        else None
+    )
+
+
+def release_withheld_view(
+    controller: AgentController, release: ControllerRelease | None
+) -> dict[str, str] | None:
+    """Why the release Switch names is not named to this controller, when the
+    line rule (`release_for`) is why: it runs a version on the other line.
+    Null otherwise, a controller Switch Console updates included."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    named = release_line(release.version)
+    if running is None or named is None or running == named:
+        return None
+    return {
+        "reason": "different_line",
+        "named": release.version,
+        "running": controller.version or "",
+    }
 
 
 def controller_release_view(
@@ -1001,15 +1169,22 @@ def release_view(
     controller: AgentController, release: ControllerRelease | None
 ) -> dict[str, Any] | None:
     """Whether the controller runs the release it is told to run: the version
-    wanted, the one it last reported, and whether they are the same. Null when
-    it is told none."""
+    wanted, the one it last reported, whether they are the same, and whether
+    it runs an older one (`behind`; false for the same release or a newer one,
+    null when the two can't be ranked). Null when it is told none."""
     release = release_for(controller, release)
     if release is None:
         return None
+    order = (
+        None
+        if controller.version is None
+        else compare_release_versions(controller.version, release.version)
+    )
     return {
         "wanted": release.version,
         "running": controller.version,
         "current": controller.version == release.version,
+        "behind": None if order is None else order < 0,
     }
 
 
@@ -1027,8 +1202,10 @@ def controller_view(
         "platform": controller.platform,
         "version": controller.version,
         "release": release_view(controller, release),
+        "release_withheld": release_withheld_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
         "model_logins": takes_model_logins(controller),
+        "antigravity_vertex": runs_antigravity_on_vertex(controller),
         "can_restart": can_restart(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
@@ -1049,10 +1226,24 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
 
 
+def takes_kiro_choice(controller: AgentController) -> bool:
+    """Whether a Kiro browser sign-in on the controller takes the account to
+    sign in with: one that says so in its status."""
+    return KIRO_CHOICE_FEATURE in (controller.features or [])
+
+
 def takes_model_logins(controller: AgentController) -> bool:
     """Whether the controller takes box model logins: one that says so in its
     status."""
     return MODEL_LOGINS_FEATURE in (controller.features or [])
+
+
+def runs_antigravity_on_vertex(controller: AgentController) -> bool:
+    """Whether the controller runs Antigravity on a Vertex AI login through
+    its provider gateway: one that says so in its status. Only a Switch Cloud
+    box does; elsewhere Antigravity signs in to Vertex AI itself, as it
+    always has."""
+    return ANTIGRAVITY_VERTEX_FEATURE in (controller.features or [])
 
 
 def can_restart(controller: AgentController) -> bool | None:
@@ -1074,6 +1265,39 @@ def supports_isolated_skills(controller: AgentController | None) -> bool:
     return controller is not None and ISOLATED_SKILLS_FEATURE in (
         controller.features or []
     )
+
+
+def supports_room_skills(controller: AgentController | None) -> bool:
+    """Whether the controller puts an agent's room skills on disk for its
+    sessions in each room, from the index's `rooms` map: it reports
+    `skills.rooms`, which it sends only beside `skills.pieces`."""
+    return supports_skill_pieces(controller) and ROOM_SKILLS_FEATURE in (
+        controller.features or []  # type: ignore[union-attr]
+    )
+
+
+def supports_skill_pieces(controller: AgentController | None) -> bool:
+    """Whether the controller takes an agent's skills as an index of pieces it
+    downloads by digest (`skill_delivery.build_skill_index`), rather than
+    inline bodies in its assignment."""
+    return controller is not None and SKILL_PIECES_FEATURE in (
+        controller.features or []
+    )
+
+
+def takes_compact_at_tokens(controller: AgentController) -> bool:
+    """Whether the controller takes `compactAtTokens` in an agent's advanced
+    configuration: one that reports
+    `COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION` or newer. One that reports no
+    version, or one that can't be compared, is taken to be older: leaving the
+    setting out only loses early compaction, where sending it to a controller
+    that refuses it stops the agent."""
+    if controller.version is None:
+        return False
+    order = compare_release_versions(
+        controller.version, COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION
+    )
+    return order is not None and order >= 0
 
 
 def public_key_view(controller: AgentController) -> dict[str, str] | None:
@@ -1115,10 +1339,26 @@ def managed_agent_view(
     controller: AgentController | None,
     controller_state: str | None,
     template: dict[str, Any] | None,
+    *,
+    inline_skills_bytes: int = 0,
 ) -> dict[str, Any]:
     """`template` is the template that created the agent, as its install
     records it ({id, key, revision}), or None for one no template run the
-    server vouches for created."""
+    server vouches for created. `inline_skills_bytes` is what its skills take
+    inline, for a controller that takes them only that way."""
+    status = agent_status_from(controller, agent.id)
+    built_in = definition_skills(row.definition)
+    skills_note = (
+        skill_list_note(
+            status,
+            device_skill_problems(status),
+            built_in={str(s["name"]) for s in built_in},
+            takes_pieces=supports_skill_pieces(controller),
+            inline_bytes=inline_skills_bytes + definition_skills_bytes(built_in),
+        )
+        if supports_isolated_skills(controller)
+        else None
+    )
     return {
         "agent_id": agent.id,
         "name": agent.name,
@@ -1133,7 +1373,10 @@ def managed_agent_view(
         "desired_state": row.desired_state,
         "revision": row.revision,
         "definition": stored_definition(row.definition),
-        "status": agent_status_from(controller, agent.id),
+        "status": status,
+        # What its device says of its skills as a whole
+        # (`skill_delivery.SkillDeviceNote`), or null.
+        "skills_note": skills_note,
         "template": template,
         "created_at": wire_time(row.created_at),
         "updated_at": wire_time(row.updated_at),

@@ -11,12 +11,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.definitions import list_all_rooms
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import TENANT_ZERO_ID

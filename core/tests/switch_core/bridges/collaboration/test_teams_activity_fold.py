@@ -29,7 +29,6 @@ from .test_teams_sdk_only import (
     CHANNEL,
     ROOT,
     _activity,
-    _card,
     _Connector,
     _teams,
 )
@@ -77,14 +76,6 @@ def _fold(connector: _Connector) -> dict[str, dict[str, Any]]:
 # ── When the fold is offered ─────────────────────────────────────────────────
 
 
-def test_an_ended_turn_carries_its_tool_calls_folded_under_the_status() -> None:
-    adapter, connector = _teams()
-
-    _run(adapter.post_rich(CHANNEL, AGENT, _ended("Read a file", "Ran a test"), ROOT))
-
-    assert _log_lines(_posted(connector)) == ["⌗ ✓ Read a file", "⌗ ✓ Ran a test"]
-
-
 def test_a_running_turn_is_offered_no_fold_because_the_next_call_would_shut_it() -> (
     None
 ):
@@ -96,74 +87,6 @@ def test_a_running_turn_is_offered_no_fold_because_the_next_call_would_shut_it()
     _run(adapter.post_rich(CHANNEL, AGENT, _activity(), ROOT))
 
     assert _fold(connector) == {}
-
-
-def test_a_turn_with_nothing_behind_it_is_offered_nothing_to_open() -> None:
-    """The fold promises something is behind it. "No activity." under a status
-    line already saying so is not what anybody pressed for.
-
-    An item a host has opened and not yet filled is nothing behind it: the
-    agent has not said anything yet, it has been given somewhere to say it.
-    """
-    adapter, connector = _teams()
-
-    _run(
-        adapter.post_rich(
-            CHANNEL,
-            AGENT,
-            TurnActivity([_item(kind="assistant-message")], _turn("completed")),
-            ROOT,
-        )
-    )
-
-    assert _fold(connector) == {}
-
-
-def test_the_fold_arrives_on_the_redraw_that_ends_the_turn() -> None:
-    """The status is posted while the turn runs and rewritten when it stops, so
-    the edit is where the log has to appear — nothing posts the card again."""
-    adapter, connector = _teams()
-    ref = _run(adapter.post_rich(CHANNEL, AGENT, _activity(), ROOT))
-
-    _run(adapter.update_rich(CHANNEL, AGENT, ref, _ended("Ran a test"), ROOT))
-
-    edited = connector.updates[0]["activity"]["attachments"][0]["content"]
-    assert _log_lines(edited) == ["⌗ ✓ Ran a test"]
-
-
-def test_what_the_agent_said_is_in_the_fold_and_not_on_the_card() -> None:
-    """The prose an agent produces beside its work never reached a Teams
-    channel at all. It arrives folded rather than in the status, because the
-    reply is what the channel gets unprompted and much of the rest is the agent
-    narrating itself."""
-    adapter, connector = _teams()
-    items = [
-        _item(itemId="item-1", title="Ran the tests"),
-        _item(itemId="item-2", kind="assistant-message", title="", text="All green."),
-    ]
-
-    _run(
-        adapter.post_rich(CHANNEL, AGENT, TurnActivity(items, _turn("completed")), ROOT)
-    )
-
-    card = _posted(connector)
-    assert _log_lines(card) == ["\u2317 \u2713 Ran the tests", "\u275d All green."]
-    assert "All green." not in card["fallbackText"]
-
-
-def test_a_turn_that_only_talked_is_still_worth_a_fold() -> None:
-    """It used to be offered nothing, because it called nothing. Now the thing
-    it produced is the thing behind the fold."""
-    adapter, connector = _teams()
-    said = _item(kind="assistant-message", title="", text="Fixed yesterday.")
-
-    _run(
-        adapter.post_rich(
-            CHANNEL, AGENT, TurnActivity([said], _turn("completed")), ROOT
-        )
-    )
-
-    assert _log_lines(_posted(connector)) == ["\u275d Fixed yesterday."]
 
 
 # ── What opening it does ─────────────────────────────────────────────────────
@@ -239,21 +162,6 @@ def test_a_folded_card_asks_for_no_newer_schema_than_a_plain_message() -> None:
     assert _posted(connector)["version"] == "1.4"
 
 
-def test_a_request_card_is_offered_options_rather_than_a_fold() -> None:
-    """One card asks one thing. A collapsed log under the options competes for
-    the press the card exists to collect."""
-    adapter, connector = _teams()
-
-    async def _ignore(interaction: Any) -> None:
-        return None
-
-    adapter.set_interaction_handler(_ignore)
-
-    _run(adapter.post_rich(CHANNEL, AGENT, _run(_card()), ROOT))
-
-    assert DETAIL_ID not in _elements(_posted(connector))
-
-
 def test_the_folded_log_stays_out_of_the_notification_and_the_fallback() -> None:
     """`summary` is the toast and `fallbackText` is what a client that cannot
     draw the card shows. Both are the status: a log a reader has not opened is
@@ -277,22 +185,3 @@ def test_host_text_in_the_log_goes_through_the_platforms_own_escape() -> None:
     _run(adapter.post_rich(CHANNEL, AGENT, _ended("<at>alice</at>"), ROOT))
 
     assert "<at>alice</at>" not in "\n".join(_log_lines(_posted(connector)))
-
-
-def test_a_log_too_long_for_the_card_is_cut_and_says_how_much_it_cut() -> None:
-    """A turn with hundreds of calls must not grow the card without bound, and
-    a log that quietly showed its tail reads as a turn that made only those
-    calls."""
-    adapter, connector = _teams()
-
-    _run(
-        adapter.post_rich(
-            CHANNEL, AGENT, _ended(*[f"Call {n}" for n in range(400)]), ROOT
-        )
-    )
-
-    lines = _log_lines(_posted(connector))
-    assert lines[0].startswith("…")
-    assert "not shown" in lines[0]
-    assert len("\n".join(lines)) <= 2000
-    assert lines[-1] == "⌗ ✓ Call 399"

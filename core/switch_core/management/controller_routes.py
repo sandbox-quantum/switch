@@ -20,6 +20,7 @@ the beat onto one WebSocket; a protocol 1 controller is refused with 426.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -38,6 +39,9 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi import (
+    Path as PathParam,
+)
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -45,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.auth import ControllerPrincipal
+from switch_core.bridges.agent.callctx import switch_url_of
 from switch_core.bridges.agent.commands import RESET_NOT_SENT
 from switch_core.bridges.agent.dependencies import get_protocol, get_session
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -63,6 +68,10 @@ from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import AuditEvent, ServiceTokenIssuance, Tenant
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_blob_store import (
+    clear_storage_omissions,
+    consume_storage_omissions,
+)
 from switch_core.delivery.rest_notice import (
     MAX_REST_KEY_LENGTH,
     MAX_STOPPED,
@@ -208,11 +217,33 @@ ASSIGNMENT_FORMAT = hashlib.sha256(
 ).hexdigest()[:12]
 
 
-def _etag(revision: int) -> str:
-    return f'"{ASSIGNMENT_FORMAT}-{revision}"'
+def _etag(
+    revision: int,
+    skill_pieces: bool,
+    compact_at_tokens: bool,
+    room_skills: bool = False,
+) -> str:
+    # Skills as pieces change the assignment's shape, not its revision: a
+    # controller that starts taking them must not be told its saved inline
+    # assignment is unchanged. Room skills in its index the same way, for one
+    # that starts taking those. So does `compactAtTokens`: a controller that
+    # upgrades past COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION must not keep the
+    # assignment it saved with the key left out.
+    shape = (
+        ("-p" if skill_pieces else "")
+        + ("r" if room_skills else "")
+        + ("-c" if compact_at_tokens else "")
+    )
+    return f'"{ASSIGNMENT_FORMAT}{shape}-{revision}"'
 
 
-def _etag_matches(if_none_match: str | None, revision: int) -> bool:
+def _etag_matches(
+    if_none_match: str | None,
+    revision: int,
+    skill_pieces: bool,
+    compact_at_tokens: bool,
+    room_skills: bool = False,
+) -> bool:
     if if_none_match is None:
         return False
     for candidate in if_none_match.split(","):
@@ -221,7 +252,7 @@ def _etag_matches(if_none_match: str | None, revision: int) -> bool:
             return True
         if tag.startswith("W/"):
             tag = tag[2:]
-        if tag == _etag(revision):
+        if tag == _etag(revision, skill_pieces, compact_at_tokens, room_skills):
             return True
     return False
 
@@ -387,12 +418,71 @@ async def get_assignment(
     session: Session,
     if_none_match: Annotated[str | None, Header()] = None,
 ) -> Response:
+    clear_storage_omissions(session)
     assignment = await management.assignment(session, principal)
+    if consume_storage_omissions(session):
+        # A skill was omitted due to a missing or corrupt object in storage.
+        # Omit the ETag and never return 304 so the controller re-pulls in full
+        # on its next sync and heals once the object is readable again.
+        return JSONResponse(assignment)
     revision = assignment["revision"]
-    headers = {"ETag": _etag(revision)}
-    if _etag_matches(if_none_match, revision):
+    pieces = any("skill_index" in agent["definition"] for agent in assignment["agents"])
+    rooms = any(
+        "rooms" in agent["definition"].get("skill_index", {})
+        for agent in assignment["agents"]
+    )
+    compact = await management.assignment_takes_compact_at_tokens(session, principal)
+    headers = {"ETag": _etag(revision, pieces, compact, rooms)}
+    if _etag_matches(if_none_match, revision, pieces, compact, rooms):
         return Response(status_code=304, headers=headers)
     return JSONResponse(assignment, headers=headers)
+
+
+@router.get(
+    "/v1/management/controllers/{controller_id}/agents/{agent_id}/skills/{digest}"
+)
+async def get_skill_piece(
+    agent_id: str,
+    digest: Annotated[str, PathParam(pattern=r"^[0-9a-f]{64}$")],
+    principal: PathController,
+    management: Management,
+    session: Session,
+) -> Response:
+    """One skill as a piece (`skill_delivery`): its files, base64, by digest.
+
+    For a controller that takes skills as pieces: its assignment names each
+    agent's skills by digest, and it downloads the ones it lacks here. Only an
+    agent placed on this controller, and only a digest that agent is delivered
+    now; anything else is 404. A piece's content never changes, so a response
+    may be kept.
+    """
+    clear_storage_omissions(session)
+    piece = await management.skill_piece(session, principal, agent_id, digest)
+    if piece is None:
+        if consume_storage_omissions(session):
+            # The skill's stored files can't be read right now: ask again later.
+            raise ManagementError(
+                503,
+                reason_codes.INTERNAL,
+                "This skill's files can't be read right now.",
+                retryable=True,
+            )
+        raise ManagementError(
+            404,
+            reason_codes.NOT_FOUND,
+            "No agent of this controller is delivered a skill with that digest.",
+        )
+    return JSONResponse(
+        {
+            "name": piece.name,
+            "digest": piece.digest,
+            "files": [
+                {"path": path, "bytes": base64.b64encode(data).decode("ascii")}
+                for path, data in sorted(piece.files.items())
+            ],
+        },
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @router.put("/v1/management/controllers/{controller_id}/status")
@@ -1296,6 +1386,7 @@ async def _receive(
                 principal=principal,
                 protocol=protocol,
                 authenticator=authenticator,
+                switch_url=switch_url_of(websocket.url.scheme, websocket.url.netloc),
             )
             continue
         if kind != "pong":
@@ -1336,6 +1427,7 @@ def _start_call(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> None:
     """Answer a call from a task of its own, so that a slow call holds up
     neither the others nor the beat."""
@@ -1360,6 +1452,7 @@ def _start_call(
                 principal=principal,
                 protocol=protocol,
                 authenticator=authenticator,
+                switch_url=switch_url,
             )
         )
 

@@ -283,7 +283,7 @@ describe('executeOperation', () => {
     ).toMatchObject({ error: { code: 'validation_error' } });
   });
 
-  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode, Kiro and Copilot in through a browser, and no other provider', async () => {
+  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode, Kiro, Copilot, Pi and Cline in through a browser, and no other provider', async () => {
     const started: string[] = [];
     const { deps: d } = deps({
       signInWithBrowser: async (operationId, provider) => {
@@ -301,10 +301,11 @@ describe('executeOperation', () => {
       outcome: 'succeeded',
       output: { provider: claudeStatus },
     });
-    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro', 'copilot'])
+    // Pi's and Cline's ChatGPT sign-in, which `signInWithBrowser` runs on a box alone.
+    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro', 'copilot', 'pi', 'cline'])
       expect(await executeOperation(login(provider), d)).toMatchObject({ outcome: 'succeeded' });
-    expect(await executeOperation(login('pi'), d)).toMatchObject({
-      error: { code: 'operation_unsupported', message: expect.stringContaining('pi') },
+    expect(await executeOperation(login('goose'), d)).toMatchObject({
+      error: { code: 'operation_unsupported', message: expect.stringContaining('goose') },
     });
     expect(started).toEqual([
       'op-1:claude',
@@ -313,7 +314,63 @@ describe('executeOperation', () => {
       'op-1:opencode',
       'op-1:kiro',
       'op-1:copilot',
+      'op-1:pi',
+      'op-1:cline',
     ]);
+  });
+
+  it("signs Kiro in with the account the person chose, and refuses a choice it can't read", async () => {
+    const chosen: unknown[] = [];
+    const { deps: d } = deps({
+      signInWithBrowser: async (_operationId, _provider, options) => {
+        chosen.push(options);
+        return { outcome: 'succeeded', output: { provider: claudeStatus } };
+      },
+    });
+    const login = (provider: string, kiro: unknown) =>
+      operation({
+        kind: 'provider.login',
+        agent_id: null,
+        params: { provider, method: 'browser', ...(kiro === undefined ? {} : { kiro }) },
+      });
+    for (const via of ['builder-id', 'google', 'github'])
+      expect(await executeOperation(login('kiro', { via }), d)).toMatchObject({
+        outcome: 'succeeded',
+      });
+    await executeOperation(
+      login('kiro', {
+        via: 'identity-center',
+        start_url: 'https://example-org.awsapps.com/start',
+        region: 'eu-west-1',
+      }),
+      d
+    );
+    await executeOperation(login('kiro', undefined), d);
+    // Another provider's sign-in takes no Kiro choice.
+    await executeOperation(login('copilot', { via: 'google' }), d);
+    expect(chosen).toEqual([
+      { kiro: { via: 'builder-id' } },
+      { kiro: { via: 'google' } },
+      { kiro: { via: 'github' } },
+      {
+        kiro: {
+          via: 'identity-center',
+          startUrl: 'https://example-org.awsapps.com/start',
+          region: 'eu-west-1',
+        },
+      },
+      {},
+      {},
+    ]);
+    for (const bad of [
+      { via: 'facebook' },
+      { via: 'identity-center', region: 'eu-west-1' },
+      'google',
+    ])
+      expect(await executeOperation(login('kiro', bad), d)).toMatchObject({
+        error: { code: 'validation_error' },
+      });
+    expect(chosen).toHaveLength(6);
   });
 
   it('answers any other kind with operation_unsupported', async () => {

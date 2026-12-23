@@ -1,3 +1,4 @@
+import type { ModelChoice } from '@switch-console/shared/session-v1';
 import type { McpServerSpec, ProviderCapabilities, RuntimeMode } from '../adapter';
 import type {
   ApprovalDecision,
@@ -147,6 +148,31 @@ export interface AcpProviderHooks {
    * does not know.
    */
   listsItsModels?(binaryPath: string, env: Record<string, string>): boolean;
+  /**
+   * The model the launch's environment names (Cline's `CLINE_MODEL`, from a
+   * model provider login), for an agent that starts on it only when it lists
+   * it and otherwise on a default of its own. Where the session starts on
+   * another model and lists none by this id, it is selected over ACP, which
+   * the agent takes as given. A model chosen for the session comes first.
+   */
+  launchModel?(env: Record<string, string>): string | undefined;
+  /**
+   * The session's own id for `model`, a model chosen for the agent, where the
+   * agent offers it under another id (Junie offers a Bedrock login's
+   * `eu.anthropic.claude-opus-5-5` as `v1:20:proxy:<proxy>:claude-opus-5-5`).
+   * Undefined keeps `model` as it is.
+   */
+  sessionModelId?(
+    model: string,
+    offered: readonly ModelChoice[],
+    env: Record<string, string>
+  ): string | undefined;
+  /**
+   * Lines of the agent's standard error that say nothing about why it failed
+   * (Junie's banner, naming its pid and log file), left out of the message a
+   * failed session start ends with.
+   */
+  stderrNoise?: RegExp;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
   /**
@@ -344,9 +370,10 @@ export interface AcpProviderHooks {
    * What a person can do about a failure the agent reported, where its own
    * words name a cause Switch knows (an organization's policy, say): added
    * on a line of its own to the message a failed turn or session start ends
-   * with, which the room shows. Undefined leaves the message as it is.
+   * with, which the room shows. `env` is the environment the session's agent
+   * runs with. Undefined leaves the message as it is.
    */
-  explainFailure?(message: string): string | undefined;
+  explainFailure?(message: string, env: Record<string, string>): string | undefined;
   /**
    * The failure a turn's closing reply reports, for an agent that answers a
    * failed prompt with the error written into its reply and a normal end of
@@ -381,6 +408,13 @@ export interface AcpProviderHooks {
    * agent's title.
    */
   toolTitle?(toolCall: AcpToolCall): string | undefined;
+  /**
+   * What a tool call's update shows, given the text of its `content`, for an
+   * agent whose `rawOutput` is a record of its own rather than words to show
+   * (Qwen's shell result, or the whole file it wrote). Undefined shows the
+   * content followed by the raw output as JSON.
+   */
+  toolResultText?(toolCall: AcpToolCall, content: string): string | undefined;
   /**
    * The ACP `kind` of a tool call, for an agent that doesn't label its tools
    * (Cline marks every one `other`). Consulted before the call's own `kind`;

@@ -1,4 +1,5 @@
-import { type TemplateSummary, fetchTemplateContent, fetchTemplates } from "../../data/api";
+import type { TemplateSummary } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
 import type { TemplateDraft } from "../resources/CreateTemplateDialog";
 import { copyName } from "./templateRows";
 
@@ -6,8 +7,8 @@ import { copyName } from "./templateRows";
  * stored, under a copy name `viewerId` does not already use. */
 export async function duplicateDraft(template: TemplateSummary, viewerId: string): Promise<TemplateDraft> {
   const [content, mine] = await Promise.all([
-    fetchTemplateContent(template.id),
-    fetchTemplates({ owner_id: viewerId }),
+    templateLibrary.content(template.id),
+    templateLibrary.list({ owner_id: viewerId }),
   ]);
   return {
     name: copyName(template.name, new Set(mine.map((t) => t.name))),

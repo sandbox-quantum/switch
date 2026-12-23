@@ -70,7 +70,11 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD, SKILLS
+from switch_core.feature_flags import (
+    ADDITIONAL_AGENT_PROVIDERS,
+    GROK_BUILD,
+    SKILLS,
+)
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router
@@ -175,7 +179,11 @@ def protocol_service(
     svc.client_lifecycle = _FakeClientLifecycle(session_factory)  # type: ignore[assignment]
     svc.collab_lifecycle = _NoBridges()  # type: ignore[assignment]
     svc.config = SimpleNamespace(  # type: ignore[assignment]
-        keyring=TEST_KEYRING, third_party_avatars_enabled=True
+        keyring=TEST_KEYRING,
+        third_party_avatars_enabled=True,
+        https_hosts=frozenset(),
+        # Skills off: a room's payload carries no room skill index.
+        feature_flags={},
     )
     svc.telemetry = None
     svc.event_buffer = db_buffer_on(session_factory)
@@ -331,6 +339,9 @@ def build_harness(
         OrganizationStore()
     )
     gateway_app.dependency_overrides[gw_deps.get_protocol] = lambda: protocol
+    gateway_app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
+        protocol.client_lifecycle
+    )
     gateway_app.dependency_overrides[gw_deps.get_template_store] = lambda: (
         TemplateStore()
     )

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ConnectorApp, ConnectorApps } from "../../data/api";
+import type { ConnectorApp, ConnectorApps } from "@switch-console/switch-client/contracts/connectors";
 import ConnectorAppsPage from "./ConnectorAppsPage";
 import { PUBLIC_URL_BANNER } from "./connectorApps";
 import { app } from "./testFixtures";
@@ -390,7 +390,7 @@ describe("ConnectorAppsPage", () => {
     const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
     window.history.replaceState(null, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
-    expect(await screen.findByText("Contents, Pull requests: read and write")).toBeTruthy();
+    expect(await screen.findByText("Contents, Pull requests, Issues: read and write")).toBeTruthy();
     expect(
       (screen.getByRole("checkbox", { name: "Only my account can install it" }) as HTMLInputElement).checked,
     ).toBe(false);

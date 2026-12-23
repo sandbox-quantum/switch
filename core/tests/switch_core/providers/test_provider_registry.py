@@ -259,12 +259,14 @@ class TestANewProvider:
             "supports_auto_mode": True,
             "new_agent_auto_mode": True,
             "new_agent_auto_approve": False,
+            "new_agent_auto_approve_on_cloud": False,
             # A provider opts into each of these by setting its field.
             "login_kinds": [],
             "browser_sign_in": None,
             "cloud": None,
             "local_sign_in": False,
             "model_key": None,
+            "steers_mid_turn": False,
         }
         assert advanced.json()["providers"]["newcli"] == {"fields": []}
 
@@ -303,7 +305,9 @@ class TestANewProvider:
         self, new_provider: AgentProvider
     ) -> None:
         spec, options, metadata = _known_agent_registration(
-            DefinitionV1(provider="newcli", directory="/w"), None
+            DefinitionV1(provider="newcli", directory="/w"),
+            None,
+            provider_changed=False,
         )
         assert spec.provider is new_provider
         assert metadata == {
@@ -471,6 +475,14 @@ def test_a_new_agent_starts_with_bypass_on_only_on_cursor() -> None:
         new_agent_auto_approve("nope")
 
 
+def test_a_new_agent_on_a_cloud_machine_also_starts_with_bypass_on_pi() -> None:
+    assert {
+        p.id for p in agent_providers() if new_agent_auto_approve(p.id, cloud=True)
+    } == {"cursor", "pi"}
+    assert new_agent_auto_approve("pi") is False
+    assert new_agent_auto_approve("pi", cloud=True) is True
+
+
 def test_only_a_provider_without_auto_mode_starts_new_agents_with_bypass_on() -> None:
     with pytest.raises(ValueError, match="only a provider with no auto mode"):
         AgentProvider(
@@ -479,6 +491,14 @@ def test_only_a_provider_without_auto_mode_starts_new_agents_with_bypass_on() ->
             sign_in_command="newcli login",
             flag=None,
             new_agent_auto_approve=True,
+        )
+    with pytest.raises(ValueError, match="only a provider with no auto mode"):
+        AgentProvider(
+            id="newcli",
+            label="New CLI",
+            sign_in_command="newcli login",
+            flag=None,
+            new_agent_auto_approve_on_cloud=True,
         )
 
 

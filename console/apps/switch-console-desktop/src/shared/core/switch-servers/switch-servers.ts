@@ -21,11 +21,11 @@ import type {
   DefaultRoutingMode,
   RoomRouting,
   RoomRoutingChange,
-} from '@switch-console/chat-ui/contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**
@@ -424,6 +424,10 @@ export type RemoteAgentSummary = {
    * server older than the field, which reads the same as open. */
   addressingPolicy: AddressingPolicy | null;
   midTurnDelivery?: 'steer' | 'queue';
+  /** Whether the agent's CLI can take a message into a running turn at all:
+   * false where `midTurnDelivery` changes nothing, null for an agent of no
+   * known provider or a server older than the field. */
+  steersMidTurn?: boolean | null;
   /** Absolute URL of the agent's own icon, or null when it has none. Null is
    * the ordinary state rather than an error: the display layer draws a
    * name-derived avatar instead, so the fallback can change without every
@@ -589,6 +593,9 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   /** What each member agent runs with in this room in place of its own
    * settings, by agent id; an agent that runs here as everywhere is missing. */
   agentRoomSettings: Record<string, RoomAgentSettings>;
+  /** Whether the viewer may put skills on the room or take them off (its
+   * owner and room admins). Absent where the server has no skills on rooms. */
+  canAttachSkills?: boolean;
   /** The member agents whose settings for this room the viewer may change. */
   agentSettingsEditable: string[];
   /** For each of those agents, the advanced settings its provider takes for a room. */
@@ -603,6 +610,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   transportRoomId: string | null;
   /** When the room was archived, or null while it is in use. */
   archivedAt: string | null;
+  /** A workspace admin froze it: read-only, as archived. */
+  frozen?: boolean;
   /** What happens to a message here that tags no agent, and where that
    * comes from. Undefined from a server that predates one routing mode per room. */
   routing?: RoomRouting;
@@ -821,6 +830,12 @@ export type RemoteBridge = {
    * field reports.
    */
   attention: string | null;
+  /**
+   * The email of the account the connection makes a bot per agent with (a
+   * Zulip connection's agent bots owner), shown to a workspace admin; null when
+   * it makes none, to anyone else, and from a server predating the field.
+   */
+  agentBotsOwner: string | null;
   /**
    * True only for a running bridge on Switch's distributed Microsoft Teams
    * app — the one installed by a Microsoft admin approving Switch's own app,

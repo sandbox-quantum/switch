@@ -44,6 +44,9 @@ class MessagingPlatform:
     #: The platform's logo as SVG markup, or None where the adapter ships none.
     #: Drawn by Console as an image, never inlined into a page.
     icon_svg: str | None
+    #: Whether people there treat a channel's threads as one conversation
+    #: (`PlatformAdapter.threads_share_context`).
+    threads_share_context: bool
 
 
 _REGISTERED: dict[str, MessagingPlatform] = {}
@@ -91,3 +94,22 @@ def display_name(key: str) -> str:
         return platform.display_name
     words = key.replace("_", " ").strip()
     return words[:1].upper() + words[1:] if words else key
+
+
+def threads_share_context(key: str | None) -> bool:
+    """Whether people on the platform registered as `key` treat a channel's
+    threads as one conversation. False for a room on no platform, and for a
+    key nobody registered."""
+    platform = lookup(key)
+    return platform is not None and platform.threads_share_context
+
+
+def threads_share_context_named(name: str | None) -> bool:
+    """`threads_share_context` for the platform a reader knows by `name`, its
+    display name, as a message delivered to an agent names it
+    (`MessagePayload.platform`). False for none, and for a name no registered
+    platform has."""
+    return name is not None and any(
+        platform.display_name == name and platform.threads_share_context
+        for platform in _REGISTERED.values()
+    )

@@ -1163,6 +1163,75 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
   });
 });
 
+it('says on a card what a GitHub grant goes without, and opens where that is added', async () => {
+  const reach: GrantReach = {
+    state: 'ok',
+    checked_at: '2026-12-01T09:00:00Z',
+    repositories: [{ id: 1, name: 'ada/repo-1', state: 'ok', reason: null, fix_url: null }],
+  };
+  const withheld = [
+    {
+      permission: 'issues',
+      level: 'write' as const,
+      given: null,
+      missing_from: 'installation' as const,
+      account: 'ada',
+      url: 'https://github.com/settings/installations/7',
+    },
+  ];
+  workspaces.getServiceConnections.mockResolvedValue([
+    entry({
+      slug: 'github',
+      name: 'GitHub',
+      status: 'connected',
+      external_identity: 'ada',
+      pass_through: false,
+    }),
+  ]);
+  workspaces.getGitHubConnection.mockResolvedValue({
+    status: 'connected',
+    login: 'ada',
+    install_url: null,
+    installations: [{ id: 7, account: 'ada', repositories: [{ id: 1, name: 'ada/repo-1' }] }],
+  });
+  workspaces.getConnectionAgents.mockResolvedValue([
+    {
+      agent_id: 'm1',
+      name: 'M1',
+      granted: true,
+      grant: {
+        access: 'write',
+        resources: { installation_id: 7, repository_ids: [1] },
+        reach,
+        withheld_permissions: withheld,
+      },
+      addressing_open: false,
+    },
+  ]);
+  workspaces.checkServiceGrant.mockResolvedValue({
+    service: 'github',
+    name: 'GitHub',
+    access: 'write',
+    resources: {},
+    summary: '',
+    reach,
+    withheld_permissions: withheld,
+  });
+  const page = await render();
+
+  await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
+  await act(async () => button(/^GitHub/, grid(page)!)!.click());
+  const line = () => page.querySelector<HTMLElement>('[data-testid="connector-agent-withheld-m1"]');
+  await vi.waitFor(() => expect(line()?.textContent).toBe('No Issues for nowReview on GitHub'));
+  expect(line()!.title).toContain("ada hasn't accepted it for the Switch GitHub App yet");
+  expect(page.querySelector('[data-testid="connector-agent-warning-m1"]')).toBeNull();
+  await act(async () => button(/^Review on GitHub$/, line()!)!.click());
+  expect(opened).toHaveBeenCalledWith(
+    'https://github.com/settings/installations/7',
+    'Could not open GitHub'
+  );
+});
+
 it('marks GitHub grants that fall short, and fixes one from its card', async () => {
   const repository = (id: number, missing: string | null) => ({
     id,
@@ -1554,7 +1623,7 @@ it('offers no Add custom connector on a server with custom_connectors off', asyn
   expect(button(/^Add custom connector$/, page)).toBeUndefined();
 });
 
-it('adds a custom connector that takes no sign-in, then opens its page with its tools', async () => {
+it('adds a custom connector that takes no sign-in, testing it first, then opens its page with Add agent open and its tools', async () => {
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
   workspaces.fetchCustomConnectorIcon.mockResolvedValue(null);
   workspaces.inspectCustomConnector.mockResolvedValue({
@@ -1586,26 +1655,13 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       .find((each) => each.textContent === label)!
       .closest('[data-slot="field"]')!
       .querySelector('input')!;
-  const checkConnector = async () => {
-    await act(async () => button(/^Check connector$/, dialog()!)!.click());
-    await vi.waitFor(() => expect(button(/^Test connector$/, dialog()!)).toBeDefined());
-  };
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
+  await act(async () => button(/^Check connector$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
-  await checkConnector();
   await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
   await userEvent.fill(field('Name'), 'Acme');
-  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
-  await act(async () => button(/^Test connector$/, dialog()!)!.click());
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
-  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
-  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp/x');
-  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
-  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
-  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
-  await checkConnector();
-  await act(async () => button(/^Test connector$/, dialog()!)!.click());
-  await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   await act(async () => button(/^Add connector$/, dialog()!)!.click());
 
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Acme'));
@@ -1625,6 +1681,19 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       audience: 'personal',
     },
   });
+  expect(workspaces.testCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    auth: {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'none',
+      header_name: null,
+      header_prefix: null,
+      api_key: null,
+    },
+  });
+  await vi.waitFor(() =>
+    expect(page.querySelector('input[aria-label="Search agents to add"]')).not.toBeNull()
+  );
   const tools = () => page.querySelector<HTMLElement>('section[aria-label="Tools"]');
   await vi.waitFor(() => expect(tools()?.textContent).toContain('ask_question'));
   expect(tools()!.textContent).toContain('1 tool changes data. They are marked.');

@@ -25,7 +25,8 @@ export type LocalControllers = {
    * key Switch reports for it, as before.
    */
   thisComputerKeyed?: boolean;
-  sshHosts: { controllerId: string; sshHost: string }[];
+  /** `cleanup`: a failed set-up's device, still being cleaned up (`MachineLocal`). */
+  sshHosts: { controllerId: string; sshHost: string; cleanup?: true }[];
 };
 
 /** A provider report as the New agent form offers it: ready, or why not. */
@@ -64,8 +65,11 @@ export function machineLocal(
   local: LocalControllers
 ): MachineLocal {
   if (controller.id === local.thisComputer) return { kind: 'this-computer' };
-  const sshHost = local.sshHosts.find((host) => host.controllerId === controller.id)?.sshHost;
-  return sshHost ? { kind: 'ssh-host', sshHost } : null;
+  const host = local.sshHosts.find((one) => one.controllerId === controller.id);
+  if (!host) return null;
+  return host.cleanup
+    ? { kind: 'ssh-host', sshHost: host.sshHost, cleanup: true }
+    : { kind: 'ssh-host', sshHost: host.sshHost };
 }
 
 function ownedMachine(controller: ManagementController, local: LocalControllers): OwnedMachine {
@@ -86,6 +90,9 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
     browserSignIn: controller.browserSignIn,
     // Said only by a server that knows box model logins.
     ...(typeof controller.modelLogins === 'boolean' ? { modelLogins: controller.modelLogins } : {}),
+    ...(typeof controller.antigravityVertex === 'boolean'
+      ? { antigravityVertex: controller.antigravityVertex }
+      : {}),
     cloud,
     workspacesDir: controller.workspacesDir,
     os: controller.os,
@@ -127,6 +134,7 @@ export function machineDetails(
       version: controller.version,
       connection: controller.connection,
       release: controller.release,
+      releaseWithheld: controller.releaseWithheld,
       updatedBy: report?.updatedBy ?? null,
       update: report?.update ?? null,
       resources: report?.resources ?? null,

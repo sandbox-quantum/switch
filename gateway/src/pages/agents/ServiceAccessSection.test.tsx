@@ -2,13 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  type AgentDetail,
-  type GitHubConnection,
-  OWNER_ONLY_POLICY,
-  type ServiceConnection,
-  type ServiceGrants,
-} from "../../data/api";
+import type {
+  GitHubConnection,
+  ServiceConnection,
+  ServiceGrants,
+} from "@switch-console/switch-client/contracts/connectors";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
 import { useAuth } from "../../data/AuthContext";
 import ServiceAccessSection, {
   BY_COMMAND,
@@ -208,6 +208,35 @@ describe("ServiceAccessSection", () => {
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
     expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("Partial access · 1 of 2 repositories");
     expect(screen.getByRole("button", { name: "Fix access" })).toBeTruthy();
+  });
+
+  it("says who has to add a permission the grant's last token was made without, and where", async () => {
+    mockServer({
+      ...GRANTED,
+      grants: [
+        {
+          ...GRANTED.grants[0]!,
+          withheld_permissions: [
+            {
+              permission: "issues",
+              level: "write",
+              given: null,
+              missing_from: "installation",
+              account: "example-org",
+              url: "https://github.com/organizations/example-org/settings/installations/7",
+            },
+          ],
+        },
+      ],
+    });
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    const note = await screen.findByTestId("grant-withheld-github");
+    expect(note.textContent).toContain(
+      "No Issues for now: example-org hasn't accepted it for the Switch GitHub App yet.",
+    );
+    expect(screen.getByRole("link", { name: "Review on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/example-org/settings/installations/7",
+    );
   });
 
   it("offers no Fix access on a grant made as another account where it can't be granted again", async () => {

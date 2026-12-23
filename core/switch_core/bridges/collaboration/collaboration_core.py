@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -21,15 +22,32 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
+from fastapi import HTTPException
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import is_prompt_token
+from switch_core.account_links import is_prompt_token, prompt_offer_in
+from switch_core.accounts.suspension import (
+    ACCOUNT_SUSPENDED_MESSAGE,
+    owner_is_suspended,
+)
 from switch_core.agent_display_name import (
     agent_label_with_identifier,
     defuse_label_markup,
 )
+from switch_core.agent_secrets.forms import (
+    ANSWER_ACTION,
+    DELIVERIES,
+    GONE,
+    answer_card,
+    answer_from_value,
+    deliverable_machine,
+    infer_delivery,
+    waiting_request,
+)
+from switch_core.agent_secrets.requests import with_answer_button
+from switch_core.agent_secrets.schemas import SECRETS_OFF
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -55,6 +73,7 @@ from switch_core.bridges.collaboration.adapter import (
     SupportsReadBack,
     SupportsSharedConnection,
     agent_identity,
+    failure_without_message,
     gone_for_certain,
     refused_as_gone,
 )
@@ -81,10 +100,12 @@ from switch_core.bridges.collaboration.models import (
     InboundMessageEdited,
     InboundPostRefused,
     InboundReaction,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
     PendingFile,
+    SecretForm,
     readable_size,
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
@@ -109,6 +130,8 @@ from switch_core.clients.admin_messages import (
     PLATFORM_MARKER,
     RELAY_FAILED_ABOUT_KEY,
     SAID_FOR_AGENT_FLAG,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
     OnBehalfOf,
@@ -118,6 +141,7 @@ from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.clients.workspace_consumer import RelayFailed
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.fingerprint import Fingerprint
+from switch_core.db.integrity import is_unique_violation
 from switch_core.db.models import (
     Agent,
     BridgeMessageMap,
@@ -125,6 +149,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     Message,
+    User,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -151,8 +176,13 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
-from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
+from switch_core.delivery.send_limits import (
+    STOP_COMMANDS,
+    MessageRefused,
+    SendRateLimited,
+)
 from switch_core.events import typed_command
+from switch_core.feature_flags import agent_secrets_enabled
 from switch_core.invite_offers import (
     INVITE_OFFERS_KEY,
     InviteOffer,
@@ -160,6 +190,7 @@ from switch_core.invite_offers import (
     invite_notice_text,
     invite_offers_content,
     invite_offers_in,
+    offer_for,
     pressed_offer,
     suggested_invites,
 )
@@ -175,7 +206,7 @@ from switch_core.private_channel_rooms import notice_poster
 from switch_core.process_lease import LEASE_TTL, RENEW_EVERY_SECONDS
 from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
-from switch_core.room_invites import chat_invite_refusal
+from switch_core.room_invites import chat_invite_refusal, unnamed_inviter_may_invite
 from switch_core.room_read_only import ReadOnlyState, RoomReadOnly, read_only_state
 from switch_core.room_service import RoomAgentsFull, RoomCreateConfig, TakenOver
 from switch_core.room_wide_mention import is_room_wide_mention
@@ -183,6 +214,7 @@ from switch_core.session_activity.bridge_answers import ApprovalAnswers
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.publisher import (
     AgentSessionActivityPublisher,
+    StopTarget,
 )
 from switch_core.session_activity.service import (
     AgentSessionActivityService,
@@ -334,6 +366,7 @@ def _log_id(value: object) -> str:
 # logged as a warning by this process; see `_sync_agent_identities`.
 _IDENTITY_FAILURES_SEEN: set[tuple[str, str, str]] = set()
 _IDENTITY_FAILURES_SEEN_MAX = 2000
+_IDENTITY_RETRY_DELAYS: tuple[float, ...] = (2.0, 10.0, 30.0)
 
 _InboundEventT = TypeVar(
     "_InboundEventT",
@@ -348,6 +381,7 @@ _InboundEventT = TypeVar(
     InboundMessageEdited,
     InboundChannelRemoved,
     InboundReaction,
+    InboundSecretAnswer,
     InboundPostRefused,
 )
 
@@ -505,6 +539,25 @@ class _PendingOutboundGroup:
 # remembers at once. A conversation is one notice rather than one per message.
 LOBBY_NOTICE_EVERY_SECONDS = 600.0
 _LOBBY_NOTICE_SENDERS_MAX = 4096
+
+# How many commands one person may type in the app's direct chat in a minute.
+# The rest are not run, and only the first of them is answered, until a minute
+# has passed with fewer: every answer is a call against the bot's budget at
+# its platform, which one person typing on would otherwise spend for every
+# room the bridge serves. A command that stops an agent in the person's own
+# buddy room is never held back (`_stops_an_agent_in_own_buddy_room`).
+LOBBY_COMMANDS_PER_MINUTE = 6
+_LOBBY_COMMAND_WINDOW_SECONDS = 60.0
+
+
+@dataclass
+class _LobbyCommands:
+    """The commands one person typed in the app's direct chat in the last
+    minute (`_lobby_command_allowed`): when each arrived, run or not, and
+    whether they were told of the limit since one was last run."""
+
+    arrived: deque[float]
+    told: bool
 
 
 # How long a channel the app was just added to waits before saying it has no
@@ -745,6 +798,8 @@ class CollaborationCore:
     _connection_notice_task: asyncio.Task[None] | None = None
     _read_back_done: asyncio.Event | None = None
     _identities_begun: asyncio.Event | None = None
+    _identities_first_pass: asyncio.Event | None = None
+    _identity_wake: asyncio.Event | None = None
     _receipts = MessagingEventReceiptStore()
     _inbound_limits: InboundLimits = DEFAULT_INBOUND_LIMITS
     _downloads: asyncio.Semaphore | None = None
@@ -864,6 +919,9 @@ class CollaborationCore:
         # Who wrote to the app directly and was told agents don't answer
         # there, and when (`_lobby_notice_due`).
         self._lobby_notice_sent: dict[str, float] = {}
+        # When each command typed in the app's direct chat in the last minute
+        # arrived, per sender (`_lobby_command_allowed`).
+        self._lobby_commands: dict[str, _LobbyCommands] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -901,6 +959,8 @@ class CollaborationCore:
         # agents do, for the provisioning run going or the next one.
         self._identities_stale = False
         self._identities_owed: set[str] = set()
+        self._identities_first_pass = None
+        self._identity_wake = None
         self._channel_type_refresh_task: asyncio.Task[None] | None = None
         self._connection_notice_task: asyncio.Task[None] | None = None
         # Lining rooms up with their channels' member lists: one pass over
@@ -1172,6 +1232,7 @@ class CollaborationCore:
     async def _start(self) -> None:
         await self._load_channel_map()
         await self._load_existing_human_actors()
+        self._adapter.set_linked_member_check(self._is_linked_member)
         self._adapter.set_channel_migration_handler(self._handle_channel_migrated)
         self._adapter.set_channel_type_handler(self._record_channel_type)
         self._adapter.set_channel_rename_handler(self._handle_channel_named)
@@ -1204,6 +1265,9 @@ class CollaborationCore:
         # buttons (CHOO-4121) come back this way on every platform with any.
         self._adapter.set_interaction_handler(
             self._traced("interaction", self._hearing(self._handle_inbound_interaction))
+        )
+        self._adapter.set_secret_answer_handler(
+            self._traced("secret_answer", self._handle_secret_answer)
         )
         if self._activity_publisher is not None:
             self._adapter.set_activity_resolver(
@@ -1291,6 +1355,7 @@ class CollaborationCore:
         self._read_back_owed = since
         self._read_back_done = asyncio.Event()
         self._identities_begun = asyncio.Event()
+        self._identities_first_pass = asyncio.Event()
 
     def _start_read_back(self) -> None:
         """In the background, once: a channel's history is a platform call,
@@ -1313,9 +1378,13 @@ class CollaborationCore:
         if self._adapter.listens_through_agent_identities:
             assert self._identities_begun is not None
             await self._identities_begun.wait()
-            identities = self._identity_task
-            if identities is not None and not identities.done():
-                await asyncio.wait({identities})
+            first_pass = getattr(self, "_identities_first_pass", None)
+            if first_pass is not None:
+                await first_pass.wait()
+            else:
+                identities = self._identity_task
+                if identities is not None and not identities.done():
+                    await asyncio.wait({identities})
         if not await self._until_listening(self._adapter):
             self._read_back_owed = None
             logger.warning(
@@ -1504,6 +1573,7 @@ class CollaborationCore:
             self._identities_stale = True
         else:
             self._identities_owed.update(client_ids)
+        self._wake_identity_run()
         if not self._awaiting_shared_connection():
             self._start_identity_run()
 
@@ -1655,7 +1725,25 @@ class CollaborationCore:
         replaced.
         """
         self._identities_stale = True
+        self._wake_identity_run()
         self._start_identity_run()
+
+    def _ensure_identity_wake(self) -> asyncio.Event:
+        wake = getattr(self, "_identity_wake", None)
+        if wake is None:
+            wake = asyncio.Event()
+            self._identity_wake = wake
+        return wake
+
+    def _wake_identity_run(self) -> None:
+        wake = getattr(self, "_identity_wake", None)
+        if wake is not None:
+            wake.set()
+
+    def _mark_identities_first_pass(self) -> None:
+        first_pass = getattr(self, "_identities_first_pass", None)
+        if first_pass is not None:
+            first_pass.set()
 
     def _start_identity_run(self) -> None:
         if self._identity_task is not None and not self._identity_task.done():
@@ -1676,22 +1764,45 @@ class CollaborationCore:
             await self._run_agent_identities_unbound()
 
     async def _run_agent_identities_unbound(self) -> None:
+        attempt = 0
         try:
             while True:
                 if self._identities_stale:
                     self._identities_stale = False
                     self._identities_owed = set()
-                    await self._create_agent_identities()
+                    failed = await self._create_agent_identities()
+                    self._mark_identities_first_pass()
                 elif self._identities_owed:
                     owed, self._identities_owed = self._identities_owed, set()
                     try:
-                        await self._update_agent_identities(owed)
+                        failed = await self._update_agent_identities(owed)
                     except BaseException:
                         # Read again by the next run, whatever starts it.
                         self._identities_owed |= owed
                         raise
+                    self._mark_identities_first_pass()
                 else:
                     break
+                if self._identities_stale or self._identities_owed:
+                    attempt = 0
+                    continue
+                if not failed or attempt >= len(_IDENTITY_RETRY_DELAYS):
+                    break
+                delay = _IDENTITY_RETRY_DELAYS[attempt]
+                attempt += 1
+                wake = self._ensure_identity_wake()
+                wake.clear()
+                if self._identities_stale or self._identities_owed:
+                    attempt = 0
+                    continue
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=delay)
+                except TimeoutError:
+                    pass
+                if self._identities_stale or self._identities_owed:
+                    attempt = 0
+                else:
+                    self._identities_stale = True
         except asyncio.CancelledError:
             logger.info(
                 "%s identity provisioning cancelled before finishing",
@@ -1702,8 +1813,10 @@ class CollaborationCore:
             logger.exception(
                 "%s identity provisioning stopped unexpectedly", self._bridge_type
             )
+        finally:
+            self._mark_identities_first_pass()
 
-    async def _create_agent_identities(self) -> None:
+    async def _create_agent_identities(self) -> bool:
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -1711,16 +1824,17 @@ class CollaborationCore:
         current = {agent.id: agent_identity(agent) for agent in agents}
         self._agent_view = current
         self._agent_of_client = {agent.client_id: agent.id for agent in agents}
-        await self._sync_agent_identities(current, sorted(self._provisioned_agents))
+        return await self._sync_agent_identities(
+            current, sorted(self._provisioned_agents)
+        )
 
-    async def _update_agent_identities(self, client_ids: set[str]) -> None:
+    async def _update_agent_identities(self, client_ids: set[str]) -> bool:
         """`_create_agent_identities` for the agents of `client_ids` only:
         their rows are read and the rest of the tenant's agents are taken as
         this copy last read them, which with thousands of agents is the
         difference between reading one row per change and every row."""
         if self._agent_view is None:
-            await self._create_agent_identities()
-            return
+            return await self._create_agent_identities()
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -1740,13 +1854,13 @@ class CollaborationCore:
                 self._agent_of_client[client_id] = agent.id
                 view[agent.id] = agent_identity(agent)
                 changed.add(agent.id)
-        await self._sync_agent_identities(
+        return await self._sync_agent_identities(
             view, sorted(changed & self._provisioned_agents.keys())
         )
 
     async def _sync_agent_identities(
         self, current: dict[str, AgentIdentity], compared: list[str]
-    ) -> None:
+    ) -> bool:
         """Bring the platform in line with `current`, the tenant's agents:
         the agents of `compared` this copy gave an identity to are renamed,
         relabelled or let go of to match it, then every agent's identity is
@@ -1761,7 +1875,8 @@ class CollaborationCore:
                     "Failed to read the %s identities of the tenant's agents",
                     self._bridge_type,
                 )
-            return
+                return True
+            return False
         # Deleted, renamed or relabelled since the last run here, wherever that
         # was served: a change served by another process reaches this copy of
         # the bridge only through a re-read.
@@ -1828,6 +1943,7 @@ class CollaborationCore:
                 self._bridge_type,
                 len(current),
             )
+        return bool(failures)
 
     async def _ensure_channel_captures(self) -> None:
         """Ask the adapter to (re)establish server-side message capture for this
@@ -2284,7 +2400,9 @@ class CollaborationCore:
         bridge bot with username == agent name, so a bridged agent's bot
         account resolves here — letting us keep it out of the external-user
         path while leaving third-party bots and humans alone."""
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, name)
         return agent is not None
 
@@ -2469,6 +2587,12 @@ class CollaborationCore:
                 is not None
             ]
 
+    async def _is_linked_member(self, external_user_id: str) -> bool:
+        """Whether `external_user_id` is a verified linked member of the
+        bridge's workspace (`_member_claimants`). What the adapter asks
+        through `PlatformAdapter.is_linked_member`."""
+        return bool(await self._member_claimants(external_user_id))
+
     async def _linked_member(self, external_user_id: str) -> str | None:
         """The one member of the bridge's workspace who has confirmed a chat
         account on this connection (`_member_claimants`); None for an account
@@ -2638,6 +2762,60 @@ class CollaborationCore:
             self._lobby_notice_sent.pop(next(iter(self._lobby_notice_sent)))
         self._lobby_notice_sent[sender_id] = now
         return True
+
+    async def _lobby_command_allowed(self, cmd: InboundCommand) -> bool:
+        """Whether a command typed in the app's direct chat is run: its
+        sender has typed fewer than `LOBBY_COMMANDS_PER_MINUTE` there in the
+        last minute, counting the ones not run, so someone typing on has to
+        stop for a minute. The first one not run since one was is answered
+        with why, and logged as a warning; the rest are neither answered nor
+        logged above debug. In memory, like `_lobby_notice_due`."""
+        now = time.monotonic()
+        sent = self._lobby_commands.pop(cmd.sender_id, None)
+        if sent is None:
+            sent = _LobbyCommands(arrived=deque(), told=False)
+            if len(self._lobby_commands) >= _LOBBY_NOTICE_SENDERS_MAX:
+                self._lobby_commands.pop(next(iter(self._lobby_commands)))
+        while sent.arrived and now - sent.arrived[0] >= _LOBBY_COMMAND_WINDOW_SECONDS:
+            sent.arrived.popleft()
+        sent.arrived.append(now)
+        self._lobby_commands[cmd.sender_id] = sent
+        if len(sent.arrived) <= LOBBY_COMMANDS_PER_MINUTE:
+            sent.told = False
+            return True
+        first = not sent.told
+        sent.told = True
+        logger.log(
+            logging.WARNING if first else logging.DEBUG,
+            "[BRIDGE-IN] %s command %s from %s in direct chat %s dropped: more "
+            "than %d a minute",
+            _log_platform(self),
+            cmd.command,
+            _log_id(cmd.sender_id),
+            _log_id(cmd.channel_id),
+            LOBBY_COMMANDS_PER_MINUTE,
+        )
+        if first:
+            await self._adapter.answer_command(
+                cmd,
+                f"🚫 Your `{cmd.command}` command was not run. Slow down: "
+                f"commands here are limited to {LOBBY_COMMANDS_PER_MINUTE} a "
+                "minute. Wait a minute before the next one; any sent sooner "
+                "are not run or answered either.",
+            )
+        return False
+
+    async def _stops_an_agent_in_own_buddy_room(self, cmd: InboundCommand) -> bool:
+        """Whether `cmd`, typed in the app's direct chat, stops an agent
+        (`STOP_COMMANDS`) in the sender's own buddy room (`_owns_room`). No
+        limit on that chat holds one back, as no allowance does in a room
+        (`SendLimits.admit_command`), so stopping an agent always works
+        there. Only once the room is known to be theirs: anyone else typing
+        one on is paced like any other command, and so are their notices."""
+        if cmd.command not in STOP_COMMANDS:
+            return False
+        rooms = self._channel_to_room.get(cmd.channel_id)
+        return rooms is not None and await self._owns_room(cmd.sender_id, rooms[0])
 
     async def _handle_post(self, msg: InboundMessage) -> str | None:
         """`_handle_inbound_message`, once for each post, however often it is
@@ -3600,6 +3778,11 @@ class CollaborationCore:
         # Reported as its sender's, a room made for its channel included.
         await CollaborationCore._attribute_sender(self, cmd.sender_id, from_app=False)
         if cmd.channel_type == "lobby":
+            if not (
+                await CollaborationCore._stops_an_agent_in_own_buddy_room(self, cmd)
+                or await CollaborationCore._lobby_command_allowed(self, cmd)
+            ):
+                return
             reached = await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
             if reached is not None:
                 await self._tell_command_limit_reached(cmd, reached)
@@ -3742,7 +3925,8 @@ class CollaborationCore:
         and there each command's own rules apply as in any room. A direct
         chat with no room yet gets none from a command, since only a message
         makes the buddy room (`_buddy_dm_room`), and Start is only ever the
-        hello. A command is answered every time, since it was run on purpose.
+        hello. A command is answered every time, since it was run on purpose,
+        up to `LOBBY_COMMANDS_PER_MINUTE` a minute (`_lobby_command_allowed`).
 
         That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
         typed or pressed on its notice: the notice is posted in the agent's
@@ -3892,7 +4076,9 @@ class CollaborationCore:
 
     async def _handle_agent_joined_channel_locked(self, join: InboundAgentJoin) -> None:
         logger.debug("Handling agent join to channel %s", join.channel_id)
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, join.agent_name)
         if agent is None:
             # Agent joins can arrive for a name we no longer recognise (e.g. a
@@ -3909,6 +4095,10 @@ class CollaborationCore:
         if existing is not None:
             logger.debug("Room already exist, add %s to channel", join.agent_name)
             room_id, _ = existing
+            if join.adder_unknown and not await self._takes_unnamed_add(
+                agent, existing, join.channel_id
+            ):
+                return
             try:
                 await self._room_service.add_agents_to_room(
                     room_id, agent_names=[join.agent_name], added_by_kind="system"
@@ -3916,7 +4106,9 @@ class CollaborationCore:
             except IntegrityError:
                 # Deleted since it was read above, on another process or by a
                 # request here: there is no agent left to add.
-                async with self._session_factory() as session:
+                async with tenant_session(
+                    self._session_factory, self._bridge_tenant_id
+                ) as session:
                     if await self._agent_store.get_by_name(session, join.agent_name):
                         raise
                 logger.warning(
@@ -3927,12 +4119,99 @@ class CollaborationCore:
                 )
             return
 
+        if join.adder_unknown:
+            logger.info(
+                "Ignoring agent %s added to channel %s by someone %s doesn't "
+                "name: no room is bridged to the channel",
+                join.agent_name,
+                join.channel_id,
+                self._adapter.platform_name,
+            )
+            return
         await self._create_room_for_channel(
             channel_id=join.channel_id,
             channel_type=join.channel_type,
             agent_name=join.agent_name,
             channel_name=join.channel_name,
             added_by_external_user_id=join.added_by_external_user_id,
+        )
+
+    async def _takes_unnamed_add(
+        self, agent: Agent, room_ids: tuple[str, str], channel_id: str
+    ) -> bool:
+        """Whether the room takes in `agent`, whose own account someone the
+        platform doesn't name added to its channel: only where anyone may
+        address the agent there (`unnamed_inviter_may_invite`). Otherwise the
+        room is told the agent isn't in, with an Invite for it that someone
+        it takes requests from can press.
+
+        An agent already in the room (Switch added its account itself) and a
+        room that takes no posts take nothing, and are told nothing."""
+        room_id, transport_room_id = room_ids
+        async with self._session_factory() as session:
+            room = await self._room_store.get(session, room_id)
+            if room is None or agent.id in await self._room_store.get_agent_ids(
+                session, room_id
+            ):
+                return False
+            state = read_only_state(room)
+            if state is not None:
+                logger.info(
+                    "Not taking agent %s into room %s, whose account was added "
+                    "to channel %s: the room is %s",
+                    agent.name,
+                    room_id,
+                    channel_id,
+                    state,
+                )
+                return False
+            if await unnamed_inviter_may_invite(
+                self._invite_resolver(), session, target=agent, room_id=room_id
+            ):
+                return True
+        platform = self._adapter.platform_name
+        label = agent_label_with_identifier(agent.display_name, agent.name)
+        text = (
+            f"**{label}** was added to this channel in {platform}, but "
+            f"{platform} doesn't say by whom, so it isn't in this room yet and "
+            "can't see what's said here. Someone it takes requests from can "
+            "invite it."
+        )
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if admin is None:
+            logger.error(
+                "Telling channel %s that agent %s isn't in its room without an "
+                "Invite button: no admin client is running for tenant %s",
+                channel_id,
+                agent.name,
+                tenant_id,
+            )
+            await self._adapter.admin_message(
+                channel_id, text, message_type=AdminMessageType.ABSENT_AGENT
+            )
+            return False
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                transport_room_id,
+                text,
+                message_type=AdminMessageType.ABSENT_AGENT,
+                thread_root_id=None,
+                extra_content=invite_offers_content(
+                    [offer_for(agent, message_id=None)]
+                ),
+            )
+        return False
+
+    def _invite_resolver(self) -> AddressingResolver:
+        """The addressing rule as an invite from this bridge is judged by."""
+        return AddressingResolver(
+            room_store=self._room_store,
+            room_role_store=RoomRoleStore(),
+            client_store=self._client_store,
+            agent_store=self._agent_store,
+            external_user_store=self._external_user_store,
+            live_connection_ids=self._connections.live_connection_ids,
         )
 
     async def _handle_app_joined_channel(self, join: InboundAppJoin) -> None:
@@ -4962,7 +5241,9 @@ class CollaborationCore:
                     taken.room_id,
                     self._bridge_display_name,
                 )
-        await self._room_service.let_go_of_people(taken.room_id, taken.people)
+        await self._room_service.let_go_of_people(
+            taken.room_id, bridge_id=taken.from_bridge_id
+        )
         return carried, links
 
     async def _say_in_channel(
@@ -5149,7 +5430,9 @@ class CollaborationCore:
     ) -> list[str]:
         agent_names = await self._adapter.get_channel_agent_names(channel_id)
 
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             if agent_names:
                 agents = await self._agent_store.get_all(session)
                 agent_by_name = {a.name: a.id for a in agents}
@@ -5330,7 +5613,13 @@ class CollaborationCore:
         if interaction.action_id == INTERRUPT_ACTION:
             await self._handle_stop_press(interaction)
             return
-        if is_prompt_token(interaction.value):
+        if interaction.action_id == ANSWER_ACTION:
+            await self._press_secret_answer(interaction)
+            return
+        if (
+            is_prompt_token(interaction.value)
+            or prompt_offer_in(interaction.value) is not None
+        ):
             await answer_prompt(
                 interaction,
                 adapter=self._adapter,
@@ -5388,7 +5677,10 @@ class CollaborationCore:
                 self._bridge_id,
                 interaction.message_ref,
             )
-            await tell("There's nothing running here to stop any more.")
+            # Where the status sits on the agent's own posts, it already shows
+            # the work is over; a private note would only repeat it.
+            if not self._adapter.draws_status_on_posts:
+                await tell("There's nothing running here to stop any more.")
             return
         actor_id = await self._identify_actor(interaction)
         if actor_id is None:
@@ -5408,9 +5700,10 @@ class CollaborationCore:
             target.running_turn_id is None
             or target.running_turn_id != interaction.value
         ):
-            await tell(
-                "The agent had already finished that work, so nothing was stopped."
-            )
+            if not self._status_shows_the_stop(target):
+                await tell(
+                    "The agent had already finished that work, so nothing was stopped."
+                )
             return
         try:
             await self._session_activity_service.authorize_room_control(
@@ -5467,10 +5760,22 @@ class CollaborationCore:
             ),
             {"action": "interrupt", "via": "room", "all_agents": False},
         )
+        # Where the status sits on the agent's own posts, it shows the turn
+        # stopping, and that is all a stop adds.
+        if self._status_shows_the_stop(target):
+            return
         await tell(
             "Switch has asked the agent to stop its current work. The activity "
             "message will say when it has."
         )
+
+    def _status_shows_the_stop(self, target: StopTarget) -> bool:
+        """Whether the status the press was made on will show what it did, so
+        a private note would only repeat it. Not where the status is drawn
+        apart from the agent's posts, nor while it cannot be redrawn: the
+        platform holding updates back, or refusing to let that post be edited.
+        Then the person would see nothing change."""
+        return self._adapter.draws_status_on_posts and target.status_can_show
 
     async def _handle_card_press(self, interaction: InboundInteraction) -> None:
         """Someone pressed a button on an agent's card (`ui_spec`).
@@ -5707,6 +6012,142 @@ class CollaborationCore:
             body=card.content["body"],
         )
 
+    async def _claimants(self, session: AsyncSession, sender_id: str) -> list[str]:
+        """The Switch users who linked the platform account `sender_id`."""
+        account = await self._external_user_store.get_by_external_id(
+            session, self._bridge_id, sender_id
+        )
+        if account is None:
+            return []
+        return await self._external_user_store.claimant_ids(session, account.id)
+
+    async def _press_secret_answer(self, interaction: InboundInteraction) -> None:
+        """Answer pressed on the notice that an agent asked its owner for a
+        secret (`agent_secrets/forms.py`): the owner gets the form, anyone else
+        is told privately who can answer. The request is the press's value,
+        looked up afresh, so a press on a notice whose request was answered
+        or lapsed opens nothing. Done inside the platform's few seconds for
+        opening a form, so it reads only the database."""
+
+        async def tell(text: str) -> None:
+            await self._adapter.tell_actor(
+                interaction.channel_id,
+                interaction.sender_id,
+                interaction.sender_name,
+                interaction.thread_ref,
+                text,
+            )
+
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            await tell(SECRETS_OFF)
+            return
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            found = await waiting_request(session, interaction.value)
+            if found is None:
+                await tell(GONE)
+                return
+            request, agent = found
+            claimants = await self._claimants(session, interaction.sender_id)
+            owner = await session.get(User, request.owner_id)
+            if owner is None:
+                await tell(GONE)
+                return
+            if owner.id not in claimants:
+                await tell(
+                    f"Only {owner.name} can answer this."
+                    + ("" if claimants else f" {LINK_YOUR_ACCOUNT}")
+                )
+                return
+            if await owner_is_suspended(session, owner.id):
+                await tell(ACCOUNT_SUSPENDED_MESSAGE)
+                return
+            try:
+                await deliverable_machine(session, agent, owner)
+            except HTTPException as error:
+                await tell(f"You can't give it here: {error.detail}")
+                return
+        await self._adapter.open_secret_form(
+            interaction,
+            SecretForm(
+                request_id=request.request_id,
+                agent_name=agent.display_name or agent.name,
+                name=request.name,
+                purpose=request.purpose,
+            ),
+        )
+
+    async def _handle_secret_answer(self, answer: InboundSecretAnswer) -> None:
+        """A submitted secret form: given as the request asked, and the
+        submitter told how it went, privately. The value is in hand only
+        here; a failure is logged by its type and place alone, never its
+        message, which could quote it."""
+        try:
+            text = await self._give_secret_answer(answer)
+        except Exception as error:
+            logger.error(
+                "Could not answer secret request %s from %s on bridge %s: %s",
+                answer.request_id,
+                answer.sender_id,
+                self._bridge_id,
+                failure_without_message(error),
+            )
+            text = (
+                "Switch couldn't give the secret, so nothing was kept. Try again, "
+                "or give it in Switch Console."
+            )
+        await self._adapter.tell_actor(
+            answer.channel_id,
+            answer.sender_id,
+            answer.sender_name,
+            answer.thread_ref,
+            text,
+        )
+
+    async def _give_secret_answer(self, answer: InboundSecretAnswer) -> str:
+        """What to tell the submitter, having given the secret or not. The
+        press's checks are made again: the form's fields are the platform's
+        word for what was submitted, not that the submitter may."""
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            return f"{SECRETS_OFF} Nothing was kept."
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            found = await waiting_request(session, answer.request_id)
+            if found is None:
+                return f"{GONE} Nothing was kept."
+            request, agent = found
+            owner = await session.get(User, request.owner_id)
+            claimants = await self._claimants(session, answer.sender_id)
+            if owner is None or owner.id not in claimants:
+                return "Only the agent's owner can answer this. Nothing was kept."
+            if await owner_is_suspended(session, owner.id):
+                return ACCOUNT_SUSPENDED_MESSAGE
+            value = answer.value.get_secret_value()
+            try:
+                told = await answer_from_value(
+                    session,
+                    self._client_lifecycle,
+                    request=request,
+                    owner=owner,
+                    agent=agent,
+                    value=value,
+                )
+            except HTTPException as error:
+                return f"The secret was not given: {error.detail}"
+        label = agent.display_name or agent.name
+        as_delivery = DELIVERIES[infer_delivery(value)]
+        if not told:
+            return (
+                f"Saved {request.name} for {label} as {as_delivery}, but the agent "
+                "could not be told; it will see it in list_my_secrets."
+            )
+        return (
+            f"Gave {request.name} to {label} as {as_delivery}. Its next session "
+            "gets it."
+        )
+
     async def _press_invite(
         self,
         interaction: InboundInteraction,
@@ -5755,14 +6196,7 @@ class CollaborationCore:
             state = read_only_state(room) if room is not None else None
             if target is not None and not in_room and state is None:
                 refusal = await chat_invite_refusal(
-                    AddressingResolver(
-                        room_store=self._room_store,
-                        room_role_store=RoomRoleStore(),
-                        client_store=self._client_store,
-                        agent_store=self._agent_store,
-                        external_user_store=self._external_user_store,
-                        live_connection_ids=self._connections.live_connection_ids,
-                    ),
+                    self._invite_resolver(),
                     session,
                     target=target,
                     room_id=room_id,
@@ -6124,6 +6558,7 @@ class CollaborationCore:
                     channel_id=join.channel_id,
                     channel_type=join.channel_type,
                     agent_name=join.external_username,
+                    adder_unknown=False,
                     channel_name=join.channel_name,
                 )
             )
@@ -6400,8 +6835,23 @@ class CollaborationCore:
         # Two people whose names sanitize alike (`ann.marie` and `ann-marie`)
         # would share that localpart: the one who comes second gets it with
         # their platform id's digest appended, the same in every process.
+        # Should that be held too, by a client standing for nobody, a random
+        # one: a second process minting the same person meets this one's
+        # external user and adopts it.
         digest = hashlib.blake2b(external_user_id.encode(), digest_size=4).hexdigest()
-        candidates = (localpart, f"{localpart}-{digest}")
+        candidates = (
+            localpart,
+            f"{localpart}-{digest}",
+            f"{localpart}-{uuid.uuid4().hex[:8]}",
+        )
+
+        def whose(record: Client) -> ExternalUser:
+            return ExternalUser(
+                bridge_id=self._bridge_id,
+                external_user_id=external_user_id,
+                external_username=external_username,
+                client_id=record.id,
+            )
 
         for localpart in candidates:
             try:
@@ -6409,16 +6859,21 @@ class CollaborationCore:
                     client_type="user",
                     display_name=external_username,
                     localpart=localpart,
+                    whose=whose,
                 )
-            except IntegrityError:
-                # Taken: by this person, minted by another process between the
-                # read above and here, or by someone else whose name
-                # sanitizes the same.
-                adopted = await self._adopt_human_actor_client(
-                    external_user_id,
-                    external_username,
-                    f"@{localpart}:{self._id_server_name}",
-                )
+            except IntegrityError as exc:
+                if not is_unique_violation(exc):
+                    raise
+                # Taken: this person, minted by another process between the
+                # read above and here (under this localpart or the other), or
+                # the localpart by someone else whose name sanitizes the same.
+                adopted = await self._adopt_human_actor(external_user_id)
+                if adopted is None:
+                    adopted = await self._adopt_human_actor_client(
+                        external_user_id,
+                        external_username,
+                        f"@{localpart}:{self._id_server_name}",
+                    )
                 if adopted is not None:
                     return adopted
                 continue
@@ -6429,16 +6884,6 @@ class CollaborationCore:
                 f"{external_user_id} ({external_username!r}) on bridge "
                 f"{self._bridge_id}"
             )
-
-        ext_user = ExternalUser(
-            bridge_id=self._bridge_id,
-            external_user_id=external_user_id,
-            external_username=external_username,
-            client_id=client.client_id,
-        )
-        async with self._session_factory() as session:
-            await self._external_user_store.create(session, ext_user)
-            await session.commit()
 
         self._human_actors[external_user_id] = client.client_id
         self._human_user_ids.add(client.transport_user_id)
@@ -6473,7 +6918,7 @@ class CollaborationCore:
         self, external_user_id: str, external_username: str, transport_user_id: str
     ) -> str | None:
         """The human actor whose client row was written first, when it is this
-        person's; None when it stands for someone else."""
+        person's; None when it stands for someone else, or for nobody."""
         deadline = time.monotonic() + _HUMAN_ACTOR_MINTING_SECONDS
         while True:
             async with self._session_factory() as session:
@@ -6494,13 +6939,20 @@ class CollaborationCore:
                 )
             if person is not None:
                 break
-            # Its process writes whose it is right after the client row.
+            # Written with the client row, or just after it by a process on an
+            # older version.
             if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"The human actor {transport_user_id} has no external user "
-                    f"after {_HUMAN_ACTOR_MINTING_SECONDS:.0f}s, so whose it is "
-                    "cannot be told"
+                # A creation cut short between those two writes left it: it
+                # stands for nobody, and the next localpart is tried.
+                logger.warning(
+                    "The human actor %s has no external user after %.0fs; "
+                    "it is left alone and another is made for %s on bridge %s",
+                    transport_user_id,
+                    _HUMAN_ACTOR_MINTING_SECONDS,
+                    external_user_id,
+                    self._bridge_id,
                 )
+                return None
             await asyncio.sleep(0.1)
         if (
             person.bridge_id != self._bridge_id
@@ -6926,6 +7378,23 @@ class CollaborationCore:
                     body = f"{body[: said.start()]}{named}{body[said.end() :]}"
                 elif named not in body:
                     body = f"On behalf of {named}:\n\n{body}"
+            answered = event_content.get(SECRET_REQUEST_STATE_KEY)
+            if isinstance(answered, dict) and isinstance(answered.get("brief"), str):
+                body = answered["brief"]
+            asking = event_content.get(SECRET_REQUEST_KEY)
+            if (
+                isinstance(asking, str)
+                and asking
+                and self._adapter.opens_secret_forms()
+            ):
+                return await self._adapter.admin_card(
+                    channel_id,
+                    with_answer_button(body),
+                    parse_ui_spec(answer_card(asking)),
+                    thread_root_ref,
+                    fallback=body,
+                    expires_at=None,
+                )
             change = event_content.get(AGENT_CHANGE_KEY)
             settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
             if (

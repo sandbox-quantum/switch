@@ -1351,7 +1351,9 @@ class TestUpdateAgentDetail:
         set_for_claude = await update(
             {"advanced_config": {"effort": "high", "maxTurns": 10}}
         )
-        leftover = await update({"provider": "codex"})
+        leftover = await update(
+            {"provider": "codex", "advanced_config": {"maxTurns": 10}}
+        )
 
         assert unknown.status_code == 400, unknown.text
         assert "claude has no setting 'verbosity'" in unknown.json()["detail"]
@@ -3017,6 +3019,7 @@ class TestGetAdvancedConfig:
             "verbosity",
             "reasoningSummary",
             "webSearch",
+            "compactAtTokens",
         ]
         assert fields[3]["options"] == [
             {"value": "", "label": "Default"},

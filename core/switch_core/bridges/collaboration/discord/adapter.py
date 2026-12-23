@@ -15,6 +15,7 @@ from collections.abc import (
     Coroutine,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextvars import ContextVar
 from dataclasses import replace
@@ -27,9 +28,10 @@ import discord
 import httpx
 from discord import app_commands
 from discord.http import Route
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, SecretStr, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from switch_core.agent_secrets.forms import ANSWER_ACTION
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
@@ -95,11 +97,13 @@ from switch_core.bridges.collaboration.models import (
     InboundCommand,
     InboundInteraction,
     InboundMessage,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    SecretForm,
     error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
@@ -642,6 +646,62 @@ def _card_refusals() -> Iterator[None]:
         raise
 
 
+# The modal an agent's owner answers its secret request in, its custom id
+# naming the request. Discord caps a text input at 4000 characters; a longer
+# value is given in Console. Discord forgets a modal nobody submits; this is
+# how long discord.py keeps its copy.
+SECRET_FORM_PREFIX = "swsecret:"
+SECRET_VALUE_MAX = 4000
+SECRET_FORM_SECONDS = 15 * 60
+
+
+def secret_modal(form: SecretForm) -> discord.ui.Modal:
+    """`form` as a Discord modal: a paragraph input for the value."""
+    modal: discord.ui.Modal = discord.ui.Modal(
+        title="Give a secret",
+        custom_id=f"{SECRET_FORM_PREFIX}{form.request_id}",
+        timeout=SECRET_FORM_SECONDS,
+    )
+    modal.add_item(
+        discord.ui.TextDisplay(
+            f"**{discord.utils.escape_markdown(form.agent_name)}** asks for "
+            f"`{form.name}`:\n{discord.utils.escape_markdown(form.purpose)}"
+        )
+    )
+    modal.add_item(
+        discord.ui.Label(
+            text="Value",
+            description=(
+                f"Up to {SECRET_VALUE_MAX} characters. Give a longer one in "
+                "Switch Console."
+            ),
+            component=discord.ui.TextInput(
+                custom_id="value",
+                style=discord.TextStyle.paragraph,
+                max_length=SECRET_VALUE_MAX,
+            ),
+        )
+    )
+    return modal
+
+
+def submitted_fields(components: list[Any]) -> dict[str, str]:
+    """Each input's custom id and what was submitted in it, from a modal
+    submission's components, labels and rows unwrapped."""
+    fields: dict[str, str] = {}
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        if "component" in component:
+            fields |= submitted_fields([component["component"]])
+        elif "components" in component:
+            fields |= submitted_fields(list(component["components"]))
+        elif "custom_id" in component:
+            values = component.get("values") or [component.get("value") or ""]
+            fields[str(component["custom_id"])] = str(values[0])
+    return fields
+
+
 def _press_age(interaction: discord.Interaction) -> float:
     """Seconds since Discord created the interaction, by this process's clock."""
     created = discord.utils.snowflake_time(int(interaction.id))
@@ -1125,6 +1185,7 @@ class DiscordAdapter(PlatformAdapter):
         # it — closing it would drop every other tenant's Discord traffic too.
         self._owns_connection = config.event_delivery == "own_connection"
         self._connection: DiscordConnection | None = None
+        self._attached_generation: int | None = None
         if self._owns_connection:
             assert config.bot_token is not None  # guaranteed by the validator
             self._connection = DiscordConnection(
@@ -1300,6 +1361,7 @@ class DiscordAdapter(PlatformAdapter):
                 await self._connection.close()
         else:
             self._connection = None
+            self._attached_generation = None
         self._webhooks.clear()
         self._owned_webhooks.clear()
         self._member_changes.close()
@@ -1328,12 +1390,21 @@ class DiscordAdapter(PlatformAdapter):
         backstop. An attach after start fires `_on_attached`, which re-runs the
         start-time work that needed the connection (agent identities,
         connection notices, member sync).
-        Idempotent and set-once: an own-connection bridge already has one and
-        is left alone, and repeated calls after the first are no-ops.
+        Idempotent per connection generation: an own-connection bridge already
+        has one and is left alone, and repeated calls for the same generation
+        are no-ops. A new generation (after a shared-connection reconnect or
+        hand-over) re-fires `_on_attached` so start-time work interrupted by
+        the close runs again.
         """
-        if self._connection is not None:
+        if self._owns_connection:
+            return
+        generation = getattr(connection, "generation", 0)
+        if self._connection is connection and self._attached_generation == generation:
+            return
+        if self._connection is not None and self._connection is not connection:
             return
         self._connection = connection
+        self._attached_generation = generation
         if self._on_attached is not None:
             self._on_attached()
 
@@ -2669,6 +2740,64 @@ class DiscordAdapter(PlatformAdapter):
 
     def draws_admin_cards(self) -> bool:
         return self._on_interaction is not None
+
+    def opens_secret_forms(self) -> bool:
+        return self._on_interaction is not None
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        """The modal as the first response to the press, which
+        `_handle_interaction` left unanswered for it."""
+        pressed = self._pressed_cards.get(interaction.message_ref or "")
+        if pressed is None:
+            raise RuntimeError("The press to open a secret form for is gone.")
+        await pressed.response.send_modal(secret_modal(form))
+
+    async def _handle_secret_submission(self, interaction: discord.Interaction) -> None:
+        """A submitted secret form, handed on with the value as a
+        `SecretStr` and answered privately in a follow-up. Acknowledged
+        first: sealing and storing it is not bounded by Discord's three
+        seconds."""
+        data: dict[str, Any] = dict(interaction.data or {})
+        custom_id = str(data.get("custom_id") or "")
+        if not custom_id.startswith(SECRET_FORM_PREFIX):
+            return
+        if self._on_secret_answer is None:
+            logger.warning("A Discord secret form arrived with nowhere to go")
+            return
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        except discord.HTTPException:
+            logger.exception(
+                "Discord would not accept the acknowledgement of a secret form, "
+                "so it was not given."
+            )
+            return
+        fields = submitted_fields(list(data.get("components") or []))
+        channel = interaction.channel
+        parent_id = getattr(channel, "parent_id", None)
+        notices: list[str] = []
+        held = _PRESS_NOTICE.set(notices)
+        try:
+            await self._on_secret_answer(
+                InboundSecretAnswer(
+                    channel_id=str(
+                        parent_id
+                        if parent_id is not None
+                        else getattr(channel, "id", "")
+                    ),
+                    sender_id=str(interaction.user.id),
+                    sender_name=str(interaction.user.name),
+                    thread_ref=None,
+                    request_id=custom_id.removeprefix(SECRET_FORM_PREFIX),
+                    value=SecretStr(fields.get("value", "")),
+                )
+            )
+        finally:
+            _PRESS_NOTICE.reset(held)
+        if notices:
+            await self._tell_presser(interaction, notices[0])
 
     async def update_admin_card(
         self,
@@ -4477,11 +4606,47 @@ class DiscordAdapter(PlatformAdapter):
         self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
-        agent_name = agent.name
-        if agent_name.casefold() in self._agent_role_ids:
+        if agent.name.casefold() in self._agent_role_ids:
             return
 
         guild = await self._get_guild()
+        await self._provision_agent_role(guild, agent)
+
+    async def sync_agent_identities(
+        self, agents: Sequence[AgentIdentity]
+    ) -> list[tuple[str, BaseException]]:
+        """Fetch the guild once and provision every missing agent role against it."""
+        for agent in agents:
+            self._agent_labels[agent.name] = agent.display_name or agent.name
+        if not self._agent_roles_available():
+            return []
+        pending = [
+            agent
+            for agent in agents
+            if agent.name.casefold() not in self._agent_role_ids
+        ]
+        if not pending:
+            return []
+        try:
+            guild = await self._get_guild()
+        except Exception as exc:
+            return [(agent.name, exc) for agent in pending]
+        failures: list[tuple[str, BaseException]] = []
+        for agent in pending:
+            if not self._agent_roles_available():
+                break
+            try:
+                await self._provision_agent_role(guild, agent)
+            except Exception as exc:
+                failures.append((agent.name, exc))
+        return failures
+
+    async def _provision_agent_role(self, guild: Any, agent: AgentIdentity) -> None:
+        if not self._agent_roles_available():
+            return
+        agent_name = agent.name
+        if agent_name.casefold() in self._agent_role_ids:
+            return
         if not self._listening:
             # The process listening for the bridge makes the role. Two making
             # it at once would make two, so this copy only learns it, for
@@ -4933,6 +5098,10 @@ class DiscordAdapter(PlatformAdapter):
         the shared layer derives one command id from either way, so the second
         press is the first rather than a second answer.
         """
+        if interaction.type is discord.InteractionType.modal_submit:
+            if interaction.guild_id == self._guild_id:
+                await self._handle_secret_submission(interaction)
+            return
         if interaction.type is not discord.InteractionType.component:
             return
         if interaction.guild_id is not None and interaction.guild_id != self._guild_id:
@@ -4966,14 +5135,16 @@ class DiscordAdapter(PlatformAdapter):
             )
             return
 
-        if not await self._acknowledge(
+        action_id, value = dispatch
+        # A modal can only be a press's first response, so Answer is answered
+        # by `open_secret_form` or the reply in `_tell_presser` instead.
+        if action_id != ANSWER_ACTION and not await self._acknowledge(
             interaction,
             f"a press of {custom_id.split(':', 1)[0]!r} on message {message.id} "
             f"in channel {channel.id}",
         ):
             return
 
-        action_id, value = dispatch
         user = interaction.user
         name = str(user.name)
         # A press is a sighting of that account in this channel, and the same
@@ -5395,7 +5566,10 @@ class DiscordAdapter(PlatformAdapter):
         either way.
         """
         try:
-            await interaction.followup.send(notice, ephemeral=True)
+            if interaction.response.is_done():
+                await interaction.followup.send(notice, ephemeral=True)
+            else:
+                await interaction.response.send_message(notice, ephemeral=True)
         except discord.HTTPException as error:
             logger.warning(
                 "Discord would not carry the reply to a press (%s). The notice "

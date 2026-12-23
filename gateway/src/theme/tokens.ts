@@ -101,6 +101,7 @@ export const TOKENS_LIGHT = {
   warning: "#fe9a00",
   warningBorder: "rgba(254, 154, 0, 0.3)",
   warningMuted: "rgba(254, 154, 0, 0.15)",
+  warningText: "#9a620d",
   widget: "rgba(244, 238, 230, 0.2)",
 } as const;
 
@@ -201,6 +202,7 @@ export const TOKENS_DARK = {
   warning: "#fe9a00",
   warningBorder: "rgba(254, 154, 0, 0.3)",
   warningMuted: "rgba(254, 154, 0, 0.15)",
+  warningText: "#ffc27b",
   widget: "rgba(244, 238, 230, 0.08)",
 } as const;
 

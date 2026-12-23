@@ -1,9 +1,12 @@
 import { NO_ENTRANCE } from '@switch-console/chat-ui/components/chat-entrance';
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatAgent, ChatMessage } from '@switch-console/chat-ui/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
-import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatAgent, ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 /**
  * A template's kickoff in a room's chat, in real CSS: a card naming who sent
  * it, with that agent's own picture, and the run history for the agents folded
@@ -54,6 +57,7 @@ function message(seq: number, overrides: Partial<ChatMessage>): ChatMessage {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,

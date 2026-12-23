@@ -5,6 +5,7 @@ import random
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlencode
 
@@ -105,6 +106,7 @@ from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import chat_invite_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner
+from switch_core.session_activity.usage_report import usage_report
 from switch_core.telemetry.attribution import Attribution, Source, chat_account_key
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.transport import RoomRef
@@ -1371,7 +1373,7 @@ async def _cmd_tool_details(
             if choice:
                 host = cast("CommandConsumer", client)
                 refusal = (
-                    await _manage_authority(host, session, event, target)
+                    await _manage_authority(host, session, event, target, deleting=True)
                 ).refusal
                 if refusal is not None:
                     await _reply(client, room, event, f"⚠️ {refusal}")
@@ -3203,6 +3205,23 @@ def _format_status_lines(
     return "\n".join(lines)
 
 
+async def _cmd_usage(
+    client: AgentRecipient,
+    room: RoomRef,
+    event: CommandEvent,
+    _is_direct: bool,
+) -> None:
+    meta = await client._resolve_room_meta(room.room_id)
+    if meta is None:
+        await _reply(client, room, event, "Room not found.")
+        return
+    async with tenant_session(client.session_factory, client.tenant_id) as session:
+        report = await usage_report(
+            session, client.agent.id, meta.room_id, datetime.now(UTC)
+        )
+    await _reply(client, room, event, report)
+
+
 async def _cmd_status(
     client: AgentRecipient,
     room: RoomRef,
@@ -3627,6 +3646,21 @@ COMMANDS: list[Command] = [
         "Show each agent's presence status and capabilities in this room.",
         _cmd_status,
         admin_owned=True,
+    ),
+    Command(
+        "usage",
+        "Have an agent say how full its context is, when it last compacted "
+        "and how its last turn went. Usage: `!usage @agent-name`, or "
+        "`!usage` for every agent in the room.",
+        _cmd_usage,
+        args_spec=(
+            CommandArg(
+                "target",
+                "Agent name, alias, or role to ask",
+                required=False,
+                names_agent=True,
+            ),
+        ),
     ),
     Command(
         "roles",

@@ -1,8 +1,15 @@
 import type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
+import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
   NewCustomConnector,
 } from '@switch-console/chat-ui/model/custom-connectors';
+import type { RoomSkill, SkillRoomCandidate } from '@switch-console/switch-client/contracts/skills';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -29,6 +36,9 @@ import {
   updateRoomRole,
   agentExistsOnServer,
   checkSlackTokens,
+  checkZulipAccount,
+  checkZulipBot,
+  checkZulipServer,
   fetchSlackOwnAppSetup,
   beginChatClaim,
   changeTemplateRun,
@@ -163,20 +173,34 @@ import {
 } from '@main/core/switch-servers/skill-fs-picker';
 import {
   attachSkillToAgent,
+  attachSkillToRoom,
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
+  detachSkillFromRoom,
+  dismissSkillRemovalNotice,
+  duplicateSkill,
+  fetchAgentRoomSkills,
   fetchAgentSkills,
+  fetchRoomSkills,
+  fetchSkillRoomCandidates,
   fetchSkill,
   fetchSkillLimits,
+  fetchSkillRemovalNotices,
+  fetchSkillRemovalPreview,
+  fetchSkillSharingSetting,
   fetchSkills,
   importSkill,
   reimportSkill,
+  removeSkillFromWorkspace,
+  shareSkill,
+  unshareSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
 import {
   restartBridgeOnServer,
+  setZulipAgentBotsOwnerOnServer,
   updateBridgeOnServer,
 } from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
@@ -225,11 +249,17 @@ import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
+  LibraryAgentRoomSkills,
   LibrarySkillSummary,
   SkillImportOutcome,
   SkillImportSource,
   SkillLimits,
   SkillReimportOutcome,
+  SkillListScope,
+  SkillRemovalNotice,
+  SkillRemovalPreview,
+  SkillRemovalResult,
+  SkillSharingSetting,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -699,6 +729,53 @@ export const workspacesController = createRPCController({
       checkSlackTokens(server, { botToken: params.botToken, appToken: params.appToken })
     ),
 
+  /** A Zulip organization's own address, name and version, and whether Switch works with it. */
+  checkZulipServer: (params: {
+    workspaceId: string;
+    serverUrl: string;
+  }): Promise<ZulipServerInfo> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipServer(server, params.serverUrl)
+    ),
+
+  /**
+   * Whether a person's Zulip account can make the Switch bot, the person's name
+   * and the turn mode. Do not log the key.
+   */
+  checkZulipAccount: (params: {
+    workspaceId: string;
+    serverUrl: string;
+    email: string;
+    apiKey: string;
+  }): Promise<ZulipAccountChecked> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipAccount(server, {
+        serverUrl: params.serverUrl,
+        email: params.email,
+        apiKey: params.apiKey,
+      })
+    ),
+
+  /**
+   * Whether a Zulip bot's email and key work, its owner and the turn mode, and
+   * likewise the agent bots owner where one is given. Do not log the keys.
+   */
+  checkZulipBot: (params: {
+    workspaceId: string;
+    serverUrl: string;
+    botEmail: string;
+    apiKey: string;
+    owner: ZulipAccount | null;
+  }): Promise<ZulipBotChecked> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipBot(server, {
+        serverUrl: params.serverUrl,
+        botEmail: params.botEmail,
+        apiKey: params.apiKey,
+        owner: params.owner,
+      })
+    ),
+
   /** Returns the platform's consent URL for the renderer to open in the browser. */
   beginMessagingAppInstall: async (params: {
     workspaceId: string;
@@ -875,6 +952,20 @@ export const workspacesController = createRPCController({
         bridgeId: params.bridgeId,
         connectionConfig: params.tokens,
       })
+    ),
+
+  /**
+   * Name the account that makes a Zulip connection's agent bots, or with null
+   * turn agent bots off. The server checks the account with Zulip before
+   * saving and restarts the connection. Admin-only. Do not log the key.
+   */
+  setZulipAgentBotsOwner: (params: {
+    workspaceId: string;
+    bridgeId: string;
+    owner: ZulipAccount | null;
+  }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setZulipAgentBotsOwnerOnServer(server, params.bridgeId, params.owner)
     ),
 
   /**
@@ -1368,6 +1459,38 @@ export const workspacesController = createRPCController({
       )
     ),
 
+  /** The skills on a room the caller may use, with what each sends to its agents. */
+  listRoomSkills: (params: { workspaceId: string; roomId: string }): Promise<RoomSkill[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchRoomSkills(server, params.roomId)),
+
+  /** Put a skill on a room. Refusals propagate in the gateway's words. */
+  attachRoomSkill: (params: {
+    workspaceId: string;
+    roomId: string;
+    skillId: string;
+  }): Promise<RoomSkill> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      attachSkillToRoom(server, params.roomId, params.skillId)
+    ),
+
+  /** The rooms the caller may put a skill on, with what would stop each. */
+  listSkillRoomCandidates: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRoomCandidate[]> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkillRoomCandidates(server, params.skillId)
+    ),
+
+  detachRoomSkill: (params: {
+    workspaceId: string;
+    roomId: string;
+    skillId: string;
+  }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      detachSkillFromRoom(server, params.roomId, params.skillId)
+    ),
+
   /** A document attached to a room, read in full. */
   getRoomDocument: (params: {
     workspaceId: string;
@@ -1378,8 +1501,16 @@ export const workspacesController = createRPCController({
       fetchRoomDocument(server, params.roomId, params.documentId)
     ),
 
-  listSkills: (params: { workspaceId: string }): Promise<LibrarySkillSummary[]> =>
-    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server)),
+  listSkills: (params: {
+    workspaceId: string;
+    /** Only for a server that can share skills; without it, the caller's own. */
+    scope?: SkillListScope;
+    /** With the copies the caller keeps of skills no longer shared: the Library list only. */
+    includeKept?: boolean;
+  }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkills(server, params.scope, params.includeKept === true)
+    ),
 
   getSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchSkill(server, params.skillId)),
@@ -1404,6 +1535,48 @@ export const workspacesController = createRPCController({
   deleteSkill: (params: { workspaceId: string; skillId: string }): Promise<void> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       deleteSkill(server, params.skillId)
+    ),
+
+  shareSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      shareSkill(server, params.skillId)
+    ),
+
+  unshareSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      unshareSkill(server, params.skillId)
+    ),
+
+  duplicateSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      duplicateSkill(server, params.skillId)
+    ),
+
+  getSkillSharingSetting: (params: { workspaceId: string }): Promise<SkillSharingSetting> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillSharingSetting(server)),
+
+  previewSkillRemoval: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRemovalPreview> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkillRemovalPreview(server, params.skillId)
+    ),
+
+  removeSkillFromWorkspace: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRemovalResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      removeSkillFromWorkspace(server, params.skillId)
+    ),
+
+  listSkillRemovalNotices: (params: { workspaceId: string }): Promise<SkillRemovalNotice[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillRemovalNotices(server)),
+
+  dismissSkillRemovalNotice: (params: { workspaceId: string; noticeId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      dismissSkillRemovalNotice(server, params.noticeId)
     ),
 
   getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>
@@ -1465,6 +1638,14 @@ export const workspacesController = createRPCController({
     agentId: string;
   }): Promise<LibrarySkillSummary[]> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchAgentSkills(server, params.agentId)),
+
+  listAgentRoomSkills: (params: {
+    workspaceId: string;
+    agentId: string;
+  }): Promise<LibraryAgentRoomSkills[]> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchAgentRoomSkills(server, params.agentId)
+    ),
 
   attachAgentSkill: (params: {
     workspaceId: string;

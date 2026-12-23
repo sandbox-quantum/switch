@@ -43,6 +43,22 @@ describe('serviceGrantsSchema', () => {
     });
   });
 
+  it("keeps what a grant's last token went without, and who can change that", () => {
+    const withheld = {
+      permission: 'issues',
+      level: 'write',
+      given: 'read',
+      missing_from: 'installation',
+      account: 'example-org',
+      url: 'https://github.com/organizations/example-org/settings/installations/7',
+    };
+    const parsed = serviceGrantsSchema.parse({
+      addressing_open: false,
+      grants: [{ ...grant, withheld_permissions: [withheld] }],
+    });
+    expect(parsed.grants[0].withheld_permissions).toEqual([withheld]);
+  });
+
   it('reads a grant from a server that does not say what it reaches', () => {
     const parsed = serviceGrantsSchema.parse({ addressing_open: false, grants: [grant] });
     expect(parsed.grants[0].reach).toBeUndefined();

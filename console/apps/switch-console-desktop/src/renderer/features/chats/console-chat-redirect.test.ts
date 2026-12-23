@@ -1,4 +1,4 @@
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it, vi } from 'vitest';
 import { groupToOpenAsRoom } from './console-chat-redirect';
 

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
-import { refreshCodexAuthentication } from '../codex/home';
+import { shareCodexLogin } from '../codex/home';
+import { MUSE_CONFIG_HOME_ENV } from '../muse/sign-in';
 import { providerRuntime } from '../providers/registry';
 import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
@@ -14,6 +15,7 @@ import {
   VERTEX_PROVIDERS_ONLY,
   VERTEX_VARIABLES,
   vertexEnvironment,
+  vertexSessionCredentials,
 } from '../vertex-login';
 import { ensureLoginDirectory } from './login-directory';
 import { importOpenCodeConsole, OPENCODE_CONSOLE_MARKER } from './opencode-console';
@@ -178,10 +180,13 @@ export async function materializeHostedProvider(
       throw new Error(
         "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on this device and select it in provider setup."
       );
+    if (!signsInThroughVertex(credential.provider)) throw new Error(VERTEX_PROVIDERS_ONLY);
     await writeAuthentication(
       root,
       VERTEX_CREDENTIALS_FILE,
-      JSON.stringify(parseVertexLogin(credential.credential).credentials)
+      JSON.stringify(
+        vertexSessionCredentials(credential.provider, parseVertexLogin(credential.credential))
+      )
     );
     return;
   }
@@ -201,9 +206,11 @@ export async function materializeHostedProvider(
         ? JSON.stringify({ OPENAI_API_KEY: credential.credential })
         : credential.credential;
     await writeAuthentication(sourceHome, CODEX_LOGIN, content);
-    if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
+    if (env.CODEX_HOME !== sourceHome) await shareCodexLogin(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
+    // A model provider's key goes in OpenCode's inline sign-in (`loginEnvironment`), never a file.
+    if (credential.kind === 'model-key') return;
     if (credential.kind === 'api-key') {
       await writeAuthentication(
         env.XDG_DATA_HOME,
@@ -215,21 +222,22 @@ export async function materializeHostedProvider(
     } else {
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
-  } else if (credential.provider === 'antigravity') {
+  } else if (credential.provider === 'antigravity' && credential.kind === 'auth-json') {
     // The login Switch holds is the token file of the runtime Switch Console
     // used to install. Google's agy keeps its sign-in in the system keychain
     // and never reads that file, so handing it the token would leave the
     // session signed out, or signed in as whoever the machine already has.
     if (!isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
+        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there to a Gemini API key, which Switch signs each session in with, and disconnect the Antigravity login Switch holds for the agent.`
       );
     env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
     await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
   } else if (credential.provider === 'muse' && credential.kind === 'auth-json') {
-    env.XDG_CONFIG_HOME = join(root, MUSE_CONFIG_HOME);
+    // Not XDG_CONFIG_HOME, which git's and every other tool's config follows.
+    env[MUSE_CONFIG_HOME_ENV] = join(root, MUSE_CONFIG_HOME);
     env.META_API_KEY = '';
-    await writeAuthentication(env.XDG_CONFIG_HOME, MUSE_LOGIN_FILE, credential.credential);
+    await writeAuthentication(env[MUSE_CONFIG_HOME_ENV], MUSE_LOGIN_FILE, credential.credential);
   }
 }
 
@@ -267,40 +275,45 @@ export async function clearHostedProvider(
   root: string,
   sessionsBase: string | null
 ): Promise<string[]> {
-  const candidates: string[] = [];
+  const candidates: Array<[path: string, base: string]> = [];
   for (const file of HOSTED_LOGIN_FILES)
     candidates.push(
-      join(root, file),
-      join(root, `${file}.switch-credential`),
-      join(root, `${file}.switch-new`)
+      [join(root, file), root],
+      [join(root, `${file}.switch-credential`), root],
+      [join(root, `${file}.switch-new`), root]
     );
   const removed: string[] = [];
   const failures: string[] = [];
-  // Each Codex session copies the login into a home of its own; only copies
-  // of a login Switch wrote, as the agent may run on the machine's own.
-  if (sessionsBase !== null && (await exists(join(root, `${CODEX_LOGIN_FILE}.switch-credential`))))
-    candidates.push(...(await codexSessionLogins(sessionsBase, failures)));
+  // Each Codex session links the login into a home of its own (copies, from
+  // earlier builds); only those of a login Switch wrote, as the agent may run
+  // on the machine's own. A link is removed, never followed.
+  const codexMarker = join(root, `${CODEX_LOGIN_FILE}.switch-credential`);
+  if (sessionsBase !== null && (await exists(codexMarker, root)))
+    for (const login of await codexSessionLogins(sessionsBase, failures))
+      candidates.push([login, sessionsBase]);
   const consoleDirectory = join(root, OPENCODE_CONSOLE_DIRECTORY);
   const consoleMarker = join(consoleDirectory, OPENCODE_CONSOLE_MARKER);
-  if (await exists(consoleMarker))
-    candidates.push(...OPENCODE_CONSOLE_FILES.map((file) => join(consoleDirectory, file)));
+  if (await exists(consoleMarker, root))
+    for (const file of OPENCODE_CONSOLE_FILES)
+      candidates.push([join(consoleDirectory, file), root]);
   // Markers last: while one is there, a retry knows a login is still behind it.
-  const markers = [join(root, `${CODEX_LOGIN_FILE}.switch-credential`), consoleMarker];
-  const remove = async (path: string) => {
+  const markers = new Set([codexMarker, consoleMarker]);
+  const remove = async (path: string, base: string) => {
     try {
-      if (!(await exists(path))) return;
+      if (!(await exists(path, base))) return;
       await rm(path, { force: true });
       removed.push(path);
     } catch (error) {
       failures.push(`${path}: ${(error as Error).message}`);
     }
   };
-  for (const path of candidates) if (!markers.includes(path)) await remove(path);
-  if (!failures.length) for (const marker of markers) await remove(marker);
+  for (const [path, base] of candidates) if (!markers.has(path)) await remove(path, base);
+  if (!failures.length) for (const marker of markers) await remove(marker, root);
   if (!failures.length)
     for (const directory of HOSTED_LOGIN_DIRECTORIES) {
       const path = join(root, directory);
       try {
+        if (!(await exists(path, root)) || !(await lstat(path)).isDirectory()) continue;
         await rmdir(path);
         removed.push(path);
       } catch (error) {
@@ -314,13 +327,22 @@ export async function clearHostedProvider(
   return removed;
 }
 
+const SESSIONS_SUFFIX = join('.local', 'state', 'switch', 'sdk-sessions');
+
 /**
- * The login copies in the Codex homes of the agent's sessions under
- * `sessionsBase` (`sharedSessionRoot`, then `prepareCodexSessionHome`):
- * `<session>/provider-home/<home>/auth.json`, never through a link. A folder
- * that cannot be read is added to `failures`.
+ * The login links (copies, from earlier builds) in the Codex homes of the
+ * agent's sessions under `sessionsBase` (`sharedSessionRoot`, then
+ * `prepareCodexSessionHome`): `<session>/provider-home/<home>/auth.json`,
+ * never through a link. A folder that cannot be read is added to `failures`.
  */
 async function codexSessionLogins(sessionsBase: string, failures: string[]): Promise<string[]> {
+  if (sessionsBase.endsWith(`${sep}${SESSIONS_SUFFIX}`)) {
+    let dir = sessionsBase.slice(0, -SESSIONS_SUFFIX.length - 1);
+    for (const part of ['.', '.local', 'state', 'switch']) {
+      dir = join(dir, part);
+      if (!(await realDirectory(dir, failures))) return [];
+    }
+  }
   const found: string[] = [];
   for (const session of await directories(sessionsBase, failures)) {
     const homes = join(sessionsBase, session, 'provider-home');
@@ -331,6 +353,7 @@ async function codexSessionLogins(sessionsBase: string, failures: string[]): Pro
 }
 
 async function directories(path: string, failures: string[]): Promise<string[]> {
+  if (!(await realDirectory(path, failures))) return [];
   try {
     return (await readdir(path, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
@@ -342,7 +365,27 @@ async function directories(path: string, failures: string[]): Promise<string[]> 
   }
 }
 
-async function exists(path: string): Promise<boolean> {
+async function realDirectory(path: string, failures: string[]): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      failures.push(`${path}: ${(error as Error).message}`);
+    return false;
+  }
+}
+
+async function exists(path: string, base: string): Promise<boolean> {
+  let directory = base;
+  for (const part of ['.', ...relative(base, dirname(path)).split(sep).filter(Boolean)]) {
+    directory = join(directory, part);
+    try {
+      if (!(await lstat(directory)).isDirectory()) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  }
   try {
     await lstat(path);
     return true;

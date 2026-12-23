@@ -1,16 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   EVICTION_HEARTBEAT_LAPSED,
   EVICTION_TAKEN_OVER,
   SwitchEventStream,
+  type AgentBridgeEvent,
   type SwitchEventStreamDeps,
 } from '@sandboxaq/switch-agent-runtime';
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { withoutProviderTag } from '../adapter';
 import { isProcessAlive } from '../process-alive';
+import { secretInstantNow } from '../sealed-secret';
+import {
+  deliverLiveSecrets,
+  readSecretGrants,
+  SecretLeases,
+  type SecretOpener,
+} from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
@@ -28,6 +37,7 @@ import {
 } from './launch';
 import { releaseOwner, replaceOwner, withOwnershipLockOutlasting } from './ownership-lock';
 import { SessionPlacements } from './placements';
+import { tokenForms } from './redaction';
 import { RESET_FAILED_LINE, SESSION_READY_MS } from './room-control-followup';
 import { roomInputId } from './room-inbox';
 import { type GiveUpReason, RESET_WHILE_WAITING_MESSAGE, type RoomWaitList } from './room-wait';
@@ -36,6 +46,7 @@ import {
   type SessionRequest,
   SessionUnavailableError,
 } from './session-channel';
+import { writeSessionOwner } from './session-owner';
 import {
   localRoomWaits,
   localSessionStarts,
@@ -45,6 +56,7 @@ import {
   STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
   WAITING_FOR_A_SESSION_MESSAGE,
 } from './session-room';
+import { removeSessionSecrets } from './session-secret-files';
 import {
   currentServicesShape,
   GRANTS_CHECK_MS,
@@ -52,10 +64,12 @@ import {
   servicesChanged,
 } from './session-services';
 import { readSharedCredentials, sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { withSkillIndexFile } from './skill-index-file';
+import { SKILL_PIECES_DIR, skillRefsFor, stageSessionPieces } from './skill-pieces';
 import { untilReady } from './start-limiter';
 import { readTakenOver, recordTakenOver } from './taken-over';
 import { awaitWatchChange, onConfigReplaced, readWatchFlags } from './watch-flags';
-import type { SessionState } from './watcher-tools';
+import type { SessionState, StartFailureReport } from './watcher-tools';
 import {
   announceLine,
   announceSessionStart,
@@ -239,6 +253,8 @@ function sessionFrom(template: SharedHostConfig, sessionId: string): SharedHostC
   delete config.start.input.resume;
   delete config.grant;
   delete config.rooms;
+  // A session takes its room's skills by digest when it starts (`forRoom`).
+  delete config.execution?.skillIndex;
   return config;
 }
 
@@ -311,8 +327,10 @@ export async function supersededSessions(
     const root = join(base, name);
     let config: SharedHostConfig;
     try {
-      config = sharedConfigSchema.parse(
-        JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
+      // With its skills beside it, as it was written (`skill-index-file.ts`).
+      config = await withSkillIndexFile(
+        root,
+        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
       );
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
@@ -365,8 +383,8 @@ export async function stopSupersededSessions(
  * `config` with what its agent's definition decides — the model, the approval
  * mode, the instructions and skill the provider is given, and what the
  * agent's advanced configuration becomes: the agent definition Claude Code
- * runs as and the Codex profile — and the credentials, provider binary and
- * environment (where a provider login given since lives) of whoever runs the
+ * runs as and the Codex profile — and the credentials, provider binary,
+ * MCP server endpoints, and environment (where a provider login given since lives) of whoever runs the
  * watcher, taken from the watcher's `template` as it stands now. Everything else stays the session's own: its identity,
  * directory and native conversation, so a session started after its agent was
  * edited resumes its conversation under the edit instead of under what the
@@ -382,9 +400,10 @@ export async function stopSupersededSessions(
  * its own there, and `template` itself otherwise.
  */
 export function forRoom(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
+  const withSkills = withRoomSkills(template, roomId);
   const room = roomId === null ? undefined : template.rooms?.[roomId];
-  if (!room) return template;
-  const next = structuredClone(template);
+  if (!room) return withSkills;
+  const next = withSkills === template ? structuredClone(template) : withSkills;
   if (room.model) next.start.input.model = structuredClone(room.model);
   else delete next.start.input.model;
   if (room.agentName) next.start.input.agentName = room.agentName;
@@ -392,6 +411,8 @@ export function forRoom(template: SharedHostConfig, roomId: string | null): Shar
   if (room.agentDefinition)
     next.start.input.agentDefinition = structuredClone(room.agentDefinition);
   else delete next.start.input.agentDefinition;
+  if (room.compactAtTokens === undefined) delete next.compactAtTokens;
+  else next.compactAtTokens = room.compactAtTokens;
   if (next.execution) {
     next.execution.codexConfig = room.codexConfig;
     next.execution.skill = room.skill;
@@ -399,6 +420,20 @@ export function forRoom(template: SharedHostConfig, roomId: string | null): Shar
     if (room.instructions === undefined) delete next.execution.instructions;
     else next.execution.instructions = room.instructions;
   }
+  return next;
+}
+
+/**
+ * `template` with the skills a session in `roomId` runs with named by digest
+ * (`skillRefs`), in place of the agent's whole index. `template` itself when
+ * its skills are inline or it has none.
+ */
+function withRoomSkills(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
+  const index = template.execution?.skillIndex;
+  if (!index) return template;
+  const next = structuredClone(template);
+  next.execution!.skillRefs = skillRefsFor(index, roomId);
+  delete next.execution!.skillIndex;
   return next;
 }
 
@@ -414,6 +449,8 @@ export function withDefinitionOf(
   if (model) next.start.input.model = structuredClone(model);
   else delete next.start.input.model;
   next.start.input.runtimeMode = template.start.input.runtimeMode;
+  if (template.compactAtTokens === undefined) delete next.compactAtTokens;
+  else next.compactAtTokens = template.compactAtTokens;
   // The environment carries the provider login the agent signs in with: a
   // session created before a login was given, changed or withdrawn takes the
   // current one. Only the session's own id stays its own.
@@ -421,6 +458,13 @@ export function withDefinitionOf(
   next.start.input.env = structuredClone(template.start.input.env);
   if (next.start.input.env.SWITCHDASH_SESSION_ID !== undefined && sessionId !== undefined)
     next.start.input.env.SWITCHDASH_SESSION_ID = sessionId;
+  next.start.input.mcpServers = structuredClone(template.start.input.mcpServers);
+  if (template.start.input.connectorMcpServers === undefined)
+    delete next.start.input.connectorMcpServers;
+  else
+    next.start.input.connectorMcpServers = structuredClone(
+      template.start.input.connectorMcpServers
+    );
   if (!next.execution?.agentDefinition) {
     const { agentName, agentDefinition } = template.start.input;
     if (agentName) next.start.input.agentName = agentName;
@@ -441,6 +485,9 @@ export function withDefinitionOf(
     next.execution.skill = template.execution.skill;
     if (template.execution.skills === undefined) delete next.execution.skills;
     else next.execution.skills = structuredClone(template.execution.skills);
+    if (template.execution.skillRefs === undefined) delete next.execution.skillRefs;
+    else next.execution.skillRefs = structuredClone(template.execution.skillRefs);
+    delete next.execution.skillIndex;
     next.execution.codexConfig = template.execution.codexConfig;
     if (template.execution.defaultCodexSandbox === undefined)
       delete next.execution.defaultCodexSandbox;
@@ -482,10 +529,13 @@ export function otherIdentity(config: SharedHostConfig, template: SharedHostConf
 }
 
 /** The config saved at a session root; null when the session has not written one. */
-async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | null> {
+export async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | null> {
   try {
-    return sharedConfigSchema.parse(
-      JSON.parse(await readFile(join(sessionRoot, 'config.json'), 'utf8'))
+    // With its skills beside it, as it was written: compared with one built
+    // from the template, which carries them (`skill-index-file.ts`).
+    return await withSkillIndexFile(
+      sessionRoot,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(sessionRoot, 'config.json'), 'utf8')))
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -1029,6 +1079,12 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   valveChannel?: ValveChannel;
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
+  /**
+   * Opens the agent's secrets with the controller's key, which never leaves
+   * the controller's process: directly for a host in that process, or over
+   * its hub. Absent elsewhere, where a session cannot be given its secrets.
+   */
+  openSecret?: SecretOpener;
 };
 
 /** The watcher's own connection to Switch, with the agent's credentials. */
@@ -1091,6 +1147,24 @@ export async function runAgentHost(
         stopped: STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
         reset: RESET_WHILE_WAITING_MESSAGE,
       };
+  /**
+   * Starts or reattaches a session, its skills first copied into its own
+   * folder from the agent's pieces when its config names them by digest
+   * (`execution.skillRefs`).
+   */
+  const ensureSession = async (
+    input: Parameters<typeof ensureSharedProcess>[0]
+  ): ReturnType<typeof ensureSharedProcess> => {
+    const refs = input.config.execution?.skillRefs;
+    if (refs) {
+      const missing = await stageSessionPieces(join(root, SKILL_PIECES_DIR), input.root, refs);
+      if (missing.length > 0)
+        console.warn(
+          `Session ${input.config.session.sessionId} starts without skills its agent's pieces lack or that are damaged: ${missing.join(', ')}.`
+        );
+    }
+    return ensureSharedProcess(input);
+  };
   const ownerPath = join(root, 'shared-owner.lock');
   const owner = { pid: process.pid, token: randomUUID() };
   // Outlasting: a Console restarting starts this while the one it replaces
@@ -1182,6 +1256,17 @@ export async function runAgentHost(
     const credentials = await readSharedCredentials(template);
     const assignments = await AgentHostAssignments.open(root, bx !== null);
     assignmentsOpened = assignments;
+    // Sessions from before owner markers get theirs, from this host's own
+    // config, so removing the agent finds them without reading their configs.
+    for (const saved of assignments.sessions()) {
+      const sessionRoot = sharedSessionRoot(saved.session.sessionId);
+      if (!(await stat(sessionRoot).catch(() => null))?.isDirectory()) continue;
+      await writeSessionOwner(sessionRoot, template).catch((error: unknown) =>
+        console.warn(
+          `Could not write session ${saved.session.sessionId}'s owner marker: ${String(error)}`
+        )
+      );
+    }
     // At start, before anything reads it (box mode): what was delivered or let
     // go since the last compaction, held message text included, leaves the disk.
     if (bx)
@@ -1506,8 +1591,11 @@ export async function runAgentHost(
     const sessionConfig = async (sessionId: string): Promise<SharedHostConfig | null> => {
       let saved: SharedHostConfig;
       try {
-        saved = sharedConfigSchema.parse(
-          JSON.parse(await readFile(join(sharedSessionRoot(sessionId), 'config.json'), 'utf8'))
+        saved = await withSkillIndexFile(
+          sharedSessionRoot(sessionId),
+          sharedConfigSchema.parse(
+            JSON.parse(await readFile(join(sharedSessionRoot(sessionId), 'config.json'), 'utf8'))
+          )
         );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT')
@@ -1539,6 +1627,75 @@ export async function runAgentHost(
           attending: placements.roomOf(line.sessionId),
         });
       });
+    const secretLeases = new SecretLeases();
+    /** The controller whose folder this agent's sessions keep secret files in; null where none can be opened. */
+    const secretsController = openStream.openSecret?.controllerId ?? null;
+    /**
+     * Stops the host of a session holding a secret it may no longer use,
+     * after showing it why, and removes its secret files. Only the host: its
+     * conversation is not ended, and its next start (the room's next message,
+     * say) is delivered the agent's secrets as they are then.
+     */
+    const stopForSecrets = async (sessionId: string, notices: string[]) => {
+      const sessionRoot = sharedSessionRoot(sessionId);
+      if (notices.length === 0)
+        console.warn(
+          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
+        );
+      for (const message of notices) {
+        console.warn(`Session ${sessionId}: ${message}`);
+        await links
+          .request(sessionRoot, { type: 'notice', message }, 5_000)
+          .catch((error: unknown) =>
+            console.warn(
+              `Could not show session ${sessionId} why it is stopped: ${error instanceof Error ? error.message : String(error)}`
+            )
+          );
+      }
+      await supervision.stop(sessionRoot);
+      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
+    };
+    const recheckSecretsNow = async () => {
+      const ended = await secretLeases.recheck({
+        live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
+        read: () => readSecretGrants(identity),
+        now: secretInstantNow,
+        deliver: async (offer) => {
+          if (!openStream.openSecret) return [];
+          return deliverLiveSecrets(offer, {
+            endpoint: identity,
+            openSecret: openStream.openSecret,
+            redact: (value) => {
+              links.redactions.add(value);
+              links.shareForms(agentId, tokenForms(value));
+            },
+            // Refused at the last moment if a new host took over: it is offered the grants itself.
+            send: (request) =>
+              links.dispatch(sharedSessionRoot(offer.sessionId), request, 10_000, () => {
+                if (!offer.current()) throw new Error('a new host of the session took over');
+              }),
+            fetch,
+          });
+        },
+      });
+      for (const [sessionId, notices] of ended) {
+        try {
+          await stopForSecrets(sessionId, notices);
+        } catch (error) {
+          console.error(
+            `Could not stop session ${sessionId}, which holds a secret it may no longer use: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+    };
+    /** One check at a time; one asked for while another runs follows it, so it reads grants given since. */
+    let secretsChecks = Promise.resolve();
+    const recheckSecrets = (): Promise<void> =>
+      (secretsChecks = secretsChecks.then(recheckSecretsNow).catch((error: unknown) => {
+        console.error(
+          `Could not check agent ${agentId}'s secrets: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }));
     // Before any session is started below: a host asks for its tools as soon
     // as its provider comes up.
     unbind.push(
@@ -1567,6 +1724,9 @@ export async function runAgentHost(
           // the session on either, so the move counts as not taken.
           placementsNameCallRooms: () => stream?.placementsNameCallRooms ?? true,
           redactions: links.redactions,
+          openSecret: openStream.openSecret ?? null,
+          secretLeases,
+          recheckSecrets,
         })
       )
     );
@@ -1615,8 +1775,17 @@ export async function runAgentHost(
       })
     );
     unbind.push(
-      links.onExit((_root, exited) => {
+      links.onExit((exitedRoot, exited) => {
         if (!exited || exited.agentId !== agentId) return;
+        // A host killed before its own cleanup leaves its secret files behind.
+        void (async () => {
+          if (secretsController !== null && !links.live().includes(exitedRoot))
+            await removeSessionSecrets(secretsController, exited.sessionId);
+        })().catch((error: unknown) =>
+          console.warn(
+            `Could not remove the secret files of session ${exited.sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
         pending = pending.then(async () => {
           if (placements.roomOf(exited.sessionId) === null) return;
           if (!(await stopped(exited.sessionId))) return;
@@ -1639,8 +1808,9 @@ export async function runAgentHost(
     let templateReplaced = true;
     /** The watcher's template as it stands now, which admitting a room reads too. */
     const currentTemplate = async (): Promise<SharedHostConfig> => {
-      latestTemplate = sharedConfigSchema.parse(
-        JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
+      latestTemplate = await withSkillIndexFile(
+        root,
+        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
       );
       return latestTemplate;
     };
@@ -1707,7 +1877,7 @@ export async function runAgentHost(
       console.warn(
         `Session ${sessionId} is being reset with other services granted to its agent than it started with; restarting its host first so the new conversation has them.`
       );
-      await ensureSharedProcess({
+      await ensureSession({
         root: sessionRoot,
         config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
         resuming: true,
@@ -1749,7 +1919,7 @@ export async function runAgentHost(
       if (!now.enabled || !now.spawn || (await stopped(config.session.sessionId))) return;
       const sessionRoot = sharedSessionRoot(config.session.sessionId);
       const start = async () =>
-        ensureSharedProcess({
+        ensureSession({
           root: sessionRoot,
           config: reachableBy(
             withDefinitionOf(config, await currentTemplate(), roomOf(config)),
@@ -1824,7 +1994,7 @@ export async function runAgentHost(
           }
           let started = false;
           try {
-            await ensureSharedProcess({
+            await ensureSession({
               root: sessionRoot,
               config: reachableBy(
                 withDefinitionOf(config, await currentTemplate(), roomOf(config)),
@@ -1895,6 +2065,34 @@ export async function runAgentHost(
      * answered out of order.
      */
     const held = new Map<string, { events: Held[]; since: number }>();
+    /**
+     * A message nobody asked the agent, passed to it while it works in a room
+     * whose threads are one conversation: offered to the session attending
+     * the room while that session is busy, and otherwise dropped. It never
+     * starts, wakes or holds a session, and nothing keeps it: the next
+     * message the agent is asked there brings the room's messages with it.
+     */
+    const passContext = async (event: AgentBridgeEvent) => {
+      const placed = placements.sessionIn(event.room_id);
+      if (!placed) return;
+      const sessionRoot = sharedSessionRoot(placed);
+      if (!links.ready(sessionRoot) || links.busy(sessionRoot)?.busy !== true) return;
+      try {
+        await links.request(
+          sessionRoot,
+          {
+            type: 'context',
+            roomId: event.room_id,
+            event: { type: event.type, payload: event.payload },
+          },
+          0
+        );
+      } catch (error) {
+        console.warn(
+          `Could not pass a room message to session ${placed} as context: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    };
     /**
      * Ask the host of one of this agent's sessions, if it runs here. False
      * when it is not this agent's, or nothing is running it.
@@ -2005,7 +2203,7 @@ export async function runAgentHost(
           root: sharedSessionRoot(sessionId),
           cwd: config.start.input.cwd,
           threadId: threadOf(event.event),
-          line: (owner) => bx!.keptLine(kind, owner, config.start.provider),
+          line: (owner) => bx!.keptLine(kind, owner, config.start.provider, config.session.agentId),
         });
         return true;
       })().catch((error: unknown) => {
@@ -2128,6 +2326,14 @@ export async function runAgentHost(
       pump(entry.config);
       return true;
     };
+    /**
+     * Box mode: sessions that could not start, newest last, while none of
+     * them has taken a message since. The newest is reported in the watcher's
+     * health (`startFailure`), for the agent's owner to see why on its page.
+     */
+    const startFailures = new Map<string, StartFailureReport>();
+    const reportStartFailure = () =>
+      control.report({ startFailure: [...startFailures.values()].at(-1) ?? null });
     const pump = (config: SharedHostConfig) => {
       const sessionId = config.session.sessionId;
       const entry = pumps.get(sessionId)!;
@@ -2145,6 +2351,7 @@ export async function runAgentHost(
             );
             entry.queue.shift();
             entry.restarts = 0;
+            if (startFailures.delete(sessionId)) reportStartFailure();
             // Answered: off the wait list, so its limit can't also let it go.
             waits.removeWhere(
               (waiter) =>
@@ -2160,8 +2367,19 @@ export async function runAgentHost(
               console.error(
                 `Session ${sessionId} could not start: ${error.failure} Its ${entry.queue.length} room message(s) stay queued; it is started again when the room next addresses the agent or the session is restarted from Console.`
               );
-              if (bx)
-                await keepAfterFailure(config, entry, await bx.readStartFailureKind(sessionRoot));
+              if (bx) {
+                const kind = await bx.readStartFailureKind(sessionRoot);
+                if (kind !== 'unknown') {
+                  startFailures.delete(sessionId);
+                  startFailures.set(sessionId, {
+                    kind,
+                    detail: withoutProviderTag(error.failure),
+                    at: new Date().toISOString(),
+                  });
+                  reportStartFailure();
+                }
+                await keepAfterFailure(config, entry, kind);
+              }
               // Answer the newest message: it is the one somebody just sent.
               else void announce(config, entry.queue.at(-1) ?? event, error.failure);
               break;
@@ -2547,7 +2765,7 @@ export async function runAgentHost(
       if (placed) {
         const owner = await sessionConfig(placed);
         // The template as last read: every message passes here, and only a
-        // replaced config.json (`onConfigReplaced`) changes the identity
+        // replaced config.json or skill index (`onConfigReplaced`) changes the identity
         // compared. Reading the file each time races that replace on Windows.
         const current = latestTemplate;
         if (owner && otherIdentity(owner, current)) await retire(owner, current);
@@ -2564,7 +2782,10 @@ export async function runAgentHost(
       }
       if (!spawning) return false;
       const config = await assignments.assign(
-        sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))),
+        await withSkillIndexFile(
+          root,
+          sharedConfigSchema.parse(JSON.parse(await readFile(join(root, 'config.json'), 'utf8')))
+        ),
         event
       );
       await placements.place(config.session.sessionId, event.roomId);
@@ -2848,13 +3069,26 @@ export async function runAgentHost(
         const spawning = spawn;
         pending = pending.then(async () => {
           const messageId = roomInputId(event);
-          if (!messageId) return;
+          if (!messageId) {
+            if (
+              event.type === 'message' &&
+              'context' in event.payload &&
+              event.payload.context === true
+            )
+              await passContext(event);
+            return;
+          }
           const assignment: Handoff = {
             sequence: z.number().int().positive().parse(event.sequence),
             roomId: event.room_id,
             messageId,
             // The session builds its prompt from this; nothing else keeps it.
-            event: { type: event.type, payload: event.payload, missed: event.missed ?? null },
+            event: {
+              type: event.type,
+              payload: event.payload,
+              missed: event.missed ?? null,
+              room_context: event.room_context ?? null,
+            },
           };
           // The connection is this agent's reachability; starting a session is
           // a separate permission it may not have. Without it a session that
@@ -3058,7 +3292,7 @@ export async function runAgentHost(
         );
         if (servicesNow !== null) restartedFor.set(sessionRoot, servicesNow);
         try {
-          await ensureSharedProcess({
+          await ensureSession({
             root: sessionRoot,
             config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
             resuming: true,
@@ -3098,7 +3332,24 @@ export async function runAgentHost(
         });
       void pending.catch((error: Error) => fail(error));
     };
+    // A session placed in a room runs with that room's skills and settings
+    // (`withDefinitionOf` by its room). One that comes to a room after
+    // another (moved, or placed again after being displaced from one) is
+    // brought in step once idle, as for a new definition, so it never takes
+    // the other room's skill of a name for this room's. The room it was last
+    // in is kept through a displacement; a session's first placement is the
+    // room it was started for, and isn't one.
+    const lastRoom = new Map(Object.entries(placements.snapshot()));
     unbind.push(
+      placements.onChange((placed) => {
+        let arrived = false;
+        for (const [sessionId, roomId] of Object.entries(placed)) {
+          const before = lastRoom.get(sessionId);
+          if (before !== undefined && before !== roomId) arrived = true;
+          lastRoom.set(sessionId, roomId);
+        }
+        if (arrived) redefine();
+      }),
       onConfigReplaced(root, stop.signal, () => {
         templateReplaced = true;
         redefine();
@@ -3121,20 +3372,19 @@ export async function runAgentHost(
     grantsCheck = setInterval(() => {
       if (checkingGrants || !anyLive()) return;
       checkingGrants = true;
-      void (async () => {
+      const services = (async () => {
         const shape = await currentServicesShape(latestTemplate);
         if (shape === null) return;
         servicesNow = shape;
         redefine();
-      })()
-        .catch((error: unknown) => {
-          console.warn(
-            `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
-          );
-        })
-        .finally(() => {
-          checkingGrants = false;
-        });
+      })().catch((error: unknown) => {
+        console.warn(
+          `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+      void Promise.all([services, recheckSecrets()]).finally(() => {
+        checkingGrants = false;
+      });
     }, GRANTS_CHECK_MS);
     grantsCheck.unref();
     while (!stop.signal.aborted) {

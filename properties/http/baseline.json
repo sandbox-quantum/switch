@@ -244,6 +244,141 @@
       "signature": "x-bundled/schema000001/properties/detail/type",
       "first_seen": "2026-12-11",
       "last_seen": "2026-12-11"
+    },
+    {
+      "id": "f1b3d1",
+      "operation": "POST /agent-secrets",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "a2c4e2",
+      "operation": "POST /custom-connectors",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "b3d5f3",
+      "operation": "POST /custom-connectors/icon",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "c4e6a4",
+      "operation": "POST /custom-connectors/inspect",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "d5f7b5",
+      "operation": "POST /custom-connectors/test",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "1a9c01",
+      "operation": "GET /chats",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "2b8d02",
+      "operation": "GET /chats/activity/events",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "3c7e03",
+      "operation": "GET /chats/archived",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "4d6f04",
+      "operation": "GET /chats/events",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "5e5a05",
+      "operation": "POST /chats/{room_id}/items",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "6f4b06",
+      "operation": "POST /collaborations/setup/zulip/account",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "7a3c07",
+      "operation": "POST /collaborations/setup/zulip/check",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "8b2d08",
+      "operation": "POST /collaborations/setup/zulip/server",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "9c1e09",
+      "operation": "POST /plugins",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "0d0f0a",
+      "operation": "PUT /plugins/{slug}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
     }
   ]
 }

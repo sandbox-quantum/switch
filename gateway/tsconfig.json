@@ -18,6 +18,7 @@
     "types": ["vitest/globals"],
     "paths": {
       "@switch-console/chat-ui/*": ["../console/packages/chat-ui/src/*"],
+      "@switch-console/switch-client/*": ["../console/packages/switch-client/src/*"],
       "@switch-console/provider-icons/*": ["../console/packages/plugins/src/agents/impl/*/icon.ts"],
       "*": ["./node_modules/@types/*", "./node_modules/*"]
     }

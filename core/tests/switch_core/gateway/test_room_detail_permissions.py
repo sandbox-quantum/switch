@@ -35,6 +35,8 @@ class _Protocol:
     room_role_store = RoomRoleStore()
     agent_store = AgentStore()
     connections = SimpleNamespace(live_connection_ids=lambda: [])
+    # Skills off: room detail leaves `can_attach_skills` out.
+    config = SimpleNamespace(feature_flags={})
 
     async def get_agent_statuses_by_ids_in_session(
         self, session: AsyncSession, room_id: str, agent_ids: list[str]
@@ -173,3 +175,44 @@ async def test_a_change_answers_with_what_its_caller_may_do(
 
     assert detail.name == "renamed"
     assert (detail.can_write, detail.can_manage) == (True, True)
+
+
+async def test_room_detail_says_who_may_change_its_skills(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Its owner, while it takes changes; nobody once it is archived or
+    frozen; and nothing at all where the server has skills off."""
+    from datetime import UTC, datetime
+
+    from switch_core.feature_flags import SKILLS
+
+    class _SkillsOn(_Protocol):
+        config = SimpleNamespace(feature_flags={SKILLS: True})
+
+    async def detail(room: Room, user: User, protocol: Any) -> Any:
+        return await rooms_module.get_room(
+            room.id,
+            session,
+            _ROOM_STORE,
+            None,  # type: ignore[arg-type]
+            None,  # type: ignore[arg-type]
+            protocol,
+            _NO_DECISIONS,
+            user,
+            False,
+        )
+
+    async with session_factory() as session:
+        owner = await _user(session, "owner")
+        member = await _user(session, "member")
+        room = await _room(session, "room", owner, write_visibility="public")
+        await session.commit()
+        assert (await detail(room, owner, _SkillsOn())).can_attach_skills is True
+        assert (await detail(room, member, _SkillsOn())).can_attach_skills is False
+        assert (await detail(room, owner, _Protocol())).can_attach_skills is None
+        for state in ("archived_at", "frozen_at"):
+            setattr(room, state, datetime.now(UTC))
+            await session.commit()
+            assert (await detail(room, owner, _SkillsOn())).can_attach_skills is False
+            setattr(room, state, None)
+            await session.commit()

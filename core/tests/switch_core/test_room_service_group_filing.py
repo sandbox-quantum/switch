@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Room
+from switch_core.db.models import Room, RoomGroup, Tenant
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.room_service import RoomCreateConfig, RoomService
 
@@ -47,6 +47,33 @@ async def test_a_non_admin_cannot_create_a_room_in_a_group(
                 group_id=group_id,
                 acting_user_id="member",
                 acting_is_admin=False,
+            )
+        )
+
+    async with session_factory() as session:
+        assert (await session.execute(select(Room))).scalars().all() == []
+
+
+async def test_an_admin_cannot_create_a_room_in_another_tenants_group(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        session.add(Tenant(id="tenant-b", slug="tenant-b", name="Tenant B"))
+        await session.flush()
+        foreign = RoomGroup(tenant_id="tenant-b", name="Foreign")
+        session.add(foreign)
+        await session.commit()
+        foreign_id = foreign.id
+
+    with pytest.raises(ValueError, match=f"Room group not found: {foreign_id}"):
+        await _service(session_factory).create_room(
+            RoomCreateConfig(
+                name="filed",
+                description="d",
+                agent_names=[],
+                group_id=foreign_id,
+                acting_user_id="admin",
+                acting_is_admin=True,
             )
         )
 

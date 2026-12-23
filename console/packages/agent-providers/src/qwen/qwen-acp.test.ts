@@ -36,7 +36,8 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createQwenAdapter, qwenAcp } = await import('./qwen-acp');
+const { createQwenAdapter, QWEN_AUTH_TYPE_ENV, qwenAcp, qwenToolResultText } =
+  await import('./qwen-acp');
 const { qwenSkillsUsable } = await import('./skills');
 const { removeSessionSkillsDir } = await import('../host/managed-skills');
 
@@ -120,6 +121,38 @@ it('runs qwen --acp and never sends authenticate, which would clear its credenti
   const { server } = await setup();
   expect(spawned.at(-1)).toMatchObject({ command: 'qwen', args: ['--acp'] });
   expect(server.received.some((m) => m.method === 'authenticate')).toBe(false);
+});
+
+it('runs with the given login’s auth type and model, so a provider in settings.json can’t win', async () => {
+  const launch = (env: Record<string, string>) =>
+    qwenAcp.launch({ binaryPath: 'qwen', cwd: '/work', env });
+  // None given: Qwen's own setup, as the person left it.
+  expect((await launch({ OPENAI_API_KEY: 'k', OPENAI_MODEL: 'm' })).args).toEqual(['--acp']);
+  expect(
+    (await launch({ [QWEN_AUTH_TYPE_ENV]: 'openai', OPENAI_API_KEY: 'k', OPENAI_MODEL: 'gpt-5' }))
+      .args
+  ).toEqual(['--acp', '--auth-type', 'openai', '--model', 'gpt-5']);
+  expect(
+    (
+      await launch({
+        [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+        ANTHROPIC_MODEL: 'claude-opus-5-5',
+        OPENAI_MODEL: 'gpt-5',
+      })
+    ).args
+  ).toEqual(['--acp', '--auth-type', 'anthropic', '--model', 'claude-opus-5-5']);
+  expect(
+    (await launch({ [QWEN_AUTH_TYPE_ENV]: 'gemini', GEMINI_MODEL: 'gemini-2.5-pro' })).args
+  ).toEqual(['--acp', '--auth-type', 'gemini', '--model', 'gemini-2.5-pro']);
+  // An OpenAI-compatible service that names no model: Qwen's own default.
+  expect((await launch({ [QWEN_AUTH_TYPE_ENV]: 'openai', OPENAI_MODEL: '' })).args).toEqual([
+    '--acp',
+    '--auth-type',
+    'openai',
+  ]);
+  await expect(launch({ [QWEN_AUTH_TYPE_ENV]: 'qwen-oauth' })).rejects.toThrow(
+    'Switch gives Qwen Code no qwen-oauth login.'
+  );
 });
 
 it.each([
@@ -457,6 +490,75 @@ it('keeps a built-in tool typed by its ACP kind', async () => {
     item: { id: 'sh', type: 'command_execution' },
   });
   expect(qwenAcp.itemType?.({ toolCallId: 'x', _meta: { toolName: 'read_file' } })).toBe(undefined);
+});
+
+it('shows a finished tool’s output or content, not the record Qwen keeps of it as JSON', async () => {
+  const { adapter, events, server } = await setup();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'work' });
+  // The updates Qwen Code 0.29.7 finishes its tools with, trimmed.
+  const finished = {
+    sh: {
+      content: [
+        {
+          type: 'content',
+          content: {
+            type: 'text',
+            text: 'Directory: (root)\nOutput (stdout and stderr combined): a.txt\nExecution Error: (none)\nExit Code: 0\nSignal: (none)\nProcess Group PGID: 4242',
+          },
+        },
+      ],
+      rawOutput: {
+        type: 'shell_result',
+        version: 1,
+        directory: '/work',
+        exitCode: 0,
+        signal: null,
+        pid: 4242,
+        outcome: 'completed',
+        outputFiles: [],
+        output: 'a.txt',
+        text: 'a.txt',
+        error: null,
+        notices: [],
+        truncated: false,
+      },
+    },
+    write: {
+      content: [{ type: 'diff', path: '/work/b.txt', oldText: '', newText: 'new file\n' }],
+      rawOutput: {
+        fileDiff: '--- b.txt\n+++ b.txt\n@@ -0,0 +1,1 @@\n+new file\n',
+        fileName: 'b.txt',
+        filePath: '/work/b.txt',
+        originalContent: '',
+        newContent: 'new file\n',
+        diffStat: { model_added_lines: 1 },
+      },
+    },
+    glob: {
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Found 1 file(s)\n---\n/work/a.txt' } },
+      ],
+      rawOutput: 'Found 1 matching file(s)',
+    },
+  };
+  for (const [toolCallId, update] of Object.entries(finished))
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...update },
+    });
+  const text = (id: string) =>
+    events.flatMap((e) =>
+      e.type === 'item.completed' && e.item.id === id ? [e.item.text] : []
+    )[0];
+  expect(text('sh')).toBe('a.txt');
+  expect(text('write')).toBe('/work/b.txt\nnew file\n');
+  expect(text('glob')).toBe('Found 1 file(s)\n---\n/work/a.txt');
+  for (const id of Object.keys(finished)) expect(text(id)).not.toMatch(/[{}"]/);
+  // With nothing to show but its record, the diff or summary.
+  expect(
+    qwenToolResultText({ toolCallId: 'w', rawOutput: finished.write.rawOutput }, '')
+  ).toContain('+new file');
+  expect(qwenToolResultText({ toolCallId: 'r' }, 'hello')).toBeUndefined();
 });
 
 it('adds the session skills folder to a copy of the machine’s system defaults, in the session’s state', async () => {

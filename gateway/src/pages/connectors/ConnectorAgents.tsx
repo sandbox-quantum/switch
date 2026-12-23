@@ -1,6 +1,7 @@
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { withheldNotes } from "@switch-console/chat-ui/model/service-grants";
 import { AlertDescription, AlertTitle, Alert as ConsoleAlert } from "@switch-console/chat-ui/primitives/alert";
-import { Plus, TriangleAlert } from "lucide-react";
+import { ExternalLink, Info, Plus, TriangleAlert } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -10,6 +11,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Link,
   Stack,
   TextField,
   Typography,
@@ -17,18 +19,15 @@ import {
 import { useEffect, useRef, useState } from "react";
 import AgentPicture from "../../components/AgentPicture";
 import RowActionsMenu from "../../components/RowActionsMenu";
-import {
-  type GitHubConnection,
-  type GrantedAgent,
-  type GrantReach,
-  type ServiceAgent,
-  type ServiceConnection,
-  type ServiceGrant,
-  checkServiceGrant,
-  removeServiceGrant,
-  setServiceGrant,
-  githubThroughApp,
-} from "../../data/api";
+import type {
+  GitHubConnection,
+  GrantReach,
+  GrantedAgent,
+  ServiceAgent,
+  ServiceConnection,
+  ServiceGrant,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import {
   GitHubGrantForm,
   REMOVED_NOTE,
@@ -46,6 +45,7 @@ import {
   reachNames,
   RepositoryChips,
 } from "./GrantReach";
+import { githubThroughApp } from "@switch-console/switch-client/contracts/connectors";
 
 function repositoryCount(grant: ServiceGrant): number {
   if (grant.reach) return grant.reach.repositories.length;
@@ -255,6 +255,37 @@ function AgentCard({
             />
           </Box>
         )}
+        {!warning &&
+          !accountChanged &&
+          withheldNotes(entry.grant).map((note) => (
+            <Stack
+              key={note.text}
+              direction="row"
+              spacing={0.75}
+              sx={{ mt: 1, alignItems: "center" }}
+              title={note.text}
+              data-testid={`connector-agent-withheld-${entry.agentId}`}
+            >
+              <Box component="span" aria-hidden sx={{ display: "inline-flex", color: "text.secondary" }}>
+                <Info size={14} />
+              </Box>
+              <Typography variant="caption" noWrap sx={{ flex: 1, minWidth: 0, color: "text.secondary" }}>
+                {note.short}
+              </Typography>
+              {note.link && (
+                <Button
+                  size="small"
+                  component={Link}
+                  href={note.link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  endIcon={<ExternalLink size={12} />}
+                >
+                  {note.link.label}
+                </Button>
+              )}
+            </Stack>
+          ))}
         {entry.addressingOpen && (
           <Typography variant="caption" component="p" sx={{ color: "text.secondary" }}>
             {openAgentNote(entry.ownerName)}
@@ -314,6 +345,8 @@ export default function ConnectorAgents({
   onReconnect,
   onRefresh,
   onChanged,
+  askToAdd,
+  onAsked,
 }: {
   connection: ServiceConnection;
   own: ServiceAgent[];
@@ -332,6 +365,9 @@ export default function ConnectorAgents({
   /** Read the page again, keeping what it says. */
   onRefresh: () => void;
   onChanged: (notice: string | null) => void;
+  /** Open Add agent once, as the page arrives just connected; nothing opens with no agent to add. */
+  askToAdd: boolean;
+  onAsked: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -361,6 +397,12 @@ export default function ConnectorAgents({
     entries.filter((entry) => fixOf(entry) !== null).map((entry) => entry.name),
   );
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
+  // Waits for the page to read the connection as usable: connecting here reads it again after.
+  useEffect(() => {
+    if (!askToAdd || !usable) return;
+    onAsked();
+    if (addable.length > 0) setAdding(true);
+  }, [askToAdd, onAsked, usable, addable.length]);
   // The viewer's own GitHub grants are checked with GitHub once as the page
   // opens, so a repository taken off the App since shows here before an
   // agent next asks for a token. Switch asks GitHub at most every 30 seconds.
@@ -370,7 +412,7 @@ export default function ConnectorAgents({
     const mine = entries.filter((entry) => entry.ownerName === null && entry.grant.reach);
     if (mine.length === 0) return;
     checked.current = true;
-    void Promise.allSettled(mine.map((entry) => checkServiceGrant(entry.agentId, connection.slug))).then(
+    void Promise.allSettled(mine.map((entry) => connectorsClient.checkServiceGrant(entry.agentId, connection.slug))).then(
       (results) => {
         // The cards keep what was last checked, and the page says that is
         // what they show; Fix access checks again and says why it couldn't.
@@ -416,7 +458,7 @@ export default function ConnectorAgents({
   );
 
   const grantGitHub = (agentId: string) => (access: "read" | "write", resources: Record<string, unknown>) =>
-    void act(() => setServiceGrant(agentId, "github", { access, resources }), null);
+    void act(() => connectorsClient.setServiceGrant(agentId, "github", { access, resources }), null);
 
   return (
     <Stack spacing={1.5} component="section" aria-label="Agents">
@@ -472,7 +514,7 @@ export default function ConnectorAgents({
               onManage={entry.ownerName === null && isGitHub && usable ? () => setManaging(entry) : null}
               onRemove={
                 entry.ownerName === null
-                  ? () => void act(() => removeServiceGrant(entry.agentId, connection.slug), REMOVED_NOTE)
+                  ? () => void act(() => connectorsClient.removeServiceGrant(entry.agentId, connection.slug), REMOVED_NOTE)
                   : null
               }
               onFix={fixOf(entry)}
@@ -543,7 +585,7 @@ export default function ConnectorAgents({
               disabled={busy || chosen === null}
               onClick={() =>
                 chosen &&
-                void act(() => setServiceGrant(chosen.agent_id, connection.slug, { access: null, resources: {} }), null)
+                void act(() => connectorsClient.setServiceGrant(chosen.agent_id, connection.slug, { access: null, resources: {} }), null)
               }
             >
               Add
@@ -583,11 +625,11 @@ export default function ConnectorAgents({
               setRegranting(null);
             } else
               void act(
-                () => setServiceGrant(regranting.agentId, connection.slug, { access: null, resources: {} }),
+                () => connectorsClient.setServiceGrant(regranting.agentId, connection.slug, { access: null, resources: {} }),
                 null,
               );
           }}
-          onRemove={() => void act(() => removeServiceGrant(regranting.agentId, connection.slug), REMOVED_NOTE)}
+          onRemove={() => void act(() => connectorsClient.removeServiceGrant(regranting.agentId, connection.slug), REMOVED_NOTE)}
           onClose={() => setRegranting(null)}
         />
       )}

@@ -22,7 +22,7 @@ is open. Core's rows are read with `psql` in the Postgres pod.
 
 `rollout` gives three new people a box each and waits until the box scaler has reported each box's image. Ada's box
 then holds a turn (its stub reports a running session) from when Core has that report, and `lane.sh rollout` makes
-the next stub image a critical update past its deadline, Bob's box the canary. Core must stop Bob's and Cy's boxes
+the next stub image a critical update past its deadline. Core must stop Bob's and Cy's boxes
 and leave Ada's running on its old image while the turn lasts; Bob's box, once moved, is woken and must come ready on
 the new image. Then the turn ends: Ada's box must be stopped and moved too, and Ada's and Cy's boxes woken on the new
 image. The turn is added to `turns.json` in the state directory for the history check.
@@ -472,9 +472,7 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
     turn_tenant, turn_agent = _start_turn(boxes["ada"], run)
     start = _machine_row(boxes["ada"])["now"]
     _say(turn="started", machine=boxes["ada"], at=start)
-    subprocess.run(
-        [str(Path(__file__).parent / "lane.sh"), "rollout", ns["bob"]], check=True
-    )
+    subprocess.run([str(Path(__file__).parent / "lane.sh"), "rollout"], check=True)
     forward.restart()
 
     def spared() -> bool:

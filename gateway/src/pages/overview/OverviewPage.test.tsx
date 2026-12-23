@@ -1,13 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentSummary, Member, RoomSummary, Session } from "../../data/api";
+import type { Member, Session } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { AGENT_MANAGEMENT, ALL_OFF, type FeatureFlags, HOSTED_AGENTS } from "../../data/featureFlags";
 import { report } from "../../telemetry/report";
 import WebChatHost from "../chats/WebChatHost";
+import { agentListEntry } from "../../test/agentFixtures";
+import { roomSummary } from "../../test/roomFixtures";
 import OverviewPage from "./OverviewPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
@@ -70,10 +72,9 @@ function signedInAs(role: Role, flags: FeatureFlags = ALL_OFF) {
 }
 
 const agent = (id: string, ownerId: string, parentId: string | null = null) =>
-  ({ id, name: id, owner_id: ownerId, parent_agent_id: parentId }) as unknown as AgentSummary;
+  agentListEntry({ id, owner_id: ownerId, parent_agent_id: parentId });
 
-const room = (id: string, viewerIsMember: boolean) =>
-  ({ id, name: id, archived: false, viewer_is_member: viewerIsMember }) as unknown as RoomSummary;
+const room = (id: string, viewerIsMember: boolean) => roomSummary({ id, viewer_is_member: viewerIsMember });
 
 const member = (userId: string, viaOrganization = false) =>
   ({ user_id: userId, name: userId, via_organization: viaOrganization }) as unknown as Member;

@@ -43,6 +43,7 @@ from tests.switch_core.management.harness import (
     connect,
     cookies_for,
     enroll_console,
+    ensure_connected,
     open_connection,
     open_stream,
     place_agent,
@@ -71,9 +72,14 @@ async def _eventually(check: Callable[[], bool]) -> None:
     await _within(WAIT_SECONDS, check)
 
 
-async def _once_the_move_is_over(check: Callable[[], bool]) -> None:
-    """`_eventually`, for what follows a move's grace."""
-    await _within(MOVE_GRACE_SECONDS + WAIT_SECONDS, check)
+def _expire_move(
+    presence: controller_presence.ControllerPresence, controller_id: str
+) -> None:
+    """Fire the scheduled move-over timer now rather than sleeping `MOVE_GRACE`."""
+    timer = presence._move_timers.pop(controller_id, None)
+    assert timer is not None, "expected a move-over timer to be scheduled"
+    timer.cancel()
+    presence._move_over(controller_id)
 
 
 async def _ask(harness: Harness, agent_id: str, room_id: str, body: str) -> int:
@@ -129,8 +135,14 @@ async def _until(stream: Any, event: str) -> dict[str, Any]:
 
 @pytest.fixture
 async def processes(
-    postgres_url: str, session_factory: SessionFactory
+    postgres_url: str,
+    session_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[Harness, Harness]]:
+    # Patch WATCH_SECONDS before starting `process.run()`, otherwise the first
+    # `_watch_forever` sleep uses the production 15s interval and can outlast
+    # `MOVE_GRACE` in lease-expiry tests.
+    monkeypatch.setattr(connection_rows, "WATCH_SECONDS", 0.2)
     harnesses = [
         build_harness(
             session_factory,
@@ -299,7 +311,7 @@ class TestPresence:
         async with here.client() as client:
             controller = await enroll_console(here, client, owner)
             agent_id = await place_agent(client, controller, name="reviewer")
-            await connect(client, controller)
+            await ensure_connected(client, controller)
         presence = there.protocol.connections.controllers
         await _eventually(lambda: presence.is_live(agent_id))
         async with session_factory() as session:
@@ -360,7 +372,7 @@ class TestPresence:
         async with here.client() as client:
             controller = await enroll_console(here, client, owner)
             agent_id = await place_agent(client, controller, name="reviewer")
-            await connect(client, controller)
+            await ensure_connected(client, controller)
         presence = there.protocol.connections.controllers
         await _eventually(lambda: presence.is_live(agent_id))
 
@@ -380,7 +392,8 @@ class TestPresence:
         assert presence.is_live(agent_id)
         assert presence.process_holding(agent_id) is None
         assert told == []
-        await _once_the_move_is_over(lambda: not presence.is_live(agent_id))
+        _expire_move(presence, controller.controller_id)
+        assert not presence.is_live(agent_id)
         await _eventually(lambda: told == [(MACHINE, controller.controller_id)])
 
     async def test_a_machine_that_went_with_nothing_written_still_moves(
@@ -399,7 +412,7 @@ class TestPresence:
         async with here.client() as client:
             controller = await enroll_console(here, client, owner)
             agent_id = await place_agent(client, controller, name="reviewer")
-            await connect(client, controller)
+            await ensure_connected(client, controller)
         presence = there.protocol.connections.controllers
         await _eventually(lambda: presence.is_live(agent_id))
 
@@ -411,7 +424,8 @@ class TestPresence:
 
         assert presence.is_live(agent_id)
         assert told == []
-        await _once_the_move_is_over(lambda: not presence.is_live(agent_id))
+        _expire_move(presence, controller.controller_id)
+        assert not presence.is_live(agent_id)
         await _eventually(lambda: told == [(MACHINE, controller.controller_id)])
 
     async def test_a_machine_whose_process_died_is_told_gone(
@@ -429,7 +443,7 @@ class TestPresence:
         async with here.client() as client:
             controller = await enroll_console(here, client, owner)
             agent_id = await place_agent(client, controller, name="reviewer")
-            await connect(client, controller)
+            await ensure_connected(client, controller)
         presence = there.protocol.connections.controllers
         await _eventually(lambda: presence.is_live(agent_id))
         async with session_factory() as session:

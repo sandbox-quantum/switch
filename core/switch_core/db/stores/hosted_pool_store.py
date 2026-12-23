@@ -38,7 +38,7 @@ REAPABLE: frozenset[str] = frozenset(
     {"image", "age", "size", "make_failed", "failed_before_owner"}
 )
 # The capabilities an operator may report; any other word is ignored.
-CAPABILITIES: frozenset[str] = frozenset({"box_keyed_names", "pool", "bind"})
+CAPABILITIES: frozenset[str] = frozenset({"box_keyed_names", "pool", "bind", "update"})
 # How long a waiting box may be claimed after it came up.
 FRESH_FOR = timedelta(hours=24)
 OPERATOR_ROW = "operator"
@@ -208,6 +208,7 @@ async def record_operator(
     row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
     words = sorted(known_capabilities(list(capabilities)))
     target = (rollout or {}).get("image")
+    named_movable = isinstance((rollout or {}).get("movable"), list)
     if row is None:
         session.add(
             HostedOperatorReport(
@@ -219,6 +220,7 @@ async def record_operator(
                 box_ceiling=box_ceiling,
                 rollout=rollout,
                 rollout_target_since=None if target is None else now,
+                rollout_movable_seen_at=now if named_movable else None,
             )
         )
     else:
@@ -234,7 +236,32 @@ async def record_operator(
         row.boxes_live = boxes_live
         row.box_ceiling = box_ceiling
         row.rollout = rollout
+        if named_movable:
+            row.rollout_movable_seen_at = now
     await session.flush()
+
+
+async def record_rollout_generation(
+    session: AsyncSession, image: str, generation: int
+) -> int | None:
+    """Keep the operator's hold-and-resume count for its target `image` (short
+    digest), never lower for the same target; the count kept, or None before
+    the operator's first claim made its row."""
+    row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
+    if row is None:
+        return None
+    if (
+        row.rollout_generation_image == image
+        and row.rollout_generation is not None
+        and row.rollout_generation > generation
+    ):
+        # Never back (an operator that lost its count): it's told the one
+        # kept, and carries on from there.
+        return row.rollout_generation
+    row.rollout_generation = generation
+    row.rollout_generation_image = image
+    await session.flush()
+    return generation
 
 
 async def operator(session: AsyncSession) -> HostedOperatorReport | None:

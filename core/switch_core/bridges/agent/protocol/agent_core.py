@@ -27,7 +27,6 @@ from switch_core.agent_display_name import (
     agent_label_with_identifier,
     normalise_display_name,
 )
-from switch_core.agent_exposure import others_can_address
 from switch_core.agent_icon import (
     drop_third_party_avatar,
     generated_icon_url,
@@ -37,7 +36,6 @@ from switch_core.agent_icon import (
 )
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
-from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
     Principal,
     require_group_filing,
@@ -58,9 +56,13 @@ from switch_core.bridges.agent.protocol.agent_detail import (
     shown_to,
 )
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.bridges.agent.protocol.message_events import removed_by
 from switch_core.bridges.agent.protocol.presence import rooms_occupied
 from switch_core.bridges.agent.protocol.statuses import compute_agent_statuses
+from switch_core.bridges.agent.protocol.timeline import (
+    coalesce_attachment_groups,
+    thread_of,
+    timeline_entry,
+)
 from switch_core.bridges.agent.protocol.types import (
     AgentEvent,
     AgentStatus,
@@ -81,6 +83,7 @@ from switch_core.bridges.agent.protocol.types import (
 )
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
+from switch_core.bridges.agent.turn_asker import acts_with_owner_rights
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentIdentityConflict,
@@ -90,15 +93,12 @@ from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
 from switch_core.channel_links import channel_web_url
-from switch_core.chats import is_console_chat, people_are_members
+from switch_core.chats import is_console_chat, people_are_members, room_kind_of
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
-from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
 from switch_core.clients.admin_messages import (
     SAID_FOR_AGENT_FLAG,
     AdminMessageType,
-    platform_on_behalf_of,
-    platform_replies_in_channel,
 )
 from switch_core.clients.agent_admin import AgentRequests
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
@@ -108,8 +108,6 @@ from switch_core.db.models import (
     ApiKey,
     Client,
     CollaborationBridge,
-    Message,
-    MessageAttachment,
     Model,
     Reference,
     RoleLease,
@@ -132,6 +130,7 @@ from switch_core.db.stores.agent_runtime_state_store import (
 )
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
@@ -141,18 +140,16 @@ from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.events import (
-    COMMAND_EVENT_TYPE,
-    CommandEvent,
-    typed_command,
-)
-from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
 )
 from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
-from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
+from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
+from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
+from switch_core.plugins.relay import kept_store_url, relay_url
+from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -184,6 +181,7 @@ from switch_core.room_wide_mention import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.skills_service import note_rooms_used
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
@@ -198,6 +196,7 @@ from switch_core.text_limits import AGENT_NAME_MAX_CHARS, check_length
 from switch_core.transport import (
     TransportError,
 )
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.trust.attachments import check_attachments
 from switch_core.trust.client import (
     GuardrailBlockedError,
@@ -239,14 +238,20 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.decision.settings import DecisionAvailability
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
+    from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.packages import PluginPackages
+    from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
 
 logger = logging.getLogger(__name__)
+
+_ROOM_ITEMS = RoomItemStore()
 
 LIST_ALL_ROOMS_MAX = 500
 
@@ -300,53 +305,10 @@ VALID_AGENT_NAME_RE = _VALID_NAME_RE
 HISTORY_MAX_LIMIT = 500
 
 
-def _epoch_ms(when: Any) -> int | None:
-    """A stored timestamp as epoch milliseconds, which is what agents read."""
-    if not isinstance(when, datetime):
-        return None
-    return int(when.timestamp() * 1000)
-
-
 def _from_epoch_ms(when: int | None) -> datetime | None:
     if when is None:
         return None
     return datetime.fromtimestamp(when / 1000, tz=UTC)
-
-
-def _coalesce_attachment_groups(
-    rows: list[Message], attachments: dict[str, list[MessageAttachment]]
-) -> tuple[list[Message], dict[str, list[MessageAttachment]]]:
-    """Put a multi-file message back together.
-
-    A message carrying several files is sent as one event per file sharing a
-    group marker, because the bus has no event that holds more than one. Each
-    of those events is recorded on its own row, so history has to reassemble
-    them the same way a live receiver does — otherwise a two-file post reads
-    back as two posts, the second captioned with a filename.
-
-    The lowest index present leads: it carries the caption and the id the
-    sender was handed, and it stays the lead when a later part is missing. A
-    group split by the window edge is coalesced from the parts inside it, so a
-    page can return fewer entries than rows it read.
-    """
-    members: dict[str, list[tuple[int, Message]]] = {}
-    for row in rows:
-        group = parse_attachment_group(row.content or {})
-        if group is not None:
-            members.setdefault(group[0], []).append((group[1], row))
-    if not members:
-        return rows, attachments
-
-    merged = dict(attachments)
-    absorbed: set[str] = set()
-    for parts in members.values():
-        parts.sort(key=lambda part: part[0])
-        lead = parts[0][1]
-        merged[lead.id] = [
-            attachment for _, row in parts for attachment in attachments.get(row.id, [])
-        ]
-        absorbed.update(row.id for _, row in parts[1:])
-    return [row for row in rows if row.id not in absorbed], merged
 
 
 def _trust_feedback(
@@ -458,6 +420,7 @@ def _describe_room(room: Room) -> RoomDescriptor:
         archived=room.archived_at is not None,
         frozen=room.frozen_at is not None,
         bridge_id=room.bridge_id,
+        room_kind=room_kind_of(room),
     )
 
 
@@ -557,6 +520,23 @@ class AgentCore:
     # Raises the ChatError `_member_adder` would refuse that person with:
     # (tenant_id, user_id). Wired with it.
     _member_join_check: Callable[[str, str], Awaitable[None]] | None = None
+    # Posts a person's message in a room they are in: (tenant_id, author,
+    # room_id, body). Wired with them.
+    _member_poster: Callable[[str, User, str, str], Awaitable[None]] | None = None
+    # Places rooms' items (`plugins/items.py`), set by the process wiring;
+    # None where nothing set it, and a template's items are refused.
+    room_items: RoomItems | None = None
+    # How a room's routing is checked and set (`decision/settings.py`), set by
+    # the process wiring; None where nothing set it, and a template's routing
+    # is refused.
+    decisions: DecisionAvailability | None = None
+    # The plug-ins installed in each workspace (`plugins/service.py`), set by
+    # the process wiring; None where nothing set it, and anything about a
+    # plug-in is refused.
+    plugins: Plugins | None = None
+    # The packages of plug-ins Switch hosts (`plugins/packages.py`), set by
+    # the process wiring with `plugins`.
+    plugin_packages: PluginPackages | None = None
 
     def __init__(
         self,
@@ -1147,9 +1127,11 @@ class AgentCore:
         self,
         adder: Callable[[str, User, str, str], Awaitable[Room]],
         join_check: Callable[[str, str], Awaitable[None]],
+        poster: Callable[[str, User, str, str], Awaitable[None]],
     ) -> None:
         self._member_adder = adder
         self._member_join_check = join_check
+        self._member_poster = poster
 
     def set_agent_profile_listener(
         self, listener: Callable[[str, str], Awaitable[None]]
@@ -1513,17 +1495,40 @@ class AgentCore:
             if old_name != new_name:
                 await self._check_renamable(session, agent, new_name)
 
-        if old_name != new_name:
-            for collaboration_core in self.collab_lifecycle.bridges_for_tenant(
-                tenant_id
-            ):
-                try:
-                    await collaboration_core.adapter.check_agent_identity_name(
-                        agent_id, new_name
-                    )
-                except AgentIdentityConflict as exc:
-                    raise AgentRenameRefused(str(exc)) from exc
+        if old_name != new_name or old_display_name != new_display_name:
+            await self._check_platform_names(
+                tenant_id, agent_id, new_name, new_display_name
+            )
         return tenant_id, new_display_name, old_name, old_display_name
+
+    async def check_display_name(self, agent_id: str, display_name: str | None) -> None:
+        """Raise `AgentRenameRefused` when a platform that names the agent
+        after its display name has another account holding the name
+        `display_name` (already normalised) would give it. Checked as a rename
+        is, so the change is refused before it is written rather than leaving
+        the agent on the platform's shared bot."""
+        tenant_id = current_tenant_id()
+        if tenant_id is None:
+            raise RuntimeError("check_display_name requires a bound tenant")
+        async with self.session_factory() as session:
+            agent = await self.agent_store.get(session, agent_id)
+        if agent is None:
+            raise ValueError(f"Agent not found: {agent_id}")
+        if agent.display_name != display_name:
+            await self._check_platform_names(
+                tenant_id, agent_id, agent.name, display_name
+            )
+
+    async def _check_platform_names(
+        self, tenant_id: str, agent_id: str, name: str, display_name: str | None
+    ) -> None:
+        for collaboration_core in self.collab_lifecycle.bridges_for_tenant(tenant_id):
+            try:
+                await collaboration_core.adapter.check_agent_identity_name(
+                    agent_id, name, display_name
+                )
+            except AgentIdentityConflict as exc:
+                raise AgentRenameRefused(str(exc)) from exc
 
     async def request_agent_deletion(
         self, *, caller_agent_id: str, target_agent_id: str, room_id: str
@@ -2368,14 +2373,17 @@ class AgentCore:
                 room, event_id, annotation, outcome
             )
         # The agent has replied, so clear any typing indicator raised when the
-        # inbound message arrived. The message itself is already delivered, so a
-        # failure here is degraded-but-functional, not a reason to fail the send.
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        # inbound message arrived — except on cross-room posts, where another
+        # session of the same agent may be actively working in `room`.
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
         telemetry = getattr(self, "telemetry", None)
@@ -2397,6 +2405,8 @@ class AgentCore:
         files: list[tuple[bytes, str, str]],
         caption: str | None = None,
         thread_id: str | None = None,
+        *,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         """Store one or more files in Switch's media store and post them
         to a room as m.image / m.file events. `files` is a list of
@@ -2567,6 +2577,7 @@ class AgentCore:
                     # Held to the length limit on the agent's own caption,
                     # without the file notes Switch added under it.
                     authored=caption if index == 0 else None,
+                    extra_content=extra_content,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")
@@ -2580,12 +2591,15 @@ class AgentCore:
                 notice_error = await self._post_trust_alert_notice(
                     room, posted[0]["event_id"], *caption_alert
                 )
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         telemetry = getattr(self, "telemetry", None)
         if telemetry is not None and telemetry.enabled:
             await report_agent_reply(
@@ -2598,6 +2612,7 @@ class AgentCore:
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
+            "room_id": room.id,
             "mxc": posted[0]["mxc"],
             "attachments": posted,
         }
@@ -2680,6 +2695,7 @@ class AgentCore:
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
         *,
+        extra_content: dict[str, object] | None = None,
         client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SendTargetedResult:
@@ -2727,6 +2743,7 @@ class AgentCore:
                 "without thread_id."
             )
 
+        await self.require_room_member(agent_id, room_id)
         participants = await self.list_participants(room_id)
         if room_wide:
             await self._refuse_room_wide_mention_collisions(room_id, participants)
@@ -2818,7 +2835,9 @@ class AgentCore:
         mention_tokens += [f"@{name}" for name in target_names]
         mention_tokens += [f"@{role}" for role in roles]
         body = f"{' '.join(mention_tokens)} {content}"
-        extra_content = room_wide_mention_content() if room_wide else None
+        extra_content = dict(extra_content) if extra_content else None
+        if room_wide:
+            extra_content = {**(extra_content or {}), **room_wide_mention_content()}
         if room_row is not None and people_are_members(room_row):
             named = {
                 name: participant_by_name[name]
@@ -3247,95 +3266,6 @@ class AgentCore:
         here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
         return here[0] if here else None
 
-    @staticmethod
-    def _timeline_entry(
-        message: Message,
-        attachments: list[MessageAttachment],
-        sender_kinds: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        """Build the agent-facing entry for a recorded row.
-
-        An arrival is stored with no body — how it reads is this function's to
-        decide, not the writer's — so the sentence is composed here and can be
-        changed without rewriting history. A command is stored with no body
-        too, and reads as what was typed.
-
-        ``sender_kinds`` is an optional pre-resolved map of sender mxid to
-        kind ("user", "agent", "platform"). When absent, ``sender_kind`` is
-        read from the message content: "platform" for a PLATFORM_MARKER, else
-        None.
-        """
-        name = message.sender_name or message.sender_id
-        sender_kind = (sender_kinds or {}).get(message.sender_id)
-        if sender_kind is None and _PLATFORM_MARKER in (message.content or {}):
-            sender_kind = "platform"
-        if message.event_type == MEMBERSHIP_EVENT_TYPE:
-            content = message.content or {}
-            if content.get("membership") == "leave":
-                remover = removed_by(content)
-                return {
-                    "id": message.transport_event_id,
-                    "kind": "room_leave",
-                    "sender": message.sender_id,
-                    "sender_name": name,
-                    "body": (
-                        f"{name} was removed from the room by {remover}"
-                        if remover
-                        else f"{name} left the room"
-                    ),
-                    "timestamp": _epoch_ms(message.sent_at),
-                    "attachments": [],
-                }
-            return {
-                "id": message.transport_event_id,
-                "kind": "room_join",
-                "sender": message.sender_id,
-                "sender_name": name,
-                "body": f"{name} joined the room",
-                "timestamp": _epoch_ms(message.sent_at),
-                "attachments": [],
-            }
-        entry: dict[str, Any] = {
-            "id": message.transport_event_id,
-            "kind": "message",
-            "sender": message.sender_id,
-            "sender_name": name,
-            "body": message.body,
-            "timestamp": _epoch_ms(message.sent_at),
-            "attachments": [
-                {
-                    "filename": attachment.filename,
-                    "mimetype": attachment.mimetype or "",
-                    "size": attachment.size or 0,
-                    "mxc": attachment.uri,
-                    "msgtype": message.msgtype,
-                }
-                for attachment in attachments
-            ],
-        }
-        if message.event_type == COMMAND_EVENT_TYPE:
-            command = CommandEvent.model_validate(message.content)
-            entry["body"] = typed_command(command.command, command.args)
-        if sender_kind is not None:
-            entry["sender_kind"] = sender_kind
-        person = platform_on_behalf_of(message.content or {})
-        if person is not None:
-            entry["on_behalf_of"] = person.name
-        return entry
-
-    @staticmethod
-    def _thread_root_id(message: Message) -> str:
-        """A threaded reply belongs to its root; anything else is its own root.
-
-        A platform message flagged reply_in_channel (a template's kickoff
-        text, threaded under its headline only to keep the channel tidy) is
-        read as its own root, so an agent catching up sees the work it starts
-        at the top level and answers there.
-        """
-        if platform_replies_in_channel(message.content or {}):
-            return message.transport_event_id
-        return message.thread_root_event_id or message.transport_event_id
-
     async def read_context(
         self,
         agent_id: str,
@@ -3403,12 +3333,10 @@ class AgentCore:
                 session, [row.id for row in rows + roots]
             )
 
-        rows, attachments = _coalesce_attachment_groups(rows, attachments)
+        rows, attachments = coalesce_attachment_groups(rows, attachments)
 
         entries = {
-            row.transport_event_id: self._timeline_entry(
-                row, attachments.get(row.id, [])
-            )
+            row.transport_event_id: timeline_entry(row, attachments.get(row.id, []))
             for row in rows + roots
         }
 
@@ -3416,7 +3344,7 @@ class AgentCore:
         oldest_ts: int | None = None
         for row in rows:
             entry = entries[row.transport_event_id]
-            root_id = self._thread_root_id(row)
+            root_id = thread_of(row)
             group = groups.setdefault(
                 root_id, {"root": None, "replies": [], "latest": 0}
             )
@@ -3681,6 +3609,7 @@ class AgentCore:
         from_room_id: str | None = None,
         *,
         include_owner: bool,
+        room_kind: str | None,
     ) -> RoomCreateResult:
         """Create a room. The caller agent's owner_id is used as the acting
         user for attachment authorization and as the new room's owner.
@@ -3692,6 +3621,10 @@ class AgentCore:
         `from_room_id` is the room the agent is working in: the new room goes
         into that room's run (see `agent_runs`), and is refused if the run is
         paused or stopped or the agent is already creating a room.
+
+        `room_kind` is refused: a room of a kind (`chats.ROOM_KIND_KEY`) is
+        made only by an action of the app that owns the kind, and the refusal
+        names it (`plugins/service.kind_refusal`).
 
         `group_name`, when given, files the room under an existing room group.
         It may be a path, a bare name or an id, and is resolved to a group id
@@ -3714,6 +3647,13 @@ class AgentCore:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
             owner = await session.get(User, owner_id) if owner_id else None
+            if room_kind is not None:
+                raise kind_refusal(
+                    room_kind,
+                    await self.plugins.owner_of_kind(session, room_kind)
+                    if self.plugins is not None
+                    else None,
+                )
             # The invite rule, as for any agent put into a room: judged as the
             # owner, who owns the new room (`room_invites`).
             await require_agent_may_add_to_new_room(
@@ -4066,8 +4006,11 @@ class AgentCore:
             ConsoleRooms(
                 add_member=self._member_adder,
                 require_can_join=self._member_join_check,
+                post_as=self._member_poster,
             )
-            if self._member_adder is not None and self._member_join_check is not None
+            if self._member_adder is not None
+            and self._member_join_check is not None
+            and self._member_poster is not None
             else None
         )
         return RoomYamlService(
@@ -4081,6 +4024,8 @@ class AgentCore:
             session_factory=self.session_factory,
             room_group_store=self.room_group_store,
             console_rooms=console_rooms,
+            room_items=self.room_items,
+            decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
         )
@@ -4150,8 +4095,10 @@ class AgentCore:
         part in it (`RoomStore.involves`, which counts an agent of theirs in
         it); an agent nobody owns is in the rooms it is itself in. An agent
         that takes requests from people other than its owner gets the "in the
-        room" tier at most (`others_can_address`): otherwise anyone who may
-        address it could change the room with its owner's rights.
+        room" tier at most (`others_can_address`), unless the action is a
+        change to the room's settings and this request is its owner's alone
+        (`acts_with_owner_rights`): otherwise anyone who may address it could
+        change the room with its owner's rights.
         `owns_target` is whether the owner owns the thing acted on. Raises
         ValueError if the room is missing and `RoomPermissionError`, with the
         reason, if the owner may not.
@@ -4162,7 +4109,7 @@ class AgentCore:
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
         principal = acting
-        owner_rights = not await others_can_address(session, agent)
+        owner_rights = await acts_with_owner_rights(session, agent, owner_id, action)
         outside = RoomCaller(principal, in_room=False, owner_rights=owner_rights)
         if room_policy.allows(outside, room, action, owns_target=owns_target):
             return room
@@ -4184,6 +4131,34 @@ class AgentCore:
         )
         return room
 
+    async def note_rooms_used(
+        self, tenant_id: str, agent_id: str, room_ids: set[str]
+    ) -> None:
+        """The agent's sessions were just placed in `room_ids`: record when,
+        for which of its rooms' skills it gets first (`note_rooms_used`).
+        Nothing is written where skills are off."""
+        if not skills_enabled(self.config.feature_flags):
+            return
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            await note_rooms_used(session, agent_id, room_ids)
+            await session.commit()
+
+    async def require_room_skills_action(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        room_id: str,
+        *,
+        owns_target: bool = False,
+    ) -> Room:
+        """Authorize changing a room's skills on the calling agent's behalf:
+        its owner a room owner or admin, or, to take their own skill off,
+        in the room (`room_policy`'s `skills`). Raises as
+        `_require_room_action` does."""
+        return await self._require_room_action(
+            session, agent_id, room_id, "skills", owns_target=owns_target
+        )
+
     async def _owner_writes_room(
         self, session: AsyncSession, agent_id: str, room_id: str
     ) -> bool:
@@ -4198,7 +4173,9 @@ class AgentCore:
             RoomCaller(
                 acting,
                 in_room=False,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=await acts_with_owner_rights(
+                    session, agent, acting.id, "configure"
+                ),
             ),
             room,
             "configure",
@@ -4478,6 +4455,100 @@ class AgentCore:
                 entry["instructions"] = role.instructions
             result.append(entry)
         return result
+
+    async def list_room_items(self, agent_id: str, room_id: str) -> dict[str, Any]:
+        """The room's items and, for each plugin and type among them, its
+        instructions and accesses. Raises PermissionError unless the agent
+        is in the room."""
+        await self.require_room_member(agent_id, room_id)
+        async with self._bound_session() as session:
+            pairs = await _ROOM_ITEMS.list_for_room(session, room_id)
+        return {
+            "items": [agent_item(item, plugin) for item, plugin in pairs],
+            "item_types": agent_item_types(pairs),
+        }
+
+    async def add_room_item(
+        self, agent_id: str, room_id: str, plugin: str, type_: str, title: str
+    ) -> dict[str, Any]:
+        """A new item of `plugin`'s `type_` in the room, for an agent in it;
+        made on behalf of the agent's owner."""
+        await self.require_room_member(agent_id, room_id)
+        if self.room_items is None:
+            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+        async with self._bound_session() as session:
+            room = await self.room_store.get(session, room_id)
+            agent = await self.agent_store.get(session, agent_id)
+        if room is None or agent is None:
+            raise ValueError(f"Room not found: {room_id}")
+        item, found = await self.room_items.create_item(
+            room.tenant_id,
+            room,
+            plugin_slug=plugin,
+            type_=type_,
+            ref=None,
+            title=title,
+            summary={},
+            created_by=agent.owner_id,
+        )
+        return agent_item(item, found)
+
+    async def get_item_pass(
+        self, agent_id: str, item_id: str, access: str, *, switch_url: str
+    ) -> dict[str, Any]:
+        """A pass to the item for the agent, which must be in the item's
+        room, for an access the item's type lists, and the address to use it
+        at: the plug-in's store through Switch's relay, at `switch_url`, the
+        address the agent reached Switch at (`plugins/relay.py`). An agent
+        may be somewhere the store itself cannot be reached from. A store
+        Switch keeps is at that same address (`plugins/kept_store.py`)."""
+        async with self._bound_session() as session:
+            found = await _ROOM_ITEMS.get(session, item_id)
+        if found is None:
+            raise ValueError(f"There is no item {item_id!r}.")
+        item, plugin = found
+        await self.require_room_member(agent_id, item.room_id)
+        issued = issue_pass(
+            self.config.keyring,
+            item,
+            plugin,
+            access=access,
+            subject=agent_id,
+            subject_kind="agent",
+            url=lambda plugin: (
+                kept_store_url(switch_url, plugin.id, self.config.https_hosts)
+                if plugin.kept
+                else relay_url(switch_url, plugin.id, self.config.https_hosts)
+            ),
+        )
+        return {
+            "pass": issued.token,
+            "url": issued.url,
+            "expires_at": issued.expires_at.isoformat(),
+        }
+
+    async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
+        """The agent and its owner, for what only a workspace admin's agent
+        does with the plug-ins Switch hosts (`doing`, as "publish a plug-in").
+
+        Raises PermissionError, with a sentence to relay, unless the agent's
+        owner administers the workspace: a plug-in is installed for everyone
+        in it."""
+        async with self._bound_session() as session:
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner = (
+                await session.get(User, acting.id)
+                if acting.is_admin and acting.id is not None
+                else None
+            )
+        if owner is None:
+            raise PermissionError(
+                f"Only a workspace admin's agent can {doing}: your owner is not "
+                "an admin of this workspace. Tell them a workspace admin does "
+                "this from the Plug-ins page of the dashboard, or with an "
+                "agent of their own."
+            )
+        return agent, owner
 
     async def list_room_roles(
         self, agent_id: str, room_id: str
@@ -4972,7 +5043,9 @@ class AgentCore:
             RoomCaller(
                 acting,
                 in_room=where.in_room,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=await acts_with_owner_rights(
+                    session, agent, owner_id, "configure"
+                ),
                 room_admin=where.room_admin,
             ),
             room,
@@ -5449,6 +5522,7 @@ class AgentCore:
 
         statuses = await self.get_agent_statuses_by_ids(room_id, agent_ids)
         roles = await self.list_room_roles(agent_id, room_id)
+        items = await self.list_room_items(agent_id, room_id)
         agent_names = [id_to_name[aid] for aid in agent_ids if aid in id_to_name]
         aliases = {
             id_to_name[aid]: alias
@@ -5466,6 +5540,7 @@ class AgentCore:
             name=room.name,
             description=room.description,
             channel_url=await self.channel_web_url(room),
+            room_kind=room_kind_of(room),
             channel_type=room.channel_type,
             admin_mode=room.admin_mode,
             instructions=room.instructions,
@@ -5492,6 +5567,8 @@ class AgentCore:
             },
             roles=roles,
             archived=room.archived_at is not None,
+            items=items["items"],
+            item_types=items["item_types"],
         )
 
     async def _set_room_alias(

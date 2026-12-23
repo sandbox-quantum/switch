@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
+  bedrockLoginCredential,
   generateSealingKeyPair,
   providerRuntimeIds,
   providerUnsupportedReason,
@@ -13,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
+import { NEWER_CONFIG_DETAIL } from './config-problems';
 import { type LogFields, type Logger, silentLogger } from './log';
 import { withInstallBinDirs } from './login-path';
 import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
@@ -25,8 +27,10 @@ import {
   statusReportSchema,
 } from './schemas';
 import { type GivenLogin, SealedLogins } from './sealed-logins';
+import { localPieceStore } from './skill-delivery';
 import {
   awakeSessions,
+  loginRejected,
   mapAgentProcess,
   noSessionMidTurn,
   MISSING_PROVIDER_TTL_MS,
@@ -142,6 +146,65 @@ describe('mapAgentProcess', () => {
     expect(map(observed({ alive: true, health: health('taken-over') }))).toMatchObject({
       process: 'stopping',
     });
+  });
+
+  it('reports an agent left running under a config only a newer Switch reads as running, and why', () => {
+    const left = row({
+      failure: { revision: entry().revision, reason: 'internal', detail: NEWER_CONFIG_DETAIL },
+    });
+    expect(map(observed({ alive: true, health: health('connected') }), left)).toMatchObject({
+      process: 'running',
+      reason: 'internal',
+      detail: NEWER_CONFIG_DETAIL,
+    });
+  });
+
+  it('reports an agent running on its last settings, its new ones too large, as running and why', () => {
+    const tooLarge = row({
+      failure: { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
+    });
+    expect(map(observed({ alive: true, health: health('connected') }), tooLarge)).toEqual({
+      process: 'running',
+      attached: true,
+      since: '2026-01-01T11:30:00Z',
+      reason: 'config_too_large',
+      detail: 'Too large.',
+    });
+    // Down, it is failed, as any agent that couldn't start.
+    expect(map(observed({ alive: false }), tooLarge)).toMatchObject({
+      process: 'failed',
+      reason: 'config_too_large',
+    });
+  });
+
+  it('says why a running agent host could not start a session, until one starts', () => {
+    const failing = (kind: 'no_login' | 'setup') =>
+      observed({
+        alive: true,
+        health: {
+          ...health('connected')!,
+          startFailure: {
+            kind,
+            detail: 'Pi names models provider/model; eu.anthropic.claude-sonnet-5 is not one.',
+            at: '2026-01-01T11:40:00Z',
+          },
+        },
+      });
+    expect(map(failing('setup'))).toEqual({
+      process: 'running',
+      attached: true,
+      since: '2026-01-01T11:30:00Z',
+      reason: 'internal',
+      detail: 'Pi names models provider/model; eu.anthropic.claude-sonnet-5 is not one.',
+    });
+    expect(map(failing('no_login'))).toMatchObject({
+      process: 'running',
+      reason: 'provider_login_missing',
+    });
+    // Once none stands, the agent host reports no failure and neither does the controller.
+    expect(map(observed({ alive: true, health: health('connected') }))).not.toHaveProperty(
+      'reason'
+    );
   });
 
   it('reads a health file left by a dead process as nothing', () => {
@@ -872,8 +935,8 @@ describe('ProviderStatuses with logins given to the machine', () => {
   function sealedAnswer(
     credential: string,
     revision = 1,
-    kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' = 'setup-token',
-    provider: 'claude' | 'codex' | 'opencode' = 'claude'
+    kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' | 'bedrock' = 'setup-token',
+    provider: 'claude' | 'codex' | 'opencode' | 'antigravity' = 'claude'
   ): SealedLoginResponse {
     return {
       provider,
@@ -953,6 +1016,44 @@ describe('ProviderStatuses with logins given to the machine', () => {
       }
     );
 
+    it.each(['unknown', 'a throw'] as const)(
+      'stays on a working Google sign-in when its check can’t tell (%s), beside a given Vertex AI login',
+      async (how) => {
+        const runtime = new FakeRuntime();
+        answer = sealedAnswer(vertexCredentialFixture(), 5, 'vertex', 'antigravity');
+        const statuses = buildBox(runtime, async () => 'ok');
+        expect(await statuses.check('antigravity', { verify: true })).toMatchObject({
+          auth: 'ok',
+          auth_source: 'local',
+        });
+        expect(await statuses.givenLogin('antigravity')).toBeNull();
+        if (how === 'unknown')
+          runtime.readiness = { status: 'unknown', message: 'agy timed out.', models: [] };
+        else
+          runtime.probe = async (_provider, _path, _cwd, login) => {
+            if (login) return runtime.loginReadiness;
+            throw new Error('agy hung');
+          };
+        // Not moved onto the given login (a restart onto the gateway, and back at the next check).
+        expect(await statuses.check('antigravity')).toMatchObject({
+          auth: 'ok',
+          auth_source: 'local',
+        });
+        const probes = runtime.probes;
+        expect(await statuses.givenLogin('antigravity')).toBeNull();
+        // Asked again before its next use, as nothing was confirmed.
+        if (how === 'unknown') expect(runtime.probes).toBe(probes + 1);
+        // Once its check says it is signed out, the given login is what agents use.
+        runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+        delete (runtime as { probe?: unknown }).probe;
+        expect(await statuses.check('antigravity', { verify: true })).toMatchObject({
+          auth: 'ok',
+          auth_source: 'sealed',
+        });
+        expect(await statuses.givenLogin('antigravity')).toMatchObject({ kind: 'vertex' });
+      }
+    );
+
     it('still says no login was given for a provider the box fronts, and off a box', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
@@ -981,6 +1082,68 @@ describe('ProviderStatuses with logins given to the machine', () => {
         'Sign in from Settings → AI providers.'
       );
       expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
+    });
+
+    it('says a provider given no login is not signed in, even when its own check could not tell', async () => {
+      // Codex on a fresh box: its own check ran out of time, or ran before the launcher linked.
+      const runtime = new FakeRuntime();
+      runtime.readiness = {
+        status: 'unknown',
+        message: "Could not check Codex's sign-in: the check ran out of its 20 seconds.",
+        models: [],
+        loginHelps: false,
+      };
+      const notSignedIn = {
+        auth: 'missing',
+        auth_source: null,
+        reason: 'provider_login_missing',
+        auth_problem: 'Sign in from Settings → AI providers.',
+      };
+      const timedOut = await buildBox(runtime).check('codex');
+      expect(timedOut).toMatchObject(notSignedIn);
+      expect(timedOut.login_helps).toBeUndefined();
+      runtime.readiness = {
+        status: 'unknown',
+        message: 'The sign-in check did not run (launcher_lost).',
+        models: [],
+      };
+      expect(await buildBox(runtime).check('codex')).toMatchObject(notSignedIn);
+      // Off a box its own check is the answer, as before.
+      expect((await build(runtime).check('codex')).auth).toBe('unknown');
+      // So it is for a sign-in the box keeps itself (Cursor's).
+      expect((await buildBox(runtime).check('cursor')).auth).toBe('unknown');
+    });
+
+    it('says a given login refused on its first check is not accepted, not expired, whatever the refusal', async () => {
+      // A model the CLI won't run (Cline's catalogue) is a refusal too, not a sign-in that expired.
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unconfigured',
+        message: "Cline doesn't run gemini-2.5-flash for gemini.",
+        models: [],
+        loginHelps: false,
+      };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      const refused =
+        "The claude login given to this machine was not accepted: Cline doesn't run gemini-2.5-flash for gemini.";
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'missing',
+        auth_source: 'sealed',
+        reason: 'provider_login_missing',
+        auth_problem: refused,
+      });
+      expect(statuses.loginProblem('claude')).toEqual({ code: 'login_rejected', message: refused });
+      // Expired only once it signed in here.
+      answer = sealedAnswer('sk-ant-given', 2, 'api-key', 'claude');
+      runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({ auth: 'ok' });
+      runtime.loginReadiness = { status: 'unconfigured', message: 'No such model.', models: [] };
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        reason: 'provider_login_expired',
+      });
     });
 
     it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {
@@ -1134,19 +1297,73 @@ describe('ProviderStatuses with logins given to the machine', () => {
     });
 
     it('says what to give instead for each kind it can refuse, with nothing of the login', () => {
-      expect(unusableLoginMessage({ provider: 'claude', kind: 'vertex' })).toMatch(
+      expect(unusableLoginMessage({ provider: 'claude', kind: 'vertex', credential: '' })).toMatch(
         /can't use Vertex AI in this login's region/
       );
-      expect(unusableLoginMessage({ provider: 'codex', kind: 'auth-json' })).toMatch(
-        /add an OpenAI API key/
-      );
-      expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
-        /holds a ChatGPT sign-in\. Give OpenCode an OpenCode Go API key instead/
-      );
+      expect(
+        unusableLoginMessage({ provider: 'codex', kind: 'auth-json', credential: '' })
+      ).toMatch(/add an OpenAI API key/);
+      expect(
+        unusableLoginMessage({ provider: 'opencode', kind: 'auth-json', credential: '' })
+      ).toMatch(/holds a ChatGPT sign-in\. Give OpenCode an OpenCode Go API key instead/);
       // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
       for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
         for (const provider of ['codex', 'claude', 'cursor'] as const)
-          expect(unusableLoginMessage({ provider, kind })).not.toMatch(/cloud machine/i);
+          expect(unusableLoginMessage({ provider, kind, credential: '' })).not.toMatch(
+            /cloud machine/i
+          );
+    });
+
+    it('says which Bedrock model the box won’t call, and what to give instead', () => {
+      const bedrock = (model: string, region = 'eu-west-1') =>
+        JSON.stringify({ v: 1, key: 'ABSK-not-a-key', region, model });
+      const arn = (region: string, kind = 'application-inference-profile/abc123') =>
+        `arn:aws:bedrock:${region}:111122223333:${kind}`;
+      expect(
+        unusableLoginMessage({
+          provider: 'claude',
+          kind: 'bedrock',
+          credential: bedrock(arn('us-east-1')),
+        })
+      ).toMatch(/is in us-east-1, but the Bedrock API key is for eu-west-1/);
+      expect(
+        unusableLoginMessage({
+          provider: 'claude',
+          kind: 'bedrock',
+          credential: bedrock(arn('eu-west-1', 'inference-profile/eu.anthropic.claude-opus-5-5')),
+        })
+      ).toMatch(/must be an application inference profile's/);
+      expect(
+        unusableLoginMessage({
+          provider: 'goose',
+          kind: 'model-key',
+          credential: JSON.stringify({
+            v: 1,
+            provider: 'amazon-bedrock',
+            key: 'ABSK-not-a-key',
+            region: 'eu-west-1',
+            model: arn('eu-west-1', 'provisioned-model/abc'),
+          }),
+        })
+      ).toMatch(/must be an application inference profile's/);
+      expect(
+        unusableLoginMessage({
+          provider: 'goose',
+          kind: 'model-key',
+          credential: JSON.stringify({
+            v: 1,
+            provider: 'amazon-bedrock',
+            key: 'ABSK-not-a-key',
+            region: 'eu-west-1',
+            model: 'openai.gpt-5.5',
+          }),
+        })
+      ).toMatch(/Goose calls openai\.gpt-5\.5 through Bedrock's Mantle API/);
+      // A routable ARN, or a login that can't be read, gets the kind's own words.
+      for (const credential of [bedrock(arn('eu-west-1')), '{not json'])
+        expect(unusableLoginMessage({ provider: 'claude', kind: 'bedrock', credential })).toMatch(
+          /its region isn't one the box's gateway calls/
+        );
     });
   });
 
@@ -1310,6 +1527,102 @@ describe('ProviderStatuses with logins given to the machine', () => {
     });
     runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
     expect((await statuses.check('claude')).auth_problem).toBeUndefined();
+  });
+
+  describe('a given login that expires by itself', () => {
+    /** A short-term Bedrock API key's shape, signed at `signed` for `seconds`: a placeholder, signed by nothing. */
+    const shortTermKey = (signed: string, seconds: number) =>
+      `bedrock-api-key-${Buffer.from(
+        `bedrock.amazonaws.com/?Action=CallWithBearerToken&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=${signed}&X-Amz-Expires=${seconds}&X-Amz-SignedHeaders=host&X-Amz-Signature=placeholder&Version=1`
+      ).toString('base64')}`;
+    const bedrock = (key: string) =>
+      sealedAnswer(bedrockLoginCredential({ key, region: 'eu-west-1' }), 2, 'bedrock');
+
+    it('says when a short-term Bedrock key stops working, beside "signed in"', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock(shortTermKey('20260101T080000Z', 43_200));
+      const statuses = build(runtime);
+      const status = await statuses.check('claude');
+      expect(status).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
+      expect(status.auth_problem).toContain('stops working by 2026-01-01 20:00 UTC');
+      expect(status.auth_problem).toContain('Give a long-term key');
+      expect(await statuses.givenLogin('claude')).not.toBeNull();
+    });
+
+    it('reads one past its expiry as expired, and gives it to no agent', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const statuses = build(runtime);
+      const status = await statuses.check('claude');
+      expect(status).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+        reason: 'provider_login_expired',
+      });
+      expect(status.auth_problem).toBe(
+        'The claude login given to this machine has expired: its short-term Bedrock API key stopped working by 2026-01-01 08:00 UTC. Give it a new key, or a long-term one.'
+      );
+      expect(await statuses.givenLogin('claude')).toBeNull();
+    });
+
+    it('reads one past its expiry as expired, saying when, though its check refused it too', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unauthenticated',
+        message: 'Bearer Token has expired',
+        models: [],
+      };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const status = await build(runtime).check('claude');
+      expect(status).toMatchObject({ auth: 'expired', reason: 'provider_login_expired' });
+      expect(status.auth_problem).toContain('stopped working by 2026-01-01 08:00 UTC');
+    });
+
+    it('does not ask the box’s check about one past its expiry', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const asked: string[] = [];
+      const statuses = buildBox(runtime, async (login) => {
+        asked.push(login.provider);
+        return 'ok';
+      });
+      expect(await statuses.check('claude')).toMatchObject({ auth: 'expired' });
+      expect(asked).toEqual([]);
+    });
+
+    it('says nothing of a long-term Bedrock key, which says no expiry', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock('ABSK-placeholder-long-term-key');
+      expect((await build(runtime).check('claude')).auth_problem).toBeUndefined();
+    });
+
+    it('says when a login expires where its check learned it, and reads it expired after', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'authenticated',
+        message: 'Signed in.',
+        models: [],
+        expiresAt: '2026-02-01T00:00:00.000Z',
+      };
+      answer = sealedAnswer('sk-ant-oat-given', 3);
+      expect(await build(runtime).check('claude')).toMatchObject({
+        auth: 'ok',
+        auth_problem: 'This login expires at 2026-02-01 00:00 UTC.',
+      });
+      runtime.loginReadiness = { ...runtime.loginReadiness, expiresAt: '2025-12-01T00:00:00.000Z' };
+      expect(await build(runtime).check('claude')).toMatchObject({
+        auth: 'expired',
+        reason: 'provider_login_expired',
+        auth_problem:
+          'The claude login given to this machine has expired: it expired at 2025-12-01 00:00 UTC. Give it a new one.',
+      });
+    });
   });
 
   it('uses a given Vertex AI login once Claude signs in with it', async () => {
@@ -2015,6 +2328,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -2073,6 +2387,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         meminfo,
       });
@@ -2123,6 +2438,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         cpuPercent,
       });
@@ -2166,6 +2482,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised,
+        deliversSecrets: false,
         now: () => NOW,
       }).collect({ revision: 1, agents: [] });
       expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
@@ -2175,12 +2492,18 @@ describe('StatusCollector', () => {
     expect(await features(true)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'skills.pieces',
+      'skills.rooms',
+      'provider.login.kiro_choice',
       'controller.restart',
     ]);
     // Run by hand: it refuses a restart, so says it can't.
     expect(await features(false)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'skills.pieces',
+      'skills.rooms',
+      'provider.login.kiro_choice',
       'controller.unsupervised',
     ]);
   });
@@ -2217,6 +2540,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2231,7 +2555,14 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
+      features: [
+        'provider.login.browser',
+        'skills.isolated',
+        'skills.pieces',
+        'skills.rooms',
+        'provider.login.kiro_choice',
+        'controller.unsupervised',
+      ],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2273,6 +2604,7 @@ describe('StatusCollector', () => {
           cwd: '/work/scout',
           runtimeMode: 'approval-required',
           permissionMode: null,
+          localMcpSignature: '',
         },
       })
     );
@@ -2287,6 +2619,112 @@ describe('StatusCollector', () => {
       since: new Date(clock).toISOString(),
     });
     expect(statusFingerprint(third)).not.toBe(statusFingerprint(resolved));
+  });
+
+  it('reports skills that didn’t reach an agent, and what is largest in a config too large to write', async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const collector = new StatusCollector({
+      box: false,
+      store,
+      runtime,
+      providers,
+      tools: async () => [],
+      attached: () => true,
+      skillsProblems: () => [
+        { code: 'fetch_failed', names: ['runbook'], previous: true },
+        { code: 'fetch_failed', names: ['checklist'] },
+      ],
+      configTooLarge: () => 'rooms',
+      dataDir: dir,
+      workspacesDir: join(dir, 'workspaces'),
+      context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+      deviceId: 'd'.repeat(64),
+      version: '0.1.0',
+      updatedBy: 'self',
+      supervised: false,
+      deliversSecrets: false,
+      now: () => NOW,
+    });
+    const assignment = { revision: 7, agents: [entry()] };
+    store.recordFailure(
+      'agent-1',
+      { revision: entry().revision, reason: 'config_too_large', detail: 'Too large.' },
+      '2026-01-01T11:00:00Z'
+    );
+    // Its skill index beside its config doesn't read: it runs without its skills.
+    runtime.agents.set('agent-1', observed({ skillIndex: 'damaged' }));
+    const report = await collector.collect(assignment);
+    expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
+    expect(report.agents[0]).toMatchObject({
+      reason: 'config_too_large',
+      config_too_large_part: 'rooms',
+      skills_problem: [
+        { code: 'fetch_failed', names: ['runbook'], previous: true },
+        { code: 'fetch_failed', names: ['checklist'] },
+        { code: 'unreadable', names: [] },
+      ],
+    });
+  });
+
+  it('says an agent with skills runs without them when its index is missing, from disk alone', async () => {
+    const runtime = new FakeRuntime();
+    runtime.skillStore = () => localPieceStore(join(dir, 'pieces'));
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    // A controller that has just started: it knows nothing it wrote.
+    const collector = new StatusCollector({
+      box: false,
+      store,
+      runtime,
+      providers,
+      tools: async () => [],
+      attached: () => true,
+      dataDir: dir,
+      workspacesDir: join(dir, 'workspaces'),
+      context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+      deviceId: 'd'.repeat(64),
+      version: '0.1.0',
+      updatedBy: 'self',
+      supervised: false,
+      deliversSecrets: false,
+      now: () => NOW,
+    });
+    const withSkills = entry({
+      definition: {
+        ...entry().definition,
+        skill_index: { skills: [{ name: 'runbook', digest: 'a'.repeat(64), bytes: 9 }], own: [0] },
+      },
+    });
+    store.recordApplied('agent-1', withSkills.revision, '2026-01-01T11:00:00Z');
+    runtime.agents.set(
+      'agent-1',
+      observed({ alive: true, health: health('connected'), skillIndex: 'missing' })
+    );
+    const problems = async (assigned: AgentAssignment) =>
+      (await collector.collect({ revision: 7, agents: [assigned] })).agents[0]!.skills_problem;
+    expect(await problems(withSkills)).toEqual([{ code: 'unreadable', names: [] }]);
+    // With no skills assigned, no index is what it should have.
+    expect(await problems(entry())).toBeUndefined();
   });
 
   it('in box mode, builds a report the protocol accepts, with what only a box reports', async () => {
@@ -2332,6 +2770,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2349,7 +2788,11 @@ describe('StatusCollector', () => {
       features: [
         'provider.login.browser',
         'skills.isolated',
+        'skills.pieces',
+        'skills.rooms',
+        'provider.login.kiro_choice',
         'provider.model_logins',
+        'provider.antigravity_vertex',
         'controller.unsupervised',
       ],
     });
@@ -2408,6 +2851,7 @@ describe('StatusCollector', () => {
           cwd: '/work/scout',
           runtimeMode: null,
           permissionMode: null,
+          localMcpSignature: '',
         },
       })
     );
@@ -2517,6 +2961,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2834,6 +3279,7 @@ describe('a resting agent', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2871,5 +3317,34 @@ describe('a resting agent', () => {
       expect(report.agents[0]).toMatchObject({ process: 'running', session: 'waking' });
       expect(report.machine.sessions_running).toBe(1);
     });
+  });
+});
+
+describe('the words for a given key its provider refused', () => {
+  it('names OpenCode Go only for an OpenCode Go key, OpenCode’s or Pi’s', () => {
+    expect(loginRejected('pi', 'rejected', 'OpenCode Go')).toContain("OpenCode Go didn't accept");
+    expect(loginRejected('pi', 'unsubscribed')).toContain('no OpenCode Go subscription');
+    expect(loginRejected('opencode', 'rejected')).toContain("OpenCode Go didn't accept");
+    // A model provider's key, for Pi or OpenCode, is that model provider's.
+    expect(loginRejected('pi', 'rejected', 'Anthropic')).toContain("Anthropic didn't accept");
+    expect(loginRejected('opencode', 'rejected', 'OpenRouter')).toContain(
+      "OpenRouter didn't accept"
+    );
+  });
+
+  it("says a model Bedrock doesn't serve in the login's region is the trouble, not the key", () => {
+    const said = loginRejected('qwen', 'no_model', 'Amazon Bedrock');
+    expect(said).toContain("isn't served in this login's region");
+    expect(said).not.toContain("didn't accept this key");
+  });
+
+  it('says why a sign-in Pi or Cline was given is not used when it holds no ChatGPT sign-in', () => {
+    for (const provider of ['pi', 'cline'])
+      expect(unusableLoginMessage({ provider, kind: 'auth-json', credential: '{}' })).toContain(
+        'ChatGPT sign-in'
+      );
+    expect(
+      unusableLoginMessage({ provider: 'antigravity', kind: 'api-key', credential: 'key' })
+    ).toContain('Gemini API key');
   });
 });

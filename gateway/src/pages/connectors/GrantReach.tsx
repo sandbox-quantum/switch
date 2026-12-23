@@ -15,14 +15,13 @@ import {
 } from "@mui/material";
 import { Link as RouterLink } from "react-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import {
-  checkServiceGrant,
-  dropServiceGrantRepositories,
-  type GrantReach,
-  type GrantRepository,
-  type MissingReason,
-  type ServiceGrant,
-} from "../../data/api";
+import type {
+  GrantReach,
+  GrantRepository,
+  MissingReason,
+  ServiceGrant,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 
 /** The repositories shown on a card before "+N more". */
 export const CHIPS_SHOWN = 2;
@@ -339,7 +338,7 @@ export function FixAccessDialog({
     setChecking(true);
     setError(null);
     try {
-      const { grant: checked } = await checkServiceGrant(agentId, grant.service);
+      const { grant: checked } = await connectorsClient.checkServiceGrant(agentId, grant.service);
       setCurrent(checked);
       changed.current(checked);
     } catch (err) {
@@ -360,7 +359,7 @@ export function FixAccessDialog({
     setBusy(true);
     setError(null);
     try {
-      const { grant: dropped } = await dropServiceGrantRepositories(agentId, grant.service, [repository.id]);
+      const { grant: dropped } = await connectorsClient.dropServiceGrantRepositories(agentId, grant.service, [repository.id]);
       setDropping(null);
       setCurrent(dropped);
       changed.current(dropped);

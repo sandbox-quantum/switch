@@ -27,6 +27,7 @@ from switch_core.clients.actor import Actor, AgentActor, ClientConfig
 from switch_core.clients.client_factory import ClientFactory
 from switch_core.clients.consumer import Consumer
 from switch_core.config import SwitchConfig
+from switch_core.db.base import Base
 from switch_core.db.models import Agent, Client, Tenant
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -583,24 +584,37 @@ class ClientLifecycleService:
         localpart: str | None = None,
         config: dict[str, object] | None = None,
     ) -> Client:
-        client_id = str(uuid.uuid4())
-        if localpart is None:
-            localpart = f"switch-{client_type}-{client_id[:8]}"
-        transport_user_id = self._make_user_id(localpart)
-
-        record = Client(
-            id=client_id,
-            transport_user_id=transport_user_id,
+        record = self._new_record(
+            client_type=client_type,
             display_name=display_name,
-            type=client_type,
+            localpart=localpart,
             config=config,
         )
         async with self._session_factory() as session:
             await self._client_store.create(session, record)
             await session.commit()
 
-        logger.info("Created client %s (%s)", display_name, transport_user_id)
+        logger.info("Created client %s (%s)", display_name, record.transport_user_id)
         return record
+
+    def _new_record(
+        self,
+        *,
+        client_type: str,
+        display_name: str,
+        localpart: str | None,
+        config: dict[str, object] | None,
+    ) -> Client:
+        client_id = str(uuid.uuid4())
+        if localpart is None:
+            localpart = f"switch-{client_type}-{client_id[:8]}"
+        return Client(
+            id=client_id,
+            transport_user_id=self._make_user_id(localpart),
+            display_name=display_name,
+            type=client_type,
+            config=config,
+        )
 
     def start_client(self, record: Client) -> Actor[ClientConfig]:
         actor = self._register(record)
@@ -672,15 +686,25 @@ class ClientLifecycleService:
         *,
         client_type: str,
         display_name: str,
-        localpart: str | None = None,
-        config: dict[str, object] | None = None,
+        localpart: str,
+        whose: Callable[[Client], Base],
     ) -> Actor[ClientConfig]:
-        record = await self.create_client(
+        """Write a client together with the row saying whose it is, in one
+        transaction, and start it. Written apart, a creation cut short between
+        the two (its bridge stopping, the process dying) would leave a client
+        that stands for nobody and holds its localpart for good."""
+        record = self._new_record(
             client_type=client_type,
             display_name=display_name,
             localpart=localpart,
-            config=config,
+            config=None,
         )
+        async with self._session_factory() as session:
+            await self._client_store.create(session, record)
+            session.add(whose(record))
+            await session.commit()
+
+        logger.info("Created client %s (%s)", display_name, record.transport_user_id)
         return self.start_client(record)
 
     async def stop(self, client_id: str) -> None:

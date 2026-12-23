@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@mui/material";
 import { useCallback, useState } from "react";
-import { changePassword } from "../data/api";
+import { accountClient } from "../data/clients";
 
 interface Props {
   open: boolean;
@@ -51,7 +51,7 @@ export default function ChangePasswordDialog({ open, onClose }: Props) {
     setSubmitting(true);
     setError(null);
     try {
-      await changePassword(currentPassword, newPassword);
+      await accountClient.changePassword(currentPassword, newPassword);
       setSuccess(true);
       setCurrentPassword("");
       setNewPassword("");

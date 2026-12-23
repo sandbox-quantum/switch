@@ -1,4 +1,4 @@
-import type { SealedLogin } from '@switch-console/agent-providers';
+import type { SealedLogin, SecretScope } from '@switch-console/agent-providers';
 import {
   decisionSettingsBody,
   decisionSettingsFromJson,
@@ -9,12 +9,22 @@ import {
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
 import {
-  roomRouting,
-  type RoomAutoRouteJson,
-  type RoomRoutingJson,
-  roomRoutingState,
-  roomTriageState,
-} from '@switch-console/chat-ui/client/room-settings-client';
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
+  zulipAgentBotsBody,
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from '@switch-console/chat-ui/client/zulip-setup-wire';
+import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  AgentSecretGrant,
+  AgentSecretRequest,
+  SecretDelivery,
+  SecretExpiryChange,
+} from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   DecisionSettings,
   DecisionSettingsInput,
@@ -22,13 +32,22 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
+import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
 import type {
-  DefaultRoutingMode,
-  RoomRoutingChange,
-  RoomRoutingState,
-  RoomTriageState,
-} from '@switch-console/chat-ui/contracts/room-settings';
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
+import {
+  type CloudUpdateOutcome,
+  type CloudUpdateRequest,
+  refusalCode,
+  updateRefusal,
+} from '@switch-console/chat-ui/model/cloud-update';
 import {
   type BridgeConfigSchema,
   bridgeConfigFields,
@@ -43,11 +62,24 @@ import type {
 } from '@switch-console/chat-ui/model/custom-connectors';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/switch-client/client/room-settings-client';
+import type {
+  DefaultRoutingMode,
+  RoomRoutingChange,
+  RoomRoutingState,
+  RoomTriageState,
+} from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
   RoomSettingField,
-} from '@switch-console/chat-ui/model/room-agent-settings';
-import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+} from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {
@@ -61,7 +93,11 @@ import {
 } from '@main/core/switch-servers/controller-provider-report';
 import { rememberBridgePlatforms } from '@main/core/telemetry/bridge-platform';
 import { assertedTenant } from '@main/core/workspaces/asserted-tenant';
-import { type CloudMachine, cloudMachineSchema } from '@shared/core/cloud-agents/cloud-agents';
+import {
+  type CloudMachine,
+  cloudMachineSchema,
+  cloudVersionSchema,
+} from '@shared/core/cloud-agents/cloud-agents';
 import type { RemoteFeatureFlag } from '@shared/core/feature-flags/feature-flags';
 import type { RemoteDevices } from '@shared/core/managed-agents/machine-enrollment';
 import type {
@@ -2218,6 +2254,7 @@ type AgentSummaryJson = {
   known_agent_options?: Record<string, unknown> | null;
   addressing_policy?: AddressingPolicy | null;
   mid_turn_delivery?: 'steer' | 'queue';
+  steers_mid_turn?: boolean | null;
   icon_url?: string | null;
   created_at: string;
 };
@@ -2238,6 +2275,7 @@ function toRemoteAgentSummary(json: AgentSummaryJson): RemoteAgentSummary {
     knownAgentOptions: json.known_agent_options ?? null,
     addressingPolicy: json.addressing_policy ?? null,
     midTurnDelivery: json.mid_turn_delivery,
+    steersMidTurn: json.steers_mid_turn ?? null,
     iconUrl: json.icon_url ?? null,
     createdAt: json.created_at,
   };
@@ -2666,6 +2704,8 @@ type BridgeJson = {
   // bridge behaved before either existed.
   attention?: string | null;
   team_placement_supported?: boolean;
+  // Absent on a server predating it, which never said.
+  agent_bots_owner?: string | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2697,6 +2737,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
+    agentBotsOwner: b.agent_bots_owner ?? null,
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,
@@ -2909,10 +2950,12 @@ export async function checkSlackTokens(
   server: SwitchServer,
   tokens: { botToken: string; appToken: string }
 ): Promise<SlackTokensChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/slack/check', {
-    bot_token: tokens.botToken,
-    app_token: tokens.appToken,
-  });
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/slack/check',
+    { bot_token: tokens.botToken, app_token: tokens.appToken },
+    null
+  );
   const body = z
     .object({ workspace_id: z.string(), workspace_name: z.string(), bot_name: z.string() })
     .parse(await res.json());
@@ -2923,17 +2966,111 @@ export async function checkSlackTokens(
   };
 }
 
+/**
+ * What a server older than Zulip's guided setup is told. With its additional
+ * platforms on, such a server lists Zulip all the same, though it has none of
+ * the routes the guide asks.
+ */
+const ZULIP_SETUP_UNSUPPORTED =
+  'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.';
+
+/**
+ * A Zulip organization as its server describes itself: its own address, its
+ * name and version, and whether Switch works with it. A refusal (the address
+ * does not answer, or is not a Zulip) is raised with the server's own sentence,
+ * and a server without the route says it is too old.
+ */
+export async function checkZulipServer(
+  server: SwitchServer,
+  serverUrl: string
+): Promise<ZulipServerInfo> {
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/server',
+    zulipServerBody(serverUrl),
+    ZULIP_SETUP_UNSUPPORTED
+  );
+  return zulipServerInfoFromJson(await res.json());
+}
+
+/**
+ * Whether a person's Zulip account, from their zuliprc, can make the Switch
+ * bot, the name Zulip gives the person, and how Switch will show progress in
+ * the organization. A refusal is raised with the server's own sentence. The
+ * key is not logged nor quoted in errors.
+ */
+export async function checkZulipAccount(
+  server: SwitchServer,
+  account: ZulipAccountToCheck
+): Promise<ZulipAccountChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/account',
+    zulipAccountBody(account),
+    null
+  );
+  return zulipAccountCheckedFromJson(await res.json());
+}
+
+/**
+ * Whether a Zulip bot's email and key work, who owns the bot, and how Switch
+ * will show progress in its organization; with `bot.owner`, also whether that
+ * account can make the agents' bots, and its name. A refusal is raised with
+ * the server's own sentence, which says what is wrong with the bot or the
+ * account. The keys are not logged nor quoted in errors.
+ */
+export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/check',
+    zulipBotBody(bot),
+    null
+  );
+  return zulipBotCheckedFromJson(await res.json());
+}
+
+/**
+ * A check the server makes with the platform itself, which can take several
+ * of the platform's calls, each with a time limit of its own on the server.
+ * It waits as long as a long call does, so a platform that does not answer
+ * gets the server's sentence rather than a timeout here. A refusal is raised
+ * with that sentence; `missing`, where given, is said instead when the server
+ * is older than the route. Only a 404 without a sentence of its own (FastAPI's
+ * bare "Not Found", or a proxy's page) means the route is missing: a current
+ * server answers its own 404s with a sentence, such as that it doesn't offer
+ * the platform.
+ */
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string>,
+  missing: string | null
 ): Promise<Response> {
   try {
-    return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
+    return await gatewayFetch(server, path, {
+      authenticated: true,
+      method: 'POST',
+      body,
+      long: true,
+    });
   } catch (error) {
+    if (missing !== null && isMissingRoute(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
+}
+
+/** Whether `cause` is the 404 of a route the server doesn't have. */
+function isMissingRoute(cause: unknown): boolean {
+  return (
+    cause instanceof GatewayError &&
+    cause.status === 404 &&
+    (cause.detail === undefined || cause.detail === 'Not Found')
+  );
 }
 
 export async function createBridge(
@@ -2990,6 +3127,28 @@ export async function updateBridge(
         ? { connection_config: params.connectionConfig }
         : {}),
     },
+  });
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
+ * Name the account that makes a Zulip connection's agent bots, or with null
+ * turn agent bots off (admin-only `PATCH /collaborations/{id}`). The server
+ * signs in to Zulip as that account before saving, refusing a bot, a guest or
+ * a wrong key with a sentence of its own, then restarts the connection; it
+ * waits as long as a long call does, like the same check at setup. The key
+ * goes in the body alone: do not log it.
+ */
+export async function setZulipAgentBotsOwner(
+  server: SwitchServer,
+  bridgeId: string,
+  owner: ZulipAccount | null
+): Promise<RemoteBridge> {
+  const res = await gatewayFetch(server, `/collaborations/${encodeURIComponent(bridgeId)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: zulipAgentBotsBody(owner),
+    long: true,
   });
   return mapBridge((await res.json()) as BridgeJson);
 }
@@ -4476,6 +4635,8 @@ type RoomDetailJson = RoomSummaryJson & {
   bridge_id?: string | null;
   agent_statuses?: Record<string, string>;
   agent_room_settings?: Record<string, RoomAgentSettings>;
+  can_attach_skills?: boolean | null;
+  freeze?: object | null;
   agent_settings_editable?: string[];
   agent_settings_fields?: Record<string, RoomSettingField[]>;
   roles?: RoomRoleJson[];
@@ -4536,6 +4697,8 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     bridgeId: r.bridge_id ?? null,
     agentStatuses: r.agent_statuses ?? {},
     agentRoomSettings: r.agent_room_settings ?? {},
+    // Absent or null where the server has no skills on rooms.
+    ...(typeof r.can_attach_skills === 'boolean' ? { canAttachSkills: r.can_attach_skills } : {}),
     agentSettingsEditable: r.agent_settings_editable ?? [],
     agentSettingsFields: r.agent_settings_fields ?? {},
     roles: (r.roles ?? []).map(mapRoomRole),
@@ -4543,6 +4706,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     externalChannelId: r.external_channel_id ?? null,
     transportRoomId: r.transport_room_id ?? null,
     archivedAt: r.archived_at ?? null,
+    frozen: r.freeze !== undefined && r.freeze !== null,
     ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
   };
 }
@@ -5181,6 +5345,61 @@ async function postMachineLifecycle(
   ).machine;
 }
 
+/** The refusals an update route answers with: not the owner (a 404, as the lifecycle route
+ * answers), nothing to install, already under way, and too many today or across Switch Cloud
+ * at once. */
+const UPDATE_REFUSAL_STATUSES = new Set([403, 404, 409, 429]);
+
+/**
+ * Ask for a cloud device to be updated now, or once its agents finish. A
+ * refusal comes back as one, by name, for the person to be told in a
+ * sentence; anything else (the server unreachable, a reply out of shape)
+ * is thrown.
+ */
+export async function updateCloudMachine(
+  server: SwitchServer,
+  machineId: string,
+  request: CloudUpdateRequest
+): Promise<CloudUpdateOutcome> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(
+      server,
+      `/hosted-machines/${encodeURIComponent(machineId)}/update`,
+      {
+        authenticated: true,
+        method: 'POST',
+        body: request,
+      }
+    );
+  } catch (error) {
+    if (
+      error instanceof GatewayError &&
+      error.kind === 'http' &&
+      error.status !== undefined &&
+      UPDATE_REFUSAL_STATUSES.has(error.status)
+    )
+      return {
+        kind: 'refused',
+        refusal: updateRefusal(error.status, error.code ?? refusalCode(parsedBody(error.body))),
+      };
+    throw error;
+  }
+  const answer = z
+    .object({ version: cloudVersionSchema, downgraded: z.boolean() })
+    .parse(await response.json());
+  return { kind: 'started', version: answer.version, downgraded: answer.downgraded };
+}
+
+function parsedBody(body: string | undefined): unknown {
+  if (!body) return null;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The person already has a cloud box in as many workspaces as they may
  * (`person_boxes_full`), so none is made here. `max` is that number, from the
@@ -5661,6 +5880,152 @@ export async function removeServiceGrant(
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
 }
+
+/**
+ * The signed-in person's own secrets, each with its grants, never a value;
+ * null when the server keeps no agent secrets (a 404: it predates them).
+ */
+export async function fetchAgentSecrets(server: SwitchServer): Promise<AgentSecret[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { secrets: AgentSecret[] }).secrets;
+}
+
+/** The newest deliveries of the signed-in person's secrets into agent sessions, newest first. */
+export async function fetchAgentSecretDeliveries(
+  server: SwitchServer
+): Promise<AgentSecretDelivery[]> {
+  const response = await gatewayFetch(server, '/agent-secrets/deliveries?limit=200', {
+    authenticated: true,
+  });
+  return ((await response.json()) as { deliveries: AgentSecretDelivery[] }).deliveries;
+}
+
+/**
+ * The secrets the signed-in person's agents asked for, waiting for an answer;
+ * null when the server takes no such requests (a 404: it predates them).
+ */
+export async function fetchAgentSecretRequests(
+  server: SwitchServer
+): Promise<AgentSecretRequest[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets/requests', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { requests: AgentSecretRequest[] }).requests;
+}
+
+/** Declines a secret one of the signed-in person's agents asked for; Switch tells the agent. */
+export async function declineAgentSecretRequest(
+  server: SwitchServer,
+  requestId: string
+): Promise<{ agent_told: boolean }> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`,
+    { authenticated: true, method: 'POST' }
+  );
+  return (await response.json()) as { agent_told: boolean };
+}
+
+/** Names a new secret; its value goes with each grant, sealed. */
+export async function createAgentSecret(
+  server: SwitchServer,
+  secret: { name: string; note: string; expires_at: string | null }
+): Promise<AgentSecret> {
+  const response = await gatewayFetch(server, '/agent-secrets', {
+    authenticated: true,
+    method: 'POST',
+    body: secret,
+  });
+  return ((await response.json()) as { secret: AgentSecret }).secret;
+}
+
+/** Gives a secret to an agent, sealed to its machine's key for `scope`; replaces any grant of it the agent has. */
+export async function putAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string,
+  grant: { delivery: SecretDelivery; scope: SecretScope; sealed: SealedLogin }
+): Promise<{
+  grant: AgentSecretGrant;
+  /** The agent's request this grant answered, and whether Switch told it; absent from older servers. */
+  answered_request?: { request_id: string; agent_told: boolean } | null;
+}> {
+  // The value is sealed, but the key it was sealed to came from this server.
+  if (!isHttpsOrLoopback(new URL(server.url)))
+    throw new Error('Giving an agent a secret requires HTTPS.');
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'PUT', body: grant }
+  );
+  return (await response.json()) as {
+    grant: AgentSecretGrant;
+    answered_request?: { request_id: string; agent_told: boolean } | null;
+  };
+}
+
+/** Takes a secret back from an agent. */
+export async function deleteAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string
+): Promise<void> {
+  await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'DELETE' }
+  );
+}
+
+export async function setAgentSecretNote(
+  server: SwitchServer,
+  secretId: string,
+  note: string
+): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}/note`, {
+    authenticated: true,
+    method: 'PUT',
+    body: { note },
+  });
+}
+
+/** Changes when a secret expires, which revokes every grant of it: each sealed the old expiry. */
+export async function setAgentSecretExpiry(
+  server: SwitchServer,
+  secretId: string,
+  expiresAt: string | null
+): Promise<SecretExpiryChange> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/expiry`,
+    {
+      authenticated: true,
+      method: 'PUT',
+      body: { expires_at: expiresAt },
+    }
+  );
+  const { revoked_grants, message } = (await response.json()) as SecretExpiryChange;
+  return { revoked_grants, message };
+}
+
+/** Deletes a secret and every grant of it. */
+export async function deleteAgentSecret(server: SwitchServer, secretId: string): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+}
+
 /**
  * Check an agent's GitHub grant with GitHub again: which of the repositories
  * it chose the App reaches now. Switch asks GitHub at most every 30 seconds.
@@ -5715,20 +6080,41 @@ export async function startGitHubConnection(
     ).json()
   );
   const url = new URL(value.url);
-  // Core names its public address, which on an older server whose dashboard
-  // has a host of its own is not where Console opens dashboard pages.
   if (
     !isHttpsOrLoopback(url) ||
-    ![server.url, server.dashboardUrl].some(
-      (own) => own !== null && new URL(own).origin === url.origin
-    ) ||
     url.pathname !== '/gateway/provider-connections/github/authorize' ||
     url.searchParams.get('state') !== value.id ||
     url.username ||
     url.password
   )
     throw new Error('The server returned an invalid GitHub authorization URL.');
+  // A GitHub App set up in a file keeps the address it was set up with, which
+  // can be neither of the server's.
+  if (!onServer(server, url)) throw signInsReturnElsewhere(server, url, 'GitHub');
   return value;
+}
+
+/**
+ * Whether Core's sign-in step at `url` is on this server. Core names its public
+ * address, which on an older server whose dashboard has a host of its own is
+ * not where Console opens dashboard pages, so either is accepted.
+ */
+function onServer(server: SwitchServer, url: URL): boolean {
+  return [server.url, server.dashboardUrl].some(
+    (own) => own !== null && new URL(own).origin === url.origin
+  );
+}
+
+/**
+ * A well-formed sign-in step on another address than Console reaches the
+ * server at: a setting for whoever runs Switch to change, not a broken link.
+ */
+function signInsReturnElsewhere(server: SwitchServer, url: URL, name: string): Error {
+  const here = new URL(server.url).origin;
+  return new Error(
+    `Console reaches this server at ${here}, but ${name} returns its sign-ins to ${url.origin}. ` +
+      `Ask whoever runs Switch to have ${name} return sign-ins to ${here}.`
+  );
 }
 export async function getGitHubFlow(server: SwitchServer, id: string) {
   return gitHubFlowSchema.parse(
@@ -5786,7 +6172,8 @@ const serviceFlows = (service: string) =>
  * host the vendor returns the browser to and whose cookie ties that return to
  * the browser. That is normally the server's own address; an older server that
  * still keeps its dashboard on a host of its own may name that host instead, so
- * either is accepted, over HTTPS.
+ * either is accepted, over HTTPS. A well-formed step on any other address is
+ * refused with a message naming both addresses and the service as `name`.
  *
  * `choices` are what the person picked before signing in (a vendor's site),
  * sent only where there are some: a server from before choices refuses a start
@@ -5802,7 +6189,8 @@ export async function startServiceConnection(
     completion_secret: string;
     choices: Record<string, string>;
     level: ConnectLevel | null;
-  }
+  },
+  name: string
 ): Promise<ServiceFlowStart> {
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Service connections require HTTPS, unless the server is on this computer.');
@@ -5827,9 +6215,6 @@ export async function startServiceConnection(
     !url.password &&
     (value.mode === 'core'
       ? isHttpsOrLoopback(url) &&
-        [server.url, server.dashboardUrl].some(
-          (own) => own !== null && new URL(own).origin === url.origin
-        ) &&
         url.pathname === `/gateway${serviceFlows(service)}/authorize` &&
         url.searchParams.get('state') === value.id &&
         (value.callback_url === null ||
@@ -5840,6 +6225,8 @@ export async function startServiceConnection(
           `http://127.0.0.1:${input.port}${SERVICE_CALLBACK_PATH}` &&
         value.callback_url === null);
   if (!valid) throw new Error('The server returned an invalid sign-in URL.');
+  if (value.mode === 'core' && !onServer(server, url))
+    throw signInsReturnElsewhere(server, url, name);
   return value;
 }
 
@@ -6155,15 +6542,30 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /** Its controller's last report lists `agent.secrets`: it can deliver agent secrets. */
+  deliversSecrets: boolean;
   /**
    * It is a Switch Cloud box whose controller takes box model logins (the
    * server's `model_logins`); null, or absent, from a server too old to say.
    */
   modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /** The release Switch would name it but doesn't, being on the other line; null otherwise, and from older servers. */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** The rest of its last status report; null before it has reported. */
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
@@ -6234,6 +6636,8 @@ export type ManagedAgent = {
   revision: number;
   canEdit?: boolean;
   controllerSupportsSkills?: boolean;
+  /** What its machine says of its skills as a whole (`skills_note`); absent when nothing. */
+  skillsNote?: string;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and
@@ -6279,6 +6683,7 @@ type ManagementControllerJson = {
   version?: string | null;
   browser_sign_in?: boolean;
   model_logins?: boolean;
+  antigravity_vertex?: boolean;
   /**
    * Whether its controller restarts itself when asked: true from one listing
    * `controller.restart`, false from one listing `controller.unsupervised`,
@@ -6290,7 +6695,13 @@ type ManagementControllerJson = {
     disconnected_at: string | null;
     disconnect_reason: string | null;
   } | null;
-  release?: { wanted: string; running: string | null; current: boolean } | null;
+  release?: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  release_withheld?: { reason: string; named: string; running: string } | null;
   created_at?: string;
 };
 
@@ -6305,6 +6716,7 @@ type ManagedAgentJson = {
   controller_kind?: string | null;
   controller_state?: 'online' | 'offline' | 'unknown' | 'revoked' | null;
   controller_supports_skills?: boolean;
+  skills_note?: string | null;
   desired_state: 'running' | 'stopped';
   description?: string;
   revision?: number;
@@ -6398,6 +6810,29 @@ export async function issueEnrollmentCode(server: SwitchServer): Promise<string>
   return (await issueMachineEnrollment(server)).code;
 }
 
+/**
+ * The release the server names for the standard install on an SSH host
+ * (`GET /gateway/management/controller-release`): null when it names none
+ * (no release is configured there), and from a server without the route.
+ */
+export async function fetchControllerRelease(
+  server: SwitchServer
+): Promise<{ version: string; url: string; sha256: string } | null> {
+  let res: Response;
+  try {
+    res = await managementFetch(server, '/controller-release', { authenticated: true });
+  } catch (error) {
+    // An older server has no such route: it names no release for this.
+    if (error instanceof AgentManagementUnavailableError) return null;
+    if (error instanceof GatewayError && error.status === 404) return null;
+    throw error;
+  }
+  const json = (await res.json()) as {
+    controller_release?: { version: string; url: string; sha256: string } | null;
+  };
+  return json.controller_release ?? null;
+}
+
 /** The signed-in user's controllers (`GET /gateway/management/controllers`). */
 export async function fetchManagementControllers(
   server: SwitchServer
@@ -6427,7 +6862,10 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    deliversSecrets: reportsFeature(json.status, 'agent.secrets'),
     modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
+    antigravityVertex:
+      typeof json.antigravity_vertex === 'boolean' ? json.antigravity_vertex : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6436,6 +6874,7 @@ export async function fetchManagementControllers(
         }
       : null,
     release: json.release ?? null,
+    releaseWithheld: json.release_withheld ?? null,
     report: controllerReport(json.status),
     createdAt: json.created_at ?? null,
   }));
@@ -6577,12 +7016,18 @@ export async function fetchMachineOperation(
 export async function startMachineBrowserSignIn(
   server: SwitchServer,
   controllerId: string,
-  provider: string
+  provider: string,
+  options: BrowserSignInOptions = {}
 ): Promise<{ operationId: string }> {
   const res = await managementFetch(
     server,
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: 'POST', authenticated: true }
+    {
+      method: 'POST',
+      authenticated: true,
+      // Kiro's account choice; a body only where there is one, as before it.
+      ...(options.kiro ? { body: { kiro: options.kiro } } : {}),
+    }
   );
   const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
   return { operationId: body.operation.id };
@@ -6670,6 +7115,11 @@ function jsonCount(value: unknown): number {
  * defensively: the report is the controller's own JSON, stored as it sent it,
  * so an older controller can leave any part out. Null before it has reported.
  */
+function reportsFeature(status: unknown, feature: string): boolean {
+  const features = jsonRecord(jsonRecord(status)?.controller)?.features;
+  return Array.isArray(features) && features.includes(feature);
+}
+
 function controllerReport(status: unknown): ControllerReport | null {
   const report = jsonRecord(status);
   if (!report) return null;
@@ -6797,6 +7247,7 @@ function toManagedAgent(json: ManagedAgentJson): ManagedAgent {
     ...(json.controller_supports_skills !== undefined
       ? { controllerSupportsSkills: json.controller_supports_skills }
       : {}),
+    ...(typeof json.skills_note === 'string' ? { skillsNote: json.skills_note } : {}),
     ...(json.template !== undefined ? { template: json.template } : {}),
     provider: typeof json.definition?.provider === 'string' ? json.definition.provider : 'unknown',
     model: typeof json.definition?.model === 'string' ? json.definition.model : null,

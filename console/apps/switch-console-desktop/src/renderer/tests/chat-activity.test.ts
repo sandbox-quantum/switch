@@ -4,8 +4,8 @@ import {
   type ChatApproval,
   type RoomActivity,
   SERVER_TOO_OLD_FOR_ACTIVITY,
-} from '@switch-console/chat-ui/contracts/activity';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import {
   bindTurns,
   foldTurnEndNotices,
@@ -20,12 +20,12 @@ import {
   toolState,
   type TurnActivity,
   turnTools,
-} from '@switch-console/chat-ui/model/activity-join';
-import { configureFailures } from '@switch-console/chat-ui/model/failures';
+} from '@switch-console/switch-client/model/activity-join';
+import { configureFailures } from '@switch-console/switch-client/model/failures';
 import {
   type ActivityApi,
   AgentActivities,
-} from '@switch-console/chat-ui/stores/chat-activity-store';
+} from '@switch-console/switch-client/stores/chat-activity-store';
 import { describe, expect, it, vi } from 'vitest';
 import { consoleFailures } from '@renderer/features/chats/chat-errors';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
@@ -117,6 +117,7 @@ function turnOf(items: ChatActivityItem[], status: TurnActivity['status']): Turn
     startedAt: '2026-01-01T00:00:00Z',
     items,
     requests: [],
+    stopReason: null,
   };
 }
 
@@ -182,6 +183,7 @@ describe('placeTurns', () => {
     startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
+    stopReason: null,
   });
   const ids = (placed: Map<string, TurnActivity[]>) =>
     Object.fromEntries([...placed].map(([at, turns]) => [at, turns.map((each) => each.turnId)]));
@@ -337,6 +339,70 @@ describe('placeTurns', () => {
     ]);
     expect(ids(placeTurns(messages, 'helper', bound))).toEqual({ q1: ['t1'], q2: ['t2'] });
   });
+
+  it('treats "I finished without replying." as ending the previous turn so later turns stay under their own prompts', () => {
+    const q1 = said('q1', null);
+    const n1 = { ...said('n1', 'helper'), body: 'I finished without replying.' };
+    const q2 = said('q2', null);
+    const n2 = { ...said('n2', 'helper'), body: 'I finished without replying.' };
+    const q3 = said('q3', null);
+    const r3 = {
+      ...said('r3', 'helper'),
+      body: "I couldn't post my reply here: 400: Targets not in room: ghost",
+    };
+    const q4 = said('q4', null);
+    const r4 = { ...said('r4', 'helper'), body: '9 🙂' };
+
+    const t1 = turn('t1');
+    const t2 = turn('t2');
+    const t3 = turn('t3');
+    const t4 = turn('t4');
+
+    // Before the 400 turn: both silent cross-room turns sit under their own prompts.
+    expect(
+      ids(
+        placeTurns(
+          [q1, n1, q2, n2],
+          'helper',
+          new Map([
+            ['q1', t1],
+            ['q2', t2],
+          ])
+        )
+      )
+    ).toEqual({ q1: ['t1'], q2: ['t2'] });
+
+    // After the 400 turn: neither earlier silent turn jumps under the 400 reply.
+    expect(
+      ids(
+        placeTurns(
+          [q1, n1, q2, n2, q3, r3],
+          'helper',
+          new Map([
+            ['q1', t1],
+            ['q2', t2],
+            ['q3', t3],
+          ])
+        )
+      )
+    ).toEqual({ q1: ['t1'], q2: ['t2'], q3: ['t3'] });
+
+    // After a subsequent plain turn ("what is 2 + 7?" -> "9 🙂"): every turn stays in place.
+    expect(
+      ids(
+        placeTurns(
+          [q1, n1, q2, n2, q3, r3, q4, r4],
+          'helper',
+          new Map([
+            ['q1', t1],
+            ['q2', t2],
+            ['q3', t3],
+            ['q4', t4],
+          ])
+        )
+      )
+    ).toEqual({ q1: ['t1'], q2: ['t2'], q3: ['t3'], q4: ['t4'] });
+  });
 });
 
 describe('splitTurn', () => {
@@ -459,6 +525,7 @@ describe('foldTurnEndNotices', () => {
     startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
+    stopReason: null,
   });
   const interrupted = 'I finished without replying. The turn was interrupted: Claude turn ended';
 
@@ -642,6 +709,75 @@ describe('bindTurns', () => {
       'completed'
     );
     expect(turnTools(turn).map((each) => each.title)).toEqual(['switch.read_context']);
+  });
+
+  it('shows cross-room post_message and send_targeted_message from targetRoomId while keeping in-room, text-only, and unknown-room posts hidden', () => {
+    const inRoom = row('t1', 'in-room', {
+      title: 'mcp__switch__post_message',
+      roomId: 'room-a',
+      targetRoomId: 'room-a',
+      text: '',
+    });
+    const textOnly = row('t1', 'text-only', {
+      title: 'mcp__switch__post_message',
+      roomId: 'room-a',
+      text: '{"event_id":"e1","room_id":"room-b"}',
+    });
+    const crossPost = row('t1', 'cross-post', {
+      title: 'mcp__switch__post_message',
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+      text: '',
+    });
+    const crossTargeted = row('t1', 'cross-targeted', {
+      title: 'mcp__switch__send_targeted_message',
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+      status: 'in-progress',
+      text: '',
+    });
+    const turn = {
+      ...turnOf([inRoom, textOnly, crossPost, crossTargeted], 'running'),
+      roomId: 'room-a',
+    };
+    expect(turnTools(turn).map((each) => each.itemId)).toEqual(['cross-post', 'cross-targeted']);
+
+    const unknownTurn = {
+      ...turnOf(
+        [
+          row('t2', 'unknown-origin', {
+            title: 'mcp__switch__post_message',
+            roomId: null,
+            targetRoomId: 'room-b',
+            text: '',
+          }),
+        ],
+        'completed'
+      ),
+      roomId: null,
+    };
+    expect(turnTools(unknownTurn)).toEqual([]);
+
+    const failedTurn = turnOf(
+      [
+        row('t1', 'failed-redacted-cross', {
+          title: 'mcp__switch__post_message',
+          status: 'failed',
+          roomId: 'room-a',
+          targetRoomId: '',
+        }),
+        row('t1', 'failed-in-room', {
+          title: 'mcp__switch__post_message',
+          status: 'failed',
+          roomId: 'room-a',
+          targetRoomId: null,
+        }),
+      ],
+      'completed'
+    );
+    expect(turnTools({ ...failedTurn, roomId: 'room-a' }).map((each) => each.itemId)).toEqual([
+      'failed-redacted-cross',
+    ]);
   });
 
   it('shows an unfinished tool of an interrupted turn as failed', () => {

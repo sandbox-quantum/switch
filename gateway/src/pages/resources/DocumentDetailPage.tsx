@@ -13,11 +13,8 @@ import {
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import {
-  type DocumentDetail,
-  loadDocument,
-  updateDocument,
-} from "../../data/api";
+import type { DocumentDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { AccessChip, AccessSelect } from "../../components/AccessControls";
 import {
   LISTED_RESOURCE_HELPERS,
@@ -42,13 +39,15 @@ import {
   useResourceDetail,
 } from "./detailParts";
 
+const readDocument = (id: string) => resourcesClient.getDocument(id);
+
 const LIST_PATH = "/resources?tab=documents";
 
 export default function DocumentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { data: doc, setData: setDoc, error, errorStatus, loading, reload } = useResourceDetail(id, loadDocument);
-  const { afterTransfer, refreshNotice } = useAfterTransfer(id, loadDocument, setDoc, LIST_PATH);
+  const { data: doc, setData: setDoc, error, errorStatus, loading, reload } = useResourceDetail(id, readDocument);
+  const { afterTransfer, refreshNotice } = useAfterTransfer(id, readDocument, setDoc, LIST_PATH);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   if (doc === null && loading) return <DetailLoading />;
@@ -190,7 +189,7 @@ function EditFieldsSection({
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateDocument(doc.id, {
+      const updated = await resourcesClient.updateDocument(doc.id, {
         name,
         description,
         instructions,

@@ -1,14 +1,20 @@
 import { NO_ENTRANCE } from '@switch-console/chat-ui/components/chat-entrance';
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatActivityItem, ChatApproval } from '@switch-console/chat-ui/contracts/activity';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
+import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type {
+  ChatActivityItem,
+  ChatApproval,
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import {
   type ActivityApi,
   AgentActivities,
-} from '@switch-console/chat-ui/stores/chat-activity-store';
-import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
-import { stubChatHost } from '@switch-console/chat-ui/testing';
+} from '@switch-console/switch-client/stores/chat-activity-store';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 /**
  * An agent's question form reads after the text its turn posted before it,
  * not above it under the person's message that started the turn.
@@ -105,6 +111,7 @@ function message(seq: number, second: number, body: string, agentId: string | nu
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,

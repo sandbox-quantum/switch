@@ -1,9 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
-import { observer } from 'mobx-react-lite';
-import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
-import type { ChatActivityItem, ChatApproval } from '../contracts/activity';
-import { reasoningLabel } from '../contracts/reasoning';
-import { AgentAvatar } from '../host';
+import type {
+  ChatActivityItem,
+  ChatApproval,
+} from '@switch-console/switch-client/contracts/activity';
+import {
+  DEVICE_UPDATE_REASON,
+  DEVICE_UPDATE_STOP_TEXT,
+  interruptedLabel,
+} from '@switch-console/switch-client/contracts/chats';
+import { reasoningLabel } from '@switch-console/switch-client/contracts/reasoning';
 import {
   isThinking,
   subagentStatus,
@@ -12,10 +16,14 @@ import {
   type TurnActivity,
   turnSubagents,
   turnTools,
-} from '../model/activity-join';
+} from '@switch-console/switch-client/model/activity-join';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import { useQuery } from '@tanstack/react-query';
+import { observer } from 'mobx-react-lite';
+import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
+import { AgentAvatar } from '../host';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
-import type { AgentActivity } from '../stores/chat-activity-store';
 import { Reasoning } from '../ui/reasoning';
 import {
   DoneMark,
@@ -35,10 +43,12 @@ function ToolRows({
   items,
   turn,
   activity,
+  serverId,
 }: {
   items: ChatActivityItem[];
   turn: TurnActivity;
   activity: AgentActivity;
+  serverId: string;
 }) {
   return (
     <>
@@ -48,6 +58,8 @@ function ToolRows({
           item={item}
           state={toolState(item, turn.status)}
           detail={activity.toolDetails.get(item.itemId) ?? null}
+          serverId={serverId}
+          turnRoomId={turn.roomId}
         />
       ))}
     </>
@@ -65,10 +77,12 @@ function ToolGroup({
   items,
   turn,
   activity,
+  serverId,
 }: {
   items: ChatActivityItem[];
   turn: TurnActivity;
   activity: AgentActivity;
+  serverId: string;
 }) {
   const [open, setOpen] = useState(false);
   const states = items.map((item) => toolState(item, turn.status));
@@ -89,10 +103,26 @@ function ToolGroup({
     >
       {open && (
         <div className="ms-3 border-l border-border ps-2">
-          <ToolRows items={items} turn={turn} activity={activity} />
+          <ToolRows items={items} turn={turn} activity={activity} serverId={serverId} />
         </div>
       )}
     </WorkLogRow>
+  );
+}
+
+/**
+ * A reply stopped by an update to its cloud device: a tinted row with a
+ * warning bar at its left, as the reply's last row.
+ */
+export function InterruptedBar() {
+  return (
+    <div
+      role="status"
+      data-testid="interrupted-bar"
+      className="mt-1 rounded-r-md border-l-4 border-l-foreground-warning bg-background-warning px-3 py-1.5 text-[13px] text-foreground"
+    >
+      {DEVICE_UPDATE_STOP_TEXT}
+    </div>
   );
 }
 
@@ -407,8 +437,10 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
         />
       )}
       {/* Only the latest call gets a full line; the ones before it fold into one. */}
-      {work.length > 1 && <ToolGroup items={work.slice(0, -1)} turn={turn} activity={activity} />}
-      <ToolRows items={work.slice(-1)} turn={turn} activity={activity} />
+      {work.length > 1 && (
+        <ToolGroup items={work.slice(0, -1)} turn={turn} activity={activity} serverId={serverId} />
+      )}
+      <ToolRows items={work.slice(-1)} turn={turn} activity={activity} serverId={serverId} />
       {children.slice(0, 5).map((child) => (
         <WorkLogRow
           key={child.itemId}
@@ -452,18 +484,29 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
           active
         />
       )}
-      {ended && (
-        <div role="status">
-          <TurnEndRow
-            label={turn.status === 'interrupted' ? 'Stopped' : 'The turn ended with an error'}
-            reason={endReason}
-            tone="failed"
-          />
-          {turn.status === 'error' && turn.messageId && (
-            <RetryTurn activity={activity} turn={turn} />
-          )}
-        </div>
-      )}
+      {/* A device update's notice in the room draws the bar after the reply; drawn here only without one. */}
+      {ended &&
+        turn.status === 'interrupted' &&
+        turn.stopReason === DEVICE_UPDATE_REASON &&
+        endReason === null && <InterruptedBar />}
+      {ended &&
+        (turn.status !== 'interrupted' ||
+          (turn.stopReason ?? endReason) !== DEVICE_UPDATE_REASON) && (
+          <div role="status">
+            <TurnEndRow
+              label={
+                turn.status === 'interrupted'
+                  ? interruptedLabel(turn.stopReason ?? endReason)
+                  : 'The turn ended with an error'
+              }
+              reason={turn.status === 'interrupted' ? null : endReason}
+              tone="failed"
+            />
+            {turn.status === 'error' && turn.messageId && (
+              <RetryTurn activity={activity} turn={turn} />
+            )}
+          </div>
+        )}
       {requests.length > 0 && (
         <ChatRequests activity={activity} requests={requests} asker={asker} />
       )}

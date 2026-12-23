@@ -17,8 +17,8 @@ import os
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.management.sealed_logins import key_id
 from switch_core.providers.registry import agent_providers
+from switch_core.sealed_envelope import key_id
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
@@ -47,7 +47,9 @@ def _sealed(public_key: str) -> dict[str, str]:
     }
 
 
-async def _keyed(harness: Harness, client) -> tuple[EnrolledController, str]:
+async def _keyed(
+    harness: Harness, client, features: list[str] = _CAN_SIGN_IN
+) -> tuple[EnrolledController, str]:
     owner = await add_member(harness.session_factory, "ada")
     controller = await enroll_console(harness, client, owner)
     key = _b64(32)
@@ -58,7 +60,7 @@ async def _keyed(harness: Harness, client) -> tuple[EnrolledController, str]:
     )
     assert registered.status_code == 200, registered.text
     report = status_report(1)
-    report["controller"]["features"] = _CAN_SIGN_IN
+    report["controller"]["features"] = features
     reported = await client.put(
         f"/v1/management/controllers/{controller.controller_id}/status",
         json=report,
@@ -133,6 +135,104 @@ async def test_with_the_flag_on_a_flagged_browser_sign_in_starts(
             cookies=cookies_for(controller.owner),
         )
     assert started.status_code == 200, started.text
+
+
+_KIRO_CHOICE = [*_CAN_SIGN_IN, "provider.login.kiro_choice"]
+_IDENTITY_CENTER = {
+    "via": "identity-center",
+    "start_url": "https://example-org.awsapps.com/start",
+    "region": "eu-west-1",
+}
+
+
+async def test_a_kiro_sign_in_carries_the_account_chosen_to_a_controller_that_takes_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    harness = build_harness(session_factory, additional_agent_providers=True)
+    async with harness.client() as client:
+        controller, _ = await _keyed(harness, client, _KIRO_CHOICE)
+        google = await client.post(
+            _path(controller, "kiro", "/browser"),
+            json={"kiro": {"via": "google"}},
+            cookies=cookies_for(controller.owner),
+        )
+        idc = await client.post(
+            _path(controller, "kiro", "/browser"),
+            json={"kiro": _IDENTITY_CENTER},
+            cookies=cookies_for(controller.owner),
+        )
+        plain = await client.post(
+            _path(controller, "kiro", "/browser"), cookies=cookies_for(controller.owner)
+        )
+        operations = await client.get(
+            "/gateway/management/operations",
+            params={"controller_id": controller.controller_id},
+            cookies=cookies_for(controller.owner),
+        )
+    for started in (google, idc, plain):
+        assert started.status_code == 200, started.text
+    assert google.json()["operation"]["params"]["kiro"] == {"via": "google"}
+    assert idc.json()["operation"]["params"]["kiro"] == _IDENTITY_CENTER
+    assert "kiro" not in plain.json()["operation"]["params"]
+    # Each newer sign-in replaced the one before, whichever account it was for.
+    states = {op["id"]: op["state"] for op in operations.json()}
+    assert states[google.json()["operation"]["id"]] == "cancelled"
+    assert states[idc.json()["operation"]["id"]] == "cancelled"
+    assert states[plain.json()["operation"]["id"]] == "pending"
+
+
+@pytest.mark.parametrize(
+    "kiro",
+    [
+        {"via": "facebook"},
+        {"via": "identity-center", "region": "eu-west-1"},
+        {
+            "via": "identity-center",
+            "start_url": "http://example-org.awsapps.com/start",
+            "region": "eu-west-1",
+        },
+        {**_IDENTITY_CENTER, "region": "eu-west-1; rm"},
+        {"via": "google", "region": "eu-west-1"},
+    ],
+)
+async def test_a_kiro_choice_it_cant_use_is_refused(
+    session_factory: async_sessionmaker[AsyncSession], kiro: dict[str, str]
+) -> None:
+    harness = build_harness(session_factory, additional_agent_providers=True)
+    async with harness.client() as client:
+        controller, _ = await _keyed(harness, client, _KIRO_CHOICE)
+        refused = await client.post(
+            _path(controller, "kiro", "/browser"),
+            json={"kiro": kiro},
+            cookies=cookies_for(controller.owner),
+        )
+    assert refused.status_code == 422, refused.text
+
+
+async def test_a_kiro_choice_is_refused_for_another_provider_and_an_older_controller(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    harness = build_harness(session_factory, additional_agent_providers=True)
+    async with harness.client() as client:
+        controller, _ = await _keyed(harness, client, _CAN_SIGN_IN)
+        older = await client.post(
+            _path(controller, "kiro", "/browser"),
+            json={"kiro": {"via": "github"}},
+            cookies=cookies_for(controller.owner),
+        )
+        copilot = await client.post(
+            _path(controller, "copilot", "/browser"),
+            json={"kiro": {"via": "github"}},
+            cookies=cookies_for(controller.owner),
+        )
+        builder_id = await client.post(
+            _path(controller, "kiro", "/browser"), cookies=cookies_for(controller.owner)
+        )
+    # An older controller would sign in with a Builder ID whatever was chosen.
+    assert older.status_code == 409, older.text
+    assert "Update it" in older.text
+    assert copilot.status_code == 422, copilot.text
+    assert builder_id.status_code == 200, builder_id.text
 
 
 @pytest.mark.parametrize("flag", [False, True])

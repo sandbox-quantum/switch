@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   bundle: vi.fn(() => '/bundle/shared-host.mjs'),
   home: vi.fn(),
   clearTakenOver: vi.fn(),
+  releaseSessionMcpServers: vi.fn(async (_sessionId: string) => {}),
 }));
 
 vi.mock('node:os', async (importOriginal) => ({
@@ -35,11 +36,17 @@ vi.mock('@switch-console/agent-providers', async (importOriginal) => ({
 vi.mock('@main/core/agent-runtime/impl/resolve-sidecar-bundle', () => ({
   resolveSharedHostBundlePath: mocks.bundle,
 }));
+vi.mock('@main/core/local-apps/service', () => ({
+  localAppsService: {
+    releaseSessionMcpServers: mocks.releaseSessionMcpServers,
+  },
+}));
 vi.mock('@main/lib/logger', () => ({ log: { error: vi.fn(), warn: vi.fn() } }));
 
 const {
   startLocalSession,
   startLocalWatcher,
+  stopLocalWatcher,
   localWatcherRoot,
   localWatcherControl,
   readLocalHostFailure,
@@ -184,4 +191,14 @@ it('starts the watcher with no start source, since it is not a session', async (
   });
 
   expect(mocks.ensure.mock.calls[0]![0]).toMatchObject({ watcher: true, startSource: null });
+});
+
+it('releases the watcher local-apps MCP bundle under the watcher session id key', async () => {
+  await stopLocalWatcher('switch-agent-1');
+  expect(mocks.releaseSessionMcpServers).toHaveBeenCalledWith('watcher-switch-agent-1');
+
+  mocks.releaseSessionMcpServers.mockClear();
+  await stopLocalWatcher('subagent-switch-id', 'watcher-parent-switch-id');
+  expect(mocks.releaseSessionMcpServers).toHaveBeenCalledWith('watcher-parent-switch-id');
+  expect(mocks.releaseSessionMcpServers).toHaveBeenCalledWith('watcher-subagent-switch-id');
 });

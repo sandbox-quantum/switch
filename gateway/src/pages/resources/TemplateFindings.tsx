@@ -1,5 +1,5 @@
 import { Alert, AlertTitle, Box } from "@mui/material";
-import type { TemplateValidation } from "../../data/api";
+import type { TemplateValidation } from "@switch-console/switch-client/contracts/templates";
 
 /**
  * What the checker made of the document.

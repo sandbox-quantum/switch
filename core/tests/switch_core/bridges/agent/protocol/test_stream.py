@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -47,7 +47,7 @@ from switch_core.bridges.agent.protocol.types import (
     CommandPayload,
     MessagePayload,
 )
-from switch_core.db.models import TENANT_ZERO_ID, Agent, Message
+from switch_core.db.models import TENANT_ZERO_ID, Agent, Message, Room
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.messages.notify import MessageListener
@@ -57,6 +57,7 @@ from tests.db_buffer import (
     db_buffer_on,
     forget_room,
     say,
+    seed_bridge,
     seed_member,
     sender_of,
 )
@@ -1292,6 +1293,141 @@ class TestWhatADeliveredEventSaysAboutItsRoom:
         await stream.aclose()
 
         assert frames[1][1]["missed"] == {"count": None, "reason": NO_BASELINE}
+
+
+class TestAZulipRoomIsHeardWhole:
+    """In a room whose threads are one conversation (Zulip), a message the
+    agent is asked carries the room's messages since it was last asked there
+    (`room_context`), and what is said there while it works reaches it as
+    context: neither counted as unread, nor read twice by a client that reads
+    the room's conversation too."""
+
+    @pytest.fixture(autouse=True)
+    async def _on_zulip(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        bridge_id = await seed_bridge(session_factory, "zulip")
+        async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+            await session.execute(
+                update(Room).where(Room.id == ROOM_A).values(bridge_id=bridge_id)
+            )
+            await session.commit()
+
+    @staticmethod
+    async def _asked(
+        session_factory: async_sessionmaker[AsyncSession],
+        buffer: EventBuffer,
+        body: str,
+        *,
+        room: str = ROOM_A,
+    ) -> None:
+        """A message the agent is asked, naming Zulip as the router does for a
+        room on it."""
+        row = await say(session_factory, room, body)
+        event = _message(body, room=room, message_id=row.transport_event_id)
+        assert isinstance(event.payload, MessagePayload)
+        event.payload.platform = "Zulip"
+        await buffer.enqueue(
+            TENANT_ZERO_ID,
+            AGENT,
+            room,
+            event,
+            room_seq=row.seq,
+            message_key=row.transport_event_id,
+        )
+
+    @staticmethod
+    async def _passed_as_context(
+        session_factory: async_sessionmaker[AsyncSession],
+        buffer: EventBuffer,
+        body: str,
+    ) -> Message:
+        """A message said while the agent works, and the own event that passes
+        it to the agent as context, as the router stores it: no message key."""
+        row = await say(session_factory, ROOM_A, body)
+        event = AgentEvent(
+            type="message",
+            room_id=ROOM_A,
+            payload=MessagePayload(
+                addressed=False,
+                context=True,
+                sender=row.sender_id,
+                sender_name="Alice",
+                message_id=row.transport_event_id,
+                body=body,
+                timestamp=0,
+            ),
+        )
+        await buffer.enqueue(
+            TENANT_ZERO_ID, AGENT, ROOM_A, event, room_seq=row.seq, message_key=None
+        )
+        return row
+
+    async def test_a_question_carries_the_room_and_context_reaches_a_host_unannotated(
+        self,
+        db_buffer: EventBuffer,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        buffer = db_buffer
+        conn = _open(registry, delivery_filter="addressed")
+        for room in (ROOM_A, ROOM_B):
+            registry.claim_room(conn, room)
+            await buffer.take_counting(TENANT_ZERO_ID, AGENT, conn.id, room)
+
+        await self._asked(session_factory, buffer, "first question")
+        await say(session_factory, ROOM_A, "settled in another topic")
+        await self._passed_as_context(session_factory, buffer, "while it works")
+        await self._asked(session_factory, buffer, "second question")
+        # Named Zulip, but the room is on no messaging app now.
+        await self._asked(session_factory, buffer, "elsewhere", room=ROOM_B)
+
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=buffer, approvals=None
+        )
+        _, first, passed, second, elsewhere = await _take(stream, 5)
+        await stream.aclose()
+
+        assert [frame[1]["payload"]["body"] for frame in (first, passed, second)] == [
+            "first question",
+            "while it works",
+            "second question",
+        ]
+        assert [m["body"] for m in second[1]["room_context"]["messages"]] == [
+            "settled in another topic",
+            "while it works",
+        ]
+        assert second[1]["room_context"]["earlier"] == 0
+        assert "room_context" not in passed[1] and "missed" not in passed[1]
+        assert passed[1]["payload"]["context"] is True
+        # Messages handed over as context are still unread: only reading the
+        # room clears them.
+        assert second[1]["missed"] == {"count": 2, "reason": None}
+        assert "room_context" not in elsewhere[1]
+
+    async def test_a_client_reading_the_conversation_is_not_handed_a_message_twice(
+        self,
+        db_buffer: EventBuffer,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        buffer = db_buffer
+        conn = _open(registry, position={OWN_EVENTS: 0, room_source(ROOM_A): 0})
+        registry.claim_room(conn, ROOM_A)
+        await self._passed_as_context(session_factory, buffer, "while it works")
+
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=buffer, approvals=None
+        )
+        _, said = await _take(stream, 2)
+        more = asyncio.ensure_future(_take(stream, 1, timeout=0.5))
+        with pytest.raises(TimeoutError):
+            await more
+        await stream.aclose()
+
+        assert said[1]["payload"]["body"] == "while it works"
+        assert said[1]["payload"]["addressed"] is False
+        assert said[1]["payload"]["context"] is False
 
 
 class TestAGapNamesTheRoomsThatLostEvents:

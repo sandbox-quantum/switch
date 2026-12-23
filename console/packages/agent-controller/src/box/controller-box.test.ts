@@ -10,6 +10,7 @@ import {
   HUB_PROTOCOL,
   modelKeyLoginCredential,
   providerRuntimeIds,
+  sealAgentSecret,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -32,7 +33,7 @@ import { fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
 import { FakeCore } from '../testing/fake-core';
 import { FakeLocator, FakeRuntime } from '../testing/fake-runtime';
 import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
-import { type BoxControllerDeps, frontable } from './controller-box';
+import { type BoxControllerDeps, frontable, usableOnBox } from './controller-box';
 import { VertexTokenCache } from './gateway-logins';
 import { LauncherLink } from './launcher-link';
 import { LauncherMeasure } from './launcher-measure';
@@ -276,6 +277,31 @@ describe('runController in box mode', () => {
       rmSync(liveDir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it('reports it delivers secrets, and hands its in-process hosts the agent’s opener', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(boxDeps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toContain('agent.secrets');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    expect(await openSecret({ scope, sealed: sealAgentSecret({ publicKey, scope, value }) })).toBe(
+      value
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
 
   it('after a restart, starts its agent on the given login once a sign-in check that could not run at first succeeds', async () => {
     // The box wakes: its key is already saved, Switch already holds a login
@@ -654,6 +680,56 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('refuses to sign Antigravity out while it runs on the box’s Vertex AI login, saying where that is removed', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:vertex', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'model:vertex',
+        login: {
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'vertex',
+            key: JSON.stringify({
+              type: 'service_account',
+              client_email: 'switch-test@example-project.iam.gserviceaccount.com',
+              private_key: '-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n',
+            }),
+            project: 'example-project',
+            region: 'global',
+          }),
+        },
+      }),
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    const antigravity = () =>
+      core.statusReports.at(-1)?.providers.find((each) => each.provider === 'antigravity');
+    await waitFor(
+      () => antigravity()?.box_model_login === 'vertex',
+      'Antigravity on the box model login'
+    );
+    // An older Console offers Remove on Antigravity's row, which asks the box to sign it out.
+    modelLoginOperation('op-sign-out', 'provider.sign_out', { provider: 'antigravity' });
+    await waitFor(() => core.results.has('op-sign-out'), 'the sign-out answered');
+    expect(core.results.get('op-sign-out')).toEqual({
+      outcome: 'failed',
+      error: {
+        code: 'provider_login_missing',
+        message:
+          "Antigravity keeps no sign-in on this box: it runs on the box's Vertex AI login, which is removed under Model logins.",
+      },
+    });
+    expect(antigravity()).toMatchObject({ auth: 'ok', box_model_login: 'vertex' });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('fails the recheck of a removed box model login it cannot fetch, and moves off it once it can', async () => {
     const keys = generateSealingKeyPair();
     await secrets.set(SEALING_KEY, JSON.stringify(keys));
@@ -690,16 +766,17 @@ describe('runController in box mode', () => {
 
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
-    // Pi offered (its server's flag on), but signed in on a box only with a key.
+    // Goose offered (its server's flag on), but signed in on a box only with a key.
     core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
     // Until a status answer names the flagged providers, the box runs none of
-    // them and would refuse Pi for that instead.
+    // them and would refuse Goose for that instead.
     await waitFor(
-      () => core.statusReports.some((report) => report.providers.some((p) => p.provider === 'pi')),
-      'Pi offered'
+      () =>
+        core.statusReports.some((report) => report.providers.some((p) => p.provider === 'goose')),
+      'Goose offered'
     );
-    const refused = ['pi'];
+    const refused = ['goose'];
     for (const provider of refused) {
       core.addOperation({
         id: `op-${provider}`,
@@ -822,7 +899,7 @@ describe('ensureRelayCredentials in box mode', () => {
   it('says the relay changed, with a new token, when the relay moves to another port', async () => {
     const runtime = new FakeRuntime();
     const { relay, registered } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger, box: {} };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1', box: {} };
     await ensureRelayCredentials('agent-1', null, deps);
     (relay as unknown as { endpoint: string }).endpoint = 'http://127.0.0.1:50000';
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe('relay');
@@ -1352,7 +1429,9 @@ describe('frontable', () => {
     expect(frontable(given('claude', 'api-key', 'sk-ant-api'), gateway)).toBe(true);
     // Unreadable: left to the usual sign-in check, which says what is wrong.
     expect(frontable(given('claude', 'vertex', 'not json'), gateway)).toBe(true);
-    // A key its provider's agents hold on the box; but no key for a provider a box signs in by browser.
+    // A key its provider's agents hold on the box, Cursor's among them (its
+    // server's flag is asked separately, in `providerDeps`); but no key for a
+    // provider a box doesn't take one for.
     const other = (provider: string) =>
       ({
         status: 'connected',
@@ -1362,6 +1441,11 @@ describe('frontable', () => {
         credential: 'k',
       }) as GivenLogin;
     expect(frontable(other('copilot'), gateway)).toBe(true);
-    expect(frontable(other('cursor'), gateway)).toBe(false);
+    expect(frontable(other('cursor'), gateway)).toBe(true);
+    expect(frontable(other('kiro'), gateway)).toBe(false);
+    // Cursor's key, new on a box, only where the server's flag offers it; Copilot's either way.
+    expect(usableOnBox(other('cursor'), gateway, true)).toBe(true);
+    expect(usableOnBox(other('cursor'), gateway, false)).toBe(false);
+    expect(usableOnBox(other('copilot'), gateway, false)).toBe(true);
   });
 });

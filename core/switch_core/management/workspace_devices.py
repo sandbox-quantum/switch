@@ -17,6 +17,7 @@ from typing import Any, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal, can_oversee
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import ControllerRelease
 from switch_core.db.models import AgentController, AgentDefinition
 from switch_core.db.stores.hosted_machine_store import machines_of_controllers
@@ -28,12 +29,14 @@ from switch_core.management.schemas import (
     connection_view,
     operation_view,
     release_view,
+    release_withheld_view,
     updated_by_console,
     wire_time,
     wire_time_or_none,
 )
 from switch_core.management.service import OPERATION_LIST_LIMIT, ManagementService
 from switch_core.process_lease import ProcessLeases
+from switch_core.visibility.box_update_now import version_views
 
 DeviceType = Literal["computer", "remote_ssh", "cloud"]
 
@@ -153,13 +156,15 @@ def _device(
         # install and sign-in as it last reported them.
         "connection": connection_view(controller, leases),
         "release": release_view(controller, release),
+        "release_withheld": release_withheld_view(controller, release),
         "update": _update_report(controller),
         "updated_by_console": updated_by_console(controller),
         "provider_reports": _provider_reports(controller),
         # For a Switch Cloud device, what of its machine says whether it
         # rests (`machine_rest`), so anyone who sees it is told it is asleep
         # rather than offline. Null for any other device, and for a cloud
-        # device on no machine that serves the workspace.
+        # device on no machine that serves the workspace. A cloud device's
+        # version is added after, where there is one (`cloud_version`).
         "cloud_rest": cloud_rest,
     }
 
@@ -265,6 +270,23 @@ async def workspace_devices(
         )
         for c in listed
     ]
+    if box_cluster_on() and viewer.id is not None:
+        # A Switch Cloud device's version, for whoever sees the device
+        # (`box_update_now`): only its owner may update it, so to anyone
+        # else it says so (`can_update` false). Absent for any other device.
+        versions = await version_views(
+            session,
+            {
+                controller_id: found
+                for controller_id, found in machines.items()
+                if found[0].backend == "box"
+            },
+            viewer.id,
+            now,
+        )
+        for device in devices:
+            if device["id"] in versions:
+                device["cloud_version"] = versions[device["id"]]
     managed_agents = []
     for row, agent in definitions:
         controller = None if row.controller_id is None else by_id.get(row.controller_id)

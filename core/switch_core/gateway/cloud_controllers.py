@@ -37,6 +37,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
+from switch_core.db.stores.box_update_request_store import hold_wake
 from switch_core.db.stores.hosted_machine_store import (
     FROM_POOL_KEY,
     CloudMachineStore,
@@ -69,6 +70,8 @@ from switch_core.visibility.box_provision import (
     record_controllers_revoked,
     revived_at,
 )
+from switch_core.visibility.box_rollback import hold_for_stuck
+from switch_core.visibility.critical_wake import hold_for_critical
 
 # How recent the machine's last status report must be for its silence to count
 # as idle rather than as a machine that stopped reporting.
@@ -1317,10 +1320,19 @@ async def wake_controller_machine(
         # it back, never a message or a placement, whatever stop reason it
         # was left with (a turn-off's included).
         return machine
-    # A box stopped as `turned_off` for another workspace (its only one then,
-    # since joined by this one) wakes for this one: that workspace's controller
-    # stays revoked and refused, so only this workspace's agents come back.
-    if idle_sleeping(machine) or machine.stop_reason == "turned_off":
+    if idle_sleeping(machine) and await hold_wake(session, machine.id, now):
+        # Its owner's update is moving it: woken once moved, never on the
+        # image it's leaving (`box_update_now`).
+        pass
+    elif hold_for_stuck(machine, now):
+        # Stuck on its update's target: woken once the operator has moved it
+        # back (`box_rollback`), never started on the image it's stuck on.
+        pass
+    elif idle_sleeping(machine) and await hold_for_critical(session, machine, now):
+        # Behind on a critical update: moved first, never started on the old
+        # image; the hosted sweep wakes it (`critical_wake`).
+        pass
+    elif idle_sleeping(machine):
         store.start(machine, now)
         note_start_click(machine, now)
         with as_person(machine.owner_id, on_behalf=True):

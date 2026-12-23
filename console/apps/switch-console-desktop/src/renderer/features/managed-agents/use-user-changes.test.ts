@@ -23,6 +23,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
 }));
 
 const { pushesChanges, useUserChangesLive } = await import('./use-user-changes');
+const { agentSecretsKey } = await import('./use-managed-agents-key');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -100,5 +101,31 @@ describe('useUserChangesLive', () => {
 
     await act(async () => root.unmount());
     expect(pushesChanges('s2', 'w1', 'room')).toBe(false);
+  });
+
+  it('rereads the managed-agents lists on a notice, and not the secrets, which no notice is about', async () => {
+    const queryClient = new QueryClient();
+    const list = ['managed-agents', 's3', 'list'];
+    queryClient.setQueryData(list, []);
+    queryClient.setQueryData(agentSecretsKey('s3'), []);
+    function Row() {
+      useUserChangesLive('s3');
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Row)));
+    });
+    await act(async () => {
+      emit({
+        serverId: 's3',
+        workspaceId: 'w1',
+        type: 'changed',
+        changes: [{ kind: 'managed_agent', id: 'a1' }],
+      });
+    });
+    expect(queryClient.getQueryState(list)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(agentSecretsKey('s3'))?.isInvalidated).toBe(false);
+    await act(async () => root.unmount());
   });
 });

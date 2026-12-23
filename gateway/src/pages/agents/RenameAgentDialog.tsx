@@ -10,7 +10,8 @@ import {
   TextField,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import { type AgentSummary, renameAgent } from "../../data/api";
+import type { AgentSummary } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 
 // "notes-helper" -> "Notes Helper": the label a name usually reads as.
 export function labelFromName(name: string): string {
@@ -71,7 +72,7 @@ export default function RenameAgentDialog({
     setSaving(true);
     setError(null);
     try {
-      const result = await renameAgent(agent.id, trimmed, trimmedLabel || null);
+      const result = await agentDirectory.rename(agent.id, trimmed, trimmedLabel || null);
       const label = result.agent.display_name;
       const lines =
         result.old_name === result.agent.name

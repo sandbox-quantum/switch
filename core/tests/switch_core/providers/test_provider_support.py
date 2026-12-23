@@ -10,14 +10,20 @@ from typing import Any, get_args
 
 import pytest
 
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
 from switch_core.providers.registry import (
     ModelProvider,
     agent_provider,
     agent_providers,
     browser_sign_in_offered,
+    kept_on_box,
     provider_ids,
 )
-from switch_core.providers.schema import auto_mode_wire, capabilities_wire
+from switch_core.providers.schema import (
+    auto_mode_wire,
+    capabilities_wire,
+    providers_schema,
+)
 
 _REPO = Path(__file__).resolve().parents[4]
 
@@ -46,28 +52,34 @@ def _assigned(module: ast.Module, name: str) -> ast.expr:
     raise AssertionError(f"{name} is not assigned in {_EGRESS_LISTS}")
 
 
+def _flagged_part_names(module: ast.Module) -> set[str]:
+    """The flagged providers' parts: those on the agents' login
+    (`PROVIDER_PARTS`) and those on a split box's controller login alone
+    (`CONTROLLER_PROVIDER_PARTS`, for a sign-in the controller runs)."""
+    agents: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
+    controller: tuple[str, ...] = ast.literal_eval(
+        _assigned(module, "CONTROLLER_PROVIDER_PARTS")
+    )
+    return set(agents) | set(controller)
+
+
 def _every_box_egress_hosts(flagged: bool) -> frozenset[str]:
     """The hosts on the egress parts every box has: `PARTS` but the optional
-    ones a box switches on, and but the flagged providers' own parts
-    (`PROVIDER_PARTS`) unless `flagged`, as a deployment with
-    `additional_agent_providers` on has them."""
+    ones a box switches on, and but the flagged providers' own parts unless
+    `flagged`, as a deployment with `additional_agent_providers` on has them."""
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
     optional = _assigned(module, "OPTIONAL_PARTS")
     assert isinstance(optional, ast.BinOp) and isinstance(optional.op, ast.Sub)
     not_optional: set[str] = ast.literal_eval(optional.right)
-    flagged_parts: tuple[str, ...] = ast.literal_eval(
-        _assigned(module, "PROVIDER_PARTS")
-    )
-    names = not_optional if flagged else not_optional - set(flagged_parts)
+    names = not_optional if flagged else not_optional - _flagged_part_names(module)
     return frozenset(host for name in names for host in parts[name])
 
 
 def _flagged_provider_parts() -> dict[str, tuple[str, ...]]:
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
-    names: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
-    return {name: parts[name] for name in names}
+    return {name: parts[name] for name in _flagged_part_names(module)}
 
 
 def test_switch_console_names_the_same_providers() -> None:
@@ -130,7 +142,10 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
         # This computer's sign-in is given as its sign-in file.
         assert "auth-json" in provider.login_kinds
     if provider.cloud is not None:
-        if provider.cloud.browser_sign_in:
+        # A browser sign-in a box offers is one a machine has, but one only a
+        # box keeps (Qwen Code's: a machine of the person's own signs in in
+        # Qwen itself).
+        if provider.cloud.browser_sign_in and not kept_on_box(provider.id):
             assert provider.browser_sign_in is not None
         assert set(provider.cloud.login_kinds) <= set(provider.login_kinds)
         assert provider.cloud.egress_hosts
@@ -185,7 +200,7 @@ def test_kiro_takes_a_key_or_a_device_flow_on_a_machine_of_your_own_and_is_off_c
     assert {"shell", "read", "write"} <= {tool.name for tool in kiro.tools}
 
 
-def test_deepseek_harness_takes_its_own_key_or_a_model_key_and_stays_flagged_off_cloud() -> (
+def test_deepseek_harness_takes_its_own_key_or_a_model_key_through_the_gateway_on_cloud() -> (
     None
 ):
     dsh = agent_provider("deepseek-harness")
@@ -194,16 +209,18 @@ def test_deepseek_harness_takes_its_own_key_or_a_model_key_and_stays_flagged_off
     assert dsh.model_key.providers == ("anthropic", "openai", "amazon-bedrock")
     assert dsh.model_key.model == "required"
     assert dsh.browser_sign_in is None
-    assert dsh.cloud is None
     assert dsh.flag is not None
+    assert dsh.cloud is not None
+    # The gateway holds its DeepSeek key as well as a model provider's.
+    assert dsh.cloud.login == "gateway"
+    assert dsh.cloud.login_kinds == ("api-key", "model-key")
+    assert dsh.cloud.model_providers == ("anthropic", "openai", "amazon-bedrock")
+    assert "api.deepseek.com" in dsh.cloud.egress_hosts
 
 
 def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_the_flag() -> (
     None
 ):
-    from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
-    from switch_core.providers.schema import providers_schema
-
     def claude(on: bool) -> dict[str, Any]:
         served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
         return next(p for p in served if p["id"] == "claude")
@@ -223,6 +240,86 @@ def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_t
         for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: False})["providers"]
     }
     assert not ids & {"goose", "pi", "qwen", "cline", "junie"}
+
+
+def test_antigravitys_box_vertex_login_and_gemini_key_are_offered_only_with_the_flag() -> (
+    None
+):
+    def antigravity(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "antigravity")
+
+    # Its own Vertex AI login is offered on every server, on a machine and on a box.
+    off = antigravity(False)
+    assert off["login_kinds"] == ["auth-json", "vertex"]
+    assert off["cloud"]["login_kinds"] == ["vertex"]
+    assert off["cloud"]["model_providers"] == []
+    # Its box model login and its Gemini API key only with the flag on.
+    on = antigravity(True)
+    assert on["login_kinds"] == ["auth-json", "vertex", "api-key"]
+    assert on["cloud"]["login_kinds"] == ["vertex", "api-key"]
+    assert on["cloud"]["login_modes"] == {"vertex": "gateway", "api-key": "gateway"}
+    assert on["cloud"]["model_providers"] == ["vertex"]
+
+
+def test_cursors_box_api_key_is_offered_only_with_the_flag() -> None:
+    def cursor(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "cursor")
+
+    # A Cursor API key on a machine of the person's own is offered on every
+    # server; on a box (a person's own or a service account's) only with the
+    # flag on, beside the browser sign-in the box keeps.
+    off = cursor(False)
+    assert off["login_kinds"] == ["api-key"]
+    assert off["cloud"]["login_kinds"] == []
+    assert off["cloud"]["browser_sign_in"] is True
+    on = cursor(True)
+    assert on["login_kinds"] == ["api-key"]
+    assert on["cloud"]["login_kinds"] == ["api-key"]
+
+
+def test_pi_and_cline_sign_in_to_chatgpt_through_a_browser_on_a_box_alone() -> None:
+    for provider in ("pi", "cline"):
+        assert browser_sign_in_offered(provider, cloud=True)
+        assert not browser_sign_in_offered(provider, cloud=False)
+        served = next(
+            p
+            for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: True})["providers"]
+            if p["id"] == provider
+        )
+        assert served["browser_sign_in"] == {"account": "ChatGPT", "cloud_only": True}
+        assert served["cloud"]["browser_sign_in"] is True
+    codex = next(
+        p
+        for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: True})["providers"]
+        if p["id"] == "codex"
+    )
+    assert codex["browser_sign_in"] == {"account": "ChatGPT"}
+    assert agent_provider("pi").login_kinds == ("model-key", "api-key")
+
+
+def test_opencodes_model_keys_are_offered_only_with_the_flag() -> None:
+    def opencode(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "opencode")
+
+    # As before them with the flag off: an OpenCode Go key, or a sign-in file.
+    off = opencode(False)
+    assert off["login_kinds"] == ["api-key", "auth-json"]
+    assert off["model_key"] is None
+    assert off["cloud"]["login_kinds"] == ["api-key"]
+    assert off["cloud"]["model_providers"] == []
+    on = opencode(True)
+    assert on["login_kinds"] == ["api-key", "auth-json", "model-key"]
+    assert on["model_key"]["providers"] == ["anthropic", "openrouter", "amazon-bedrock"]
+    assert on["cloud"]["login_kinds"] == ["api-key", "model-key"]
+    assert on["cloud"]["model_providers"] == [
+        "anthropic",
+        "openrouter",
+        "amazon-bedrock",
+        "vertex",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -290,6 +387,9 @@ def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_t
                 "groq",
             ),
         ),
+        ("mistral-vibe", ("anthropic", "openai", "amazon-bedrock")),
+        ("deepseek-harness", ("anthropic", "openai", "amazon-bedrock")),
+        ("hermes", ("anthropic", "openai", "amazon-bedrock")),
     ],
 )
 def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(
@@ -299,7 +399,12 @@ def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(
     assert cloud is not None
     assert cloud.model_providers == model_providers
     assert "model-key" in cloud.login_kinds
-    if provider in ("cline", "junie"):
+    if provider in ("junie", "mistral-vibe"):
         # Their vendor's own key stays kept; the model key goes through the gateway.
         assert cloud.login == "kept"
         assert dict(cloud.login_modes) == {"model-key": "gateway"}
+    if provider == "cline":
+        # Its vendor's own key stays kept; the model key and its ChatGPT
+        # sign-in go through the gateway.
+        assert cloud.login == "gateway"
+        assert dict(cloud.login_modes) == {"api-key": "kept"}

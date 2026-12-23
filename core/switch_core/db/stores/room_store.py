@@ -1,6 +1,6 @@
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import (
@@ -40,14 +40,17 @@ from switch_core.db.models import (
     Room,
     RoomAdmin,
     RoomGroup,
+    Skill,
     TenantMember,
     User,
     require_tenant_id,
     room_agents,
+    room_user_skills,
 )
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.decision.routing import RoomRouting, room_routing_in, routing_metadata
 from switch_core.room_policy import PRIVATE_CHANNELS
+from switch_core.skill_delivery import restart_agents_on_commit
 
 # Where a room's name came from, in its `metadata`. Both "channel" and
 # "created" follow the linked channel's renames:
@@ -127,6 +130,12 @@ class ChannelMapping(NamedTuple):
     transport_room_id: str
     external_channel_id: str
     tenant_id: str
+
+
+async def _sharing_on(session: AsyncSession, tenant_id: str) -> bool:
+    from switch_core.db.stores.skill_store import SkillStore
+
+    return await SkillStore().sharing_on(session)
 
 
 class RoomStore:
@@ -277,7 +286,7 @@ class RoomStore:
                 & (room_agents.c.agent_id == agent_id),
             )
             .outerjoin(Agent, Agent.id == agent_id)
-            .where(Room.id == room_id)
+            .where(Room.id == room_id, Room.tenant_id == require_tenant_id())
         )
         row = result.one_or_none()
         if row is None:
@@ -732,6 +741,10 @@ class RoomStore:
 
     async def delete(self, session: AsyncSession, room_id: str) -> None:
         await session.execute(delete(ClientRoom).where(ClientRoom.room_id == room_id))
+        # Its agents lose its skills with it (both rows go by cascade).
+        await self._resync_room_skills(
+            session, room_id, await self.get_agent_ids(session, room_id)
+        )
         room = await session.get(Room, room_id)
         if room:
             await session.delete(room)
@@ -828,6 +841,33 @@ class RoomStore:
             room.messages_purge_after = purge_after
         await session.flush()
 
+    # How fresh `room_agents.last_connected_at` is kept: a reconnect within
+    # this window writes nothing, so a busy agent doesn't write on every call.
+    LAST_CONNECTED_GRANULARITY = timedelta(minutes=10)
+
+    async def touch_agent_connected(
+        self, session: AsyncSession, room_id: str, agent_id: str
+    ) -> None:
+        """Record that ``agent_id`` connected to ``room_id`` now
+        (`room_agents.last_connected_at`), unless it already did within
+        `LAST_CONNECTED_GRANULARITY`. What ranks an agent's rooms by recent
+        use. A room the agent isn't in has no row, and nothing is written."""
+        now = datetime.now(UTC)
+        await session.execute(
+            update(room_agents)
+            .where(
+                room_agents.c.tenant_id == require_tenant_id(),
+                room_agents.c.room_id == room_id,
+                room_agents.c.agent_id == agent_id,
+                or_(
+                    room_agents.c.last_connected_at.is_(None),
+                    room_agents.c.last_connected_at
+                    < now - self.LAST_CONNECTED_GRANULARITY,
+                ),
+            )
+            .values(last_connected_at=now)
+        )
+
     async def add_agents(
         self,
         session: AsyncSession,
@@ -865,7 +905,184 @@ class RoomStore:
         )
         inserted = list(added)
         await session.flush()
+        await self._resync_room_skills(session, room_id, inserted)
         return inserted
+
+    async def _resync_room_skills(
+        self, session: AsyncSession, room_id: str, agent_ids: list[str]
+    ) -> None:
+        """Agents that joined or left a room with skills get them, or lose
+        them, at their device's next sync: their revisions are raised in this
+        transaction and their devices told once it commits. Every way an agent
+        joins or leaves a room comes through `add_agents` / `remove_agents`."""
+        if not agent_ids:
+            return
+        tenant_id = require_tenant_id()
+        has_skills = await session.execute(
+            select(room_user_skills.c.skill_id)
+            .where(
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.room_id == room_id,
+            )
+            .limit(1)
+        )
+        if has_skills.first() is not None:
+            await restart_agents_on_commit(session, tenant_id, agent_ids)
+
+    async def drop_private_skills_of_absent_owners(
+        self,
+        session: AsyncSession,
+        room_ids: Collection[str],
+        *,
+        only_skill_id: str | None = None,
+        name: str | None = None,
+    ) -> set[str]:
+        """Take off `room_ids` each private skill whose owner no longer takes
+        part in the room (`involves`): it reaches only its owner's agents, so
+        it reaches nobody there, nobody else may see it, and it would still
+        count toward the room's limit. Each room is told once, unnamed, when
+        this commits; with `only_skill_id`, only that skill is looked at, and
+        it is named `name` where one is given (a room that saw it added).
+        Returns the rooms it came off."""
+        if not room_ids:
+            return set()
+        tenant_id = require_tenant_id()
+        orphaned = (
+            await session.execute(
+                select(room_user_skills.c.room_id, room_user_skills.c.skill_id)
+                .join(
+                    Skill,
+                    (Skill.id == room_user_skills.c.skill_id)
+                    & (Skill.tenant_id == room_user_skills.c.tenant_id),
+                )
+                .join(
+                    Room,
+                    (Room.id == room_user_skills.c.room_id)
+                    & (Room.tenant_id == room_user_skills.c.tenant_id),
+                )
+                .where(
+                    room_user_skills.c.tenant_id == tenant_id,
+                    room_user_skills.c.room_id.in_(list(room_ids)),
+                    Skill.read_visibility != "public",
+                    ~involves(Skill.owner_id),
+                    *(
+                        [room_user_skills.c.skill_id == only_skill_id]
+                        if only_skill_id is not None
+                        else []
+                    ),
+                )
+            )
+        ).all()
+        if only_skill_id is not None and name is not None:
+            return await self._drop_room_skills(
+                session,
+                tenant_id,
+                [(room_id, skill_id, name) for room_id, skill_id in orphaned],
+            )
+        return await self._drop_room_skills(
+            session,
+            tenant_id,
+            [(room_id, skill_id, None) for room_id, skill_id in orphaned],
+        )
+
+    async def drop_room_skills_of_owner(
+        self, session: AsyncSession, owner_id: str
+    ) -> set[str]:
+        """Take every skill of `owner_id`'s off every room of this workspace,
+        for someone leaving it: their skills stop being shared, so none
+        reaches anyone there any more. Called before they stop being shared:
+        a room is told the name of each shared one, and once, unnamed, of
+        private ones."""
+        tenant_id = require_tenant_id()
+        rows = (
+            await session.execute(
+                select(
+                    room_user_skills.c.room_id,
+                    room_user_skills.c.skill_id,
+                    Skill.read_visibility,
+                    Skill.title,
+                    Skill.slug,
+                )
+                .join(
+                    Skill,
+                    (Skill.id == room_user_skills.c.skill_id)
+                    & (Skill.tenant_id == room_user_skills.c.tenant_id),
+                )
+                .where(
+                    room_user_skills.c.tenant_id == tenant_id,
+                    Skill.owner_id == owner_id,
+                )
+            )
+        ).all()
+        sharing_on = await _sharing_on(session, tenant_id)
+        return await self._drop_room_skills(
+            session,
+            tenant_id,
+            [
+                (
+                    room_id,
+                    skill_id,
+                    (title or slug) if visibility == "public" and sharing_on else None,
+                )
+                for room_id, skill_id, visibility, title, slug in rows
+            ],
+        )
+
+    async def _drop_room_skills(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        removals: Sequence[tuple[str, str, str | None]],
+    ) -> set[str]:
+        """Delete (room, skill) attachments; each removal carries the title
+        to name it by, or None to say only that a private skill went (once
+        per room)."""
+        from switch_core.room_skill_notices import (
+            PRIVATE_SKILL_REMOVED,
+            shared_skill_removed_notice,
+            tell_rooms_on_commit,
+        )
+
+        if not removals:
+            return set()
+        for room_id, skill_id, _title in removals:
+            await session.execute(
+                delete(room_user_skills).where(
+                    room_user_skills.c.tenant_id == tenant_id,
+                    room_user_skills.c.room_id == room_id,
+                    room_user_skills.c.skill_id == skill_id,
+                )
+            )
+        room_ids = {room_id for room_id, _, _ in removals}
+        rooms = {
+            room.id: room
+            for room in (
+                await session.execute(
+                    select(Room).where(
+                        Room.tenant_id == tenant_id, Room.id.in_(room_ids)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        affected: set[str] = set()
+        for room_id in sorted(room_ids):
+            room = rooms.get(room_id)
+            if room is not None and room.archived_at is None:
+                titles = sorted(
+                    title for rid, _, title in removals if rid == room_id and title
+                )
+                for title in titles:
+                    tell_rooms_on_commit(
+                        session, [room], shared_skill_removed_notice(title)
+                    )
+                if any(rid == room_id and title is None for rid, _, title in removals):
+                    tell_rooms_on_commit(session, [room], PRIVATE_SKILL_REMOVED)
+            affected.update(await self.get_agent_ids(session, room_id))
+        # Any agents still in those rooms lose what came off at their next sync.
+        await restart_agents_on_commit(session, tenant_id, sorted(affected))
+        return room_ids
 
     async def set_receives_join_events(
         self, session: AsyncSession, room_id: str, agent_id: str, value: bool
@@ -918,11 +1135,14 @@ class RoomStore:
         if not agent_ids:
             return 0
         result = await session.execute(
-            delete(room_agents).where(
+            delete(room_agents)
+            .where(
                 room_agents.c.room_id == room_id,
                 room_agents.c.agent_id.in_(agent_ids),
             )
+            .returning(room_agents.c.agent_id)
         )
+        removed_ids = list(result.scalars().all())
         # An agent that leaves stops being the room's One agent, as its alias
         # goes with its membership row; the room follows the defaults again.
         room = await session.get(Room, room_id)
@@ -932,7 +1152,10 @@ class RoomStore:
         await session.flush()
         # Someone who took part only through an agent has left with it.
         await self.prune_admins(session, room_id)
-        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+        await self._resync_room_skills(session, room_id, removed_ids)
+        if removed_ids:
+            await self.drop_private_skills_of_absent_owners(session, [room_id])
+        return len(removed_ids)
 
     async def get_rooms_for_agent(
         self, session: AsyncSession, agent_id: str, *, include_archived: bool = False
@@ -1205,7 +1428,10 @@ class RoomStore:
         `!list-agents` reported nobody. The conflict is a correct outcome
         rather than a failure — the membership exists, which is what the
         caller asked for — and this also closes the check-then-insert race
-        between two concurrent invitations.
+        between two concurrent invitations. Any unique index counts: two
+        writes that race past each other's check meet on whichever index they
+        reach first, and `uq_client_rooms_tenant_client_room` names the same
+        membership as the primary key.
 
         Whoever recorded it writes the arrival that announces it, and nobody
         else does: two writers racing for one membership must not greet the
@@ -1218,7 +1444,7 @@ class RoomStore:
         recorded = await session.scalar(
             pg_insert(ClientRoom)
             .values(client_id=client_id, room_id=room_id)
-            .on_conflict_do_nothing(index_elements=["client_id", "room_id"])
+            .on_conflict_do_nothing()
             .returning(ClientRoom.client_id)
         )
         # The client's consumer starts reading the room here, wherever and
@@ -1256,6 +1482,7 @@ class RoomStore:
             await self._record_membership(
                 session, client_id, room_id, AuditAction.ROOM_MEMBER_REMOVED
             )
+            await self.drop_private_skills_of_absent_owners(session, [room_id])
         return removed is not None
 
     async def _record_membership(
@@ -1679,11 +1906,17 @@ class RoomStore:
         room = await session.get(Room, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
+        changes = (room.archived_at is None) == archived
         if archived:
             room.archived_at = datetime.now(UTC)  # type: ignore[assignment]
         else:
             room.archived_at = None
         await session.flush()
+        if changes:
+            # An archived room gives its agents none of its skills.
+            await self._resync_room_skills(
+                session, room_id, await self.get_agent_ids(session, room_id)
+            )
 
     async def set_archived_many(
         self, session: AsyncSession, room_ids: Collection[str], archived: bool
@@ -1692,12 +1925,30 @@ class RoomStore:
         changes nothing."""
         if not room_ids:
             return
+        # The rooms whose state this changes; an archived one gives its agents
+        # none of its skills.
+        changing = list(
+            (
+                await session.execute(
+                    select(Room.id).where(
+                        any_of(Room.id, room_ids),
+                        Room.archived_at.is_(None)
+                        if archived
+                        else Room.archived_at.is_not(None),
+                    )
+                )
+            ).scalars()
+        )
         await session.execute(
             update(Room)
             .where(any_of(Room.id, room_ids))
             .values(archived_at=datetime.now(UTC) if archived else None)
             .execution_options(synchronize_session=False)
         )
+        for room_id in changing:
+            await self._resync_room_skills(
+                session, room_id, await self.get_agent_ids(session, room_id)
+            )
 
     async def set_frozen(
         self,
@@ -1883,14 +2134,15 @@ class RoomStore:
         admin (`require_group_filing`, raising ``PermissionError``); making
         it standalone, or leaving it where it is, does not. Authorizing the
         room itself is the caller's job."""
+        tenant_id = require_tenant_id()
         room = await session.get(Room, room_id)
-        if room is None:
+        if room is None or getattr(room, "tenant_id", None) != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         if group_id is not None and group_id != room.group_id:
             require_group_filing(acting_is_admin)
         if group_id is not None:
             group = await session.get(RoomGroup, group_id)
-            if group is None:
+            if group is None or getattr(group, "tenant_id", None) != tenant_id:
                 raise ValueError(f"Room group not found: {group_id}")
         room.group_id = group_id
         await session.flush()
@@ -1906,15 +2158,21 @@ class RoomStore:
         """Assign many rooms to a group (or `None` for standalone) in one UPDATE.
 
         Putting rooms in a group needs a workspace admin
-        (`require_group_filing`). The caller is responsible for validating the
-        group and authorizing the rooms. Returns the number of rows updated.
+        (`require_group_filing`). The caller is responsible for authorizing the
+        rooms. Returns the number of rows updated.
         """
+        tenant_id = require_tenant_id()
         if group_id is not None:
             require_group_filing(acting_is_admin)
+            group = await session.get(RoomGroup, group_id)
+            if group is None or getattr(group, "tenant_id", None) != tenant_id:
+                raise ValueError(f"Room group not found: {group_id}")
         if not room_ids:
             return 0
         result = await session.execute(
-            update(Room).where(Room.id.in_(room_ids)).values(group_id=group_id)
+            update(Room)
+            .where(Room.tenant_id == tenant_id, Room.id.in_(room_ids))
+            .values(group_id=group_id)
         )
         await session.flush()
         return result.rowcount or 0  # type: ignore[attr-defined]

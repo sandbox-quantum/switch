@@ -703,6 +703,46 @@ class ExternalUserStore:
         request, account, live = row
         return request, account, bool(live)
 
+    async def lock_link_request_by_offer(
+        self,
+        session: AsyncSession,
+        *,
+        bridge_id: str,
+        external_user_id: str,
+        choices: list[int],
+    ) -> tuple[ExternalUserLinkRequest, ExternalUser, bool] | None:
+        """The request a prompt that carries no token names, locked as
+        `lock_link_request_by_prompt` locks it: the one for this account on
+        this connection whose prompt offered `choices`, in that order. None
+        when none did: answered, cancelled, or replaced by a newer code, whose
+        prompt offers new numbers."""
+        result = await session.execute(
+            select(
+                ExternalUserLinkRequest,
+                ExternalUser,
+                ExternalUserLinkRequest.code_expires_at > func.now(),
+            )
+            .join(
+                ExternalUser,
+                ExternalUser.id == ExternalUserLinkRequest.external_user_id,
+            )
+            .where(
+                ExternalUser.bridge_id == bridge_id,
+                ExternalUser.external_user_id == external_user_id,
+                ExternalUserLinkRequest.prompt_token.is_not(None),
+                ExternalUserLinkRequest.prompt_choices == choices,
+            )
+            .order_by(ExternalUserLinkRequest.created_at.desc())
+            .limit(1)
+            .with_for_update(of=ExternalUserLinkRequest)
+            .execution_options(populate_existing=True)
+        )
+        row = result.first()
+        if row is None:
+            return None
+        request, account, live = row
+        return request, account, bool(live)
+
     async def confirm_link_request(
         self, session: AsyncSession, request: ExternalUserLinkRequest
     ) -> None:

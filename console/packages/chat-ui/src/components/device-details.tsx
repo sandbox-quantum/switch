@@ -1,7 +1,8 @@
 import { format } from 'date-fns';
 import { ExternalLink, MoreHorizontal, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import type { DeviceAgent, DeviceDetail, DevicesHost, DeviceWords } from '../contracts/devices';
+import { type CloudVersion, versionName } from '../model/cloud-update';
 import { cn } from '../model/cn';
 import {
   deviceState,
@@ -10,6 +11,7 @@ import {
   platformLabel,
   resourceLabel,
   sessionsLabel,
+  updatesItself,
 } from '../model/device-state';
 import { formatBytes } from '../model/format-bytes';
 import { agoLabel } from '../model/server-times';
@@ -74,8 +76,13 @@ export function DeviceDetails({
   const placedState = placedAgents(managed, machine.id);
   const { machineConnection, machineKindLabel, machineNotices } = deviceState(host.words);
   const connection = machineConnection(machine);
-  const notices = machineNotices(machine);
   const removed = machine.state === 'revoked';
+  const cloudUpdate = removed ? null : host.cloudUpdate(machine);
+  // A cloud device's update section says what the controller release's notice would.
+  const usedProviders = mine === null ? null : new Set(placed.map((agent) => agent.providerId));
+  const notices = machineNotices(machine, usedProviders).filter(
+    (notice) => !(cloudUpdate && notice.key === 'release')
+  );
   const actions = host.useDeviceActions(machine, placedState);
   const Notice = host.Notice;
 
@@ -157,11 +164,22 @@ export function DeviceDetails({
 
       <DetailsCard machine={machine} owner={owner} kindLabel={machineKindLabel(machine)} />
       {!removed && (
-        <div className="grid grid-cols-3 gap-4">
-          <ConnectionCard machine={machine} words={host.words} />
-          <SystemCard machine={machine} />
-          <SoftwareCard machine={machine} words={host.words} />
+        // Three across where there is room, one above the other in a narrow
+        // window, where three columns leave each value a few pixels.
+        <div className="@container">
+          <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-3">
+            <ConnectionCard machine={machine} words={host.words} />
+            <SystemCard machine={machine} />
+            <SoftwareCard
+              machine={machine}
+              words={host.words}
+              cloudVersion={cloudUpdate?.version ?? null}
+            />
+          </div>
         </div>
+      )}
+      {!removed && (updatesItself(machine) || machine.releaseWithheld) && (
+        <ControllerUpdatesCard machine={machine} words={host.words} Notice={Notice} />
       )}
       {machine.cloud && !removed && cloudMachine}
       {/* Kept on a removed device: its agents stay placed on it until they are moved. */}
@@ -169,6 +187,25 @@ export function DeviceDetails({
       {!removed && providers}
       {!removed && extra}
     </div>
+  );
+}
+
+/**
+ * A version that wraps after its dots and dashes, never inside a part: in a
+ * narrow column `0.33.4-dev.1002.ga99bd0c` breaks as `0.33.4-dev.` /
+ * `1002.ga99bd0c`, not one character a line.
+ */
+function Version({ value }: { value: string }) {
+  const parts = value.split(/(?<=[.-])/);
+  return (
+    <span className="break-normal">
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {part}
+          {index < parts.length - 1 && <wbr />}
+        </Fragment>
+      ))}
+    </span>
   );
 }
 
@@ -303,22 +340,44 @@ function SystemCard({ machine }: { machine: DeviceDetail }) {
   );
 }
 
-function SoftwareCard({ machine, words }: { machine: DeviceDetail; words: DeviceWords }) {
+/**
+ * The device's software. A Switch Cloud device whose server names its version
+ * shows that, the one its updates move, with no release badge: the Switch
+ * Cloud card says whether it is behind and updates it.
+ */
+function SoftwareCard({
+  machine,
+  words,
+  cloudVersion,
+}: {
+  machine: DeviceDetail;
+  words: DeviceWords;
+  cloudVersion: CloudVersion | null;
+}) {
   const release = deviceState(words).controllerRelease(machine);
   return (
     <Card title="Software">
       <dl>
         <Row label="Version">
-          <span title={release.title} className="flex flex-wrap items-center gap-1.5">
-            {machine.version ?? 'Not reported'}
-            {release.badge && (
-              <TonePill tone={release.badge.tone} dot={false} label={release.badge.label} />
-            )}
-          </span>
+          {cloudVersion ? (
+            versionName(cloudVersion)
+          ) : (
+            <span title={release.title} className="flex flex-wrap items-center gap-1.5">
+              {machine.version ? <Version value={machine.version} /> : 'Not reported'}
+              {/* A device that updates itself says where it stands on its Controller updates card. */}
+              {release.badge && !updatesItself(machine) && (
+                <TonePill tone={release.badge.tone} dot={false} label={release.badge.label} />
+              )}
+            </span>
+          )}
         </Row>
         {machine.updatedBy && (
           <Row label="Updates">
-            {machine.updatedBy === 'console' ? 'Updated with Switch Console' : 'Updates itself'}
+            {machine.cloud
+              ? 'Updated with each Switch Cloud release'
+              : machine.updatedBy === 'console'
+                ? 'Updated with Switch Console'
+                : 'Updates itself'}
           </Row>
         )}
         {machine.workspacesDir && (
@@ -335,6 +394,100 @@ function SoftwareCard({ machine, words }: { machine: DeviceDetail; words: Device
           </Row>
         )}
       </dl>
+    </Card>
+  );
+}
+
+/**
+ * A device that updates itself: whether it runs the release Switch names,
+ * is moving to it, failed to (with the reason it gave, as after the start
+ * guard undid an update that didn't start), or is on the other release line,
+ * where Switch names it nothing.
+ */
+function ControllerUpdatesCard({
+  machine,
+  words,
+  Notice,
+}: {
+  machine: DeviceDetail;
+  words: DeviceWords;
+  Notice: DevicesHost['Notice'];
+}) {
+  const updates = deviceState(words).controllerUpdates(machine);
+  return (
+    <Card
+      title={
+        <span className="flex flex-wrap items-center gap-2">
+          Controller updates
+          {updates.badge && (
+            <TonePill tone={updates.badge.tone} dot={false} label={updates.badge.label} />
+          )}
+        </span>
+      }
+      subtitle="Updates automatically to the controller release named by this Switch server once no sessions are running."
+    >
+      <div className="flex flex-col gap-3 text-[13px]">
+        {updates.noRelease || updates.unreadable ? (
+          <p className="text-[var(--fg-dim)]">
+            {updates.unreadable ?? 'This server names no controller release.'}
+          </p>
+        ) : (
+          <dl className="flex flex-wrap gap-x-8 gap-y-1">
+            <div className="flex gap-2">
+              <dt className="text-[var(--fg-dim)]">Running</dt>
+              <dd>{updates.running ? <Version value={updates.running} /> : 'Not reported'}</dd>
+            </div>
+            {updates.serverRelease && (
+              <div className="flex gap-2">
+                <dt className="text-[var(--fg-dim)]">Server release</dt>
+                <dd>
+                  <Version value={updates.serverRelease} />
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+        {updates.failed && (
+          <Notice
+            notice={{
+              key: 'update-failed',
+              tone: 'problem',
+              title: updates.failed.title,
+              body: updates.failed.body,
+            }}
+          />
+        )}
+        {updates.waiting && (
+          <Notice
+            notice={{
+              key: 'update-waiting',
+              tone: 'warning',
+              title: 'Updating when idle',
+              body: updates.waiting,
+            }}
+          />
+        )}
+        {updates.restartNeeded && (
+          <Notice
+            notice={{
+              key: 'update-restart',
+              tone: 'warning',
+              title: 'Restart needed',
+              body: updates.restartNeeded,
+            }}
+          />
+        )}
+        {updates.withheld && (
+          <Notice
+            notice={{
+              key: 'release-withheld',
+              tone: 'idle',
+              title: 'Different release line',
+              body: updates.withheld,
+            }}
+          />
+        )}
+      </div>
     </Card>
   );
 }
@@ -441,7 +594,7 @@ function AgentsCard({
                           </DropdownMenuItem>
                           {moveAgent && (
                             <DropdownMenuItem onClick={() => moveAgent(agent)}>
-                              Move to another device…
+                              Change device or AI provider…
                             </DropdownMenuItem>
                           )}
                         </DropdownMenuContent>

@@ -22,6 +22,18 @@ export function administersWorkspaceInScope(serverId: string): boolean {
 }
 
 /**
+ * Whether the signed-in account passes the server's `require_tenant_admin` in
+ * the workspace a view about `serverId` acts in: the operator running the
+ * server, an admin of the workspace, or an Org Admin of its organization, who
+ * administers every workspace in it with or without a membership there.
+ */
+export function passesTenantAdminInScope(serverId: string): boolean {
+  if (administersWorkspaceInScope(serverId)) return true;
+  const workspace = workspacesStore.onServerInScope(serverId);
+  return workspace !== null && administersOrganization(workspace);
+}
+
+/**
  * Whether the signed-in account may manage the workspace `workspaceId` names:
  * an admin of it, or the operator running its server.
  */

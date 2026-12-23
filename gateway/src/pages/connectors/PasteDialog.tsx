@@ -18,7 +18,11 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
+import type {
+  ServiceConnection,
+  ServicePasteMethod,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { CONSOLE_SIGN_IN_NOTE, initialChoices, isPasted, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
@@ -72,7 +76,7 @@ export default function PasteDialog({
     setError(null);
     try {
       const fields = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.trim()]));
-      const { warning } = await connectServiceWithPaste(connection.slug, { method: method.method, fields, choices });
+      const { warning } = await connectorsClient.connectServiceWithPaste(connection.slug, { method: method.method, fields, choices });
       onSaved(warning);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

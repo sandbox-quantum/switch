@@ -1,6 +1,6 @@
 {
   "name": "@switch-console/desktop",
-  "version": "0.42.1",
+  "version": "0.43.0",
   "description": "A cross-platform Electron app that orchestrates multiple coding agents in parallel",
   "keywords": [
     "claude",
@@ -61,6 +61,7 @@
     "@switch-console/core": "workspace:*",
     "@switch-console/plugins": "workspace:*",
     "@switch-console/shared": "workspace:*",
+    "@switch-console/switch-client": "workspace:*",
     "@typescript/native-preview": "7.0.0-dev.20260609.1",
     "ajv": "^8.17.1",
     "better-sqlite3": "^12.11.1",

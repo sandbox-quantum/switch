@@ -12,7 +12,21 @@ import {
   sharedConfigSchema,
 } from '@switch-console/agent-providers';
 import { advancedConfigProblem, sessionLaunchConfig } from '@switch-console/plugins/agents';
+import type { LocalAppMcpServers } from './local-apps-mcp';
 import { MODEL_LOGIN_FIELD } from './model-logins';
+
+/**
+ * The advanced configuration field holding the context size, in tokens, at
+ * which an agent's session compacts as soon as a turn ends. The session host
+ * applies it, not the provider.
+ */
+export const COMPACT_AT_TOKENS_FIELD = 'compactAtTokens';
+
+/** The agent's early-compaction threshold, or undefined when it leaves compaction to the provider. */
+function compactAtTokens(config: AgentDefinition['advanced_config']): number | undefined {
+  const value = config[COMPACT_AT_TOKENS_FIELD];
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
 import type { AgentDefinition, Provider } from './schemas';
 
 /** By provider and executable: whether a session can steer can follow the executable. */
@@ -112,8 +126,12 @@ export function definitionInRoom<
 }
 
 /** What the watcher's template carries for one room: its launch, as `buildWatcherTemplate` lays one out. */
-function roomDefinition(launch: ReturnType<typeof launchFor>): RoomDefinition {
+function roomDefinition(
+  launch: ReturnType<typeof launchFor>,
+  compactAt: number | undefined
+): RoomDefinition {
   return {
+    ...(compactAt !== undefined ? { compactAtTokens: compactAt } : {}),
     ...(launch.model ? { model: launch.model } : {}),
     ...(launch.agent
       ? {
@@ -136,7 +154,7 @@ function roomDefinition(launch: ReturnType<typeof launchFor>): RoomDefinition {
 function providerSettings(
   config: AgentDefinition['advanced_config']
 ): AgentDefinition['advanced_config'] {
-  const { [MODEL_LOGIN_FIELD]: _picked, ...rest } = config;
+  const { [MODEL_LOGIN_FIELD]: _picked, [COMPACT_AT_TOKENS_FIELD]: _compactAt, ...rest } = config;
   return rest;
 }
 
@@ -169,15 +187,23 @@ export function buildWatcherTemplate(input: {
   cwd: string;
   credentialsPath: string;
   binaryPath: string | null;
+  /** Local-app broker servers published by Console, when this controller runs beside it. */
+  localAppMcp?: LocalAppMcpServers;
 }): SharedHostConfig {
   const { provider } = input;
   const capabilities = adapterCapabilities(provider, input.binaryPath);
   const sessionId = watcherSessionId(input.agentId);
   const launch = launchFor(provider, input.definition, input.cwd);
+  const roomDefinitionFor = (definition: typeof input.definition) =>
+    roomDefinition(
+      launchFor(provider, definition, input.cwd),
+      compactAtTokens(definition.advanced_config)
+    );
+  const compactAt = compactAtTokens(input.definition.advanced_config);
   const rooms = Object.fromEntries(
     Object.entries(input.definition.room_settings ?? {}).map(([roomId, room]) => [
       roomId,
-      roomDefinition(launchFor(provider, definitionInRoom(input.definition, room), input.cwd)),
+      roomDefinitionFor(definitionInRoom(input.definition, room)),
     ])
   );
   const runtimeMode = runtimeModeFor({
@@ -212,7 +238,10 @@ export function buildWatcherTemplate(input: {
         cwd: input.cwd,
         runtimeMode,
         env: {},
-        mcpServers: {},
+        mcpServers: { ...input.localAppMcp?.mcpServers },
+        ...(input.localAppMcp && input.localAppMcp.connectorMcpServers.length > 0
+          ? { connectorMcpServers: [...input.localAppMcp.connectorMcpServers] }
+          : {}),
         ...(launch.agent
           ? {
               agentName: launch.agent.name,
@@ -223,6 +252,7 @@ export function buildWatcherTemplate(input: {
       },
     },
     roomConnection: { connectionId: controllerConnectionId(input.agentId) },
+    ...(compactAt !== undefined ? { compactAtTokens: compactAt } : {}),
     ...(Object.keys(rooms).length ? { rooms } : {}),
     execution: {
       credentialsPath: input.credentialsPath,

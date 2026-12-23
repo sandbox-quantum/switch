@@ -673,7 +673,14 @@ class KeylessAdapter:
         return {}
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
-        return IssuedToken(access.token, access.expires_at, {}, revocable=False)
+        return IssuedToken(
+            access.token,
+            access.expires_at,
+            {},
+            revocable=False,
+            reach=request.reach,
+            withheld=[],
+        )
 
     async def revoke_issued(self, token: str) -> None:
         raise ServiceAdapterError(f"{self._name} hands out nothing to revoke.")
@@ -906,6 +913,14 @@ class CustomConnectors:
     def check(self, row: CustomConnector) -> None:
         """Raise `CustomConnectorError` where `row` could not be used here."""
         self._build(row)
+
+    async def register(self, row: CustomConnector) -> None:
+        """Register Switch at the server of `row`, a connector that signs in,
+        and store the client its sign-ins then go through. Raises
+        `ServiceAdapterError` where the server refuses or cannot be reached."""
+        adapter = self._build(row).adapter
+        assert isinstance(adapter, CustomOAuthAdapter)
+        await adapter.client_id({})
 
     # ── Every process ────────────────────────────────────────────────────────
 

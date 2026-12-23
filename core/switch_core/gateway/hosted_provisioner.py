@@ -30,7 +30,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -39,6 +46,7 @@ from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import CloudMachine
 from switch_core.db.stores import hosted_pool_store
+from switch_core.db.stores.box_update_store import record_target
 from switch_core.gateway.dependencies import get_config, get_session_factory
 from switch_core.gateway.hosted_controller import _refuse, revoke_owned_box_controllers
 from switch_core.gateway.hosted_machines import controller_settings
@@ -65,6 +73,23 @@ from switch_core.visibility.box_removal import (
     removal_verdict,
     unjustified_entries,
 )
+from switch_core.visibility.box_rollback import (
+    RollbackReport,
+    apply_rollback_report,
+    rollback_alerts,
+)
+from switch_core.visibility.box_rollback import no_room as box_no_room
+from switch_core.visibility.box_update_now import (
+    claim_update,
+    is_update_action,
+    record_update_result,
+)
+from switch_core.visibility.box_updates import (
+    box_health,
+    box_namespaces,
+)
+from switch_core.visibility.critical_wake import held_namespaces
+from switch_core.visibility.dependencies import process_keyed_id_key
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +131,27 @@ class ProvisionClaim(BaseModel):
     # name: the operator never derives either.
     box_keyed_id: str
     namespace: str
+    # For an `update` action only (`box_update_now`): `forward` to the
+    # operator's own rollout target, or `back` to `image_digest`, the box's
+    # previous image, which the operator must still allow. Absent on every
+    # other kind, so their answer is as it was.
+    direction: Literal["forward", "back"] | None = None
+    image_digest: str | None = None
+    # `forward` only: the version the owner pressed for (`sha256:` and 12 hex
+    # characters). The operator moves the box to it only while it is its
+    # target, or an image it still allows.
+    target_image: str | None = None
 
+    @model_serializer(mode="wrap")
+    def _without_update_fields(self, handler: SerializerFunctionWrapHandler) -> dict:
+        dumped: dict = handler(self)
+        if self.kind != "update":
+            for name in ("direction", "image_digest", "target_image"):
+                dumped.pop(name, None)
+        return dumped
+
+
+_NAMESPACE_RE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
 # `ten_percent` is an older operator's batch between the canaries and the
@@ -199,6 +244,43 @@ class ClaimRequest(BaseModel):
     rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
+    # Whether it takes an owner's press now (a name from when canaries had to
+    # prove the target first): an owner's Update is offered only then
+    # (`box_update_now`). Optional: an operator from before doesn't say, and
+    # then Update is never offered.
+    rollout_canaries_passed: bool | None = None
+    # Whether its rollout has canary boxes configured: taken from an operator
+    # from before, kept, and no longer read (Update needs no canary boxes).
+    rollout_canaries_configured: bool | None = None
+    # How many boxes a press moved back the operator holds off its target
+    # (they didn't start on it), for the dashboards. Optional, as the others.
+    rollout_press_held: int | None = Field(default=None, ge=0, le=20_000)
+    # How many boxes its rollout to this target has stuck, moved back, failed
+    # to move back, left for a person, and waiting for room, for the
+    # dashboards (`switch.hosted.rollout_recovery`). Optional, as the others.
+    rollout_recovery: (
+        dict[
+            Literal[
+                "stuck",
+                "rolled_back",
+                "rollback_failed",
+                "left_for_a_person",
+                "waiting_for_room",
+            ],
+            Annotated[int, Field(ge=0, le=100_000)],
+        ]
+        | None
+    ) = None
+    # The release name of each image it may run, by its full digest
+    # (`sha256:` and 64 hex characters), as its configuration names them, for
+    # the device list. Optional: unnamed images show a short digest.
+    image_names: (
+        dict[
+            Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")],
+            Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")],
+        ]
+        | None
+    ) = Field(default=None, max_length=32)
 
 
 def _stored_rollout(report: ClaimRequest) -> dict | None:
@@ -209,7 +291,95 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
     stored = report.rollout.model_dump()
     if report.rollout_movable is not None:
         stored["movable"] = sorted(set(report.rollout_movable))
+    if report.rollout_canaries_passed is not None:
+        stored["canaries_passed"] = report.rollout_canaries_passed
+    if report.rollout_canaries_configured is not None:
+        stored["canaries_configured"] = report.rollout_canaries_configured
+    if report.rollout_press_held is not None:
+        stored["press_held"] = report.rollout_press_held
+    if report.rollout_recovery is not None:
+        stored["recovery"] = dict(sorted(report.rollout_recovery.items()))
+    if report.image_names is not None:
+        stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
+
+
+class RolloutHealthRequest(BaseModel):
+    """The operator's question with each update pass: how are these boxes,
+    whose wake on its target it is checking, doing on it? Box namespaces
+    and a short digest only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(pattern=r"^[0-9a-f]{12}$")
+    check: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    # Canaries to wake, from an operator that still had them: taken and
+    # ignored (there are no canary boxes now).
+    wake: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=50
+    )
+    # How many times its rollout to this target has been held and resumed:
+    # Core keeps it, and a new one starts every box's turn and notice again.
+    generation: int | None = Field(default=None, ge=0, le=1_000_000)
+    # Its target's urgency (`rollout.urgency`): Core keeps it with the target,
+    # unless `HOSTED_BOX_UPDATE` names that target's urgency itself.
+    urgency: Literal["critical", "high", "low"] | None = None
+    # Its configured canaries, from an operator that still had them: taken
+    # and ignored.
+    canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=50
+    )
+    # The automatic rollback (`box_rollback`), sent only once Core's answer
+    # says it takes them (`rollback`): boxes stuck on the target (never came
+    # ready there), to be moved back (their wakes are held; one still awake
+    # is put to sleep); boxes moved back since; boxes moved back that didn't
+    # come ready on the old image either; boxes stuck but left for a person;
+    # and whether the rollout is paused for room.
+    stuck: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    rolled_back: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    rollback_failed: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    left_for_a_person: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    capacity_pause: bool | None = None
+
+
+class RolloutHealthAnswer(BaseModel):
+    image: str
+    # The generation Core now holds for this target, echoed.
+    generation: int | None = None
+    # Ready on the image, its controllers connected since its last start,
+    # and no container restart since (`box_updates.runs_healthy`).
+    healthy: list[str]
+    # Boxes Core knows that aren't. One in neither list Core can't say for.
+    not_healthy: list[str]
+    # Those whose last run before the move went well (Core stopped them for
+    # this update while healthy). None when Core can't say (no keyed-id
+    # key): then every failure counts, as with a Core from before.
+    ran_before: list[str] | None = None
+    # Those that never came up before this start: their failed wakes don't
+    # count. A box in neither list is unknown, and its failure counts.
+    never_ran: list[str] | None = None
+    # Each known box asked about's owner, by keyed id: at most one failed
+    # wake per owner counts towards a stop. None when Core can't say.
+    owners: dict[str, str] | None = None
+    # Boxes whose wake Core holds because they're behind on a critical
+    # update: the operator moves these first, then Core wakes them.
+    move_first: list[str] = []
+    # This Core takes the automatic rollback's fields (`stuck` and the rest).
+    rollback: bool = True
+    # Of the boxes asked about, those the cluster had no room to start: not a
+    # bad image, so their failures are a capacity pause, not a stop or a
+    # rollback.
+    no_room: list[str] = []
 
 
 class StepReport(BaseModel):
@@ -284,6 +454,75 @@ async def claim(
         await asyncio.sleep(_POLL_S)
 
 
+@router.post("/rollout/health")
+async def rollout_health(
+    session: Annotated[AsyncSession, Depends(provisioner_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+    body: RolloutHealthRequest,
+) -> RolloutHealthAnswer:
+    """How the boxes the operator's update pass is checking are doing on its
+    target (`box_updates.box_health`). Without the keyed-id key Core can't
+    name a box's namespace, and says nothing of any (the operator then goes
+    on the boxes' readiness alone, as with a Core from before)."""
+    key = process_keyed_id_key()
+    if key is None:
+        return RolloutHealthAnswer(image=body.image, healthy=[], not_healthy=[])
+    now = datetime.now(UTC)
+    kept: int | None = body.generation
+    if body.generation is not None:
+        kept = await hosted_pool_store.record_rollout_generation(
+            session, body.image, body.generation
+        )
+    if body.urgency is not None:
+        await record_target(
+            session,
+            image=f"sha256:{body.image}",
+            severity=body.urgency,
+            published_at=now,
+            source="operator",
+            now=now,
+        )
+    report = RollbackReport(
+        image=body.image,
+        stuck=frozenset(body.stuck),
+        rolled_back=frozenset(body.rolled_back),
+        rollback_failed=frozenset(body.rollback_failed),
+        left_for_a_person=frozenset(body.left_for_a_person),
+        capacity_pause=body.capacity_pause,
+        says_stuck="stuck" in body.model_fields_set,
+        says_left="left_for_a_person" in body.model_fields_set,
+    )
+    check = frozenset(body.check)
+    # One read of the fleet for every namespace asked about.
+    machines = await box_namespaces(
+        session,
+        key,
+        check
+        | report.stuck
+        | report.rolled_back
+        | report.rollback_failed
+        | report.left_for_a_person,
+    )
+    checked = {ns: m for ns, m in machines.items() if ns in check}
+    health = await box_health(session, key, body.image, checked, now)
+    await apply_rollback_report(session, key, report, machines, now)
+    no_room_found = sorted(ns for ns, m in checked.items() if box_no_room(m))
+    first = await held_namespaces(session, key)
+    await session.commit()
+    await rollback_alerts(factory, key, report, machines, now)
+    return RolloutHealthAnswer(
+        image=body.image,
+        healthy=health.healthy,
+        not_healthy=health.not_healthy,
+        ran_before=health.ran_before,
+        never_ran=health.never_ran,
+        owners=health.owners,
+        generation=kept if kept is not None else body.generation,
+        move_first=first,
+        no_room=no_room_found,
+    )
+
+
 # The near-ceiling alert's two levels, as a share of the operator's ceiling.
 NEAR_CEILING = (("box_map_80", 80.0), ("box_map_95", 95.0))
 
@@ -333,6 +572,12 @@ async def _claim_once(
         row = await hosted_pool_store.get(session, pool_box_id)
         return row is None or row.state != "requested"
 
+    # An owner's update first: its box is asleep with a message perhaps held
+    # (at most 2 minutes) and a 10-minute limit on the move, so a burst of new
+    # boxes must never starve it. It is one quick write, and rare.
+    update_action = await _claim_update(session, capabilities)
+    if update_action is not None:
+        return update_action
     for attempt in range(2):
         try:
             claimed = await claim_provision(
@@ -365,6 +610,34 @@ async def _claim_once(
     )
 
 
+async def _claim_update(
+    session: AsyncSession, capabilities: frozenset[str]
+) -> ProvisionClaim | None:
+    """An owner's `update` action (`box_update_now`), for an operator that
+    can carry one out, once no provision is waiting."""
+    key = process_keyed_id_key()
+    if "update" not in capabilities or key is None or not box_cluster_on():
+        return None
+    claimed = await claim_update(session, key, datetime.now(UTC))
+    await session.commit()
+    if claimed is None:
+        return None
+    return ProvisionClaim(
+        action_id=claimed.action_id,
+        machine_id=claimed.machine_id,
+        user_keyed_id=None,
+        size=None,
+        lease_seconds=claimed.lease_seconds,
+        claim_token=claimed.claim_token,
+        kind="update",
+        box_keyed_id=claimed.box_keyed_id,
+        namespace=claimed.namespace,
+        direction=claimed.direction,
+        image_digest=claimed.image_digest,
+        target_image=claimed.target_image,
+    )
+
+
 @router.post("/actions/{action_id}/result", status_code=204)
 async def result(
     action_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9-]{1,64}$")],
@@ -373,6 +646,29 @@ async def result(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
+    key = process_keyed_id_key()
+    if key is not None and await is_update_action(session, action_id):
+        try:
+            await record_update_result(
+                session,
+                key,
+                action_id=action_id,
+                result=body.result,
+                namespace=body.namespace,
+                failed_at=body.failed_at,
+                claim_token=body.claim_token,
+                now=datetime.now(UTC),
+            )
+        except ProvisionRefused as refused:
+            await session.rollback()
+            raise refusal(
+                "provisioner_result",
+                _refusal_reason(refused.status),
+                refused.status,
+                str(refused),
+            ) from None
+        await session.commit()
+        return Response(status_code=204)
     try:
         owned = await record_provision_result(
             session,
@@ -538,7 +834,7 @@ async def pool_gone(
 
 _MACHINE_ID = PathParam(pattern=r"^[0-9a-f-]{36}$")
 # A box namespace of either shape: person-keyed or box-keyed, each a keyed id.
-_NAMESPACE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
+_NAMESPACE = _NAMESPACE_RE
 
 
 class RemovalClaim(BaseModel):

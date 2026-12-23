@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReferenceDetail } from "../../data/api";
+import type { ReferenceDetail } from "@switch-console/switch-client/contracts/resources";
 import { useAuth } from "../../data/AuthContext";
 import { type Answer, answerFetch } from "../../test/answerFetch";
 import ReferenceDetailPage from "./ReferenceDetailPage";

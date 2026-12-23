@@ -11,8 +11,11 @@ const auth = vi.hoisted(() => ({
 }));
 vi.mock("../../data/AuthContext", () => ({ useAuth: () => auth.current }));
 
-const management = vi.hoisted(() => ({ fetchManagedAgents: vi.fn() }));
-vi.mock("../../data/management", () => management);
+const managementClient = vi.hoisted(() => ({
+  managedAgents: vi.fn(),
+}));
+vi.mock("../../data/clients", () => ({ managementClient }));
+
 
 const onboarding = vi.hoisted(() => ({
   fetchHostedMachines: vi.fn(),
@@ -76,7 +79,7 @@ beforeEach(() => {
   onboarding.ensureCloudMachine.mockResolvedValue({ machine_id: "m-new" });
   onboarding.wakeOnReturn.mockReset().mockResolvedValue(undefined);
   onboarding.wakeCloudMachine.mockResolvedValue(undefined);
-  management.fetchManagedAgents.mockResolvedValue([]);
+  managementClient.managedAgents.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -87,7 +90,7 @@ afterEach(() => {
 describe("FirstVisitGate", () => {
   it("takes someone with no agents straight to Get started, showing nothing before", async () => {
     let answer: (agents: unknown[]) => void = () => {};
-    management.fetchManagedAgents.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    managementClient.managedAgents.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await renderGateAt("/");
     expect(screen.queryByTestId("where")).toBeNull();
     answer([]);
@@ -109,7 +112,7 @@ describe("FirstVisitGate", () => {
   });
 
   it("shows the page asked for to someone who already has agents", async () => {
-    management.fetchManagedAgents.mockResolvedValue([{ agent_id: "a1" }]);
+    managementClient.managedAgents.mockResolvedValue([{ agent_id: "a1" }]);
     await renderGateAt("/rooms");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
     expect(localStorage.getItem(KEY)).not.toBeNull();
@@ -126,7 +129,7 @@ describe("FirstVisitGate", () => {
     localStorage.setItem(KEY, "2026-01-01");
     await renderGateAt("/rooms");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("runs as a first visit again once the visit is forgotten (Start over)", async () => {
@@ -212,9 +215,9 @@ describe("CloudWarmUp", () => {
       available: true,
       machines: [{ machine_id: "m1", desired_state: "stopped" }],
     });
-    management.fetchManagedAgents.mockResolvedValue([{ agent_id: "a1" }]);
+    managementClient.managedAgents.mockResolvedValue([{ agent_id: "a1" }]);
     await renderWarmUp();
-    await waitFor(() => expect(management.fetchManagedAgents).toHaveBeenCalled());
+    await waitFor(() => expect(managementClient.managedAgents).toHaveBeenCalled());
     expect(onboarding.wakeCloudMachine).not.toHaveBeenCalled();
   });
 
@@ -223,7 +226,7 @@ describe("CloudWarmUp", () => {
     await renderWarmUp();
     await waitFor(() => expect(onboarding.fetchHostedMachines).toHaveBeenCalled());
     expect(onboarding.ensureCloudMachine).not.toHaveBeenCalled();
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("does nothing when hosted machines are unavailable even if machines exist", async () => {
@@ -235,6 +238,6 @@ describe("CloudWarmUp", () => {
     await waitFor(() => expect(onboarding.fetchHostedMachines).toHaveBeenCalled());
     expect(onboarding.ensureCloudMachine).not.toHaveBeenCalled();
     expect(onboarding.wakeCloudMachine).not.toHaveBeenCalled();
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 });

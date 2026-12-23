@@ -1307,8 +1307,9 @@ HOSTED_ROLLOUT_STAGE = _spec(
     "gauge",
     "{stage}",
     "1 for the stage the box operator's image update is at, 0 for the rest, "
-    "by `stage`: `dropped`, `canary`, `rest`, `critical` (a critical update, "
-    "which moves every asleep box at once), `done` (every "
+    "by `stage`: `dropped`, `rest`, `critical` (a critical update, "
+    "which moves every asleep box at once), `canary` (only from an operator "
+    "from before, which moved canary boxes first), `done` (every "
     "live box on the target) or `idle` (no target, or no boxes). Absent until "
     "it sends one.",
     "stage",
@@ -1332,8 +1333,9 @@ HOSTED_ROLLOUT_BLOCKED = _spec(
     "0, every reason every time: `paused` (by its settings), "
     "`stopped_box_not_ready` (a moved box didn't come ready in time; stopped "
     "until the target changes), `no_boxes_asleep` (the stage's boxes are all "
-    "awake, and only an asleep box is moved) or `waiting_on_canaries` (no "
-    "canary box has woken ready on the new image yet).",
+    "awake, and only an asleep box is moved) or `waiting_on_canaries` (only "
+    "from an operator from before: no canary box has woken ready on the new "
+    "image yet).",
     "reason",
 )
 HOSTED_BOX_REMOVALS = _spec(
@@ -1346,6 +1348,30 @@ HOSTED_BOX_REMOVALS = _spec(
     "claim). The last two should always be 0. Never which box.",
     "outcome",
 )
+HOSTED_UPDATE_NOW = _spec(
+    "switch.hosted.update_now",
+    "sum",
+    "{update}",
+    "Presses of Update on a cloud device and how updates ended, by `result`: "
+    "`accepted`, `downgraded` (asked to go now by someone not shown that agents "
+    "were busy while a turn ran, so it waits), `changed` (a waiting update asked "
+    "to go now or keep waiting), the refusals `not_owner`, `not_available`, "
+    "`target_changed`, `in_progress`, `limit`, `daily_limit` and `busy`, "
+    "`waiting_for_slot` (ready to restart, held at the 20 restarting at once), then "
+    "`done` or `failed`; a `failed` one by `reason` (`not_available`, `stopped`, "
+    "`update_failed`, `start_failed`, `rollback_failed`, `stayed_busy`, "
+    "`newer_testing`, `move_unconfirmed`), any other `none`. Never which box or who.",
+    "result",
+    "reason",
+)
+HOSTED_UPDATE_NOW_SECONDS = _spec(
+    "switch.hosted.update_now_seconds",
+    "histogram",
+    "s",
+    "How long an update its owner pressed took, from the press to the box "
+    "running the new image (waiting for its turns to end included).",
+    bounds=(30.0, 60.0, 90.0, 120.0, 180.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0),
+)
 HOSTED_RECONCILER_SILENCE = _spec(
     "switch.hosted.reconciler_silence",
     "gauge",
@@ -1354,6 +1380,45 @@ HOSTED_RECONCILER_SILENCE = _spec(
     "service (its machine list poll or an observation), counted from the "
     "process's start until it first hears. Each process reports its own: the "
     "minimum over pods is how long the reconciler has been silent.",
+)
+HOSTED_ROLLOUT_PRESS_HELD = _spec(
+    "switch.hosted.rollout_press_held",
+    "gauge",
+    "{box}",
+    "Boxes the box operator holds off its update target because an owner's "
+    "update didn't start on it and they were moved back: the rollout leaves "
+    "them on their old image until the target changes. From its report with "
+    "each claim; absent from an operator that doesn't say.",
+)
+HOSTED_BOX_ROLLBACK = _spec(
+    "switch.hosted.box_rollback",
+    "sum",
+    "{event}",
+    "The box image rollout's automatic rollback, by `event`: `stuck` (a box the "
+    "operator said never came ready on the target), `rolled_back` (moved back "
+    "to the image it ran before), `rollback_failed` (and not ready on that "
+    "either), `no_room_retry` (Core retried a start the cluster had no room "
+    "for). Never which box.",
+    "event",
+)
+HOSTED_BOX_ROLLBACK_SECONDS = _spec(
+    "switch.hosted.box_rollback_seconds",
+    "histogram",
+    "s",
+    "How long a stuck box took to recover: from the operator saying it's stuck "
+    "to it saying it moved it back.",
+    bounds=(30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0, 7200.0),
+)
+HOSTED_ROLLOUT_RECOVERY = _spec(
+    "switch.hosted.rollout_recovery",
+    "gauge",
+    "{box}",
+    "Boxes the box operator's rollout to its current target has, by `state`: "
+    "`stuck` (never came ready there, to be moved back), `rolled_back`, "
+    "`rollback_failed`, `left_for_a_person` (stuck after coming ready, or with "
+    "nothing to move back to) and `waiting_for_room` (the capacity pause). "
+    "From its report with each claim; absent from an operator that doesn't say.",
+    "state",
 )
 HOSTED_ALERTS_OPEN = _spec(
     "switch.hosted.alerts_open",
@@ -1622,6 +1687,33 @@ RUNTIME_UNHANDLED_EXCEPTIONS = _spec(
     "type",
 )
 
+# ── Skill blob storage (S3) ─────────────────────────────────────────────────
+SKILL_STORAGE_S3_ERRORS = _spec(
+    "switch.skill_storage.s3_errors",
+    "sum",
+    "{error}",
+    "S3 skill blob reads, writes, or integrity checks that failed (`skill_blob_store.py`).",
+    "operation",
+)
+SKILL_STORAGE_DELETE_FAILURES = _spec(
+    "switch.skill_storage.delete_failures",
+    "sum",
+    "{failure}",
+    "After-commit S3 skill blob deletes that failed; left as orphans for sweep.",
+)
+SKILL_STORAGE_DROPPED_DELETES = _spec(
+    "switch.skill_storage.dropped_deletes",
+    "sum",
+    "{delete}",
+    "Queued S3 skill blob deletes dropped on queue overflow or shutdown drain timeout; left for sweep.",
+)
+SKILL_STORAGE_CACHE_HITS = _spec(
+    "switch.skill_storage.cache_hits",
+    "sum",
+    "{hit}",
+    "Verified S3 skill blob reads answered from the per-process memory cache.",
+)
+
 CATALOGUE: dict[str, MetricSpec] = {
     spec.name: spec
     for spec in (
@@ -1734,12 +1826,18 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_POOL_RETIRED,
         HOSTED_POOL_REAP_REFUSED,
         HOSTED_BOX_REMOVALS,
+        HOSTED_UPDATE_NOW,
+        HOSTED_UPDATE_NOW_SECONDS,
         HOSTED_OPERATOR_BOXES_LIVE,
         HOSTED_OPERATOR_CEILING,
         HOSTED_ROLLOUT_TARGET,
         HOSTED_ROLLOUT_STAGE,
         HOSTED_ROLLOUT_BOXES,
         HOSTED_ROLLOUT_BLOCKED,
+        HOSTED_ROLLOUT_PRESS_HELD,
+        HOSTED_BOX_ROLLBACK,
+        HOSTED_BOX_ROLLBACK_SECONDS,
+        HOSTED_ROLLOUT_RECOVERY,
         HOSTED_RECONCILER_SILENCE,
         HOSTED_ALERTS_OPEN,
         HOSTED_PROVIDER_LOGIN_PROBLEMS,
@@ -1763,5 +1861,9 @@ CATALOGUE: dict[str, MetricSpec] = {
         CONTROLLER_CREDENTIAL_REFUSALS,
         TRUST_CHECK_FAILURES,
         RUNTIME_UNHANDLED_EXCEPTIONS,
+        SKILL_STORAGE_S3_ERRORS,
+        SKILL_STORAGE_DELETE_FAILURES,
+        SKILL_STORAGE_DROPPED_DELETES,
+        SKILL_STORAGE_CACHE_HITS,
     )
 }

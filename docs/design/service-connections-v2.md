@@ -101,6 +101,9 @@ cli:
   token_env: EXCLI_TOKEN   # set only in that run's environment
   config_env: EXCLI_CONFIG_DIR   # where the tool has one: a folder per session
   allow: [items, boards]   # a command's first argument must be one of these
+  commands:                # optional: the only commands, word for word, each
+    - [items, list]        # followed only by its options
+    - [items, get, record]
   deny: [auth, --profile]  # first arguments, and flags refused anywhere
   path_flags: { --upload: read, --output: write, -o: write }
   path_args: [{ after: +put, direction: read }]   # `excli +put <file>`
@@ -398,6 +401,14 @@ pass-through service:
   whatever the vendor's lifetime. It does not hand out a token past
   `use_until` while Core cannot be reached.
 
+An entry whose vendor's token answer carries no `expires_in` names
+`auth.oauth.token_expiry: introspection` (Salesforce's opaque tokens). Core
+then asks `introspection_url` (RFC 7662) about each access token it is given,
+at sign-in and at every refresh, and counts the lifetime from its `exp`. An
+answer that is not active asks for a new sign-in; one with no `exp` fails; and
+a token answer that does carry `expires_in` is refused, since it is not the
+kind of token the entry was written for. Nothing is assumed.
+
 A removed grant stops a running session within a minute: the agent host reads
 the grants again at most every 30 seconds while it holds a token, drops one
 whose grant has moved on or gone, and the next ask is refused. While Core
@@ -530,9 +541,20 @@ host runs the vendor's binary itself:
   the run leaves, such as a download, moves to `.switch/<tool>/` in the
   session's folder, which git ignores, and the answer says where.
 - **The token, and nothing else.** The run's environment holds the token in
-  `token_env`, a configuration folder and home kept for the session, and the
-  host's own proxy and certificate-authority settings; nothing of the coding
-  tool's. The token is asked for on every run, added to the session's
+  `token_env`, or what the entry's `env` templates make of it, a configuration
+  folder and home kept for the session, and the host's own proxy and
+  certificate-authority settings; nothing of the coding tool's. An `oauth`
+  entry's `env` may name `{access_token}` and, where the entry keeps the
+  sign-in's `instance_url` (`revocation_domain`), `{instance_url}`: Core then
+  hands the session host both as one value, as it does an API key's fields,
+  and a connection made before Core kept the address must be connected again.
+- **Listed commands.** Where the entry has `commands`, a run must begin with
+  one of them, word for word, and its next argument must be an option. This
+  is for a tool that reads its command from every word before the first
+  option, in any order (`sf data query`, `sf data delete record`): an allowed
+  first word alone would let a further word name another command. A session
+  host says it enforces this when it asks for a token (`cli_commands=true`),
+  and Core refuses one that does not, as it does for tool levels. The token is asked for on every run, added to the session's
   redactions, and scrubbed from the output.
 - **Refused, timed out, too long.** A run that ends as `token_refused` says is
   run once more on a token asked for again, naming the refused one. A run past
@@ -1128,16 +1150,20 @@ new adapter code:
   grant is on or off, so a connection can read and write. The read level
   (`read` alone) is what Linear enforces: such a token lists only the
   read-only tools (measured). The scope decides, not the separate
-  `/mcp/readonly` URL. `admin` (workspace settings, teams, members) is never
-  asked for.
+  `/mcp/readonly` URL. `admin` (workspace settings) is never asked for. A
+  write token still lists the tools that add and remove team members and
+  change their roles (measured). Without `admin`, Linear does not count a
+  workspace admin as owner of every team, so those act only as far as the
+  person's own team role allows.
 - Linear's GraphQL API answers an MCP token 401, so the account is read from
-  the MCP server. Its `whoami` tool is not read-only, and a read sign-in does
-  not list it. Core calls `get_user` with `arguments: { query: me }`.
-  `get_user` is read-only and is listed for both scopes, and Linear documents
-  "me" as a value of `query`. Measured, `get_user` "me" returns one user, the
-  signed-in one, also next to a member named "me". The account is that
-  user's `id`, labelled by its email. The same login has a different id in
-  each Linear workspace.
+  the MCP server. Core calls `GetCurrentUser`, which is read-only and needs
+  no argument. Measured, it answers `{ user: { id, name, timezone, status } }`
+  when no fields are selected; the email comes only through an object
+  `select`, which identity arguments cannot carry. The account is that
+  user's `id`, labelled by its name. The same login has a different id in
+  each Linear workspace. Linear's earlier snake_case tools (`get_user`
+  asked for "me", and a `whoami` that was not read-only) were replaced by
+  PascalCase ones in December 2026.
 - Linear's access tokens live 86100 seconds (measured `expires_in`, first
   token and after a refresh), hence `max_lifetime: 86100`. An agent's copy
   may outlive a removed grant by up to that long, though agents ask again
@@ -1695,32 +1721,47 @@ add `pendo` to `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
 ## Salesforce
 
-Built from two community PRs' sign-ins against Developer Edition orgs; the
-operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
+Agents reach Salesforce through Salesforce's own command-line tool, `sf`,
+pinned and run by the session host; the operator's setup is in
+[`salesforce-setup.md`](../old/salesforce-setup.md). An earlier entry used
+Salesforce's hosted SObject Mutations MCP server, whose `mcp_api` scope not
+every org offers to a new External Client App.
 
-- Hosted MCP servers take no dynamic registration and no Connected App: a
-  Salesforce admin creates an External Client App and enables the SObject
-  Mutations server, and each server's operator saves the app
+- A Salesforce admin creates an External Client App with the scopes `api`,
+  `refresh_token` and `openid`, and each server's operator saves it
   (`registration: static`, `SALESFORCE_CLIENT_CONFIG_PATH`, Helm
   `switchCore.salesforceClientSecret`).
 - Sign-ins return to Core's own callback (`redirect: [core]`), as Google's and
   Airtable's do, so the server needs `GATEWAY_PUBLIC_URL`. Salesforce matches
   the callback URL exactly.
-- The MCP server's 401 names no metadata, and `login.salesforce.com` serves
-  only OpenID configuration, so the entry names the authorization and token
-  endpoints from it.
-- One server, SObject Mutations: create, read, update and query, with no
-  delete tool. Not SObject All or SObject Deletes. `mcp_api` reaches whatever
-  the enabled server does, so no scope makes a sign-in read-only: the entry
-  offers a write level alone, labelled "Read and write".
-- Identity: `/services/oauth2/userinfo` answers the JWT issued for the MCP
-  server when the sign-in also asks for `openid`; `user_id` is the account
-  and `email` the label.
-- A named user's JWT-based token lives for the org's session timeout, two
-  hours by default but up to 24. The setup sets the External Client App's
-  timeout to 2 hours, so it does not hang on the org's default, and
-  `max_lifetime: 7200` holds back any longer token (measured: a 30-minute app
-  timeout gives `expires_in` 1800).
+- `sf` takes a token from its environment only when it is Salesforce's opaque
+  kind: `SF_TARGET_ORG` holds the token and `SF_ORG_INSTANCE_URL` the org's
+  address (measured with a made-up token, which reached the org and was
+  refused as `INVALID_SESSION_ID`, exit code 1; that is the entry's
+  `token_refused`). A JWT-based token is not taken, so the app leaves
+  JWT-based access tokens off. Nothing is written to disk for it.
+- An opaque token's answer has no `expires_in`, so the entry names
+  `token_expiry: introspection` (see Tokens). The token lives for the org's
+  session timeout, and `max_lifetime: 86400` is Salesforce's longest. Not yet
+  measured against an org: that introspection answers `exp` for these tokens.
+- `api` reaches everything the person can do through Salesforce's APIs, so no
+  scope makes a sign-in read-only or keeps it from deleting: the entry offers
+  a write level alone, and the session host holds `sf` to seven commands
+  (`commands`): `data query`, `data search`, `data get record`,
+  `data create record`, `data update record`, `sobject describe` and
+  `sobject list`. None deletes, runs Apex or loads in bulk. `--target-org`,
+  `--flags-dir` and `--use-tooling-api` are refused, so a run cannot name
+  another org, read its options from a file, or reach the Tooling API.
+- The run's environment also sets `SF_CONTENT_TYPE=JSON` (answers in JSON),
+  `SF_DISABLE_AUTOUPDATE` and `SF_REDIRECTED` (the pinned build never updates
+  itself or hands over to another one; `SF_AUTOUPDATE_DISABLE` alone does not
+  stop it), `SF_USE_GENERIC_UNIX_KEYCHAIN` (no macOS keychain prompt) and
+  turns telemetry and the log file off.
+- The release is Salesforce's own archive with its bundled Node, about 75 MB
+  to download and 320 MB unpacked, for macOS and Linux. Windows is left out:
+  its launcher is a `.cmd` script, which cannot be run without a shell.
+- Identity: `/services/oauth2/userinfo`, with `openid`; `user_id` is the
+  account and `email` the label.
 - Checking the app: the token endpoint answers a made-up code with
   `unknown_error` whatever the secret or callback URL, so the entry names
   `introspection_url`, where a right consumer key and secret get
@@ -1730,11 +1771,11 @@ operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
   sign-in. The entry names `revocation_domain: salesforce.com`: the token
   response's `instance_url`, held to an https host under that domain, is kept
   with the sign-in and replaces the origin of `revocation_url`, so a token
-  response cannot send the refresh token anywhere else. A JWT access token
-  already issued works until it expires either way, so
+  response cannot send the refresh token anywhere else. Whether that also
+  ends an opaque token already issued is not measured, so
   `revocation_ends_tokens` stays off.
-- Sandboxes (`test.salesforce.com`, `/v1/sandbox/`) are not part of this
-  entry.
+- Sandboxes (`test.salesforce.com`) are not part of this entry.
+- A connection made with `mcp_api` has to be connected again.
 
 To connect: Settings, Connections in Switch Console, then Salesforce. To roll
 back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,

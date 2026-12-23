@@ -109,6 +109,26 @@ describe('doctor', () => {
     expect(checks.find((check) => check.name === 'Server')).toBeUndefined();
   });
 
+  it('offers a development build no stable release, and does not look for one', async () => {
+    let asked = false;
+    const checks = await runDoctor(
+      inputs({
+        version: '0.33.4-dev.997.g84b768d',
+        latest: async () => {
+          asked = true;
+          return { version: '0.33.4', packageUrl: 'https://x.invalid' };
+        },
+      })
+    );
+    expect(asked).toBe(false);
+    expect(checks.find((check) => check.name === 'Version')).toEqual({
+      name: 'Version',
+      status: 'ok',
+      detail:
+        '0.33.4-dev.997.g84b768d, a development build: it follows the release its Switch server names',
+    });
+  });
+
   it('warns about a newer release, a stopped service, and a failed update check', async () => {
     expect(
       status(

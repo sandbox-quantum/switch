@@ -94,9 +94,12 @@ const {
   DSH_ASK_GATE,
   DSH_SETTINGS_PATCH,
   dshPrintedVersion,
+  dshStateDirectory,
   nodeOlderThanDshNeeds,
+  verifyDshSignIn,
 } = await import('./deepseek-harness-acp');
-const { DSH_LOGIN_ROUTE, dshRoutePatch } = await import('./login-route');
+const { DSH_GIVEN_LOGIN, DSH_LOGIN_ROUTE, dshGivenLoginPatch, dshRoutePatch } =
+  await import('./login-route');
 
 beforeEach(() => {
   servers.length = 0;
@@ -249,6 +252,11 @@ it('refuses a gated launch on a dsh version the gate is not verified with', asyn
   await expect(launch(await dir(), 'approval-required')).rejects.toThrow(
     "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, 0.2.2-rc.5, not 0.2.3-alpha.4. Install it (npm install -g @deepseek-ai/dsh@0.2.2-rc.5), or run this agent with bypass permissions."
   );
+  // A later line naming a verified version (such as an update notice) does not pass the gate check.
+  installed.version = 'dsh 0.3.0\nUpdate available: 0.3.0 -> 0.2.2-rc.5';
+  await expect(launch(await dir(), 'approval-required')).rejects.toThrow(
+    "Switch's approval gate is verified with DeepSeek Harness 0.2.1-rc.5, 0.2.2-rc.5, not 0.3.0. Install it (npm install -g @deepseek-ai/dsh@0.2.2-rc.5), or run this agent with bypass permissions."
+  );
   expect((await launch(await dir(), 'full-access')).args).toHaveLength(4);
   // The release it was verified with before still runs gated.
   installed.version = '0.2.1-rc.5';
@@ -296,6 +304,74 @@ it('launches along a model provider route given through Switch, before the gate'
   await expect(
     at('full-access', { ...homed(home), [DSH_LOGIN_ROUTE]: '{"provider":"google","model":"x"}' })
   ).rejects.toThrow('names a route this version of Switch does not read');
+});
+
+it('runs a login given through Switch on a credential store of its own, so a saved key cannot win', async () => {
+  const home = await dir({
+    '.dsh/.credentials.yaml': `version: 1\nrefs:\n  DEEPSEEK_API_KEY: ${KEY}\n  ANTHROPIC_API_KEY: ${KEY}\n`,
+  });
+  const store = join(dshStateDirectory(homed(home)), 'given-login.credentials.yaml');
+  const at = (env: Record<string, string>) =>
+    deepseekHarnessAcp.launch({
+      binaryPath: '/bin/dsh',
+      cwd: '/work',
+      env: { ...homed(home), ...env },
+      runtimeMode: 'full-access',
+    });
+  const patches = async (env: Record<string, string>) => {
+    const { args } = await at(env);
+    return Promise.all(
+      args.flatMap((arg, index) => (args[index - 1] === '--patch' ? [readFile(arg, 'utf8')] : []))
+    );
+  };
+  // A DeepSeek key given through Switch.
+  expect(await patches({ DEEPSEEK_API_KEY: 'sk-given', [DSH_GIVEN_LOGIN]: '1' })).toEqual([
+    DSH_SETTINGS_PATCH,
+    dshGivenLoginPatch(store),
+  ]);
+  expect(parse(dshGivenLoginPatch(store))).toEqual([
+    { id: 'credentials', config: { path: store } },
+  ]);
+  // Any other model provider's, along its route.
+  const route = { provider: 'anthropic' as const, model: 'claude-sonnet-5' };
+  expect(
+    await patches({
+      ANTHROPIC_API_KEY: 'sk-given',
+      [DSH_LOGIN_ROUTE]: JSON.stringify(route),
+      [DSH_GIVEN_LOGIN]: '1',
+    })
+  ).toEqual([DSH_SETTINGS_PATCH, dshRoutePatch(route), dshGivenLoginPatch(store)]);
+  // The machine's own key, not given through Switch, keeps dsh's own order.
+  expect(await patches({ DEEPSEEK_API_KEY: 'sk-own' })).toEqual([DSH_SETTINGS_PATCH]);
+  // Nothing writes the store: it holds no key, and the person's file is left as it was.
+  await expect(stat(store)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(join(home, '.dsh', '.credentials.yaml'), 'utf8')).toContain(KEY);
+});
+
+it('checks and tries a login given through Switch as its sessions use it, not the saved credentials', async () => {
+  const home = await dir({ '.dsh/.credentials.yaml': 'not: [valid' });
+  const given = { ...homed(home), [DSH_GIVEN_LOGIN]: '1' };
+  expect(
+    await checkDshSignIn({ cwd: await dir(), env: { ...given, DEEPSEEK_API_KEY: 'sk-given' } })
+  ).toEqual({
+    status: 'authenticated',
+    message:
+      'Signs in with the DeepSeek API key given through Switch; Recheck tries it with one request.',
+    models: [],
+  });
+  expect(await checkDshSignIn({ cwd: await dir(), env: given })).toMatchObject({
+    status: 'unauthenticated',
+    message: expect.stringContaining('Give the login again'),
+  });
+  // The test request leaves the saved credentials off, as the headless profile ships.
+  await verifyDshSignIn({ binaryPath: '/bin/dsh', cwd: '/work', env: given });
+  const tried = versionChecks.find((command) => command.includes('--profile headless'))!;
+  expect(tried).not.toContain('credentials-');
+  versionChecks.length = 0;
+  await verifyDshSignIn({ binaryPath: '/bin/dsh', cwd: '/work', env: homed(home) });
+  expect(versionChecks.find((command) => command.includes('--profile headless'))).toContain(
+    'credentials-'
+  );
 });
 
 it("refuses auto-accept-edits where the agent's directory holds dsh's own settings", async () => {

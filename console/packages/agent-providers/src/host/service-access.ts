@@ -37,6 +37,16 @@ export const cliToolSchema = z
     config_env: z.string().regex(ENV_NAME).nullable(),
     allow: z.array(z.string().regex(COMMAND)).min(1),
     deny: z.array(z.string().refine((value) => COMMAND.test(value) || FLAG.test(value))),
+    /**
+     * The only commands that run, each the words it begins with, for a tool
+     * whose first word does not tell a read from a delete; null where the
+     * first word alone decides, and from a Switch from before them.
+     */
+    commands: z
+      .array(z.array(z.string().regex(COMMAND)).min(1))
+      .min(1)
+      .nullable()
+      .default(null),
     path_flags: z.record(z.string().regex(FLAG), z.enum(['read', 'write'])),
     /** Positional file arguments: the one right after `after`, wherever it stands. */
     path_args: z.array(
@@ -423,7 +433,14 @@ export type IssuedServiceToken = {
   grantRevision: number | null;
   /** The repositories the grant chose that the token does not reach now. */
   missingRepositories: MissingRepository[];
+  /**
+   * The permissions the grant's level asks for that the token was made with
+   * less of (`given`), or without (null): GitHub's Issues, where the App does
+   * not ask for it or its installation has not accepted it.
+   */
+  withheld: WithheldPermission[];
 };
+export type WithheldPermission = { permission: string; given: string | null };
 export type ServiceRefusal = { code: string; message: string; retryable: boolean };
 
 const issuedSchema = z.object({
@@ -437,6 +454,10 @@ const issuedSchema = z.object({
   grant_revision: z.number().int().optional(),
   // Additive; absent from a Switch that predates it.
   missing_repositories: z.array(missingRepositorySchema).optional(),
+  // Additive; absent from a Switch that predates it.
+  withheld_permissions: z
+    .array(z.object({ permission: z.string(), given: z.string().nullable() }))
+    .optional(),
 });
 const refusalSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }),
@@ -456,8 +477,9 @@ export async function issueServiceToken(
     switchEndpoint.endpoint.replace(/\/$/, '') +
     `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
     // This host enforces both access levels and Read/Write/Destructive tool
-    // classification (`VendorServer`), which Switch checks before issuing tokens.
-    '?tool_levels=true&destructive_tiers=true';
+    // classification (`VendorServer`), and holds a command-line tool to its
+    // listed commands (`checkCommand`), which Switch checks before issuing tokens.
+    '?tool_levels=true&destructive_tiers=true&cli_commands=true';
   let response: Response;
   try {
     response = await agentFetch(
@@ -497,6 +519,7 @@ export async function issueServiceToken(
       useUntil: localUseUntil,
       grantRevision: issued.data.grant_revision ?? null,
       missingRepositories: issued.data.missing_repositories ?? [],
+      withheld: withheldPermissions(issued.data.withheld_permissions),
     };
   }
   const expiresAt = Date.parse(issued.data.expires_at);
@@ -516,7 +539,12 @@ export async function issueServiceToken(
     useUntil: localExpiry - (expiresAt - useUntil),
     grantRevision: issued.data.grant_revision ?? null,
     missingRepositories: issued.data.missing_repositories ?? [],
+    withheld: withheldPermissions(issued.data.withheld_permissions),
   };
+}
+
+function withheldPermissions(withheld: WithheldPermission[] | undefined): WithheldPermission[] {
+  return (withheld ?? []).map((entry) => ({ permission: entry.permission, given: entry.given }));
 }
 
 /**

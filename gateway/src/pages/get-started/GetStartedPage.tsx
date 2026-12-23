@@ -9,6 +9,7 @@ import {
   ProviderChoiceCard,
 } from "@switch-console/chat-ui/components/provider-choice";
 import { SetupChecklist } from "@switch-console/chat-ui/components/setup-checklist";
+import { WithCode } from "@switch-console/chat-ui/components/with-code";
 import {
   browserSignInAccount,
   buddySetupLines,
@@ -16,7 +17,7 @@ import {
   buddySignInTurn,
 } from "@switch-console/chat-ui/model/buddy-setup";
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import {
   OpenAiKeyMenu,
   OpenAiKeyPanel,
@@ -36,10 +37,12 @@ import {
   type LoginKind,
   type LoginKindOption,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
+  keptOffCloud,
   loginHint,
   machineProviderOptions,
   modelKeyOn,
-  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -47,7 +50,12 @@ import { BuddyNamesTaken, BuddyTemplateRefused } from "@switch-console/chat-ui/m
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { type ProviderLogin, signInFileCredential } from "@switch-console/chat-ui/model/seal-login";
 import {
+  googleCredentialsAs,
+  ownSignInWarning,
   VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
   vertexLoginCredential,
 } from "@switch-console/chat-ui/model/vertex-login";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -60,21 +68,16 @@ import {
   SelectValue,
 } from "@switch-console/chat-ui/primitives/select";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import { Textarea } from "@switch-console/chat-ui/primitives/textarea";
 import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { ChevronLeft, CircleAlert } from "lucide-react";
+import { ChevronLeft, CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { fetchAuthConfig } from "../../data/api";
+import { fetchAuthConfig } from "../../data/signIn";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type Controller,
-  type ProviderInfo,
-  cloudMachineLifecycle,
-  fetchProviders,
-  providerSupport,
-  removeGivenLogin,
-  sendSignInCode,
-} from "../../data/management";
+import { providerSupport } from "../../data/management";
+import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import {
   PROVIDERS_KEY,
   browserSignInHost,
@@ -253,7 +256,7 @@ export default function GetStartedPage() {
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | null>(null);
   useEffect(() => {
-    fetchProviders().then(setProviders, (caught: unknown) =>
+    managementClient.providers().then(setProviders, (caught: unknown) =>
       setProvidersError(message(caught, "The AI providers Switch runs could not be read.")),
     );
   }, []);
@@ -842,6 +845,8 @@ type ProviderCard = {
   account: string;
   /** How it takes a model provider key on this device (`modelKeyOn`), or null. */
   modelKey: ModelKeySupport | null;
+  /** The one Vertex AI region its Vertex AI login may name on this device (`fixedVertexRegion`), or null. */
+  vertexRegion: { region: string; why: string } | null;
 };
 
 /**
@@ -890,8 +895,14 @@ function providerCards(
       controller?.status?.observed_at ?? null,
     ),
   );
-  return options.map(({ id, name, ready, problem }) => {
-    const support = providerSupport(providers, id);
+  // Switch Cloud leaves out the providers no cloud box runs: a card for one could never be picked.
+  const offered = cloud
+    ? options.filter((option) => option.ready || !keptOffCloud(providerSupport(providers, option.id)))
+    : options;
+  return offered.map(({ id, name, ready, problem }) => {
+    const support = cloudSupportOn(providerSupport(providers, id), {
+      antigravityVertex: controller?.antigravity_vertex,
+    });
     const { kind: browser, note: browserNote } = browserSignInOffer(
       support,
       cloud,
@@ -908,12 +919,11 @@ function providerCards(
       apiKeyOnly,
       account: browserSignInAccount(support, name),
       modelKey: modelKeyOn(support, cloud),
+      vertexRegion: fixedVertexRegion(id, cloud),
     };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
-    const offCloud = cloud ? offCloudTag(support) : null;
-    if (offCloud) return { ...card, tag: offCloud, tone: "plain", disabled: true };
     if (cloud && (problem === "not installed" || problem === "not available"))
       return { ...card, tag: "Coming soon", tone: "plain", disabled: true };
     if (problem === "not installed")
@@ -1187,7 +1197,7 @@ function ProviderPage({
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
-                        withdraw={() => removeGivenLogin(controller.id, selected.id)}
+                        withdraw={() => managementClient.removeProviderLogin(controller.id, selected.id)}
                         failureText={failureText}
                         sealing={null}
                         onClose={() => {
@@ -1269,6 +1279,7 @@ function ProviderPage({
                   account={selected.account}
                   kinds={selected.logins}
                   modelKey={selected.modelKey}
+                  vertexRegion={selected.vertexRegion}
                   onStart={(login) => onStart(selected.id, login)}
                   onUnusable={(kind) =>
                     reportBuddyStep("login_failed", {
@@ -1311,23 +1322,6 @@ function ProviderPage({
   );
 }
 
-/** `text`, with what is between backticks shown as code. */
-function WithCode({ text }: { text: string }) {
-  return (
-    <>
-      {text.split("`").map((part, index) =>
-        index % 2 === 1 ? (
-          <code key={index} className="rounded bg-background-tertiary px-1">
-            {part}
-          </code>
-        ) : (
-          part
-        ),
-      )}
-    </>
-  );
-}
-
 const INPUT_CLASS =
   "h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-foreground";
 
@@ -1344,6 +1338,7 @@ function LoginForm({
   account,
   kinds,
   modelKey = null,
+  vertexRegion = null,
   onStart,
   onUnusable,
 }: {
@@ -1355,6 +1350,8 @@ function LoginForm({
   kinds: LoginKindOption[];
   /** How it takes a model provider key here, where `kinds` offers one. */
   modelKey?: ModelKeySupport | null;
+  /** The one Vertex AI region a Vertex AI login may name here, and why; null where it may name any. */
+  vertexRegion?: { region: string; why: string } | null;
   onStart: (login: ProviderLogin | "browser") => void;
   /** What was given cannot be used, which is checked here before anything is sent. */
   onUnusable: (kind: LoginKindOption["value"]) => void;
@@ -1362,13 +1359,17 @@ function LoginForm({
   const [kind, setKind] = useState(kinds[0]!.value);
   const shown = kinds.find((each) => each.value === kind) ?? kinds[0]!;
   const [credential, setCredential] = useState("");
+  const [vertexSource, setVertexSource] = useState<VertexSource>("key");
   const [project, setProject] = useState("");
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
   const vertex = shown.value === "vertex";
+  const ownSignIn = vertex && vertexSource === "own";
+  const googleName = ownSignIn ? "Google sign-in" : "Service account key";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
   const modelKeyed = shown.value === "model-key" && modelKey !== null;
@@ -1378,7 +1379,7 @@ function LoginForm({
     : modelKeyed
     ? credential.trim() !== "" && draft !== null && modelKeyDraftReady(modelKey, draft)
     : vertex
-    ? file !== null && project.trim() !== "" && region.trim() !== ""
+    ? credential.trim() !== "" && project.trim() !== "" && region.trim() !== ""
     : signInFile
       ? file !== null
       : credential.trim() !== "";
@@ -1392,14 +1393,7 @@ function LoginForm({
     try {
       onStart(
         vertex
-          ? {
-              kind: "vertex",
-              credential: vertexLoginCredential({
-                project,
-                region,
-                googleCredentials: file?.text ?? "",
-              }),
-            }
+          ? { kind: "vertex", credential: vertexCredential() }
           : signInFile
             ? { kind: "auth-json", credential: signInFileCredential(file?.text ?? "") }
             : modelKeyed && draft
@@ -1412,6 +1406,26 @@ function LoginForm({
     }
   };
 
+  const vertexCredential = () => {
+    const given = vertexLoginCredential({ project, region, googleCredentials: credential });
+    googleCredentialsAs(credential, vertexSource);
+    return given;
+  };
+
+  const chooseKind = (next: LoginKindOption["value"]) => {
+    setKind(next);
+    setCredential("");
+    setFile(null);
+    setError(null);
+  };
+
+  const chooseVertexSource = (next: VertexSource) => {
+    setVertexSource(next);
+    setCredential("");
+    setFile(null);
+    setError(null);
+  };
+
   const filePicker = (
     <div className="flex items-center gap-2">
       <Button variant="outline" autoFocus={signInFile} onClick={() => picker.current?.click()}>
@@ -1422,13 +1436,16 @@ function LoginForm({
         hidden
         type="file"
         accept="application/json,.json"
-        aria-label={vertex ? "Google credential file" : `${name} sign-in file`}
+        aria-label={vertex ? `${googleName} file` : `${name} sign-in file`}
         onChange={(event) => {
           const picked = event.target.files?.[0];
           event.target.value = "";
           if (!picked) return;
           void picked.text().then(
-            (text) => setFile({ name: picked.name, text }),
+            (text) => {
+              setFile({ name: picked.name, text });
+              if (vertex) setCredential(text);
+            },
             () => {
               onUnusable(shown.value);
               setError(`${picked.name} could not be read.`);
@@ -1445,10 +1462,19 @@ function LoginForm({
       {kinds.length > 1 && (
         <SegmentedControl
           value={shown.value}
-          onChange={setKind}
+          onChange={chooseKind}
           ariaLabel="How it signs in"
           className="self-start"
           options={kinds}
+        />
+      )}
+      {vertex && (
+        <SegmentedControl
+          value={vertexSource}
+          onChange={chooseVertexSource}
+          ariaLabel="Google credential"
+          className="self-start"
+          options={VERTEX_SOURCES}
         />
       )}
       {isOpenCodeKey(provider, shown.value) ? (
@@ -1459,11 +1485,15 @@ function LoginForm({
             text={
               browser
                 ? `Sign in with your ${account} account`
-                : vertex
-                ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
-                : loginHint(provider, name, shown.value, "key", modelKey?.baseUrl === true)
+                : loginHint(provider, name, shown.value, vertexFrom(vertexSource, false), modelKey?.baseUrl === true)
             }
           />
+        </p>
+      )}
+      {ownSignIn && (
+        <p className="flex items-start gap-2 text-xs" role="note">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+          {ownSignInWarning("the device")}
         </p>
       )}
       {browser ? null : vertex ? (
@@ -1486,10 +1516,24 @@ function LoginForm({
                 aria-label="Region"
                 className={INPUT_CLASS}
                 value={region}
+                disabled={vertexRegion !== null}
                 onChange={(event) => setRegion(event.target.value)}
               />
             </label>
           </div>
+          {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
+          <Textarea
+            aria-label={googleName}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'}
+            className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
+            value={credential}
+            onChange={(event) => {
+              setCredential(event.target.value);
+              setFile(null);
+            }}
+          />
           {filePicker}
         </>
       ) : signInFile ? (
@@ -1510,7 +1554,7 @@ function LoginForm({
           onChange={(event) => setCredential(event.target.value)}
         />
           {modelKeyed && draft && (
-            <ModelKeyDetails support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+            <ModelKeyDetails cli={provider} support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
           )}
         </>
       )}
@@ -1642,7 +1686,7 @@ function SettingUpPage({
     if (!needsWaking(machine) && !putAway) return;
     woken.current = true;
     (putAway
-      ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+      ? managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
       : wakeCloudMachine(machine)
     )
       .then(() => refresh())
@@ -1857,7 +1901,7 @@ function SettingUpPage({
               onClick={() => {
                 step("device_retry");
                 setError(null);
-                cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
+                managementClient.cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
                   .then(() => refresh())
                   .catch((caught: unknown) =>
                     setError(message(caught, `${deviceName} could not be started again.`)),
@@ -1905,7 +1949,7 @@ function SettingUpPage({
                   providerName={name}
                   account={account}
                   state={signInState}
-                  sendCode={(code) => sendSignInCode(signInId, code)}
+                  sendCode={(code) => managementClient.sendSignInCode(signInId, code)}
                   openPage={null}
                   failureText={failureText}
                   centered

@@ -77,6 +77,7 @@ for tool in docker uv openssl curl jq lsof; do
   command -v "$tool" >/dev/null || { echo "$tool is required but not on PATH." >&2; exit 1; }
 done
 PORTS=(4173 5432 8000 8065 8081)
+[ "$LANE" = agentic ] && PORTS+=(8066)
 [ "$REPLICAS" = 2 ] && PORTS+=(8001 8002 8091 8092 9999)
 for port in "${PORTS[@]}"; do
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -108,6 +109,7 @@ PROXY="switch-e2e-ephemeral-haproxy"
 REPLICAS_DIR=""
 CONTROLLER_PID=""
 UI_PID=""
+FAKE_SLACK_PID=""
 # The replicas' current pids. They are not this shell's children once the
 # harness has started one again, so they are waited for by polling.
 replica_pids() {
@@ -139,6 +141,7 @@ cleanup() {
   if [ "$KEEP" = 0 ]; then
     [ -n "$UI_PID" ] && kill "$UI_PID" 2>/dev/null && wait "$UI_PID" 2>/dev/null
     [ -n "$CONTROLLER_PID" ] && kill "$CONTROLLER_PID" 2>/dev/null && wait "$CONTROLLER_PID" 2>/dev/null
+    [ -n "$FAKE_SLACK_PID" ] && kill "$FAKE_SLACK_PID" 2>/dev/null && wait "$FAKE_SLACK_PID" 2>/dev/null
     for pid in ${SERVER_PIDS[@]+"${SERVER_PIDS[@]}"}; do
       kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
     done
@@ -167,16 +170,24 @@ trap cleanup EXIT
 
 cp "$REPO/.env.example" "$ENV_FILE"
 "$REPO/deploy/local/generate-env-secrets.sh" "$ENV_FILE" e2e
+# Agent secrets on in every lane, so the fast lane probes their routes.
+sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=agent_secrets|" "$ENV_FILE"
+rm -f "$ENV_FILE.bak"
 if [ "$LANE" = browser ]; then
   # Every flag a page of the role matrix (gateway/src/routes/roleMatrix.ts)
   # needs, so every page is there to open: cloud machines, which getting
   # started on the web follows (agent management is always on), and skills
   # for a skill's page.
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents,skills|" "$ENV_FILE"
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents,skills,agent_secrets|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
 elif [ "$NEEDS_CONTROLLER" = 0 ]; then
   # A follow-up window short enough for a scenario to wait out.
   printf 'FOLLOW_THE_CONVERSATION_WINDOW_SECONDS=%s\n' "$FOLLOW_WINDOW_SECONDS" >>"$ENV_FILE"
+  # Zulip offered, for the scenario that checks its guided setup against a
+  # stand-in Zulip on localhost (src/fast/zulip-setup.ts), which the outbound
+  # policy from .env.example lets the server reach.
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=zulip_messaging|" "$ENV_FILE"
+  rm -f "$ENV_FILE.bak"
 else
   # Mentions only on the controller lanes: there an agentic scenario's
   # unaddressed setup message would otherwise become a follow-up.
@@ -186,7 +197,7 @@ else
   # without it.
   case "${SWITCH_E2E_AGENT_TYPE:-opencode}" in
     opencode|claude-code|codex|antigravity|cursor) ;;
-    *) sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=additional_agent_providers|" "$ENV_FILE"
+    *) sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=additional_agent_providers,agent_secrets|" "$ENV_FILE"
        rm -f "$ENV_FILE.bak" ;;
   esac
 fi
@@ -251,17 +262,47 @@ start_server() {
   # The browser lanes serve the UI with `vite preview` on :4173, but the env
   # file's FRONTEND_BASE_URL names the dev server (:5173), so the preview's
   # origin is added for the origin check on cookie requests and sign-in.
-  ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
-  GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
-  SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
-  GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json uv run --project core python -m switch_core.main \
-    >"$log" 2>&1 &
+  if [ -n "${SWITCH_SERVER_CMD:-}" ]; then
+    ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
+    GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
+    SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
+    GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
+      sh -c "exec $SWITCH_SERVER_CMD" >"$log" 2>&1 &
+  else
+    ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
+    GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
+    SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
+    GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json uv run --project core python -m switch_core.main \
+      >"$log" 2>&1 &
+  fi
   SERVER_PIDS+=($!)
   SERVER_LOGS+=("$log")
   for _ in $(seq 120); do curl -sf "localhost:$port/health" >/dev/null && break; sleep 1; done
   curl -sf "localhost:$port/health" >/dev/null \
     || { echo "switch-core on :$port did not come up; see $log" >&2; exit 1; }
 }
+
+if [ "$LANE" = agentic ]; then
+  SLACK_SIM_SIGNING_SECRET="$(openssl rand -hex 16)"
+  printf '%s\n' "$SLACK_SIM_SIGNING_SECRET" >>"$SECRETS"
+  echo "Starting Fake Slack server on 127.0.0.1:8066…"
+  uv run --project core python "$HARNESS/fake-slack/server.py" \
+    --host 127.0.0.1 --port 8066 \
+    --events-url http://127.0.0.1:8000/messaging/slack/events \
+    --signing-secret "$SLACK_SIM_SIGNING_SECRET" \
+    --team-id T_FAKE \
+    >"$OUT/fake-slack.log" 2>&1 &
+  FAKE_SLACK_PID=$!
+  for _ in $(seq 30); do curl -sf http://127.0.0.1:8066/_control/health >/dev/null && break; sleep 1; done
+  curl -sf http://127.0.0.1:8066/_control/health >/dev/null \
+    || { echo "Fake Slack server did not come up; see $OUT/fake-slack.log" >&2; exit 1; }
+  export SLACK_API_BASE_URL="http://127.0.0.1:8066/api"
+  export SLACK_APP_CLIENT_ID="fake-slack-client-id"
+  export SLACK_APP_CLIENT_SECRET="fake-slack-client-secret"
+  export SLACK_APP_SIGNING_SECRET="$SLACK_SIM_SIGNING_SECRET"
+  export MESSAGING_PUBLIC_URL="http://127.0.0.1:8000"
+  export SLACK_SIM_URL="http://127.0.0.1:8066"
+fi
 
 if [ "$REPLICAS" = 1 ]; then
   echo "Starting switch-core from this checkout…"
@@ -308,6 +349,31 @@ MATTERMOST_TOKEN="$(curl -sf -D - -o /dev/null -H 'Content-Type: application/jso
   -d "$(jq -n --arg u "$MATTERMOST_USER" --arg p "$MATTERMOST_USER_PASSWORD" '{login_id: $u, password: $p}')" \
   http://localhost:8065/api/v4/users/login | tr -d '\r' | awk -F': ' 'tolower($1)=="token" {print $2}')"
 [ -n "$MATTERMOST_TOKEN" ] || { echo "could not log in to Mattermost as $MATTERMOST_USER" >&2; exit 1; }
+
+if [ "$LANE" = agentic ]; then
+  echo "Installing simulated Slack workspace (OAuth + webhook mode)…"
+  SLACK_COOKIES="$WORK/slack-admin.cookies"
+  curl -sf -c "$SLACK_COOKIES" -H 'Content-Type: application/json' -H 'Origin: http://localhost:5173' \
+    -d "$(jq -n --arg e "$GATEWAY_ADMIN_EMAIL" --arg p "$GATEWAY_ADMIN_PASSWORD" '{email: $e, password: $p}')" \
+    http://127.0.0.1:8000/gateway/auth/login >/dev/null
+  SLACK_INSTALL_RESP="$(curl -sS -w '\n%{http_code}' -b "$SLACK_COOKIES" \
+    -X POST -H 'Origin: http://localhost:5173' \
+    http://127.0.0.1:8000/gateway/messaging-apps/slack/install)"
+  SLACK_INSTALL_CODE="${SLACK_INSTALL_RESP##*$'\n'}"
+  SLACK_INSTALL_BODY="${SLACK_INSTALL_RESP%$'\n'*}"
+  if [ "$SLACK_INSTALL_CODE" -lt 200 ] || [ "$SLACK_INSTALL_CODE" -ge 300 ]; then
+    echo "Failed to start simulated Slack install (HTTP $SLACK_INSTALL_CODE): $SLACK_INSTALL_BODY" >&2
+    exit 1
+  fi
+  SLACK_OAUTH_STATE="$(python3 -c 'import json, sys, urllib.parse; u = json.loads(sys.stdin.read())["authorize_url"]; print(urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)["state"][0])' <<<"$SLACK_INSTALL_BODY")"
+  SLACK_CB_RESP="$(curl -sS -w '\n%{http_code}' \
+    "http://127.0.0.1:8000/messaging/slack/oauth/callback?code=fake-e2e-code&state=${SLACK_OAUTH_STATE}")"
+  SLACK_CB_CODE="${SLACK_CB_RESP##*$'\n'}"
+  if [ "$SLACK_CB_CODE" -lt 200 ] || [ "$SLACK_CB_CODE" -ge 300 ]; then
+    echo "Failed to complete simulated Slack OAuth callback (HTTP $SLACK_CB_CODE): ${SLACK_CB_RESP%$'\n'*}" >&2
+    exit 1
+  fi
+fi
 remember_secrets "$MATTERMOST_TOKEN"
 
 PROVIDER_ENV=()
@@ -403,7 +469,9 @@ status=0
     export SWITCH_E2E_NO_REPLICAS=1
   fi
   # The delivery history check, which reads the stack's database (DB_* above).
-  [ "$LANE" = fast ] && export SWITCH_E2E_HISTORY_CHECK="$REPO/properties/history/check.sh"
+  if [ "$LANE" = fast ] || [ "$LANE" = agentic ]; then
+    export SWITCH_E2E_HISTORY_CHECK="$REPO/properties/history/check.sh"
+  fi
   # Screenshots of failed pages, and agentic transcripts and verdicts.
   export SWITCH_E2E_OUTPUT_DIR="$OUT"
   # The follow-up window the server was started with, for the scenario that waits it out.
@@ -433,6 +501,10 @@ if [ "$LANE" = fast ] && [ ${#VITEST_ARGS[@]} -eq 0 ]; then
   echo "Checking the run's assertions…"
   uv run --project core python "$REPO/properties/history/assertions.py" "$OUT/assertions.jsonl" \
     --called "reached: an event is not stored for an agent that left the room or already has it" \
+    || status=1
+elif [ "$LANE" = agentic ] && [ -f "$OUT/assertions.jsonl" ]; then
+  echo "Checking the agentic run's assertions…"
+  uv run --project core python "$REPO/properties/history/assertions.py" "$OUT/assertions.jsonl" \
     || status=1
 fi
 

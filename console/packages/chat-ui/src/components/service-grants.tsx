@@ -1,9 +1,12 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Eye,
+  Info,
   Lock,
   Pencil,
   Power,
@@ -21,7 +24,6 @@ import type {
 } from '../contracts/service-grants';
 import { levelLabel, onOffGrantLabel } from '../model/agent-connections';
 import { cn } from '../model/cn';
-import { failureText } from '../model/failures';
 import {
   accountChangedNote,
   grantCardNote,
@@ -29,9 +31,10 @@ import {
   grantedRepositoryNames,
   onOffGrantBlock,
   onOffGrantNote,
+  withheldNotes,
 } from '../model/service-grants';
 import { Badge } from '../primitives/badge';
-import { Button } from '../primitives/button';
+import { Button, buttonVariants } from '../primitives/button';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
 
@@ -947,6 +950,37 @@ export function GrantCard({
       {grant.service === 'github' && (
         <p className="mt-1 text-sm">{grantedRepositoryNames(github, grant.resources).join(', ')}</p>
       )}
+      {grantStands(grant) && <WithheldNotes grant={grant} />}
     </div>
+  );
+}
+
+/** What the grant's agent goes without for now, each with the page on GitHub where that changes. */
+function WithheldNotes({ grant }: { grant: ServiceGrant }) {
+  const notes = withheldNotes(grant);
+  if (notes.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-2">
+      {notes.map((note) => (
+        <li
+          key={note.text}
+          className="bg-muted/40 flex items-start gap-2 rounded-md p-2 text-xs text-foreground-muted"
+        >
+          <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{note.text}</span>
+          {note.link && (
+            <a
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'shrink-0')}
+              href={note.link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {note.link.label}
+              <ExternalLink aria-hidden className="size-3.5" />
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }

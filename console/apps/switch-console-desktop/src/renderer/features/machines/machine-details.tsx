@@ -1,4 +1,5 @@
 import { DeviceDetails } from '@switch-console/chat-ui/components/device-details';
+import type { DeviceCloudUpdate } from '@switch-console/chat-ui/contracts/devices';
 import { CloudMachineCard } from '@renderer/features/cloud-agents/cloud-machine-card';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import {
@@ -12,6 +13,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import type { MachineDetail, ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { DevicePermissionsCard } from './device-permissions-card';
 import { deviceAgents, useDevicesHost } from './devices-host';
+import { HostControllerCard } from './host-controller-card';
 import { MachineProviders } from './machine-providers';
 
 /**
@@ -35,19 +37,33 @@ export function MachineDetails({
   const restOf = useMachineRests(serverId, managed.data);
   const rest = useDeviceRests(serverId, [machine])(machine);
   const owner = switchServersStore.statusFor(serverId)?.user?.name ?? null;
+  const detail = { ...machine, rest };
 
   return (
     <DeviceDetails
-      machine={{ ...machine, rest }}
+      machine={detail}
       managed={deviceAgents(managed, restOf)}
       owner={owner}
       host={host}
-      cloudMachine={<CloudMachineSection serverId={serverId} machine={machine} />}
+      cloudMachine={
+        <CloudMachineSection
+          serverId={serverId}
+          machine={machine}
+          update={host.cloudUpdate(detail)}
+        />
+      }
       providers={<MachineProviders serverId={serverId} machine={machine} />}
       extra={
-        machine.local?.kind === 'this-computer' && (
+        machine.local?.kind === 'this-computer' ? (
           <DevicePermissionsCard serverId={serverId} agents={mine} />
-        )
+        ) : machine.local?.kind === 'ssh-host' ? (
+          <HostControllerCard
+            serverId={serverId}
+            workspaceId={workspacesStore.active?.id ?? null}
+            sshHost={machine.local.sshHost}
+            machine={machine}
+          />
+        ) : null
       }
     />
   );
@@ -58,7 +74,15 @@ export function MachineDetails({
  * the cloud machine as Switch runs it, beside the controller on it that this
  * page is about.
  */
-function CloudMachineSection({ serverId, machine }: { serverId: string; machine: MachineDetail }) {
+function CloudMachineSection({
+  serverId,
+  machine,
+  update,
+}: {
+  serverId: string;
+  machine: MachineDetail;
+  update: DeviceCloudUpdate | null;
+}) {
   const cloud = useCloudMachines(serverId);
   const hosted = cloud.data?.find((candidate) => candidate.controller_id === machine.id);
   if (cloud.error)
@@ -68,16 +92,16 @@ function CloudMachineSection({ serverId, machine }: { serverId: string; machine:
       </p>
     );
   if (!hosted) return null;
-  // Each workspace has its own cloud box: say whose this one is.
+  // Each workspace has its own cloud device: say whose this one is.
   const active = workspacesStore.active;
   const server = active ? switchServersStore.serverById(active.serverId) : null;
   const workspace = active && server ? workspaceDisplayName(active, server) : null;
   return (
     <>
-      <CloudMachineCard machine={hosted} serverId={serverId} />
+      <CloudMachineCard machine={hosted} serverId={serverId} update={update} />
       {workspace && (
         <p className="text-xs text-foreground-muted">
-          This cloud box belongs to {workspace}. Its files stay in this workspace.
+          This cloud device belongs to {workspace}. Its files stay in this workspace.
         </p>
       )}
     </>

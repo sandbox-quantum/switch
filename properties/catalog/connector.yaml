@@ -9,9 +9,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
-    gaps:
-      system: no lane asks for service tokens through the agent routes
+    status: checked
     notes: >
       Security-critical (`connections/broker.py`). The code-level machine
       holds a reference model of who may hold what, and checks every issue
@@ -23,7 +21,11 @@ properties:
       grant. Outside the broker, key rotation re-encrypts the secrets in place
       and the one-off GitHub move reads the account id from the old rows; the
       static half of the check names both and fails on any other code that
-      decrypts a connection's secret or an issued token.
+      decrypts a connection's secret or an issued token. At the system level,
+      `src/fast/service-tokens.ts` (`serviceTokenAccess`) exercises the live
+      agent service-grant and service-token routes for ungranted agents,
+      cross-agent callers, unauthenticated callers, and non-owner grant
+      attempts.
   - id: connector.refresh-single-flight
     title: Concurrent requests refresh a token once
     statement: >
@@ -82,3 +84,23 @@ properties:
       generated chosen repository sets, multi-account installations,
       suspensions, SSO-hidden orgs, read/write permissions, and re-placement
       idempotence.
+  - id: connector.github-token-within-accepted
+    title: A GitHub token never asks for more than its level or the installation allows
+    statement: >
+      A token minted for a GitHub grant asks for every permission the grant's
+      level requires, exactly as the level names it, and for each optional
+      permission at the lower of the level's and what the App's installation
+      accepted, leaving it out where the installation accepted none. It asks
+      for nothing else and never above read or write, and every optional
+      permission it gets less of than the level is reported, with what it got.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `connections/adapters/github.py` (`token_permissions`). Checked by
+      `test_github_token_permissions.py` over generated required and optional
+      permissions and accepted installation permissions, including `admin`
+      and values GitHub does not use. The re-read and single retry around it
+      are pinned by unit tests in `adapters/test_github.py`.

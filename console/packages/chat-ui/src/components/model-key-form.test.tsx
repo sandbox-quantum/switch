@@ -163,6 +163,46 @@ describe('the model provider key form on Switch Cloud', () => {
   });
 });
 
+describe('a Bedrock key with no model', () => {
+  it('says which model the region it was made in uses instead', async () => {
+    renderForm({ providers: ['amazon-bedrock'], model: 'optional', baseUrl: false });
+    expect(screen.queryByText(/Left empty/)).toBeNull();
+    type('AWS region', 'eu-west-1');
+    expect(screen.getByText('Left empty, eu.anthropic.claude-opus-5-5 is used.')).toBeVisible();
+    expect(screen.getByLabelText('Model')).toHaveAttribute(
+      'placeholder',
+      'eu.anthropic.claude-opus-5-5'
+    );
+    type('AWS region', 'us-east-2');
+    expect(screen.getByText('Left empty, us.anthropic.claude-opus-5-5 is used.')).toBeVisible();
+    // The placeholder follows the region too, rather than showing an EU id in the US.
+    expect(screen.getByLabelText('Model')).toHaveAttribute(
+      'placeholder',
+      'us.anthropic.claude-opus-5-5'
+    );
+    type('Model', 'eu.anthropic.claude-opus-5');
+    expect(screen.queryByText(/Left empty/)).toBeNull();
+  });
+
+  it('names a profile Pi and Cline list in Asia-Pacific: jp. in Tokyo, global. in Mumbai', () => {
+    renderForm({ providers: ['amazon-bedrock'], model: 'optional', baseUrl: false });
+    type('AWS region', 'ap-northeast-1');
+    expect(screen.getByText('Left empty, jp.anthropic.claude-opus-5-5 is used.')).toBeVisible();
+    expect(screen.getByLabelText('Model')).toHaveAttribute(
+      'placeholder',
+      'jp.anthropic.claude-opus-5-5'
+    );
+    type('AWS region', 'ap-south-1');
+    expect(screen.getByText('Left empty, global.anthropic.claude-opus-5-5 is used.')).toBeVisible();
+  });
+
+  it('says nothing where the CLI needs a model given', () => {
+    renderForm({ providers: ['amazon-bedrock'], model: 'required', baseUrl: false });
+    type('AWS region', 'eu-west-1');
+    expect(screen.queryByText(/Left empty/)).toBeNull();
+  });
+});
+
 describe('Claude Code’s Amazon Bedrock login', () => {
   const claude: ProviderSupport = {
     ...noProviderSupport('claude'),
@@ -188,6 +228,7 @@ describe('Claude Code’s Amazon Bedrock login', () => {
       type('Bedrock API key', 'test-key');
       expect(signIn).toBeDisabled();
       type('AWS region', 'eu-central-1');
+      expect(screen.getByText('Left empty, eu.anthropic.claude-opus-5-5 is used.')).toBeVisible();
       expect(signIn).toBeEnabled();
       await userEvent.click(signIn);
       expect(give).toHaveBeenCalledWith({

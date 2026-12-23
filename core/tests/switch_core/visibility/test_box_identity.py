@@ -74,3 +74,20 @@ def test_each_generation_has_its_own_name_in_the_one_pattern() -> None:
 def test_a_generation_is_a_whole_number_from_0(bad) -> None:
     with pytest.raises(ValueError):
         box_raw_id("m-1", bad)
+
+
+def test_keyed_ids_are_worked_out_once_per_key_and_box() -> None:
+    """Asked every few seconds for every box during a critical update: kept,
+    per key object, so another key never gets this one's answer."""
+    from switch_core.visibility import box_identity
+    from switch_core.visibility.box_identity import box_keyed_id_at
+    from switch_core.visibility.keyed_id import KeyedIdKey
+
+    other = KeyedIdKey(b"o" * 32, "k2")
+    first = box_keyed_id_at(KEY, "m-cache", 3)
+    assert box_keyed_id_at(KEY, "m-cache", 3) == first
+    assert (KEY, "m-cache", 3) in box_identity._keyed
+    assert box_keyed_id_at(other, "m-cache", 3) == other.keyed_id(
+        KeyedIdKind.BOX, "m-cache:migration-attempt:3"
+    )
+    assert box_keyed_id_at(other, "m-cache", 3) != first

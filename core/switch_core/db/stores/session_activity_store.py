@@ -199,26 +199,61 @@ class AgentSessionActivityStore:
         rows = select(literal(1)).where(*conditions).limit(limit).subquery()
         return int(await session.scalar(select(func.count()).select_from(rows)) or 0)
 
-    async def status_for_update(
+    async def prior_for_update(
         self,
         session: AsyncSession,
         agent_id: str,
         session_id: str,
         turn_id: str,
         item_id: str,
-    ) -> str | None:
-        """The row's stored status, locked until the transaction ends, or None."""
-        status: str | None = await session.scalar(
-            select(AgentSessionActivityItem.status)
+    ) -> tuple[str | None, list[dict[str, Any]] | None]:
+        """The row's stored status and background work, locked until the
+        transaction ends, or (None, None) when there is no row yet."""
+        row = (
+            await session.execute(
+                select(
+                    AgentSessionActivityItem.status,
+                    AgentSessionActivityItem.background,
+                )
+                .where(
+                    AgentSessionActivityItem.agent_id == agent_id,
+                    AgentSessionActivityItem.session_id == session_id,
+                    AgentSessionActivityItem.turn_id == turn_id,
+                    AgentSessionActivityItem.item_id == item_id,
+                )
+                .with_for_update()
+            )
+        ).one_or_none()
+        if row is None:
+            return None, None
+        return row.status, row.background
+
+    async def mark_finished(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        session_id: str,
+        turn_id: str,
+        descriptions: set[str],
+    ) -> None:
+        """Stamp the completed calls of a turn described as one of
+        `descriptions` as updated now: the background work they started has just ended, and
+        that, not the call's own return, is when they finished."""
+        if not descriptions:
+            return
+        await session.execute(
+            update(AgentSessionActivityItem)
             .where(
                 AgentSessionActivityItem.agent_id == agent_id,
                 AgentSessionActivityItem.session_id == session_id,
                 AgentSessionActivityItem.turn_id == turn_id,
-                AgentSessionActivityItem.item_id == item_id,
+                AgentSessionActivityItem.kind == "tool-activity",
+                AgentSessionActivityItem.subagent.is_(False),
+                AgentSessionActivityItem.status == "completed",
+                AgentSessionActivityItem.description.in_(descriptions),
             )
-            .with_for_update()
+            .values(updated_at=func.now())
         )
-        return status
 
     async def end_orphaned_turns(
         self,
@@ -381,6 +416,14 @@ class AgentSessionActivityStore:
                 "thread_id",
                 "message_id",
                 "delivery",
+                "description",
+                "tool",
+                "target_room_id",
+                "output_tokens",
+                "background",
+                "context_used_tokens",
+                "context_window_tokens",
+                "compactions",
                 "occurred_at",
             )
         }
@@ -447,6 +490,22 @@ class AgentSessionActivityStore:
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def newest_turns_in_room(
+        self, session: AsyncSession, agent_id: str, room_id: str, limit: int
+    ) -> list[AgentSessionActivityItem]:
+        """The agent's `limit` most recently started turns in `room_id`, newest first."""
+        result = await session.execute(
+            select(AgentSessionActivityItem)
+            .where(
+                AgentSessionActivityItem.agent_id == agent_id,
+                AgentSessionActivityItem.room_id == room_id,
+                AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+            )
+            .order_by(AgentSessionActivityItem.created_at.desc())
+            .limit(limit)
+        )
+        return list(result.scalars())
 
     async def newest_running_turn(
         self, session: AsyncSession, agent_id: str

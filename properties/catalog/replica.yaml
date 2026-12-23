@@ -9,7 +9,7 @@ properties:
     formality: semi-formal
     levels: [system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       Checked at the system level by `src/fast/replica-faults.ts` in the
       end-to-end harness, on the two-replica lane, for the Mattermost bridge
@@ -32,7 +32,7 @@ properties:
     formality: semi-formal
     levels: [model, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       At the system level, `src/fast/replica-faults.ts` checks that the
       survivor holds a crashed or paused holder's Mattermost bridge within the

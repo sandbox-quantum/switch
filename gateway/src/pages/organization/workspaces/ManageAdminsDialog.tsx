@@ -14,7 +14,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useId, useState } from "react";
-import { type OrganizationMemberEntry, fetchOrganizationMembers } from "../../../data/api";
+import type { OrganizationMemberEntry } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { useLoad } from "../../workspace/useLoad";
 
 interface Candidate {
@@ -73,7 +74,7 @@ interface Props {
  * members. Mounted only while open, so the roster and the ticks it starts
  * from are always current. */
 export default function ManageAdminsDialog({ workspace, onSave, onClose }: Props) {
-  const load = useCallback(() => fetchOrganizationMembers(), []);
+  const load = useCallback(() => workspaceClient.organizationMembers(), []);
   const { data: members, error, loading } = useLoad(load);
   // Only what someone has flipped from the server's answer; a candidate with
   // no entry here keeps `ticked` as the server has it. Avoids seeding state

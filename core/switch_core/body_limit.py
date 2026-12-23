@@ -13,8 +13,12 @@ handing the bytes on; whatever the app then answers is dropped and the caller
 gets the same 413. The body itself is never read here, so a handler that needs
 it (a webhook checking its signature) reads it exactly as before.
 
-The two upload routes get the upload cap; every other route, JSON, webhooks
-and controller routes alike, gets the request cap.
+The two upload routes get the upload cap, and the plug-in relay
+(`plugins/relay.py`), the stores Switch keeps for plug-ins
+(`plugins/kept_store.py`) and the upload of a plug-in's package, by a person
+(`gateway/plugins.py`) or by an agent (`plugins/publishing.py`), their own;
+every other route, JSON, webhooks and controller routes alike, gets the
+request cap.
 """
 
 from __future__ import annotations
@@ -31,6 +35,18 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from switch_core.skill_limits import get_skill_limits
 
 logger = logging.getLogger(__name__)
+
+# Agents' requests to a plug-in's store through Switch (`plugins/relay.py`).
+PLUGIN_RELAY_PREFIX = "/plugins/v1/stores/"
+# An item's version sent to a store Switch keeps (`plugins/kept_store.py`),
+# and a hosted plug-in's package (`gateway/plugins.py`): both as large as what
+# the relay passes on. The package comes as multipart, hence the allowance.
+_PLUGIN_KEPT_PREFIX = "/plugins/v1/kept/"
+# A hosted plug-in's package sent by an agent, as the request's whole body
+# (`plugins/publishing.py`).
+PLUGIN_PUBLISH_ROUTE = "/plugins/v1/packages"
+_PLUGIN_PACKAGE_ROUTE = "/gateway/plugins/packages"
+_MULTIPART_FRAMING_BYTES = 64 * 1024
 
 _UPLOAD_ROUTES = (
     re.compile(r"^/agents/[^/]+/rooms/[^/]+/media$"),
@@ -96,11 +112,13 @@ class BodyLimit:
         request_max_bytes: int,
         upload_max_bytes: int,
         skill_import_max_bytes: int | None = None,
+        plugin_relay_max_bytes: int | None = None,
     ) -> None:
         self.app = app
         self._request_max_bytes = request_max_bytes
         self._upload_max_bytes = upload_max_bytes
         self._skill_import_max_bytes = skill_import_max_bytes
+        self._plugin_relay_max_bytes = plugin_relay_max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -110,6 +128,18 @@ class BodyLimit:
         path = scope.get("path", "")
         if is_upload_route(method, path):
             limit = self._upload_max_bytes
+        elif self._plugin_relay_max_bytes is not None and path.startswith(
+            (PLUGIN_RELAY_PREFIX, _PLUGIN_KEPT_PREFIX)
+        ):
+            limit = self._plugin_relay_max_bytes
+        elif self._plugin_relay_max_bytes is not None and (
+            method == "POST" and path == PLUGIN_PUBLISH_ROUTE
+        ):
+            limit = self._plugin_relay_max_bytes
+        elif self._plugin_relay_max_bytes is not None and (
+            method == "POST" and path == _PLUGIN_PACKAGE_ROUTE
+        ):
+            limit = self._plugin_relay_max_bytes + _MULTIPART_FRAMING_BYTES
         elif is_skill_import_route(method, path):
             configured = (
                 self._skill_import_max_bytes

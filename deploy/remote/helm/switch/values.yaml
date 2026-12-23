@@ -34,9 +34,10 @@ ingress:
   className: ""
   host: ""
   # Extra annotations, merged over the managed defaults below (yours win).
-  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from
-  # `switchCore.skills.uploadMaxBytes` (+ 1 MiB for multipart framing; "26m"
-  # by default) so skill uploads aren't rejected by ingress-nginx's 1 MB default.
+  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from the
+  # larger of `switchCore.skills.uploadMaxBytes` and `plugins.relayMaxBytes`
+  # (+ 1 MiB; "51m" by default) so skill uploads and agents' uploads to a
+  # plug-in's store aren't rejected by ingress-nginx's 1 MB default.
   # For cert-manager TLS, add e.g.:
   #   cert-manager.io/cluster-issuer: letsencrypt-prod
   annotations: {}
@@ -77,6 +78,13 @@ ingress:
     - /oauth
     - /.well-known
     - /messaging
+    # Plug-ins telling Switch one of their items changed, signed with the
+    # secret each shares with Switch, and agents reaching plug-ins' stores
+    # through Switch's relay, with a pass.
+    - /plugins
+    # The screens of plug-ins Switch hosts. switch-core answers them only on
+    # the apps address (plugins.appsUrl) and 404 on any other host.
+    - /apps
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
   # app, because that listener is a separate HTTP server on its own port. Used
@@ -114,6 +122,37 @@ networkPolicy:
   #       podSelector:
   #         matchLabels: {app.kubernetes.io/name: ingress-nginx}
   ingressFrom: []
+
+# ── Plug-ins ──────────────────────────────────────────────────────────────────
+# What the plug-ins a workspace installs from the dashboard need of this
+# release (docs/design/plugins-v1.md). Plug-ins need the `plugins` feature
+# flag (switchCore.featureFlags.enabled).
+plugins:
+  # NetworkPolicyPeer entries admitted to switch-core's API port, for the
+  # pods of plug-ins whose services run outside this chart, such as another
+  # release in the namespace: their stores send change notices there, and
+  # their web apps forward /gateway to it. E.g., pods of another release here:
+  #   ingressFrom:
+  #     - podSelector:
+  #         matchLabels: {app.kubernetes.io/instance: design-playground}
+  # Takes effect where switch-core's NetworkPolicy renders
+  # (networkPolicy.ingressFrom set).
+  ingressFrom: []
+  # The largest body an agent may send a plug-in's store through Switch's
+  # relay, and the largest answer passed back (PLUGIN_RELAY_MAX_BYTES; 50
+  # MiB). The managed Ingress's proxy-body-size is raised to fit it. A store
+  # the relay reaches at a private address must be listed in
+  # switchCore.outbound.allowedPrivateHosts, and its own NetworkPolicy must
+  # admit switch-core.
+  relayMaxBytes: 52428800
+  # The apps address (PLUGIN_APPS_URL): the public https origin, on a host
+  # that is NOT the dashboard's, at which switch-core serves to browsers the
+  # screens of plug-ins it hosts and the items of plug-ins whose store it
+  # keeps, e.g. https://apps.example.com (no path). A plug-in with hosted
+  # screens or a kept store is refused while this is empty. The chart renders
+  # no Ingress for that host: route every path on it (/apps, /plugins and
+  # /gateway) to switch-core's API port.
+  appsUrl: ""
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:
@@ -259,7 +298,7 @@ switchCore:
   gitlabClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # External Client App for the Salesforce connection (its consumer key and
-  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # secret), with the scopes api, refresh_token and openid, and the
   # callback URL
   # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
   # Without it or one saved under Connectors, Salesforce shows as not set up.
@@ -503,6 +542,13 @@ switchCore:
   # platforms. Leave empty to
   # post the raw switchdash:// deeplink.
   gatewayPublicUrl: ""
+  # Hosts callers reach switch-core at over TLS ended in front of it by
+  # something that sends no forwarded headers it trusts (a load balancer
+  # passing plain TCP, a private link, a tailnet proxy), as host names
+  # (TLS_TERMINATED_HOSTS). Addresses Switch hands an agent from the address
+  # it called (the plug-in relay's) use https on these hosts. The host of an
+  # https gatewayPublicUrl counts without being listed.
+  tlsTerminatedHosts: []
   # switch-core serves the operator dashboard on its own port beside the API,
   # from the build in its image. Its pages answer without credentials, as the
   # gateway's do, and include /agents and /agents/<id>, which agentApiPaths
@@ -697,10 +743,15 @@ switchCore:
   # which updates with Console. A controller that runs
   # another version downloads the package from `url`, refuses it unless its
   # SHA-256 is `sha256`, and installs it and restarts once no agent session
-  # is running on it. Set all three or none; with none, controllers are told
-  # nothing and keep the version they have. A chart from a Switch release
-  # ships with that release's controller package filled in here. To roll
-  # controllers back, point these at the previous release's package.
+  # is running on it. Switch Console also installs this release on the SSH
+  # hosts it sets up, as a controller that updates itself. Set all three or
+  # none; with none, controllers are told nothing and keep the version they
+  # have, and Console sets SSH hosts up with its own controller. A chart from
+  # a Switch release ships with that release's controller package filled in
+  # here. Pointing these at an earlier package doesn't roll controllers back
+  # (they refuse an older version than the one they run), and Console would
+  # install that older release on new SSH hosts: roll a machine back by
+  # installing the older release on it (see the README).
   controllerRelease:
     # x.y.z, or a dev build's x.y.z-<prerelease>.
     version: ""
@@ -719,12 +770,17 @@ switchCore:
   # them while the server runs. An unknown flag stops switch-core at startup.
   # Known flags: ecosystem.show_owners, switch_cloud, hosted_agents,
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
-  # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
+  # Matrix, Rocket.Chat, Webex), zulip_messaging (Zulip alone),
+  # additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
   # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
-  # servers as connectors) and hosted_awake_budgets (hosted agents v2).
+  # servers as connectors), agent_secrets (people give their agents secrets
+  # sealed in Switch Console), plugins (what a workspace installs on top of
+  # Switch: Settings → Plug-ins and their agent tools), local_apps (Local App
+  # Connectors for Blender and Unreal Engine in Switch Console) and
+  # hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are
@@ -740,9 +796,20 @@ switchCore:
   #   SKILL_UPLOAD_MAX_BYTES  (default 26214400 = 25 MiB)
   #   SKILL_MAX_BYTES         (default 65536 = 64 KiB, SKILL.md max)
   #   SKILL_MAX_FILE_BYTES    (default 65536 = 64 KiB, companion file max)
-  #   SKILL_MAX_TOTAL_BYTES   (default 262144 = 256 KiB, total skill max)
-  #   SKILL_MAX_EXTRA_FILES   (default 20, companion files per skill)
+  #   SKILL_MAX_TOTAL_BYTES   (default 262144 = 256 KiB, total skill max;
+  #                            at most 1032192, so a skill fits one delivery)
+  #   SKILL_MAX_EXTRA_FILES   (default 20, companion files per skill; at most 64)
   #   SKILL_MAX_PER_AGENT     (default 16, skills per agent)
+  #   SKILL_MAX_PER_ROOM      (default 16, skills per room; at most
+  #                            SKILL_MAX_ROOM_SKILLS_PER_AGENT)
+  #   SKILL_MAX_ROOM_SKILLS_PER_AGENT  (default 256, room skills one agent
+  #                                     gets; with SKILL_MAX_PER_AGENT, at
+  #                                     most 4096, what a device takes)
+  #   SKILL_MAX_SKILL_ROOMS_PER_AGENT  (default 1000, rooms one agent gets
+  #                                     skills from, most recently used first)
+  #   SKILL_PIECE_DIGEST_CACHE_ENTRIES (default 20000, room-skill digests
+  #                                     each pod keeps so a download reads one
+  #                                     skill; about 200 bytes each; 0 keeps none)
   skills:
     uploadMaxBytes: 26214400
     maxSkillBytes: ""
@@ -750,6 +817,50 @@ switchCore:
     maxTotalBytes: ""
     maxExtraFiles: ""
     maxSkillsPerAgent: ""
+    maxSkillsPerRoom: ""
+    maxRoomSkillsPerAgent: ""
+    maxSkillRoomsPerAgent: ""
+    pieceDigestCacheEntries: ""
+    # Optional S3 object storage for skill files (`skill_blobs`).
+    # Off (`mode: database`) by default: skill files stay inline in Postgres and
+    # no S3 client or credentials are wired.
+    #
+    # Use one bucket and prefix per environment — never share a bucket and prefix
+    # across environments (e.g. staging and production), or `switch-skill-storage
+    # sweep` in one environment can delete another environment's objects.
+    #
+    # Authentication uses the standard AWS SDK credential chain (for example IRSA
+    # on `switchCore.serviceAccount.annotations`). Setting `credentialsSecret`
+    # injects static AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY via secretKeyRef;
+    # static keys override IRSA and are refused when combined with the IRSA
+    # annotation on switchCore.serviceAccount.
+    storage:
+      # "database" (default) or "s3".
+      mode: database
+      s3:
+        # Required when mode is "s3". Use a dedicated bucket per environment.
+        bucket: ""
+        # Optional key prefix (no leading "/", no "//", no ".."). Recommended
+        # so `switch-skill-storage sweep` stays scoped to one environment.
+        prefix: ""
+        # Optional AWS region (falls back to AWS_REGION / AWS_DEFAULT_REGION).
+        region: ""
+        # Optional custom S3-compatible endpoint URL (e.g. MinIO, R2, Ceph).
+        endpointUrl: ""
+        # Optional addressing style: "auto", "path", or "virtual".
+        addressingStyle: ""
+        # Allow a plain http:// endpointUrl on non-loopback hosts (dev only).
+        allowInsecureEndpoint: false
+        # Optional AWS KMS key ID/ARN for SSE-KMS on uploaded skill objects.
+        kmsKeyId: ""
+        # Optional in-process verified blob LRU cache size in bytes (empty uses
+        # switch-core's default; 0 disables the cache).
+        cacheMaxBytes: ""
+        # Optional existing Secret with keys AWS_ACCESS_KEY_ID,
+        # AWS_SECRET_ACCESS_KEY (and optional AWS_SESSION_TOKEN) read via
+        # secretKeyRef. Static keys override IRSA and cannot be combined with
+        # the eks.amazonaws.com/role-arn annotation on switchCore.serviceAccount.
+        credentialsSecret: ""
   # Catalog services turned off on this server, each with the reason people
   # see (DISABLED_SERVICES), e.g. {"google-workspace": "Paused while we review
   # access."}. An empty reason shows "Switched off on this server." People

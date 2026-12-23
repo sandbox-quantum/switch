@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.box_cluster import box_cluster_on
+from switch_core.box_cluster import box_cluster_on, require_box_cluster
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     AgentController,
@@ -81,6 +81,16 @@ from switch_core.visibility.box_provision import (
     provision_open,
     refill_after_claim,
 )
+from switch_core.visibility.box_update_now import (
+    NOT_FOUND,
+    TOO_MANY,
+    PressRefused,
+    busy_agents_on,
+    press,
+    too_many_presses,
+    version_view,
+)
+from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason_in
 from switch_core.visibility.reason_codes import StopReason
 
@@ -514,6 +524,7 @@ async def warm_after_sign_in(
 async def owned_machines(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
@@ -542,7 +553,9 @@ async def owned_machines(
         return {"available": available, "machines": [], "box_elsewhere": box_elsewhere}
     return {
         "available": available,
-        "machines": [await machine_summary(session, machine, workspace)],
+        "machines": [
+            await _with_version(session, factory, machine, workspace, user.id)
+        ],
         "box_elsewhere": box_elsewhere,
     }
 
@@ -630,9 +643,127 @@ async def status(
     machine_id: str,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> dict:
     machine, workspace = await _owned(session, machine_id, user.id)
-    return await machine_summary(session, machine, workspace)
+    return await _with_version(session, factory, machine, workspace, user.id)
+
+
+async def _with_version(
+    session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    viewer_id: str,
+) -> dict:
+    """`machine_summary`, with the box's `version` (`box_update_now`) on a
+    server with a box cluster, its busy agents counted in every workspace the
+    box serves. Absent for a v1 machine and without a box cluster, so a
+    client from before reads what it always did."""
+    summary = await machine_summary(session, machine, workspace)
+    if box_cluster_on() and machine.backend == "box":
+        now = datetime.now(UTC)
+        version = await version_view(session, machine, workspace, viewer_id, now)
+        version["busy_agents"] = await busy_agents_on(factory, machine.id, now)
+        summary["version"] = version
+    return summary
+
+
+class MachineUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["when_idle", "now"]
+    # Whether the person's dialog showed agents busy: `now` stops running
+    # turns only when it did (the server decides from its own view).
+    seen_busy: bool
+    # With `when_idle` on an update that is `still_busy`: wait again.
+    keep_waiting: bool = False
+    # The release the person's page offered (its `version.target`), where the
+    # app says: a press for another is refused `target_changed`. Never an
+    # image or digest; optional, as an app from before doesn't send it.
+    target: str | None = Field(default=None, max_length=32)
+
+
+# A box route: without a box cluster it answers as a route that isn't there.
+@router.post(
+    "/{machine_id}/update",
+    status_code=202,
+    response_model=None,
+    dependencies=[Depends(require_box_cluster)],
+)
+async def update_now(
+    machine_id: str,
+    body: MachineUpdateRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> JSONResponse:
+    """Update the cloud device now, or once its agents are idle
+    (`box_update_now`): 202 with its `version` and whether `now` was taken
+    as `when_idle` (`downgraded`). Only its owner may; refusals answer a
+    plain `detail` and a fixed `code`: 429 `limit` (too many presses a
+    minute, counted first), 404 `not_found` (not a box in the caller's
+    workspace, or not theirs: as the lifecycle route answers, before any
+    lock or audit), 409 `not_available` or `target_changed`, 429
+    `daily_limit` or `busy`. A press while one is under way answers 202 with
+    it. Its cookie is held to the gateway's Origin check
+    (`origin_check.OriginCheckMiddleware`), as every change is."""
+    now = datetime.now(UTC)
+    if await too_many_presses(session, user.id, now):
+        record_route_refusal("update", "limit")
+        return JSONResponse(
+            status_code=429, content={"detail": TOO_MANY, "code": "limit"}
+        )
+    # Read without a lock: someone else's, or no box here, takes none.
+    found = await session.get(CloudMachine, machine_id)
+    if (
+        found is None
+        or found.backend != "box"
+        or found.tenant_id != require_tenant_id()
+        or found.owner_id != user.id
+    ):
+        record_route_refusal("update", "not_found")
+        return JSONResponse(
+            status_code=404, content={"detail": NOT_FOUND, "code": "not_found"}
+        )
+    machine = await CloudMachineStore().locked(session, machine_id)
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if machine is None or workspace is None:
+        record_route_refusal("update", "not_found")
+        return JSONResponse(
+            status_code=404, content={"detail": NOT_FOUND, "code": "not_found"}
+        )
+    try:
+        pressed = await press(
+            session,
+            machine,
+            workspace,
+            user.id,
+            body.mode,
+            body.seen_busy,
+            body.keep_waiting,
+            body.target,
+            bool(await busy_agents_on(factory, machine.id, now)),
+            process_keyed_id_key(),
+            now,
+        )
+    except PressRefused as refused:
+        await session.commit()
+        record_route_refusal("update", refused.code)
+        return JSONResponse(
+            status_code=refused.status,
+            content={"detail": refused.detail, "code": refused.code},
+        )
+    await session.commit()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "version": {
+                **await version_view(session, machine, workspace, user.id, now),
+                "busy_agents": await busy_agents_on(factory, machine.id, now),
+            },
+            "downgraded": pressed.downgraded,
+        },
+    )
 
 
 class MachineLifecycleRequest(BaseModel):
@@ -718,9 +849,12 @@ async def lifecycle(
         if machine.backend == "box"
         else None
     )
-    if blocked is StopReason.PAUSED_BY_SWITCH:
+    if blocked is StopReason.PAUSED_BY_SWITCH or machine.stop_reason in (
+        "paused",
+        "suspended",
+    ):
         raise refusal(route, "paused", 409, MACHINE_PAUSED)
-    if blocked is StopReason.TURNED_OFF_BY_ADMIN:
+    if blocked is StopReason.TURNED_OFF_BY_ADMIN or machine.stop_reason == "turned_off":
         raise refusal(route, "turned_off", 409, MACHINE_TURNED_OFF)
     # Frozen for an operator's move to a v2 box: no owner action until the
     # move goes on or is rolled back.

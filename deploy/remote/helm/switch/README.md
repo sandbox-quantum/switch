@@ -529,6 +529,21 @@ that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
 off for the whole server during an incident, run `switch-auto-route off` in a
 switch-core pod; see `docs/old/decision-routing.md`.
 
+## Plug-ins
+
+Plug-ins are installed from the dashboard, in each workspace. For one whose
+services run outside this chart, say another release in the namespace,
+`plugins.ingressFrom` lists the NetworkPolicy peers, such as that release's
+pods, admitted to switch-core's API port for its stores' change notices and
+its web apps' `/gateway` calls.
+
+A plug-in may instead have Switch serve its screens and keep its items, so
+that it runs nothing of its own. That needs `plugins.appsUrl`, the apps
+address (`PLUGIN_APPS_URL`): a public https origin on a host that is not the
+dashboard's, such as `https://apps.example.com`. The chart renders no Ingress
+for that host; route every path on it (`/apps`, `/plugins` and `/gateway`) to
+switch-core's API port. switch-core answers hosted screens on that host alone.
+
 ## Creation quotas
 
 switch-core limits how much one person and one workspace may create. Each
@@ -599,9 +614,48 @@ its SHA-256 matches, and installs it and restarts once none of its agents has a
 session running. The chart published with a Switch release has these filled in
 with that release's controller package, so upgrading Switch upgrades the
 controllers too. Set all three or none (the chart refuses to render otherwise);
-with none, controllers are told nothing and keep their version. To roll
-controllers back, point the three values at the previous release's package and
-upgrade.
+with none, controllers are told nothing and keep their version. Controllers
+refuse an older version than the one they run (old releases stay validly
+signed), so pointing the values back at an earlier package doesn't roll them
+back: that is done on each machine, by installing the older release there.
+
+**Name a release on the line your devices are on.** A version is on the stable
+line (`0.33.4`) or the development line (`0.33.4-dev.1002.ga99bd0c`, with a
+`-` after `x.y.z`). switch-core names the release only to devices on its line:
+a device on the other line is told nothing, keeps its version and shows
+"Different release line" on its device page. A device's version is on the
+Devices page. Moving a device to the other line means reinstalling it there.
+
+**Rolling out the line rule.** Pods from before it still name a release across
+the line, and controllers from before it don't check the line themselves. A
+development build installed across the line can be older code that doesn't
+start, leaving the device offline. So in the upgrade that brings the rule in,
+and until its old pods have drained:
+
+- keep `controllerRelease` empty, or on the line your self-updating devices
+  are already on; don't move it to the other line in that upgrade;
+- with devices on both lines, keep it empty for the rollout (no device updates
+  meanwhile), and set it again afterwards.
+
+Once every pod has the rule, a release on either line is safe: each pod
+withholds it from devices on the other line. Before upgrading, look on the
+Devices page for devices on the other line from the release you name (a stable
+version on a server that names development builds, or the reverse): from this
+upgrade on they stop updating until reinstalled, so tell their owners or
+reinstall them first.
+
+**Switch Console's standard install.** With a release named in
+`switchCore.controllerRelease`, Switch Console installs that release on the SSH
+hosts it sets up, as a controller that updates itself from here on, instead of
+carrying its own controller there. A published chart already names its own
+release, built from the same commit and so with the start guard: the standard
+install is on as soon as you upgrade, with nothing to name. The only way to
+turn it off is to clear `controllerRelease`, which also stops updates for every
+self-updating device. With no release named, Console installs as before. A host
+with no route to the release URL, without systemd or npm, or not on Linux falls
+back to Console's controller, and Console says why. If you set your own
+release, name one that has the start guard, so these hosts get back on their
+own from a later release that doesn't start.
 
 ## Hosted agents
 
@@ -663,3 +717,198 @@ switchCore:
 **Rolling back** to a release from before hosted agents v2: an older
 switch-core won't start on the upgraded database, so restore the database
 backup taken before the upgrade, then roll the release back.
+
+---
+
+## Skill file storage (optional S3)
+
+Skill files (`skill_blobs`) are stored inline in Postgres by default
+(`switchCore.skills.storage.mode: database`). Operators can move them to an
+S3-compatible bucket without downtime; the database stays the default.
+
+Use **one bucket and prefix per environment** (never share a bucket and prefix
+between staging and production, or `switch-skill-storage sweep` in one
+environment can delete another environment's objects).
+
+### Settings
+
+```yaml
+switchCore:
+  skills:
+    storage:
+      mode: s3                          # "database" (default) or "s3"
+      s3:
+        bucket: "<your-skills-bucket>"  # required when mode is "s3"
+        prefix: "<env>/skills"          # optional, strongly recommended
+        region: "<aws-region>"          # optional; falls back to AWS_REGION / AWS_DEFAULT_REGION
+        endpointUrl: ""                 # optional; for S3-compatible stores (MinIO, R2, Ceph)
+        addressingStyle: ""             # optional: "auto", "path", or "virtual"
+        allowInsecureEndpoint: false    # dev only; allows http:// on non-loopback endpoints
+        kmsKeyId: ""                    # optional; AWS KMS key ID/ARN for SSE-KMS
+        cacheMaxBytes: ""               # optional; in-process verified blob LRU cache bytes (0 disables)
+        credentialsSecret: ""           # optional Secret with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+```
+
+Authentication uses the standard AWS SDK credential chain (for example IRSA via
+`switchCore.serviceAccount.annotations`). Setting `credentialsSecret` mounts
+static `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional
+`AWS_SESSION_TOKEN` via `secretKeyRef`; static keys override IRSA, and the chart
+refuses to render if both `credentialsSecret` and
+`eks.amazonaws.com/role-arn` are set.
+
+> **IRSA note (untested):** switch-core pods set `automountServiceAccountToken: false`
+> by default. While EKS Pod Identity / IRSA webhooks inject their own projected
+> token volume, **IRSA with `automountServiceAccountToken: false` is untested**
+> on this chart. Verify credential delivery on your cluster with
+> `switch-skill-storage check` before switching `mode` to `s3`.
+
+Keep `postgresql.idleInTransactionSessionTimeout`
+(`DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT`) **above 10 s** (the per-transaction
+S3 deadline) so regular skill saves are not aborted while an S3 write is in
+flight. (`switch-skill-storage verify` closes its DB session before calling S3,
+and `migrate`, `sweep`, and the background delete worker run
+`SET LOCAL idle_in_transaction_session_timeout = 0` inside their own
+transactions so an operator timeout cannot kill a delete, migration, or sweep
+mid-flight.) Organization export holds a `REPEATABLE READ` transaction across
+its S3 gets, so a short idle-in-transaction timeout can make an export fail; it
+fails safe (the export fails and the partial archive is removed).
+
+**Restricted DB role required:** `switch-skill-storage` requires the restricted
+database role (`postgresql.requireRestrictedRole: true` /
+`DB_REQUIRE_RESTRICTED_ROLE=true`). With `requireRestrictedRole: false`, the
+command cannot run, and `switch-skill-storage check` refuses plainly.
+
+**Availability note:** With S3 unreachable and a cold in-process blob cache,
+the whole assignment request fails (HTTP 503) for any controller that has an
+S3-backed skill attached.
+
+**Standalone Docker Compose:** `standalone-docker-compose.yml` forwards
+`SKILL_STORAGE` and `SKILL_S3_*` but intentionally omits `AWS_*`. When enabling
+S3 with static credentials on standalone Compose, layer the override file:
+`docker compose -f deploy/local/standalone-docker-compose.yml -f deploy/local/standalone-docker-compose.s3.yml up -d`.
+
+### IAM role policy
+
+Grant object read/write/delete under the configured prefix, plus `ListBucket`
+scoped to that prefix (needed by organization/workspace purge and
+`switch-skill-storage sweep`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::<your-skills-bucket>/<env>/skills/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<your-skills-bucket>",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "<env>/skills/*"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+If `kmsKeyId` (`SKILL_S3_KMS_KEY_ID`) is set for SSE-KMS, also grant the role
+KMS permissions on that key:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "kms:GenerateDataKey",
+    "kms:Decrypt",
+    "kms:DescribeKey"
+  ],
+  "Resource": "arn:aws:kms:<aws-region>:<account-id>:key/<kms-key-id>"
+}
+```
+
+Run `switch-skill-storage check` after setting up the role to verify Put, Get,
+List, and Delete permissions before migrating any data:
+
+```bash
+kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
+```
+
+### Turning S3 storage on
+
+1. Upgrade to a release with the `a4d8e2f19c3b` schema migration (expand-only;
+   existing rows remain `storage='db'`) and **wait until every pod is running
+   the new release** before continuing — older pods cannot read `storage='s3'`
+   rows.
+2. Attach the bucket and credentials with `mode: database` (so pods can read
+   migrated S3 objects while new saves still go to Postgres), roll out, and run
+   `switch-skill-storage check`.
+3. **Take a database backup** before migrating: `migrate --to s3 --execute`
+   clears the inline Postgres `data` column as soon as each object is written
+   and verified in S3.
+4. Copy existing blobs to S3 (dry-run first, then `--execute`):
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3 --execute
+   ```
+5. Verify every S3 blob against its SHA-256 digest:
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage verify --deep
+   ```
+6. Switch `switchCore.skills.storage.mode` to `s3` and roll out.
+7. Run `switch-skill-storage migrate --to s3 --execute` once more to move any
+   blobs written while pods were rolling.
+
+### Rolling back to database storage
+
+1. Switch `switchCore.skills.storage.mode` back to `database` (keeping
+   `s3.bucket` and credentials attached so pods can still read S3 rows) and roll
+   out.
+2. Copy all S3 blobs back into Postgres (this **leaves the objects in S3**):
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to database --execute
+   ```
+   If any object is missing or corrupt in S3, `migrate` skips it, finishes
+   migrating all remaining blobs and workspaces, prints the affected workspace,
+   digest, and skills, and exits non-zero. To clear a row left at `s3`, either
+   restore the object version from bucket versioning and re-run
+   `migrate --to database --execute`, or delete the skills that `migrate` /
+   `verify` named.
+3. Confirm `switch-skill-storage status` reports `0` S3 files across all
+   workspaces.
+4. Clean up the leftover S3 objects: either run
+   `switch-skill-storage sweep --execute` **before** removing the bucket
+   settings, or remove the bucket settings and empty the bucket/prefix directly
+   afterwards.
+5. Remove `s3.bucket` and credentials and roll out.
+
+### Routine cleanup (`switch-skill-storage sweep`)
+
+Run `switch-skill-storage sweep` (dry-run by default; add `--execute` to delete)
+periodically (for example weekly or monthly) and after S3 outages, pod crashes,
+or rollbacks. It removes:
+- orphaned objects left by crashed uploads or failed/dropped single-skill
+  deletes (synchronized against in-flight saves via a rolled-back placeholder
+  row),
+- leftover S3 objects for rows now stored in Postgres (`storage='db'`),
+- objects belonging to deleted workspaces (confirmed via foreign-key check), and
+- stale `.probe/` objects older than 1 hour.
+
+`sweep` refuses an empty `SKILL_S3_PREFIX` unless `--whole-bucket` is passed.
+
+**Schema downgrade rule:** Alembic `downgrade` of revision `a4d8e2f19c3b`
+refuses to run while any `skill_blobs` row has `storage='s3'`. Always complete
+the rollback steps above before downgrading the schema.
+
+For bucket versioning, noncurrent expiry, and post-restore verification, see
+[`BACKUP.md`](BACKUP.md).

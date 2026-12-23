@@ -124,10 +124,14 @@ class Process:
         async def require_room_member(agent_id: str, room_id: str) -> Any:
             return SimpleNamespace(id=room_id)
 
+        async def note_rooms_used(*_: object) -> None:
+            return None
+
         return SimpleNamespace(
             connections=self.registry,
             event_buffer=self.buffer,
             require_room_member=require_room_member,
+            note_rooms_used=note_rooms_used,
         )
 
 
@@ -1841,6 +1845,10 @@ class TestTheRecheck:
         no longer waiting, so a pass that took any keeps no fingerprint, and
         the next one reads."""
         _, b = processes
+        # Stop background signal/watcher loops so no concurrent recheck_all()
+        # runs after the pass that takes the command and re-populates
+        # `_fingerprints` before the assertion.
+        await _stop_process(b)
         await b.shared.recheck_all()
         async with session_factory() as session:
             session.add(

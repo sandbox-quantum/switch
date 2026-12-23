@@ -20,10 +20,12 @@ from typing import TYPE_CHECKING, Any
 from switch_core.events import (
     AgentRuntimeStateEvent,
     CommandEvent,
+    ItemChange,
     LlmCallReport,
     SwitchEvent,
     ToolCallReport,
 )
+from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.transport import (
     DeliveryDeferred,
     InboundCustomEvent,
@@ -292,6 +294,7 @@ class Consumer[ActorT: Actor[Any]]:
             AgentRuntimeStateEvent,
             "on_agent_runtime_state",
         ),
+        ITEM_EVENT_TYPE: (ItemChange, "on_item_change"),
     }
 
     async def _handle_custom_event(
@@ -402,3 +405,7 @@ class Consumer[ActorT: Actor[Any]]:
         self, room: RoomRef, event: AgentRuntimeStateEvent
     ) -> None:
         pass
+
+    async def on_item_change(self, room: RoomRef, event: ItemChange) -> None:
+        """Nothing: an item change is for the room's chat streams alone, and
+        a messaging platform is never told of it."""

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorsPage from "./ConnectorsPage";
@@ -373,7 +373,7 @@ describe("the Connectors catalogue", () => {
     expect((screen.getByRole("button", { name: "Connect Google Workspace" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("stays on Discover after connecting the first one", async () => {
+  it("goes on to the connector's page to add agents after connecting from the card's plus", async () => {
     signedIn();
     const connections = [datadog, google];
     answer({
@@ -385,13 +385,9 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect Datadog" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("API key"), { target: { value: "dd-key" } });
-    connections[0] = { ...datadog, status: "active", can_revoke: true };
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
-    expect(await screen.findByRole("img", { name: "Datadog connected" })).toBeTruthy();
-    expect(screen.getByText("Connected Datadog.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Discover" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText("Google Workspace")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors/datadog?addAgents=1"));
   });
 
   it("says why a sign-in could not start", async () => {
@@ -733,27 +729,68 @@ describe("the Connectors catalogue", () => {
     expect(within(categories).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("Stripe")).toBeTruthy();
 
-    // Pick Stable only from the top-toolbar dropdown; rescues searching for a beta connector
-    fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Stable only/ }));
+    // Uncheck Beta in the filter menu; a search for a beta connector offers to show it.
+    fireEvent.click(screen.getByRole("button", { name: "Connector filters" }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Custom/ })).toBeNull();
+    const beta = await screen.findByRole("menuitemcheckbox", { name: /Beta/ });
+    expect(beta.getAttribute("aria-checked")).toBe("true");
+    expect(beta.textContent).toContain("2");
+    fireEvent.click(beta);
     expect(screen.getByText("Google Workspace")).toBeTruthy();
     expect(screen.queryByText("Zoom")).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "zoom" } });
-    expect(screen.getByText(/No stable matches/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Show beta result" }));
+    expect(screen.getByText(/hidden by your filters/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show it" }));
     expect(screen.getByText("Zoom")).toBeTruthy();
 
-    // Clear search and pick Beta only from the dropdown; searching a stable connector keeps Beta only and shows rescue banner
+    // Uncheck Stable instead; a search for a stable connector offers to show it.
     fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Beta only/ }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Stable/ }));
     expect(screen.getByText("Stripe")).toBeTruthy();
     expect(screen.queryByText("Google Workspace")).toBeNull();
     fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "google" } });
-    expect(screen.getByText(/No beta matches/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Show stable result" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show it" }));
     expect(screen.getByText("Google Workspace")).toBeTruthy();
+  });
+
+  it("narrows to built-in or custom connectors from the filter menu", async () => {
+    signedIn();
+    const acme = serviceConnection({
+      slug: "custom-0a1b2c3d",
+      name: "Acme CRM",
+      category: "CRM",
+      custom: {
+        audience: "personal",
+        added_by: { id: "me", name: "Ada" },
+        added_at: "2026-12-01T10:00:00Z",
+        url: "https://mcp.acme.example/mcp",
+        header_name: null,
+        header_prefix: null,
+        icon_data_url: null,
+        can_edit: true,
+        can_change_audience: false,
+      },
+    });
+    answer({ "GET /service-connections": { connections: [google, datadog, acme] } });
+    renderPage();
+
+    expect(await screen.findByText("Acme CRM")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Connector filters" }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Beta/ })).toBeNull();
+    const custom = await screen.findByRole("menuitemcheckbox", { name: /Custom/ });
+    expect(custom.textContent).toContain("1");
+    expect(screen.getByRole("menuitemcheckbox", { name: /Built-in/ }).textContent).toContain("2");
+
+    fireEvent.click(custom);
+    expect(screen.queryByText("Acme CRM")).toBeNull();
+    expect(screen.getByText("Datadog")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connector filters" }).textContent).toContain("Built-in");
+
+    fireEvent.click(custom);
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Built-in/ }));
+    expect(screen.getByText("Acme CRM")).toBeTruthy();
+    expect(screen.queryByText("Datadog")).toBeNull();
   });
 
   it("keeps category pills visible while a category filter is active and search narrows to one other category", async () => {

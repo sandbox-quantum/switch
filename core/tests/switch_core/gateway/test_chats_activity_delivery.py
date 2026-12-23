@@ -47,6 +47,7 @@ async def test_one_update_reads_one_room_and_one_step(
             chats.service,
             TENANT,
             chats.alice,
+            None,
             _step_change(agent, room_id, "tool-7", 1),
             sent,
         )
@@ -60,6 +61,7 @@ async def test_one_update_reads_one_room_and_one_step(
             chats.service,
             TENANT,
             chats.alice,
+            None,
             _step_change(agent, room_id, "tool-7", 1),
             sent,
         )
@@ -68,7 +70,12 @@ async def test_one_update_reads_one_room_and_one_step(
     # Without a step named (an older announcement): the turn is reread.
     with statement_counts.scope("turn") as turn:
         frames = await _activity_frames(
-            chats.service, TENANT, chats.alice, _turn_change(agent, room_id, "t1"), sent
+            chats.service,
+            TENANT,
+            chats.alice,
+            None,
+            _turn_change(agent, room_id, "t1"),
+            sent,
         )
     assert frames is not None and len(frames) == 50
     assert turn.count == 3
@@ -83,7 +90,12 @@ async def test_a_viewer_taken_out_of_the_room_gets_nothing_more(
     await _step(chats, agent, room_id, "t1", "turn", 1)
     sent: dict[tuple[str, str, str, str], int] = {}
     first = await _activity_frames(
-        chats.service, TENANT, chats.bob, _step_change(agent, room_id, "turn", 1), sent
+        chats.service,
+        TENANT,
+        chats.bob,
+        None,
+        _step_change(agent, room_id, "turn", 1),
+        sent,
     )
     assert first is not None and len(first) == 1
 
@@ -102,6 +114,7 @@ async def test_a_viewer_taken_out_of_the_room_gets_nothing_more(
             chats.service,
             TENANT,
             chats.bob,
+            None,
             _step_change(agent, room_id, "turn", 2),
             sent,
         )
@@ -118,6 +131,7 @@ async def test_a_viewer_taken_out_of_the_room_gets_nothing_more(
             chats.service,
             TENANT,
             chats.bob,
+            None,
             _step_change(agent, room_id, "turn", 3),
             sent,
         )

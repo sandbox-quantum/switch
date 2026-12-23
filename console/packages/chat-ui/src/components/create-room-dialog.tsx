@@ -1,8 +1,8 @@
+import { chatFailure, failureText } from '@switch-console/switch-client/model/failures';
 import { observer } from 'mobx-react-lite';
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { RemoteBridge } from '../contracts/switch-servers';
 import { newRoomMessage } from '../model/ask-buddy-messages';
-import { chatFailure, failureText } from '../model/failures';
 import {
   bridgePersonParticipant,
   carryPicks,

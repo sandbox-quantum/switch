@@ -29,7 +29,14 @@ import type {
   ProviderTurnStartResult,
   TurnAttachment,
 } from '../adapter';
-import type { TokenUsage, TurnOutcome, UsageLimit, UserInputAnswers } from '../events';
+import type {
+  Compaction,
+  ContextFill,
+  TokenUsage,
+  TurnOutcome,
+  UsageLimit,
+  UserInputAnswers,
+} from '../events';
 import type { ProviderRuntimeEvent } from '../events';
 import { ChatProjector, ITEM_PART_CHARACTERS, itemParts } from '../session-v1/chat-projector';
 import { ATTACHMENT_MIME_TYPES } from './attachments';
@@ -37,6 +44,7 @@ import { Journal } from './journal';
 import { fitModelCatalog } from './model-catalog';
 import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
+import { MESSAGE_COMMAND_BYTES } from './room-prompt';
 import { ToolDetailBuffer } from './tool-detail-buffer';
 import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
 import {
@@ -75,6 +83,24 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
         })
       )
       .optional(),
+    // How full the context was as the turn ended; absent when the provider
+    // never says, or from a host that predates it.
+    context: z
+      .object({
+        usedTokens: z.number().int().nonnegative(),
+        windowTokens: z.number().int().positive().nullable(),
+      })
+      .optional(),
+    // The compactions the provider made during the turn; absent when none.
+    compactions: z
+      .array(
+        z.object({
+          trigger: z.enum(['auto', 'manual', 'early']),
+          tokensBefore: z.number().int().nonnegative().nullable(),
+          tokensAfter: z.number().int().nonnegative().nullable(),
+        })
+      )
+      .optional(),
   }),
   z.object({ type: z.literal('native'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('stopped') }),
@@ -103,6 +129,19 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
 const HISTORY_SETTLED = new Set(['HISTORY_IMPORTED', 'HISTORY_UNAVAILABLE']);
 /** The title of a message sent into a running turn with an outcome nobody knows. */
 const UNKNOWN_DELIVERY = 'Sent to the running turn; the agent may not have received it';
+
+/** How long a turn's end waits for the provider to say how full its context is. */
+const CONTEXT_READ_MS = 3000;
+/** How long an early compaction waits after a turn for the provider to report the session ready. */
+const READY_AFTER_TURN_MS = 15_000;
+
+/** What a turn's end tells Switch beyond its status. */
+export type TurnEnd = {
+  usage: TokenUsage[];
+  errorKind: TurnErrorKind | null;
+  context: ContextFill | null;
+  compactions: Compaction[];
+};
 type RecordEntry = z.infer<typeof hostInboxRecordSchema>;
 /**
  * What a box's session host does beyond Console's (`box/session-host-box`):
@@ -156,6 +195,12 @@ export type HostSessionStart = {
    * per agent, whether a room is shown any of it, and drops it otherwise.
    */
   toolDetail?: boolean;
+  /**
+   * Compact the provider's context as soon as a turn ends with at least this
+   * many tokens in it, before the next turn starts. Null or absent leaves
+   * compaction to the provider.
+   */
+  compactAtTokens?: number | null;
   /**
    * Told each time the provider asks to run a connector's tool, before the
    * request is published, so a notice it raises comes ahead of the card.
@@ -225,11 +270,21 @@ export class HostedSession {
    * or following the conversation brought here.
    */
   private readonly unaskedTurns = new Set<string>();
+  /**
+   * What was sent into each running turn, in order: true for a room message
+   * passed as context, false for a message someone sent. A provider reads
+   * them oldest first, so the ones it left unread are the last.
+   */
+  private readonly steeredInTurn = new Map<string, boolean[]>();
   /** Turns whose posts to the room were refused, with the last refusal. */
   private readonly failedPosts = new Map<string, string>();
   private readonly usage = new Map<string, TokenUsage[]>();
   /** Why each failed turn failed, as `turnErrorKind` reads it. */
   private readonly errorKinds = new Map<string, TurnErrorKind>();
+  /** How full the context was as each turn ended. */
+  private readonly contexts = new Map<string, ContextFill>();
+  /** The compactions each turn made, while it runs and once it has ended. */
+  private readonly compactions = new Map<string, Compaction[]>();
   private readonly resumeOperations = new Set<string>();
   private readonly queue: Command[] = [];
   private readonly questions = new Map<string, PendingQuestion>();
@@ -251,6 +306,12 @@ export class HostedSession {
   private resetting = false;
   private resetPending = false;
   private decisionPending = false;
+  /** Compacting early between turns: the next turn waits for it. */
+  private compacting = false;
+  /** An early compaction left the context past the threshold; none is tried until it is under it. */
+  private earlyCompactionStalled = false;
+  /** Waiting for the provider to report the session ready after a turn, to compact early. */
+  private readonly readyWaiters = new Set<() => void>();
   private decisionCode = 'RESET_OUTCOME_UNKNOWN';
   private readonly unsubscribe: () => void;
   private readonly timer: ReturnType<typeof setInterval>;
@@ -306,6 +367,8 @@ export class HostedSession {
         this.finished.add(record.commandId);
         if (record.usage) this.usage.set(record.commandId, record.usage);
         if (record.errorKind) this.errorKinds.set(record.commandId, record.errorKind);
+        if (record.context) this.contexts.set(record.commandId, record.context);
+        if (record.compactions) this.compactions.set(record.commandId, record.compactions);
       }
       if (record.type === 'native') this.nativeId = record.nativeSessionId;
       if (record.type === 'stopped') this.stopped = true;
@@ -737,25 +800,249 @@ export class HostedSession {
   }
 
   /** Reads how full the context window is and publishes it; unknown when the read fails. */
-  private async refreshContext(): Promise<void> {
-    if (!this.adapter.contextUsage) return;
-    const { sessionId, epoch } = this.config.session;
-    let usage: Awaited<ReturnType<NonNullable<ProviderAdapter['contextUsage']>>> = null;
+  private async refreshContext(): Promise<ContextFill | null> {
+    const { epoch } = this.config.session;
+    const context = await this.measureContext();
+    if (epoch === this.config.session.epoch) await this.publishContext(context);
+    return context;
+  }
+
+  /**
+   * How full the context window is now, as the provider measures it: null when
+   * it has not said, when it cannot, or when it took longer than
+   * `CONTEXT_READ_MS` to answer.
+   */
+  private async measureContext(): Promise<ContextFill | null> {
+    if (!this.adapter.contextUsage) return null;
+    const { sessionId } = this.config.session;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      usage = await this.adapter.contextUsage(sessionId);
+      const usage = await Promise.race([
+        this.adapter.contextUsage(sessionId),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error(`no answer within ${CONTEXT_READ_MS} ms`)),
+            CONTEXT_READ_MS
+          );
+        }),
+      ]);
+      if (!usage) return null;
+      return {
+        usedTokens: Math.max(0, Math.round(usage.usedTokens)),
+        windowTokens:
+          usage.windowTokens && usage.windowTokens > 0 ? Math.round(usage.windowTokens) : null,
+      };
     } catch (error) {
       console.warn(`Could not read context usage for session ${sessionId}: ${String(error)}`);
+      return null;
+    } finally {
+      clearTimeout(timeout);
     }
-    if (this.shuttingDown || this.resetting || epoch !== this.config.session.epoch) return;
-    this.config.session.context = usage
-      ? {
-          usedTokens: Math.max(0, Math.round(usage.usedTokens)),
-          windowTokens:
-            usage.windowTokens && usage.windowTokens > 0 ? Math.round(usage.windowTokens) : null,
-          updatedAt: new Date().toISOString(),
-        }
+  }
+
+  private noteContext(context: ContextFill | null): void {
+    if (!this.adapter.contextUsage) return;
+    this.config.session.context = context
+      ? { ...context, updatedAt: new Date().toISOString() }
       : null;
+  }
+
+  private async publishContext(context: ContextFill | null): Promise<void> {
+    if (!this.adapter.contextUsage || this.shuttingDown || this.resetting) return;
+    this.noteContext(context);
     await this.publish({ type: 'session.upsert', session: structuredClone(this.config.session) });
+  }
+
+  /** Marks the session busy compacting and measures the context about to be compacted. */
+  private async startCompaction(): Promise<ContextFill | null> {
+    this.config.session.status = 'running';
+    await this.publish({
+      type: 'session.upsert',
+      session: structuredClone(this.config.session),
+    });
+    await this.publish({
+      type: 'notice',
+      level: 'info',
+      code: 'COMPACTION_STARTED',
+      message: 'Compacting provider context…',
+    });
+    return this.measureContext();
+  }
+
+  /**
+   * Has the provider compact its context, measured at `before`, and measures
+   * it again once every event the compaction raised is in. A compaction that
+   * fails, or whose outcome is unknown, faults the host.
+   */
+  private async compactContext(
+    before: ContextFill | null
+  ): Promise<{ before: ContextFill | null; after: ContextFill | null }> {
+    let timeout: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([
+        this.adapter.compactSession!(this.config.session.sessionId),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('Native compaction outcome is unknown after 180 seconds.')),
+            180000
+          );
+        }),
+      ]);
+      await this.eventSerial;
+      return { before, after: await this.measureContext() };
+    } catch (error) {
+      await this.fail(error);
+      throw error;
+    } finally {
+      clearTimeout(timeout!);
+    }
+  }
+
+  private async finishCompaction(after: ContextFill | null, message: string): Promise<void> {
+    await this.publish({ type: 'notice', level: 'info', code: 'COMPACTION_COMPLETED', message });
+    this.config.session.status = 'ready';
+    this.noteContext(after);
+    await this.publish({
+      type: 'session.upsert',
+      session: structuredClone(this.config.session),
+    });
+  }
+
+  /**
+   * After a turn: compacts early when the turn left the context at or past
+   * the agent's threshold, then starts the next turn. The compaction waits
+   * for the provider to say it is ready again, which some say only after the
+   * turn has ended; no turn starts in the meantime.
+   */
+  private async afterTurn(turnId: string, context: ContextFill | null): Promise<void> {
+    if (this.compactsEarly(context)) {
+      this.compacting = true;
+      try {
+        if (await this.settledReady()) await this.compactEarly(turnId, context!);
+      } finally {
+        this.compacting = false;
+      }
+    }
+    await this.runNext();
+  }
+
+  /**
+   * Whether the context a turn left is due an early compaction. One that
+   * did not bring the context under the threshold is not tried again until
+   * the context has been under it, so a threshold below what the session
+   * cannot shed does not compact after every turn.
+   */
+  private compactsEarly(context: ContextFill | null): boolean {
+    const threshold = this.config.compactAtTokens;
+    if (!threshold || !context) return false;
+    if (context.usedTokens < threshold) {
+      this.earlyCompactionStalled = false;
+      return false;
+    }
+    return (
+      !this.earlyCompactionStalled &&
+      this.config.session.capabilities.compact &&
+      Boolean(this.adapter.compactSession) &&
+      this.activeTurn === null &&
+      !this.compacting &&
+      !this.awaitingAnswer() &&
+      !this.shuttingDown &&
+      !this.stopped &&
+      !this.fault &&
+      !this.resetting &&
+      !this.decisionPending
+    );
+  }
+
+  /**
+   * Waits up to `READY_AFTER_TURN_MS` for the provider to report the session
+   * ready, and says whether it is, with nothing standing in the way of a
+   * compaction.
+   */
+  private async settledReady(): Promise<boolean> {
+    if (this.config.session.status !== 'ready') {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.readyWaiters.delete(done);
+          resolve();
+        };
+        timer = setTimeout(done, READY_AFTER_TURN_MS);
+        this.readyWaiters.add(done);
+      });
+    }
+    return (
+      this.config.session.status === 'ready' &&
+      this.activeTurn === null &&
+      !this.awaitingAnswer() &&
+      !this.shuttingDown &&
+      !this.stopped &&
+      !this.fault &&
+      !this.resetting &&
+      !this.decisionPending
+    );
+  }
+
+  private async compactEarly(turnId: string, context: ContextFill): Promise<void> {
+    const threshold = this.config.compactAtTokens!;
+    await this.startCompaction();
+    const { before, after } = await this.compactContext(context);
+    const stalled = after !== null && after.usedTokens >= threshold;
+    this.earlyCompactionStalled = stalled;
+    await this.finishCompaction(
+      after,
+      `Compacted the provider context early, past ${tokenCount(threshold)} tokens${compactedSize(before, after)}.`
+    );
+    if (stalled)
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'EARLY_COMPACTION_STALLED',
+        message: `Compacting left ${tokenCount(after.usedTokens)} tokens in context, still past ${tokenCount(threshold)}; it is not compacted early again until it is under that.`,
+      });
+    await this.noteCompactedEarly(turnId, context, after);
+  }
+
+  /**
+   * Adds an early compaction to the turn that set it off, with the context it
+   * left, and reports the turn again: its summary says it, rather than a
+   * message of its own.
+   */
+  private async noteCompactedEarly(
+    turnId: string,
+    before: ContextFill,
+    after: ContextFill | null
+  ): Promise<void> {
+    const turn = this.snapshot().turns.find((entry) => entry.turnId === turnId);
+    if (!turn || this.shuttingDown || this.stopped || this.resetting) return;
+    const compactions = [
+      ...(this.compactions.get(turnId) ?? []),
+      {
+        trigger: 'early' as const,
+        tokensBefore: before.usedTokens,
+        tokensAfter: after?.usedTokens ?? null,
+      },
+    ];
+    const context = after ?? this.contexts.get(turnId) ?? null;
+    const usage = this.usage.get(turnId) ?? [];
+    const errorKind = this.errorKinds.get(turnId) ?? null;
+    await this.inbox.append({
+      type: 'finished',
+      commandId: turnId,
+      ...(errorKind !== null ? { errorKind } : {}),
+      ...(usage.length > 0 ? { usage } : {}),
+      ...(context ? { context } : {}),
+      compactions,
+    });
+    this.compactions.set(turnId, compactions);
+    if (context) this.contexts.set(turnId, context);
+    await this.publish({
+      type: 'turn.upsert',
+      turnId,
+      commandId: turn.commandId,
+      status: turn.status,
+    });
   }
 
   private async refreshModels(): Promise<void> {
@@ -940,6 +1227,16 @@ export class HostedSession {
     return this.errorKinds.get(turnId) ?? null;
   }
 
+  /** What Switch is told about `turnId` once it has ended. */
+  endOf(turnId: string): TurnEnd {
+    return {
+      usage: this.usageOf(turnId),
+      errorKind: this.errorKindOf(turnId),
+      context: this.contexts.get(turnId) ?? null,
+      compactions: this.compactions.get(turnId) ?? [],
+    };
+  }
+
   /**
    * The agent did something through a Switch tool (posted, or acted in some
    * other way): the running turn has answered, so the host has nothing to
@@ -949,9 +1246,16 @@ export class HostedSession {
     if (this.activeTurn) this.actedTurns.add(this.activeTurn);
   }
 
-  /** The agent's post to a room landed: a refused post earlier in the turn is not reported. */
-  agentPostedToRoom(): void {
-    if (this.activeTurn) this.postedTurns.add(this.activeTurn);
+  /**
+   * The agent's post to a room landed. When that is the room the running turn
+   * came from, or the room is not known (older server), the turn has answered,
+   * so the host has nothing to post for it. A post to another room (`room_id`)
+   * leaves the asking room still waiting.
+   */
+  agentPostedToRoom(roomId?: string): void {
+    if (!this.activeTurn) return;
+    const origin = this.originOf(this.activeTurn)?.roomId;
+    if (roomId === undefined || !origin || roomId === origin) this.postedTurns.add(this.activeTurn);
   }
 
   /**
@@ -964,9 +1268,17 @@ export class HostedSession {
     this.unaskedTurns.add(commandId);
   }
 
-  /** A post to the room in the running turn was refused: why, the last one kept. */
-  agentPostFailed(reason: string): void {
-    if (this.activeTurn) this.failedPosts.set(this.activeTurn, reason);
+  /**
+   * A post in the running turn was refused: why, the last one kept — only when
+   * it was meant for the asking room (or the room is not known), so an error
+   * from another room (roster, roles, Trust reason) is never echoed here.
+   */
+  agentPostFailed(reason: string, roomId?: string): void {
+    if (!this.activeTurn) return;
+    const origin = this.originOf(this.activeTurn)?.roomId;
+    if (roomId === undefined || !origin || roomId === origin) {
+      this.failedPosts.set(this.activeTurn, reason);
+    }
   }
 
   /** Where the command that started `turnId` came from, if a command started it. */
@@ -1079,6 +1391,93 @@ export class HostedSession {
     return result;
   }
 
+  /**
+   * Offer a room message nobody asked the agent to the turn running now, as
+   * context for it (`roomContextText`). Taken into that turn when the
+   * provider can steer and the turn is ready for it, and otherwise dropped:
+   * never queued and never a turn of its own, since nothing was asked. The
+   * next message the agent is asked in the room brings the room's messages
+   * with it, this one included. Resolves true when the turn took it.
+   *
+   * Serialised with commands, so it cannot slip between a turn ending and
+   * the next one starting. Nothing is journaled: a message offered while the
+   * host restarts is simply not taken.
+   */
+  offerContext(input: { contextId: string; text: string; origin: Origin }): Promise<boolean> {
+    const result = this.serial.then(() => this.takeContext(input));
+    this.serial = result.catch(() => {});
+    return result;
+  }
+
+  private async takeContext(input: {
+    contextId: string;
+    text: string;
+    origin: Origin;
+  }): Promise<boolean> {
+    if (this.shuttingDown || this.stopped || this.fault || this.decisionPending) return false;
+    if (!this.adapter.capabilities.steering) return false;
+    const running = this.activeTurn;
+    // Into a turn the provider has, and that waits on nobody: a turn waiting
+    // on a question or an approval would read it as the answer.
+    if (running === null || !this.dispatched.has(running) || this.awaitingAnswer()) return false;
+    // Only into a turn the same room asked for: a room's talk is no business
+    // of a turn for another room, or of a private one.
+    if (this.originOf(running)?.roomId !== input.origin.roomId) return false;
+    let result: ProviderTurnStartResult;
+    try {
+      result = await this.adapter.sendTurn({
+        sessionId: this.config.session.sessionId,
+        turnId: input.contextId,
+        expectedTurnId: running,
+        text: input.text,
+        attachments: [],
+      });
+    } catch (error) {
+      if (error instanceof SteerNotSentError) return false;
+      // Sent or not, nobody knows; it is context, so it is not offered again.
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'CONTEXT_UNKNOWN',
+        message: `A room message passed to the running turn as context may not have reached it: ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return false;
+    }
+    if (result.steeredInto !== running) {
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'CONTEXT_UNKNOWN',
+        message: `The provider did not take a room message into turn ${running} as context${result.steeredInto ? ` but into ${result.steeredInto}` : ''}.`,
+      });
+      return false;
+    }
+    this.noteSteered(running, true);
+    // Shown in the turn without a delivery: a steered message marks the
+    // message it came from as being worked on, and nobody asked this one.
+    await this.publish({
+      type: 'item.upsert',
+      item: {
+        itemId: `context-${input.contextId}`,
+        turnId: running,
+        revision: 1,
+        kind: 'user-message',
+        status: 'completed',
+        title: '',
+        text: input.text,
+        attachments: [],
+        origin: input.origin,
+      },
+    });
+    return true;
+  }
+
+  private noteSteered(turnId: string, context: boolean): void {
+    const sent = this.steeredInTurn.get(turnId);
+    if (sent) sent.push(context);
+    else this.steeredInTurn.set(turnId, [context]);
+  }
+
   /** Resolves once every command and outcome queued before it has been taken or refused. */
   barrier(): Promise<void> {
     const result = this.serial.then(() => {});
@@ -1147,7 +1546,7 @@ export class HostedSession {
         throw new Error(
           'UNSUPPORTED_CAPABILITY: the selected provider cannot steer a running turn.'
         );
-      if (eventBytes(command) > 60 * 1024)
+      if (eventBytes(command) > MESSAGE_COMMAND_BYTES)
         throw new Error('PAYLOAD_TOO_LARGE: message exceeds the local host limit.');
       if (body.attachments.length && !this.config.stageAttachments)
         throw new Error('UNSUPPORTED_CAPABILITY: attachment staging is not configured.');
@@ -1179,6 +1578,7 @@ export class HostedSession {
         this.decisionPending && body.type === 'session.reset' && session.status === 'error';
       if (
         this.activeTurn ||
+        this.compacting ||
         this.queue.length ||
         (session.status !== 'ready' && !decisionReset) ||
         this.snapshot().requests.some((r) => r.state === 'open' || r.state === 'submitting')
@@ -1245,47 +1645,11 @@ export class HostedSession {
       } else if (body.type === 'session.compact') {
         await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
         this.dispatched.add(command.commandId);
-        this.config.session.status = 'running';
-        await this.publish({
-          type: 'session.upsert',
-          session: structuredClone(this.config.session),
-        });
-        await this.publish({
-          type: 'notice',
-          level: 'info',
-          code: 'COMPACTION_STARTED',
-          message: 'Compacting provider context…',
-        });
-        let timeout: ReturnType<typeof setTimeout>;
-        try {
-          await Promise.race([
-            this.adapter.compactSession!(session.sessionId),
-            new Promise<never>((_, reject) => {
-              timeout = setTimeout(
-                () => reject(new Error('Native compaction outcome is unknown after 180 seconds.')),
-                180000
-              );
-            }),
-          ]);
-          await this.eventSerial;
-          await this.publish({
-            type: 'notice',
-            level: 'info',
-            code: 'COMPACTION_COMPLETED',
-            message: 'Provider context compaction completed. The transcript remains available.',
-          });
-          this.config.session.status = 'ready';
-          await this.publish({
-            type: 'session.upsert',
-            session: structuredClone(this.config.session),
-          });
-          void this.refreshContext().catch((error: unknown) => this.fail(error));
-        } catch (error) {
-          await this.fail(error);
-          throw error;
-        } finally {
-          clearTimeout(timeout!);
-        }
+        const { before, after } = await this.compactContext(await this.startCompaction());
+        await this.finishCompaction(
+          after,
+          `Provider context compaction completed${compactedSize(before, after)}. The transcript remains available.`
+        );
       } else if (body.type === 'session.model.set') {
         await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
         this.dispatched.add(command.commandId);
@@ -1438,7 +1802,7 @@ export class HostedSession {
   private async queueMessage(command: Command): Promise<void> {
     if (command.body.type !== 'message.send') return;
     const turnId = command.commandId;
-    const wasQueued = this.activeTurn !== null || this.queue.length > 0;
+    const wasQueued = this.activeTurn !== null || this.compacting || this.queue.length > 0;
     await this.publish({
       type: 'turn.upsert',
       turnId,
@@ -1529,6 +1893,7 @@ export class HostedSession {
     // The turn now answers this message too: one asked of the agent makes
     // a turn that was only offered to it owe the room a reply.
     if (!this.unaskedTurns.delete(command.commandId)) this.unaskedTurns.delete(expectedTurnId);
+    this.noteSteered(expectedTurnId, false);
     await this.publishSteered(command, expectedTurnId, null);
     return true;
   }
@@ -1562,7 +1927,8 @@ export class HostedSession {
   }
 
   private async runNext(): Promise<void> {
-    if (this.activeTurn || this.shuttingDown || this.stopped || this.fault) return;
+    if (this.activeTurn || this.compacting || this.shuttingDown || this.stopped || this.fault)
+      return;
     const command = this.queue.shift();
     if (!command || command.body.type !== 'message.send') return;
     this.activeTurn = command.commandId;
@@ -1764,19 +2130,26 @@ export class HostedSession {
     // A turn whose every post was refused ended in silence as far as the room
     // could tell: it is told that, once, unless the turn failed and says so already.
     const provider = this.config.session.provider;
+    const scrubbedDetail =
+      detail !== null && this.config.redactions ? this.config.redactions.text(detail) : detail;
+    const scrubbedFailedPost =
+      failedPost !== null && this.config.redactions
+        ? this.config.redactions.text(failedPost)
+        : failedPost;
     const failure =
       source === 'provider'
-        ? explainTurnFailure({ provider, message: detail, errorKind, usageLimit })
-        : unexplainedFailure(detail);
-    const body =
+        ? explainTurnFailure({ provider, message: scrubbedDetail, errorKind, usageLimit })
+        : unexplainedFailure(scrubbedDetail);
+    const rawBody =
       usageLimit !== null
         ? usageLimitReply(failure, provider)
-        : failedPost !== null && outcome !== 'error'
-          ? postFailedReply(failedPost)
+        : scrubbedFailedPost !== null && outcome !== 'error'
+          ? postFailedReply(scrubbedFailedPost)
           : (acted || unasked) && outcome === 'completed'
             ? null
-            : unpostedReply(outcome, detail, failure, provider);
-    if (body === null) return;
+            : unpostedReply(outcome, scrubbedDetail, failure, provider);
+    if (rawBody === null) return;
+    const body = this.config.redactions ? this.config.redactions.text(rawBody) : rawBody;
     await this.inbox.append({ type: 'room-reply', commandId: turnId });
     this.roomReplies.add(turnId);
     void reply({ roomId, threadId: origin.threadId, body })
@@ -1792,7 +2165,10 @@ export class HostedSession {
                 : `The turn ended without the agent posting to room ${roomId}, so the host posted there for it.`,
           }),
         async (error: unknown) => {
-          const reason = error instanceof Error ? error.message : String(error);
+          const rawReason = error instanceof Error ? error.message : String(error);
+          const reason = this.config.redactions
+            ? this.config.redactions.text(rawReason)
+            : rawReason;
           console.warn(
             `Could not tell room ${roomId} that turn ${turnId} ended without a reply: ${reason}`
           );
@@ -1906,6 +2282,11 @@ export class HostedSession {
       event.item.type === 'user_message'
     )
       return;
+    if (event.type === 'item.completed' && event.item.compaction)
+      this.compactions.set(event.turnId, [
+        ...(this.compactions.get(event.turnId) ?? []),
+        event.item.compaction,
+      ]);
     // A turn is finished, with what it spent, before anyone can read that it
     // ended: its report to Switch is the one chance to count the spend.
     if (event.type === 'turn.completed') {
@@ -1913,17 +2294,41 @@ export class HostedSession {
         event.outcome === 'error'
           ? (event.errorKind ?? turnErrorKind(event.message ?? null, event.usageLimit ?? null))
           : null;
+      const context = await this.measureContext();
+      const compactions = this.compactions.get(event.turnId) ?? [];
       await this.inbox.append({
         type: 'finished',
         commandId: event.turnId,
         ...(errorKind !== null ? { errorKind } : {}),
         ...(event.usage.length > 0 ? { usage: event.usage } : {}),
+        ...(context ? { context } : {}),
+        ...(compactions.length > 0 ? { compactions } : {}),
       });
       this.finished.add(event.turnId);
       if (event.usage.length > 0) this.usage.set(event.turnId, event.usage);
+      if (context) this.contexts.set(event.turnId, context);
       if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
+    if (event.type === 'turn.completed') {
+      const sent = this.steeredInTurn.get(event.turnId) ?? [];
+      this.steeredInTurn.delete(event.turnId);
+      // Room messages passed as context were sent to nobody: only the
+      // messages someone sent are worth sending again.
+      const unread = event.unreadSteered
+        ? event.unreadSteered -
+          sent.slice(Math.max(0, sent.length - event.unreadSteered)).filter(Boolean).length
+        : 0;
+      if (unread > 0)
+        await this.publish({
+          type: 'notice',
+          level: 'warning',
+          code: 'STEERED_UNREAD',
+          message: unreadSteeredNotice(unread),
+        });
+    }
+    if (event.type === 'session.state.changed' && event.status !== 'running')
+      for (const wake of [...this.readyWaiters]) wake();
     if (event.type === 'turn.completed') {
       // Box mode: interrupted without anyone asking, so the provider was killed
       // under it, as when the whole box gets SIGTERM on a clean stop. Owe the
@@ -1945,8 +2350,9 @@ export class HostedSession {
         'provider'
       );
       this.activeTurn = null;
-      void this.runNext().catch((error: unknown) => this.fail(error));
-      void this.refreshContext().catch((error: unknown) => this.fail(error));
+      const context = this.contexts.get(event.turnId) ?? null;
+      await this.publishContext(context);
+      void this.afterTurn(event.turnId, context).catch((error: unknown) => this.fail(error));
     }
   }
 
@@ -2129,6 +2535,19 @@ const HISTORY_BATCH_BYTES = 64 * 1024;
  * The most recent turns that together hold no more than `limit` items, oldest
  * first. A latest turn larger than that on its own keeps its last `limit`.
  */
+/** The context's size before and after a compaction, for its notice; empty when unknown. */
+export function compactedSize(before: ContextFill | null, after: ContextFill | null): string {
+  if (!before || !after) return '';
+  return `: ${tokenCount(before.usedTokens)} → ${tokenCount(after.usedTokens)} tokens`;
+}
+
+/** A token count as a reader skims it: 950, 12k, 1.2M. */
+export function tokenCount(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
 export function recentTurns(
   turns: ConversationHistoryTurn[],
   limit: number
@@ -2201,6 +2620,13 @@ function withDetails(headline: string, failure: TurnFailure, provider: string): 
 }
 
 /** What the host posts for a turn whose every post to the room was refused. */
+/** The notice for messages steered into a turn that stopped or failed before reading them. */
+export function unreadSteeredNotice(count: number): string {
+  const what = count === 1 ? '1 message sent' : `${String(count)} messages sent`;
+  const verb = count === 1 ? "wasn't" : "weren't";
+  return `${what} while I was working ${verb} read before the turn stopped; send ${count === 1 ? 'it' : 'them'} again if ${count === 1 ? 'it still matters' : 'they still matter'}.`;
+}
+
 export function postFailedReply(reason: string): string {
   return `I couldn't post my reply here: ${cap(reason.trim(), 1000)}`;
 }

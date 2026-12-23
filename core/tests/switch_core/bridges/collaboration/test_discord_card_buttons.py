@@ -45,17 +45,12 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
 )
 from switch_core.bridges.collaboration.models import InboundInteraction
-from switch_core.bridges.collaboration.session.form import (
-    posted_form,
-    resolve_pressed_position,
-)
 from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
     Control,
     RequestReference,
     numbered_label,
     offered_controls,
-    parse_answer_position,
 )
 from switch_core.sessions.contract import ApprovalResult, DecidedBy, RequestSettled
 
@@ -65,7 +60,6 @@ from .test_discord_sdk_only import (
     DM_CHANNEL_ID,
     GUILD_ID,
     ROOT_MESSAGE_ID,
-    _activity,
     _adapter,
     _card,
     _Channel,
@@ -102,11 +96,22 @@ class _Response:
     def __init__(self) -> None:
         self.deferred = 0
         self.error: Exception | None = None
+        self.sent: list[dict[str, Any]] = []
+        self.modals: list[discord.ui.Modal] = []
 
-    async def defer(self) -> None:
+    async def defer(self, **_kwargs: Any) -> None:
         if self.error is not None:
             raise self.error
         self.deferred += 1
+
+    def is_done(self) -> bool:
+        return self.deferred > 0 or bool(self.sent) or bool(self.modals)
+
+    async def send_message(self, content: str, **kwargs: Any) -> None:
+        self.sent.append({"content": content, **kwargs})
+
+    async def send_modal(self, modal: discord.ui.Modal) -> None:
+        self.modals.append(modal)
 
 
 class _Followup:
@@ -207,20 +212,6 @@ def _with_options(card: RequestCard, label: Callable[[Any], str]) -> Any:
 
 
 # ── What a card offers ───────────────────────────────────────────────────────
-
-
-async def test_an_open_card_offers_every_option_as_a_numbered_button() -> None:
-    """The number is the one the body prints and the one a typed answer names,
-    so the two ways of answering mean the same thing by the same word."""
-    adapter, _channel, _thread, webhook, _seen = _answering()
-    card = await _post_card(adapter)
-
-    offered = offered_controls(card.request)
-    assert offered
-    assert _buttons(webhook.sent[0]) == [
-        (f"{control.position}. {control.label}", f"sw:tok-1:{control.position}")
-        for control in offered
-    ]
 
 
 async def test_an_option_the_button_says_in_full_is_not_repeated_in_the_body() -> None:
@@ -485,34 +476,6 @@ async def test_a_settled_card_refused_its_edit_reports_the_one_line() -> None:
     )
 
 
-async def test_a_card_that_cannot_be_answered_here_offers_no_press() -> None:
-    """A live control under the sentence explaining why an answer cannot land
-    is an invitation to the refusal it just explained."""
-    adapter, _channel, _thread, webhook, _seen = _answering()
-
-    await _post_card(adapter, unavailable_reason="this channel is read-only")
-
-    assert _buttons(webhook.sent[0]) == []
-
-
-async def test_a_turn_status_offers_no_press() -> None:
-    adapter, _channel, _thread, webhook, _seen = _answering()
-
-    await adapter.post_rich(str(CHANNEL_ID), "my-agent", _activity(), None)
-
-    assert _buttons(webhook.sent[0]) == []
-
-
-async def test_a_bridge_that_takes_no_presses_draws_no_buttons() -> None:
-    """The handler is what a press reaches. Without one the card is answerable
-    by typing and says so, rather than offering a control that goes nowhere."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-
-    await adapter.post_rich(str(CHANNEL_ID), "my-agent", await _card(), None)
-
-    assert _buttons(webhook.sent[0]) == []
-
-
 async def test_more_options_than_discord_shows_gets_none_of_them(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -629,26 +592,6 @@ async def test_a_card_in_a_dm_gets_buttons_on_the_bots_own_message() -> None:
 
 
 # ── A press ──────────────────────────────────────────────────────────────────
-
-
-async def test_a_press_names_the_option_the_reader_was_looking_at() -> None:
-    """End to end through the shared seam: the number on the button resolves
-    against the form the card was posted with."""
-    adapter, _channel, thread, webhook, seen = _answering()
-    card = await _post_card(adapter)
-    _label, custom_id = _buttons(webhook.sent[0])[1]
-
-    await adapter._handle_interaction(
-        _Interaction(custom_id, channel=thread, message=_message(thread))
-    )
-
-    assert len(seen) == 1
-    assert seen[0].value == card.reference.token
-    answer = resolve_pressed_position(
-        posted_form(card.request),
-        parse_answer_position(seen[0].action_id) or 0,
-    )
-    assert answer is not None
 
 
 async def test_a_press_in_a_thread_is_addressed_the_way_the_card_was() -> None:

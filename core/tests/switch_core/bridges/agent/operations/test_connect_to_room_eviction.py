@@ -19,12 +19,12 @@ from typing import Any
 
 import pytest
 
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.protocol.agent_connections import (
     PROTOCOL_VERSION,
@@ -79,12 +79,18 @@ class _UncountedBuffer:
         return None
 
 
+async def _records_nothing(*_: object) -> None:
+    return None
+
+
 def _protocol(
     registry: AgentConnectionRegistry,
     store: _RecordingSessionStore,
     metadata: dict[str, Any] | None = None,
 ) -> Any:
-    room = SimpleNamespace(id=ROOM, name="Room One", description="A room")
+    room = SimpleNamespace(
+        id=ROOM, name="Room One", description="A room", room_kind=None
+    )
     agent = SimpleNamespace(
         id=AGENT, name="agent-one", integration_profile=_PROFILE, metadata_=metadata
     )
@@ -118,18 +124,46 @@ def _protocol(
     async def list_room_roles(*_a: Any, **_kw: Any) -> list[Any]:
         return []
 
+    async def list_room_items(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {"items": [_ITEM], "item_types": [_ITEM_TYPE]}
+
     return SimpleNamespace(
+        # Skills off: the room payload carries no room skill index.
+        config=SimpleNamespace(feature_flags={}),
+        # Recorded in the database by the real agent core; not here.
+        note_rooms_used=_records_nothing,
         connections=registry,
         event_buffer=_UncountedBuffer(),
         agent_session_store=store,
         session_factory=session_factory,
         agent_store=SimpleNamespace(get=_returning(agent)),
-        room_store=SimpleNamespace(get=_returning(room_model)),
+        room_store=SimpleNamespace(
+            get=_returning(room_model), touch_agent_connected=_returning(None)
+        ),
         require_room_member=require_room_member,
         list_participants=list_participants,
         list_room_resources=list_room_resources,
         list_room_roles=list_room_roles,
+        list_room_items=list_room_items,
     )
+
+
+_ITEM = {
+    "item_id": "item-1",
+    "plugin": "store",
+    "type": "design",
+    "ref": "d1",
+    "title": "Home",
+    "summary": {},
+    "revision": 0,
+    "updated_at": "2026-12-18T00:00:00+00:00",
+}
+_ITEM_TYPE = {
+    "plugin": "store",
+    "type": "design",
+    "instructions": "Open it with a pass.",
+    "accesses": ["read", "write"],
+}
 
 
 def _returning(value: Any):
@@ -220,3 +254,53 @@ async def test_a_caller_with_no_live_connection_still_connects(harness: Any) -> 
 
     assert result["warning"] is None
     assert harness.store.bindings == [(AGENT, ROOM, "mcp-transport-session")]
+
+
+@pytest.mark.asyncio
+async def test_connecting_tells_the_caller_the_rooms_items(harness: Any) -> None:
+    result = await _connect_as("session-one")
+
+    assert result["items"] == [_ITEM]
+    assert result["item_types"] == [_ITEM_TYPE]
+
+
+@pytest.mark.asyncio
+async def test_connecting_records_the_room_used_before_reading_its_skills(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This connect can bring the room inside the agent's counts, so its use
+    is recorded first, and the skills listed are what it gets after."""
+    order: list[str] = []
+
+    async def noted(*_: object) -> None:
+        order.append("recorded the room used")
+
+    async def listed(*_: object) -> list[Any]:
+        order.append("read the room's skills")
+        return []
+
+    protocol = definitions.get_protocol()
+    monkeypatch.setattr(protocol, "note_rooms_used", noted, raising=False)
+    monkeypatch.setattr(definitions, "_room_skills_for", listed)
+    _open(harness.registry, "session-one")
+
+    await _connect_as("session-one")
+
+    assert order == ["recorded the room used", "read the room's skills"]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_recording_the_room_used_doesnt_fail_the_connect(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fails(*_: object) -> None:
+        raise RuntimeError("database away")
+
+    protocol = definitions.get_protocol()
+    monkeypatch.setattr(protocol, "note_rooms_used", fails, raising=False)
+    _open(harness.registry, "session-one")
+
+    result = await _connect_as("session-one")
+
+    assert result["room_id"] == ROOM
+    assert "Could not record that agent" in caplog.text

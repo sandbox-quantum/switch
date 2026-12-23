@@ -97,6 +97,11 @@ _ALLOWED_MODULES = {
     # policy in a read-only transaction, the same shape as the Connectors
     # page above.
     "switch_core.routing_migration_dryrun",
+    # The operator skill-storage CLI (`switch-skill-storage`) reports status,
+    # migrates, verifies, and sweeps skill blobs across every workspace:
+    # enumerate workspaces via `all_tenant_ids`, then bind each workspace with
+    # `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Data retention deletes what each workspace no longer keeps, hourly:
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
@@ -188,6 +193,16 @@ _ALLOWED_MODULES = {
     # the tenant it produced, so a wrong answer here is a miss rather than a
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
+    # A plugin's change notice: signed with the secret it shares with Switch,
+    # and naming the plugin by id, or by its slug with the item it is about.
+    # Which workspace holds the plugin (or the item) is read before its secret
+    # can be, and the plugin is then re-read scoped to that workspace, so a
+    # wrong answer is a miss.
+    "switch_core.plugins.items",
+    # The URLs installed plug-ins' screens are served at, read before any
+    # workspace is known (the Origin check, single sign-on's landing): every
+    # workspace listed, each read scoped to it, only URLs kept.
+    "switch_core.plugins.urls",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
     # state, and may reach any process. The state is the one thing that names
@@ -371,6 +386,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
     "switch_core.process_lease",
+    # `switch-skill-storage` records instance-wide operator audit events in
+    # `server_audit_events` (global table, no tenant policy) under `no_tenant()`.
+    # Every workspace-scoped query in the module uses `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Which process runs each piece of work that must run once: it reads
     # `switch_core_processes` and claims and releases `ownership_leases`, both
     # tables with no tenant and no policy (`rls_ddl.GLOBAL_TABLES`). One
@@ -491,6 +510,22 @@ _RAW_SESSION_FACTORY_MODULES = {
     # the store's `workspaces_on`; the owner notice reads the person and
     # workspace in its own module.
     "switch_core.visibility.box_updates",
+    # An owner's update of their box: its unbound sessions touch only
+    # `box_update_requests` (each press and where it has got to),
+    # `server_audit_events` (who pressed, how it ended), `hosted_migrations`
+    # and `cloud_machines` (sleeping and waking the box), all tables with no
+    # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
+    # interrupted on a session with its workspace bound (`tenant_session`).
+    "switch_core.visibility.box_update_now",
+    # Holding and releasing the wake of a box behind on a critical update:
+    # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
+    # (the updates seen) and `server_audit_events` (its alert), all global.
+    "switch_core.visibility.critical_wake",
+    # The automatic rollback of stuck boxes and Core's no-room retries: unbound
+    # sessions on `cloud_machines` (its marks and retry schedule),
+    # `box_update_targets` (the updates seen) and `server_audit_events` (its
+    # alerts), all global, each machine read again under its lock.
+    "switch_core.visibility.box_rollback",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare

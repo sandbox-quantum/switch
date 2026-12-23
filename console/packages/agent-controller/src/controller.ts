@@ -1,9 +1,16 @@
 import { isRelayToken } from '@sandboxaq/switch-agent-runtime';
 import {
+  type AgentStreamDeps,
   isSafeId,
   type DeviceConsentNeed,
+  modelProviderLabel,
   type OpenAgentStream,
+  openAgentSecret,
   type ProviderReadiness,
+  providerName,
+  type SealedLogin,
+  type SecretOpener,
+  type SecretScope,
 } from '@switch-console/agent-providers';
 import type { ModelProvider } from '@switch-console/agent-providers';
 import type { RestartNotice } from '@switch-console/agent-providers/box';
@@ -18,6 +25,7 @@ import {
   isRevoked,
   isUpgradeRequired,
   type OpenWebSocket,
+  SkillPieceError,
 } from './api';
 import type { BoxController, BoxControllerDeps } from './box/controller-box';
 import {
@@ -28,12 +36,14 @@ import {
 import { consentNeeds, type DefinitionContext, type DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
+import { LOCAL_APPS_MCP_FILE_ENV, readLocalAppMcpServers } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
 import { boxModelProvidersFor, modelProviderOf } from './model-logins';
 import { type OperationDeps, processPendingOperations } from './operations';
 import type { ProviderRechecks } from './provider-rechecks';
 import { additionalProvidersOffered, offeredOnBox, providersFor } from './providers';
 import {
+  type ConfigPart,
   type CredentialChange,
   definitionProblem,
   reconcile,
@@ -59,7 +69,9 @@ import {
 import { type GivenLogin, registerSealingKey, SealedLogins, sealingKeys } from './sealed-logins';
 import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
+import { SKILL_RETRY_DELAYS_MS, SkillDelivery } from './skill-delivery';
 import { SocketCalls } from './socket-calls';
+import type { Confirmation } from './start-guard';
 import {
   ChosenBoxLoginRefused,
   noSessionMidTurn,
@@ -192,6 +204,13 @@ export type ControllerDeps = {
    * Console updates it instead.
    */
   selfUpdate: SelfUpdater | null;
+  /**
+   * Called on status answers from Switch, before anything an answer offers is
+   * looked at, until it says other than `reverting`: tells the start guard
+   * the switch to this release worked (`confirmPendingUpdate`). While it says
+   * `reverting`, no release Switch names is taken.
+   */
+  confirmUpdate?: () => Promise<Confirmation>;
   /** Whether ending with `restarting` starts this controller again: a service, or Switch Console. */
   supervised: boolean;
   /** Box mode (`--box` on a box image): only the box's providers are offered (`providersFor`). */
@@ -270,17 +289,21 @@ export async function ensureRelayCredentials(
     runtime: AgentRuntime;
     relay: LocalRelay;
     log: Logger;
+    /** This controller's id, named in the file where it opens secrets over the hub (`hubSecrets`). */
+    controllerId: string;
     box?: { front?: FrontLogin };
   }
 ): Promise<CredentialChange> {
   const current = await deps.runtime.readCredentials(agentId);
   const endpoint = deps.relay.endpoint;
   const hub = deps.relay.hubUrl;
+  const controllerId = deps.runtime.hubSecrets ? deps.controllerId : undefined;
   const relayCurrent =
     current !== null &&
     current.endpoint === endpoint &&
     current.hub === hub &&
     isRelayToken(current.token);
+  const controllerCurrent = current?.controllerId === controllerId;
   const fronted = deps.box?.front
     ? deps.box.front(agentId, providerLogin, current?.gateway ?? null)
     : { fileLogin: providerLogin, record: null };
@@ -288,7 +311,7 @@ export async function ensureRelayCredentials(
   const record = fronted.record;
   const fileLoginCurrent = sameLogin(current?.providerLogin ?? null, fileLogin);
   const loginCurrent = fileLoginCurrent && sameRecord(current?.gateway ?? null, record);
-  if (current && relayCurrent && loginCurrent) {
+  if (current && relayCurrent && controllerCurrent && loginCurrent) {
     if (!deps.relay.isRegistered(agentId, current.token))
       deps.relay.register(agentId, current.token);
     return false;
@@ -312,6 +335,7 @@ export async function ensureRelayCredentials(
     hub,
     providerLogin: fileLogin,
     ...(record ? { gateway: record } : {}),
+    ...(controllerId ? { controllerId } : {}),
   });
   deps.log.info('Wrote the agent’s relay credentials', {
     agentId,
@@ -319,18 +343,21 @@ export async function ensureRelayCredentials(
       ? 'it had none'
       : !relayCurrent
         ? 'they named another endpoint, hub or a Switch key'
-        : record
-          ? 'its login goes through the provider gateway'
-          : providerLogin
-            ? `the ${providerLogin.provider} login given to this machine changed`
-            : 'the login given to this machine is no longer used',
+        : !controllerCurrent
+          ? 'the controller they name for opening secrets changed'
+          : record
+            ? 'its login goes through the provider gateway'
+            : providerLogin
+              ? `the ${providerLogin.provider} login given to this machine changed`
+              : 'the login given to this machine is no longer used',
   });
   if (!deps.box) return true;
   // A login withdrawn must not stay in use while a turn finishes, and one
   // given where there was none has no turn to wait for: only a login changed
   // for another waits for the turn. A login swapped inside the gateway changes
   // nothing the running host reads.
-  return !(current && relayCurrent)
+  // A host reads which controller opens its secrets only as it starts.
+  return !(current && relayCurrent && controllerCurrent)
     ? 'relay'
     : fronted.change !== undefined
       ? fronted.change
@@ -504,13 +531,38 @@ export async function runController(
     policy: deps.devicePolicy?.current() ?? null,
     offered: offered(),
   });
+  /** Opens `agentId`'s secrets: bound to this controller and agent as the controller runs them, never as Switch names them. */
+  const openSecretFor = (agentId: string): SecretOpener =>
+    Object.assign(
+      async (grant: { scope: SecretScope; sealed: SealedLogin }) => {
+        if (!keys)
+          throw new Error(
+            'This machine keeps no sealing key across starts, so it cannot open secrets'
+          );
+        return openAgentSecret({
+          keys,
+          expected: { controllerId: identity.controllerId, agentId },
+          ...grant,
+          now: new Date(deps.now()),
+        });
+      },
+      { controllerId: identity.controllerId }
+    );
   const runtime = boxed
-    ? deps.runtime(boxed.openStream(hub), workspaces, boxed.restartNotice(client))
-    : deps.runtime((agentId) => (streamDeps) => hub.open(agentId, streamDeps), workspaces);
+    ? deps.runtime(boxed.openStream(hub, openSecretFor), workspaces, boxed.restartNotice(client))
+    : deps.runtime(
+        (agentId) =>
+          Object.assign((streamDeps: AgentStreamDeps) => hub.open(agentId, streamDeps), {
+            openSecret: openSecretFor(agentId),
+          }),
+        workspaces
+      );
   boxed?.setRuntime(runtime);
+  const openSecret = (agentId: string, grant: { scope: SecretScope; sealed: SealedLogin }) =>
+    openSecretFor(agentId)(grant);
   const hubSocket = (): HubSocket => {
-    if (!boxed) return new HubSocket({ hub, log });
-    const socket = new HubSocket({ hub, log, ...boxed.hubSocketDeps() });
+    if (!boxed) return new HubSocket({ hub, log, openSecret });
+    const socket = new HubSocket({ hub, log, openSecret, ...boxed.hubSocketDeps() });
     boxed.setHubSocket(socket);
     return socket;
   };
@@ -671,7 +723,11 @@ export async function runController(
   });
   providers.seed(deps.providerSeed);
   boxed?.setProviders(providers);
+  /** Per agent whose newest config is too large to write, its largest part (`ReconcileDeps`). */
+  const configTooLarge = new Map<string, ConfigPart>();
   const collector = new StatusCollector({
+    skillsProblems: (agentId) => skills.problemsOf(agentId),
+    configTooLarge: (agentId) => configTooLarge.get(agentId),
     store,
     runtime,
     providers,
@@ -685,12 +741,25 @@ export async function runController(
     version: deps.version,
     updatedBy: deps.updatedBy,
     supervised: deps.supervised,
+    // Secrets are opened with the sealing key, in this process or over the hub.
+    deliversSecrets: Boolean(keys),
     now: deps.now,
     ...boxed?.collectorDeps(hub),
+  });
+  const skills = new SkillDelivery({
+    fetch: (agentId, ref) => client.skillPiece(agentId, ref),
+    classify: (error) => (error instanceof SkillPieceError ? error.code : 'fetch_failed'),
+    refreshAssignment: () => {
+      etag = null;
+    },
+    now: deps.now,
+    log,
   });
   const reconcileDeps: ReconcileDeps = {
     store,
     runtime,
+    skills,
+    configTooLarge,
     context: definitionContext,
     ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
@@ -702,9 +771,16 @@ export async function runController(
               throw error;
             })
           : null,
-        { runtime, relay, log, ...(boxed ? { box: { front: boxed.frontLogin() } } : {}) }
+        {
+          runtime,
+          relay,
+          log,
+          controllerId: identity.controllerId,
+          ...(boxed ? { box: { front: boxed.frontLogin() } } : {}),
+        }
       ),
     givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
+    localAppMcp: (agentId) => readLocalAppMcpServers(process.env[LOCAL_APPS_MCP_FILE_ENV], agentId),
     forgetAgent: (agentId) => {
       boxed?.forgetAgent(agentId);
       relay.unregister(agentId);
@@ -758,6 +834,8 @@ export async function runController(
   };
 
   let syncQueued = false;
+  /** Whether the last assignment pull failed (Switch unreachable): a skill retry doesn't wake to pull then. */
+  let lastPullFailed = false;
   const sync = (why: string): Promise<void> => {
     if (syncQueued) return Promise.resolve();
     syncQueued = true;
@@ -765,12 +843,23 @@ export async function runController(
       syncQueued = false;
       if (stop.signal.aborted) return;
       try {
-        const pulled = await (boxed
-          ? client.assignment(etag).catch((error: unknown) => {
-              boxed.fetchFailed();
-              throw error;
-            })
-          : client.assignment(etag));
+        const pulled = await (
+          boxed
+            ? client.assignment(etag).catch((error: unknown) => {
+                boxed.fetchFailed();
+                throw error;
+              })
+            : client.assignment(etag)
+        ).then(
+          (answer) => {
+            lastPullFailed = false;
+            return answer;
+          },
+          (error: unknown) => {
+            lastPullFailed = true;
+            throw error;
+          }
+        );
         boxed?.pulled(assignment, pulled.kind === 'changed' ? pulled.assignment : null);
         if (pulled.kind === 'changed') {
           // Still refused for anything else, so it keeps every agent stopped,
@@ -967,6 +1056,16 @@ export async function runController(
           ...(boxed
             ? {
                 signOut: async (provider: Provider) => {
+                  // On the box's model login it keeps no sign-in, so a sign-out
+                  // (an older Console's Remove on its row) would change nothing.
+                  const using = await providers.givenLogin(provider);
+                  if (using?.boxModelLogin)
+                    return {
+                      problem: {
+                        code: 'provider_login_missing',
+                        message: `${providerName(provider)} keeps no sign-in on this box: it runs on the box's ${modelProviderLabel(using.boxModelLogin)} login, which is removed under Model logins.`,
+                      },
+                    };
                   const problem = await boxed.forgetKeptLogin(provider);
                   if (problem) return { problem };
                   // The CLI has no login now: checked for real, and agents move off it.
@@ -982,9 +1081,10 @@ export async function runController(
           takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           offered: (provider) => offered().includes(provider),
           modelLogins: modelLoginOperations(),
-          signInWithBrowser: async (operationId, provider) =>
+          signInWithBrowser: async (operationId, provider, options) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
+              ...options,
               client,
               keys,
               controllerId: identity.controllerId,
@@ -1029,8 +1129,13 @@ export async function runController(
     );
   /** What the last status response named; looked at again while an update waits for idle. */
   let offeredRelease: unknown = null;
+  /**
+   * Until a status answer has been checked against the start guard's marker,
+   * and while the guard is undoing an update here, no offer is taken.
+   */
+  let unconfirmed = deps.confirmUpdate !== undefined;
   const offerRelease = () => {
-    if (deps.selfUpdate && !stop.signal.aborted)
+    if (deps.selfUpdate && !stop.signal.aborted && !unconfirmed)
       void deps.selfUpdate.offer(offeredRelease, { idle, restart, signal: stop.signal });
   };
   reporter = new StatusReporter({
@@ -1047,6 +1152,16 @@ export async function runController(
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
       serverFlags = answer.feature_flags;
+      // Tried again on the next answer when it throws: until it has run, the
+      // guard would undo this release at its deadline.
+      if (unconfirmed && deps.confirmUpdate)
+        unconfirmed = await deps.confirmUpdate().then(
+          (confirmation) => confirmation === 'reverting',
+          (error: unknown) => {
+            failed('Confirming the update to this release', error);
+            return true;
+          }
+        );
       offerRelease();
       if (setGrokBuildEnabled(grokBuildFrom(answer.feature_flags))) {
         log.info('The cursor provider follows grok_build, as Switch says', {
@@ -1313,7 +1428,23 @@ export async function runController(
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
+  /** When a skill retry last pulled the assignment: at most once per shortest backoff. */
+  let skillsRetriedAt = -Infinity;
   const poll = setInterval(() => {
+    // A skill that couldn't be got is due again, for an agent reconcile
+    // would start: its backoff is over, and the assignment is pulled afresh
+    // (a stored file may be readable again). Not while the last pull failed:
+    // the stream's reconnect and the periodic resync pull then.
+    if (
+      !suspended &&
+      !lastPullFailed &&
+      assignment !== null &&
+      deps.now() - skillsRetriedAt >= SKILL_RETRY_DELAYS_MS[0]! &&
+      skills.wakeDue().size > 0
+    ) {
+      skillsRetriedAt = deps.now();
+      void sync('a skill is due another try');
+    }
     // Checks only what has expired: a CLI not found is looked for again within
     // about a minute, so one installed meanwhile is reported without a restart.
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));

@@ -86,6 +86,7 @@ TIMEOUT = 10.0
 CHAT = "fakechat"
 LOUD_CHAT = "loudchat"
 READING_CHAT = "readingchat"
+KEEPING_CHAT = "keepingchat"
 CHANNEL = "C1"
 
 
@@ -323,6 +324,13 @@ class LoudChat(Chat):
     keeps_quiet_unless_listening: ClassVar[bool] = False
 
 
+class KeepingChat(Chat):
+    """A platform whose adapter keeps state of its own between runs (a stream
+    position, say) in the bridge's `adapter_state`."""
+
+    persists_adapter_state: ClassVar[bool] = True
+
+
 @dataclass
 class Process:
     lease: ProcessLease
@@ -431,7 +439,7 @@ async def process_on(
         media_store=MediaStore(),
         listener=listener,
         invites=invites,
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=room_cache,
         message_observer=IgnoreParticipantMessages(),
         router=router,
@@ -479,6 +487,7 @@ async def process_on(
     bridges.register_adapter(CHAT, Chat, ChatConfig)
     bridges.register_adapter(LOUD_CHAT, LoudChat, ChatConfig)
     bridges.register_adapter(READING_CHAT, ReadingChat, ChatConfig)
+    bridges.register_adapter(KEEPING_CHAT, KeepingChat, ChatConfig)
     bridges._room_service = RoomService(
         provisioning=provisioning,
         room_store=RoomStore(),

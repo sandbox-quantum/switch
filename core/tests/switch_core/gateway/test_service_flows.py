@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from fastapi import Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,6 +28,7 @@ from switch_core.connections.adapters import ServiceAdapterError
 from switch_core.connections.adapters.oauth import OAuthAdapter, SignIn
 from switch_core.connections.app_credentials import UNREADABLE
 from switch_core.connections.broker import Principal, ServiceBroker, ServiceError
+from switch_core.connections.custom import SLUG_PREFIX, CustomConnectors
 from switch_core.connections.flows import INTERRUPTED, ServiceFlows
 from switch_core.connections.loader import CATALOG_ROOT, RedirectMode, load_catalog
 from switch_core.connections.oauth_clients import (
@@ -35,8 +37,11 @@ from switch_core.connections.oauth_clients import (
     redirect_uris,
 )
 from switch_core.connections.organization_apps import OrganizationApp
+from switch_core.connections.registry import ClientRegistration
 from switch_core.connections.sign_in_flows import MAX_FLOWS, SignInFlows
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    CustomConnector,
     ServiceConnection,
     ServiceOAuthClient,
     SignInFlow,
@@ -48,6 +53,7 @@ from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
 from switch_core.gateway.service_connections import web_allow_list
+from switch_core.gateway.service_flows import opened_elsewhere
 from switch_core.gateway.service_flows import router as service_flows_router
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
@@ -72,6 +78,37 @@ from tests.switch_core.management.harness import (
 )
 
 PUBLIC = "https://switch.example.com"
+
+
+def _from(origin: str | None) -> Request:
+    headers = [] if origin is None else [(b"origin", origin.encode())]
+    return Request({"type": "http", "method": "POST", "headers": headers})
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,
+        "https://switch.example.com",
+        "https://switch.example.com:8443",
+        "https://SWITCH.example.com",
+    ],
+)
+def test_a_page_on_the_callbacks_host_may_start_a_sign_in(origin: str | None) -> None:
+    # A cookie is the host's, whatever the port; without an Origin there is no
+    # page to compare.
+    assert opened_elsewhere(_from(origin), f"{PUBLIC}/callback", "Example") is None
+
+
+@pytest.mark.parametrize("origin", ["null", "file://"])
+def test_a_page_with_no_host_is_told_where_to_connect(origin: str) -> None:
+    assert opened_elsewhere(_from(origin), f"{PUBLIC}/callback", "Example") == (
+        "This page is open at another address; Example returns sign-ins to "
+        "https://switch.example.com. Open Switch at https://switch.example.com "
+        "and connect from there."
+    )
+
+
 PORT = 43123
 FLOWS = "/gateway/service-connections/example/flows"
 STORE = ServiceConnectionStore()
@@ -1803,10 +1840,13 @@ class TestWeb:
             # Another port on the same host shares its cookies.
             other_port = await browser.start(origin="https://switch.example.com:8443")
         assert refused.status_code == 409
+        # Both addresses, so the advice does not read as the same one twice.
         assert refused.json()["detail"] == (
-            "Example returns sign-ins to Switch at https://switch.example.com, and "
-            "this page is open at another address. Open Switch at "
-            "https://switch.example.com and connect from there."
+            "You're on https://switch.internal.example; Example returns sign-ins "
+            "to https://switch.example.com. Open Switch at "
+            "https://switch.example.com and connect from there. If that brings "
+            "you back here, ask whoever runs Switch to have Example return "
+            "sign-ins to https://switch.internal.example."
         )
         assert other_port.status_code == 200, other_port.text
 
@@ -2965,3 +3005,96 @@ class TestConsentMarkers:
         async with world.harness.client() as client:
             connected = await _loopback_connect(world, Console(client, ada))
         assert connected.json()["consent"] == "read"
+
+
+class TestCustomConnector:
+    """A custom connector is not in the shipped catalog; the web sign-in
+    still finishes for it."""
+
+    async def _world(self, session_factory, owner: User):
+        vendor = FakeOAuthServer()
+        registration = ClientRegistration(
+            session_factory=session_factory,
+            keyring=TEST_KEYRING,
+            public_url=PUBLIC,
+            server_name="Switch",
+        )
+        custom = CustomConnectors(
+            session_factory=session_factory,
+            http=vendor.client(),
+            registration=registration,
+        )
+        slug = f"{SLUG_PREFIX}45ec55ee"
+        async with session_factory() as session:
+            session.add(
+                CustomConnector(
+                    tenant_id=TENANT_ZERO_ID,
+                    slug=slug,
+                    owner_id=owner.id,
+                    audience="workspace",
+                    url=vendor.mcp_url,
+                    name="Vendor",
+                    description="Vendor tools.",
+                    category=None,
+                    auth_type="oauth",
+                )
+            )
+            await session.commit()
+        await custom.load_all()
+        broker = ServiceBroker(
+            session_factory=session_factory,
+            keyring=TEST_KEYRING,
+            catalog=load_catalog(CATALOG_ROOT),
+            adapters={},
+            organization_apps=None,
+            disabled={},
+            store=STORE,
+            token_retention=timedelta(days=30),
+            workspace_services=WorkspaceServiceStore(),
+            workspace_gate=False,
+            public_url=PUBLIC,
+            allow_non_expiring_keys=False,
+        )
+        broker.use_custom_connectors(custom)
+        harness = build_harness(session_factory)
+        harness.gateway_app.state.service_broker = broker
+        harness.gateway_app.state.service_flows = ServiceFlows(
+            PUBLIC,
+            {},
+            SignInFlows(session_factory, TEST_KEYRING),
+            "auto",
+            frozenset(),
+        )
+        harness.gateway_app.include_router(service_connections_router)
+        harness.gateway_app.include_router(service_flows_router)
+        return harness, vendor, slug
+
+    async def _sign_in(self, browser: Browser, vendor, slug: str) -> dict:
+        started = await browser.start(service=slug)
+        assert started.status_code == 200, started.text
+        state = started.json()["id"]
+        left = await browser.leave(started.json()["url"])
+        assert left.status_code == 307, left.text
+        returned = await browser.back(vendor.authorize(left.headers["location"]))
+        assert returned.status_code == 303, returned.text
+        status = await browser.client.get(
+            f"/gateway/service-connections/{slug}/flows/{state}",
+            cookies=cookies_for(browser.user),
+        )
+        return status.json()
+
+    async def test_the_web_sign_in_saves_the_connection(self, session_factory) -> None:
+        ada = await add_member(session_factory, "ada")
+        harness, vendor, slug = await self._world(session_factory, ada)
+        async with harness.client() as client:
+            status = await self._sign_in(Browser(client, ada), vendor, slug)
+        assert status["status"] == "connected", status
+        async with session_factory() as session:
+            connection = await session.scalar(
+                select(ServiceConnection).where(
+                    ServiceConnection.user_id == ada.id,
+                    ServiceConnection.service == slug,
+                )
+            )
+        assert connection is not None
+        assert connection.status == "active"

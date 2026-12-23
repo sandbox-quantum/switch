@@ -21,6 +21,7 @@ from switch_core.db.id_lists import any_of
 from switch_core.db.models import Message, MessageAttachment, Room, require_tenant_id
 from switch_core.db.notify_ddl import SET_WRITER_ANNOUNCES
 from switch_core.db.raw import RawStatement
+from switch_core.messages.recorded_types import ROOM_STATE_TYPES
 from switch_core.messages.row import text_field
 from switch_core.transport.content import edited_content
 
@@ -510,7 +511,10 @@ class MessageStore:
         with no ties, whereas two rows can share a timestamp — so a caller that
         asks for the newest N gets the same N every time.
         """
-        query = select(Message).where(Message.room_id == room_id)
+        query = select(Message).where(
+            Message.room_id == room_id,
+            Message.event_type.not_in(ROOM_STATE_TYPES),
+        )
         if since is not None:
             query = query.where(Message.sent_at >= since)
         if before is not None:
@@ -537,6 +541,7 @@ class MessageStore:
                     Message.thread_root_event_id == thread_root_event_id,
                     Message.transport_event_id == thread_root_event_id,
                 ),
+                Message.event_type.not_in(ROOM_STATE_TYPES),
                 *_before(before_seq),
             )
             .order_by(Message.seq.desc())
@@ -560,6 +565,7 @@ class MessageStore:
             .where(
                 Message.room_id == room_id,
                 Message.thread_root_event_id.is_(None),
+                Message.event_type.not_in(ROOM_STATE_TYPES),
                 *_before(before_seq),
             )
             .order_by(Message.seq.desc())

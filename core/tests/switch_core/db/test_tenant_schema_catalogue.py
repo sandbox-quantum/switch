@@ -103,6 +103,12 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # What Core did about one box's pending image update: told its
             # owner, stopped it. Belongs to the box's machine row, as global.
             "box_update_records",
+            # Each press of Update on a cloud device by its owner, and where
+            # it has got to. Belongs to the box's machine row, as global.
+            "box_update_requests",
+            # The box image updates Core has seen, in order, for the whole
+            # deployment: a digest, an urgency and two times.
+            "box_update_targets",
             # A person's move from their v1 machine to a v2 box: one row per
             # person, of that same one machine, naming no workspace.
             "hosted_migrations",

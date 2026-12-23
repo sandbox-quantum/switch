@@ -477,6 +477,7 @@ class TestSubagentsAndAgentCreatedRooms:
                 bridge_id=None,
                 internal_only=True,
                 include_owner=False,
+                room_kind=None,
             )
 
         async with session_factory() as session:

@@ -1,4 +1,4 @@
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 
 /**
  * When a room last saw something happen, for putting the liveliest first, in

@@ -1,11 +1,8 @@
 import { Alert, Button, Stack } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import {
-  type OrganizationWithoutWorkspace,
-  fetchOrganizationsWithoutWorkspace,
-  leaveOrganization,
-} from "../../data/api";
+import type { OrganizationWithoutWorkspace } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
 
 /** The organizations you're still in after being removed from your last
  * workspace there, each with a way to leave it. Nothing when there are none;
@@ -18,7 +15,7 @@ export default function OrganizationsWithoutWorkspace() {
 
   const load = useCallback(async () => {
     try {
-      setOrganizations(await fetchOrganizationsWithoutWorkspace());
+      setOrganizations(await accountClient.organizationsWithoutWorkspace());
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -66,7 +63,7 @@ export default function OrganizationsWithoutWorkspace() {
         tone="destructive"
         onConfirm={async () => {
           if (leaving === null) return;
-          await leaveOrganization(leaving.id, false);
+          await accountClient.leaveOrganization(leaving.id, false);
           setLeft(leaving.name);
           await load();
         }}

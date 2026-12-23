@@ -1,0 +1,138 @@
+{
+  "contract_version": 1,
+  "encrypted_prefix": "k1$",
+  "encryption_vectors": [
+    {
+      "ciphertext": "k1$k2$gAAAAABlU_EAAAECAwQFBgcICQoLDA0ODxIdvXnoKndV9UgmWrLyrQuSDFMXPwRAxDaq6mZXZc4tU0mqPruAkMLepFxjNBENiO9gEwxyGA-u24kTy5_Ggek=",
+      "expected_plaintext": "switch-contract-secret-payload",
+      "key_id": "k2",
+      "name": "primary_key_k2"
+    },
+    {
+      "ciphertext": "k1$k1$gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD6MJ2r_HqJ4cGrUeol83i_uhg-VQWYWOmQihRcBoy4ryv4DQAiz0uqQSuZiwuofWdw_X5epUaYUpNRBy2zlryb8=",
+      "expected_plaintext": "switch-contract-secret-payload",
+      "key_id": "k1",
+      "name": "rotated_secondary_key_k1"
+    },
+    {
+      "ciphertext": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0ODwq53k53ddQyCNuBFPEJpd0y4jbhWqXcWkiI8sU9aTJt4BX3NmhIjdmhS8nVmNsVdSwELSCJN-fKCRzmLIivP8g=",
+      "expected_plaintext": "switch-contract-secret-payload",
+      "key_id": null,
+      "name": "legacy_jwt_secret_fallback"
+    }
+  ],
+  "hkdf_vectors": [
+    {
+      "derived_hex": "e7b76f1fb7ca1484249de43a18716b4874ae2496dc2332b2ca9ddcaee0dc0769",
+      "info": "switch:gateway-session-jwt",
+      "key_id": "k2",
+      "purpose": "gateway-session-jwt"
+    },
+    {
+      "derived_hex": "c494cb865df757551796055d93d2dbd85b233a7c84ff42aa53b40f973a790aeb",
+      "info": "switch:gateway-oidc-login-cookie",
+      "key_id": "k2",
+      "purpose": "gateway-oidc-login-cookie"
+    },
+    {
+      "derived_hex": "2fcb63be02d2689f71c7ad0afe0ebc0b45682a1a1ce5585625bddfad35f6735d",
+      "info": "switch:at-rest-encryption",
+      "key_id": "k2",
+      "purpose": "at-rest-encryption"
+    },
+    {
+      "derived_hex": "8830e3422772c80ae12eaae7ab1c3873604ac9f72b4998865ba9a35cad157779",
+      "info": "switch:messaging-install-state",
+      "key_id": "k2",
+      "purpose": "messaging-install-state"
+    },
+    {
+      "derived_hex": "73922c6c659055aa1837c42575e9be84b124e9c22f50c73b0a331fdebf86d807",
+      "info": "switch:collaboration-callback",
+      "key_id": "k2",
+      "purpose": "collaboration-callback"
+    },
+    {
+      "derived_hex": "3b3143d034563cd265e97ebb9f6cdacb0cd4e3243d11593191bc4d72bd43d978",
+      "info": "switch:teams-graph-client-state",
+      "key_id": "k2",
+      "purpose": "teams-graph-client-state"
+    },
+    {
+      "derived_hex": "4fea2cdc068da9389c43fc125c5a0936ce385fcb1bd57901a8cbe2709f72f23a",
+      "info": "switch:gateway-email-confirmation",
+      "key_id": "k2",
+      "purpose": "gateway-email-confirmation"
+    },
+    {
+      "derived_hex": "0647716913def5081acc07b00eb7690842aae80f0d36d0feb175a52398d66f02",
+      "info": "switch:plugin-publish-pass",
+      "key_id": "k2",
+      "purpose": "plugin-publish-pass"
+    },
+    {
+      "derived_hex": "895584c1c44fc1b36fd0df005e4631dd0f85873df1d7413a43aa7cae16daa572",
+      "info": "switch:gateway-session-jwt",
+      "key_id": "k1",
+      "purpose": "gateway-session-jwt"
+    },
+    {
+      "derived_hex": "90b75bf8934f8031d0db4a9f2cca5a2a8722439258b4d5f042abc15e8b9b3348",
+      "info": "switch:gateway-oidc-login-cookie",
+      "key_id": "k1",
+      "purpose": "gateway-oidc-login-cookie"
+    },
+    {
+      "derived_hex": "1d34a93600e963fcc29f7532db43a22f5cb6b064cfbee0607b4b2d2f69ac4c5e",
+      "info": "switch:at-rest-encryption",
+      "key_id": "k1",
+      "purpose": "at-rest-encryption"
+    },
+    {
+      "derived_hex": "b29f303e684e528205d18680c6eb19144c4ca6c700ccb68fdc746c66745f6623",
+      "info": "switch:messaging-install-state",
+      "key_id": "k1",
+      "purpose": "messaging-install-state"
+    },
+    {
+      "derived_hex": "d787d3287f1c96e1108f5a16ff197d762dea43348eb9903c296d40177e2ffd15",
+      "info": "switch:collaboration-callback",
+      "key_id": "k1",
+      "purpose": "collaboration-callback"
+    },
+    {
+      "derived_hex": "68cabd099684d502fd8769666dadb78285a10049917e51f0dae7289f9f34f9fa",
+      "info": "switch:teams-graph-client-state",
+      "key_id": "k1",
+      "purpose": "teams-graph-client-state"
+    },
+    {
+      "derived_hex": "f3b4d808822a28622d7d5008b614d71001246709696a2e162cd818e3a869621f",
+      "info": "switch:gateway-email-confirmation",
+      "key_id": "k1",
+      "purpose": "gateway-email-confirmation"
+    },
+    {
+      "derived_hex": "27ccb7f5bdd52d00c3fa6a541e8f9e6476d26ef9b348bd73f43143fca9e05b69",
+      "info": "switch:plugin-publish-pass",
+      "key_id": "k1",
+      "purpose": "plugin-publish-pass"
+    }
+  ],
+  "legacy_secret": "legacy-jwt-secret-contract-test-value",
+  "secret_keys": "k2:k2-contract-test-secret-0123456789abcdef,k1:k1-contract-test-secret-fedcba9876543210",
+  "undecryptable_vectors": [
+    {
+      "ciphertext": "k1$k1$gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD6MJ2r_HqJ4cGrUeol83i_uhg-VQWYWOmQihRcBoy4ryv4DQAiz0uqQSuZiwuofWdw_X5epUaYUpNRBy2zlryb8=",
+      "legacy_secret": null,
+      "name": "retired_key_id",
+      "secret_keys": "k2:k2-contract-test-secret-0123456789abcdef"
+    },
+    {
+      "ciphertext": "k1$noseparator",
+      "legacy_secret": null,
+      "name": "malformed_prefix_without_separator",
+      "secret_keys": "k2:k2-contract-test-secret-0123456789abcdef,k1:k1-contract-test-secret-fedcba9876543210"
+    }
+  ]
+}

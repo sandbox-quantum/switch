@@ -44,10 +44,12 @@ refresh carry the cookie, so they were already checked.
 Anything else is a 403 with one fixed message and one WARN that names the
 method and the rule, never the origin, the cookie or the body.
 
-The server's own origins come only from config, built once at start:
-`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, and `gateway_extra_origins` (for local development). With none, the server
-doesn't start.
+The server's own origins are those config names, built once at start
+(`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
+to, and `gateway_extra_origins` for local development; with none, the server
+doesn't start), and the origin of each URL a plug-in installed in any workspace is
+served at (`plugins/urls.py`), asked only when a request names an origin config
+does not, and as fresh as that cache keeps it.
 """
 
 from __future__ import annotations
@@ -55,13 +57,15 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from switch_core.config import SwitchConfig
+if TYPE_CHECKING:
+    from switch_core.config import SwitchConfig
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +110,7 @@ def normalise_origin(value: str | None) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     if host in _LOOPBACK_NAMES:
         return True
     try:
@@ -125,7 +129,7 @@ def check_extra_origin(entry: str) -> str:
         raise ValueError(
             "GATEWAY_EXTRA_ORIGINS entries must be scheme://host[:port], with no path"
         )
-    if parts.scheme.lower() == "http" and not _is_loopback(
+    if parts.scheme.lower() == "http" and not is_loopback(
         (parts.hostname or "").lower()
     ):
         raise ValueError(
@@ -136,7 +140,7 @@ def check_extra_origin(entry: str) -> str:
 
 
 def allowed_origins(config: SwitchConfig) -> frozenset[str]:
-    """The server's own origins, from config only."""
+    """The server's own origins that config names."""
     found: list[str | None] = [
         normalise_origin(config.gateway_public_url),
         normalise_origin(config.frontend_base_url),
@@ -241,17 +245,27 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
 
 class OriginCheckMiddleware:
     """The Origin check, on the gateway app, plus `X-Frame-Options: DENY` on
-    every answer it sends."""
+    every answer it sends. `allowed` are the origins config names;
+    `installed` answers the origins of the apps installed in any workspace,
+    asked only for a request whose origin `allowed` refuses."""
 
-    def __init__(self, app: ASGIApp, allowed: Iterable[str]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        allowed: Iterable[str],
+        installed: Callable[[], Awaitable[frozenset[str]]],
+    ) -> None:
         self.app = app
         self.allowed = frozenset(allowed)
+        self.installed = installed
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         rule = refusal_rule(scope, self.allowed)
+        if rule in ("origin", "referer"):
+            rule = refusal_rule(scope, self.allowed | await self.installed())
         if rule is not None:
             logger.warning(
                 "Refused a cookie request that didn't come from Switch",

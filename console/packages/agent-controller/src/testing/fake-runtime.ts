@@ -5,6 +5,7 @@ import type {
   SharedHostConfig,
 } from '@switch-console/agent-providers';
 import { ReasonedError } from '../errors';
+import { localAppMcpSignature } from '../local-apps-mcp';
 import {
   type AgentObservation,
   type AgentRuntime,
@@ -15,6 +16,7 @@ import {
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
+import type { PieceStore } from '../skill-delivery';
 import type { LocatedProvider, ProviderLocator } from '../status';
 
 export type RuntimeCall =
@@ -29,6 +31,10 @@ export class FakeRuntime implements AgentRuntime {
   readonly calls: RuntimeCall[] = [];
   /** As a split box's runtime: the launcher writes the agents' skills. */
   skillsAtLaunch = false;
+  /** Set to give agents a skill store (`AgentRuntime.skillStore`); absent, skills go inline. */
+  skillStore?: (agentId: string) => PieceStore | null;
+  /** As a split box's or separate users' runtime: secrets are opened over the hub. */
+  hubSecrets: true | undefined = undefined;
   readonly agents = new Map<string, AgentObservation>();
   readonly credentials = new Map<string, RelayCredentials>();
   readiness: ProviderReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
@@ -125,6 +131,10 @@ export class FakeRuntime implements AgentRuntime {
         cwd: template.start.input.cwd,
         runtimeMode: template.start.input.runtimeMode,
         permissionMode: template.start.input.agentDefinition?.permissionMode ?? null,
+        localMcpSignature: localAppMcpSignature({
+          mcpServers: template.start.input.mcpServers ?? {},
+          connectorMcpServers: template.start.input.connectorMcpServers ?? [],
+        }),
       },
       flags: { enabled: true, spawn: true },
       failure: null,
@@ -185,6 +195,15 @@ export class FakeRuntime implements AgentRuntime {
     observation.alive = false;
     observation.failure = failure;
     if (observation.health) observation.health = { ...observation.health, current: false };
+  }
+
+  /** Set false for a runtime that can't read what it wrote (a split box). */
+  readsWrittenConfig = true;
+
+  /** The template of the last launch that went through, as written. */
+  async writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    if (!this.readsWrittenConfig) return null;
+    return structuredClone(this.launches(agentId).at(-1)?.template ?? null);
   }
 
   launches(agentId?: string) {

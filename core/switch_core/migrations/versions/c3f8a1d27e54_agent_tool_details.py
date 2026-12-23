@@ -4,7 +4,7 @@ Marked `expand_only`: adding a nullable column only extends the schema, so an
 older pod keeps serving through a rolling upgrade.
 
 Revision ID: c3f8a1d27e54
-Revises: 8c41e7a2d5f3
+Revises: 2ad7638fad12
 Create Date: 2026-10-31 00:00:00.000000
 """
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c3f8a1d27e54"
-down_revision: str | None = "8c41e7a2d5f3"
+down_revision: str | None = "2ad7638fad12"
 branch_labels = None
 depends_on = None
 expand_only: bool = True

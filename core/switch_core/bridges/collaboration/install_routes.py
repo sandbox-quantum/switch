@@ -706,12 +706,10 @@ def create_messaging_install_router(
     ) -> Response:
         """Interactions with a message this app posted.
 
-        Routed like any other event and, on Slack today, handled by nothing:
-        the app declares an interactivity URL because features it does use
-        require one, and its stop button arrives as an ordinary event instead.
-        The route exists because the URL is declared — a declared URL that 404s
-        counts against the app — and because the alternative is deciding here,
-        rather than in the adapter, what a platform's interactions mean.
+        Routed like any other event and handled by the adapter: on Slack, card
+        and stop buttons, link prompts, and the secret form's Answer press and
+        submission all arrive here. Deciding here, rather than in the adapter,
+        what a platform's interactions mean would split one dispatch in two.
         """
         return await _inbound(platform, "interactive", request, background)
 

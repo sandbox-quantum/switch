@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
 import { runProviderCleanups, stopProvidersOnTermination } from '../provider-process';
 import { isProviderRuntime, providerRuntime, withSelfUpdateOff } from '../providers/registry';
@@ -32,6 +32,7 @@ import { adapterFor } from './server';
 import { grantedSkills } from './service-access';
 import { runGitCredentialHelper, runGitHubCli } from './service-github';
 import { HOST_EXIT_GRACE_MS, SessionLinks } from './session-channel';
+import { sweepSessionSecrets } from './session-secret-files';
 import {
   recordedServicesShape,
   recordSessionServices,
@@ -40,10 +41,12 @@ import {
 import {
   readProviderLogin,
   readSharedCredentials,
+  sessionAgentSkills,
   sessionServiceGrants,
   sharedConfigSchema,
 } from './shared-config';
 import { hostSessionProcess } from './shared-host';
+import { withSkillIndexFile } from './skill-index-file';
 import { onStopRequest } from './stop-request';
 import { superviseSharedHost } from './supervisor';
 import { bundleIdentity, recordWatcherHealth } from './watcher-health-file';
@@ -146,7 +149,13 @@ async function main(): Promise<void> {
     );
     return;
   }
-  const config = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+  const read = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+  // A template to ensure is the whole truth, skills included; a root's saved
+  // config has its skills by digest beside it (`skill-index-file.ts`).
+  const ensuring = mode === '--ensure' || mode === '--ensure-watch' || mode === '--restart';
+  const savedConfig = resolve(configPath) === resolve(root, 'config.json');
+  const config =
+    ensuring && !savedConfig ? read : await withSkillIndexFile(dirname(configPath), read);
   await loadCredentialEnvironment(process.env);
   // Box mode, read once here and passed down (`box-mode.ts`). A host configured for a box outside one refuses.
   const box = hostBoxMode(config.box === true, insideBox());
@@ -163,7 +172,7 @@ async function main(): Promise<void> {
   // Box mode's own modules load here and only here, so Console's hosts never load them.
   const daemonBox = box ? await import('./box/daemon-box') : null;
   const splitBox = daemonBox !== null && daemonBox.launcherStartsHosts(process.env);
-  if (mode === '--ensure' || mode === '--ensure-watch' || mode === '--restart') {
+  if (ensuring) {
     console.log(
       JSON.stringify(
         await ensureSharedProcess({
@@ -273,9 +282,18 @@ async function main(): Promise<void> {
       });
     // An agent controller running this agent host in a process of its own
     // names its hub: the agent's events come from there, not from Switch.
-    const hub = config.execution
-      ? (await readSharedCredentials(config)).SWITCH_AGENT_HUB
-      : undefined;
+    const credentials = config.execution ? await readSharedCredentials(config) : undefined;
+    const hub = credentials?.SWITCH_AGENT_HUB;
+    // A controller that opens the agent's secrets over its hub names itself.
+    const controllerId = hub ? credentials?.SWITCH_CONTROLLER_ID : undefined;
+    // Run as the agent's own user, this host's sessions end with it and its
+    // home is the agent's own: no secret folder left there is a live session's.
+    if (controllerId && agentHasOwnUser())
+      await sweepSessionSecrets(controllerId, []).catch((error: unknown) =>
+        console.error(
+          `Could not remove the secret files of earlier sessions: ${(error as Error).message}`
+        )
+      );
     // Console reads the watcher's connection state from this file, with the
     // rest of the host's watcher state, rather than from the control port.
     const stopRecording = recordWatcherHealth(resolve(root), control, bundle);
@@ -303,7 +321,8 @@ async function main(): Promise<void> {
                         ? { ticket: () => tickets.takeHubTicket(30_000) }
                         : {}),
                     }
-                  : undefined
+                  : undefined,
+                controllerId ? { controllerId } : undefined
               )
             : openSwitchStream,
           { box }
@@ -369,7 +388,7 @@ async function main(): Promise<void> {
           config.execution?.binaryPath,
           config.execution?.skill ?? '',
           grantedSkills(services.grants),
-          config.execution?.skills ?? []
+          config.execution ? await sessionAgentSkills(root, config.execution) : []
         ),
         services,
         servicesChange,

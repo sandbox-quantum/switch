@@ -7,6 +7,9 @@ from switch_core.bridges.agent.operations import (
     agent_management as _agent_management,  # noqa: E402,F401
 )
 from switch_core.bridges.agent.operations import (
+    agent_secrets as _agent_secrets,  # noqa: E402,F401
+)
+from switch_core.bridges.agent.operations import (
     agent_services as _agent_services,  # noqa: E402,F401
 )
 from switch_core.bridges.agent.operations import (
@@ -14,6 +17,9 @@ from switch_core.bridges.agent.operations import (
 )
 from switch_core.bridges.agent.operations import (
     my_context as _my_context,  # noqa: E402,F401
+)
+from switch_core.bridges.agent.operations import (
+    room_skills as _room_skills,  # noqa: E402,F401
 )
 from switch_core.bridges.agent.operations import (
     rule_links as _rule_links,  # noqa: E402,F401

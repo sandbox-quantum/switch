@@ -22,7 +22,8 @@ import type { GridColDef } from "@mui/x-data-grid";
 import { useCallback, useMemo, useState } from "react";
 import DataTable, { TableEmptyState } from "../../components/DataTable";
 import PageHeader from "../../components/PageHeader";
-import { type Budget, type CurrentTenant, type UsageTotal, deleteBudget } from "../../data/api";
+import type { Budget, CurrentTenant, UsageTotal } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { useBudgets, useCurrentTenant, useUsage } from "../../data/hooks";
 import { formatDateTime } from "../../theme/format";
 import BudgetDialog from "./BudgetDialog";
@@ -80,7 +81,7 @@ function BudgetsSection({ tenantId }: { tenantId: string }) {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await deleteBudget(tenantId, deleteTarget.id);
+      await workspaceClient.deleteBudget(tenantId, deleteTarget.id);
       setDeleteTarget(null);
       refetch();
     } catch (err) {

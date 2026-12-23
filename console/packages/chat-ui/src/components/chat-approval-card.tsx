@@ -1,7 +1,10 @@
+import type {
+  ChatApproval,
+  ChatApprovalAnswer,
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useEffect, useRef, useState } from 'react';
-import type { ChatApproval, ChatApprovalAnswer } from '../contracts/activity';
-import type { ChatAgent } from '../contracts/chats';
-import { failureText } from '../model/failures';
 import { Button } from '../primitives/button';
 import { Textarea } from '../primitives/textarea';
 
