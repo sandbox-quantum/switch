@@ -390,9 +390,9 @@ outside store of pages offers, so an item's instructions read the same:
 | --- | --- |
 | `GET /publish.py` | the publish script, open |
 | `POST /items/{ref}/versions` | `Authorization: Bearer <write pass>`, a zip with `index.html` at its top; 201 `{version, files, bytes}` |
-| `GET /view/{pass}[/{path}]` | 303 to the latest version under `/v/{token}/` |
+| `GET /view/{pass}[/{path}][?version=]` | 303 to the latest version, or the one named, under `/v/{token}/` |
 | `GET /v/{token}/{path}` | a file of that version |
-| `GET /export/{pass}?name=` | the latest version as `<name>-v<n>.zip` |
+| `GET /export/{pass}?name=&version=` | the latest version, or the one named, as `<name>-v<n>.zip` |
 
 A publish is stored as the item's next version (`revision + 1`) and the
 item's room is told in the same transaction, with summary `{version, files,
