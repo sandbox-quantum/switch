@@ -106,3 +106,39 @@ def test_a_rename_makes_two_of_one_name_and_each_owner_gets_their_own(
         _then(world, world.take_off_room, "ada", "ada-room", graces)
         assert world.model.gets("ada-bot") == {}
         assert "two skills of one name on a room" in world.reached
+
+
+@pytest.mark.property("skills.room-skills-reach-whom-the-owner-may")
+@pytest.mark.property("skills.room-skill-changes-resync-their-agents")
+def test_a_private_skill_whose_owner_isnt_in_the_room_comes_off_it(
+    postgres_schema: str,
+) -> None:
+    """Grace's skill goes on Ada's room while shared. Made private, it comes
+    off, since Grace takes no part in that room: shared again, it isn't back.
+    The same when Grace's agent leaves the room, and when an agent of the
+    skill's owner in the room is handed to someone else."""
+    with a_world(postgres_schema) as world:
+        graces = _then(world, world.make_skill, "grace", "alpha")
+        _then(world, world.share_or_unshare, graces, True)
+        _then(world, world.put_on_room, "ada", "ada-room", graces)
+        _then(world, world.share_or_unshare, graces, False)
+        _then(world, world.share_or_unshare, graces, True)
+        assert world.model.gets("ada-bot") == {}
+
+        _then(world, world.join_or_leave, "grace-bot", "ada-room", True)
+        _then(world, world.put_on_room, "ada", "ada-room", graces)
+        _then(world, world.share_or_unshare, graces, False)
+        _then(world, world.join_or_leave, "grace-bot", "ada-room", False)
+        _then(world, world.share_or_unshare, graces, True)
+        assert world.model.gets("ada-bot") == {}
+
+        # spare-bot is Ada's; Ada's private skill on Grace's room stays while
+        # spare-bot is there, and comes off when spare-bot becomes Grace's.
+        adas = _then(world, world.make_skill, "ada", "beta")
+        _then(world, world.join_or_leave, "spare-bot", "grace-room", True)
+        _then(world, world.share_or_unshare, adas, True)
+        _then(world, world.put_on_room, "grace", "grace-room", adas)
+        _then(world, world.share_or_unshare, adas, False)
+        _then(world, world.transfer, "spare-bot")
+        _then(world, world.share_or_unshare, adas, True)
+        assert world.model.gets("grace-bot") == {}

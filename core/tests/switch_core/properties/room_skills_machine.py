@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -118,6 +119,19 @@ class Model:
         return ROOMS[room] == person or any(
             self.agent_owner[agent] == person for agent in self.members[room]
         )
+
+    def prune(self, rooms: Iterable[str], only: str | None = None) -> None:
+        """As `RoomStore.drop_private_skills_of_absent_owners`: off `rooms`,
+        each private skill (`only` that one) whose owner takes no part in
+        the room."""
+        for room in rooms:
+            self.on_room[room] = [
+                skill_id
+                for skill_id in self.on_room[room]
+                if (only is not None and skill_id != only)
+                or self.skills[skill_id].shared
+                or self.in_room(self.skills[skill_id].owner, room)
+            ]
 
     def gets(self, agent: str) -> dict[str, list[str]]:
         """Room by room, the skills the agent gets: its owner may use them,
@@ -463,6 +477,8 @@ class RoomSkillsMachine(RuleBasedStateMachine):
                 return
             assert answer.status_code == 200, answer.text
             held.shared = share
+            if not share:
+                self.model.prune(ROOMS, only=skill_id)
 
         self._step(go)
 
@@ -561,6 +577,7 @@ class RoomSkillsMachine(RuleBasedStateMachine):
                 self.model.members[room].add(agent)
             else:
                 self.model.members[room].discard(agent)
+                self.model.prune([room])
 
         self._step(go)
 
@@ -590,6 +607,7 @@ class RoomSkillsMachine(RuleBasedStateMachine):
 
             self.run(change())
             self.model.agent_owner[agent] = new
+            self.model.prune(r for r in ROOMS if agent in self.model.members[r])
             self._count("an agent changed owner")
 
         self._step(go)
