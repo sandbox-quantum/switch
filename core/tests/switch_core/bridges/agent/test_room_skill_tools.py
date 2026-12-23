@@ -353,6 +353,55 @@ async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(
         await read_skill("handbook")
 
 
+async def test_reading_a_room_skill_says_when_storage_cant_give_it(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As for an agent's own skills: storage that can't be reached right now
+    says to try again, and a file missing from storage says so, never that
+    the skill isn't the agent's."""
+    from switch_core.db.stores import skill_blob_store
+    from switch_core.db.stores.skill_blob_store import (
+        DefaultSkillBlobStore,
+        SkillBlobStorageUnavailableError,
+    )
+
+    w = await _world(session_factory)
+    init_operations_protocol(_Protocol(session_factory))  # type: ignore[arg-type]
+    handbook = await _skill(session_factory, w["ada"], "handbook", shared=True)
+    async with session_factory() as session:
+        await _STORE.attach_to_room(session, w["room"].id, handbook.id, w["ada"].id)
+        await session.commit()
+    real = DefaultSkillBlobStore.get_blobs
+
+    async def unreachable(self: Any, session: Any, hashes: Any) -> dict[str, bytes]:
+        if list(hashes):
+            raise SkillBlobStorageUnavailableError("S3 is down")
+        return {}
+
+    monkeypatch.setattr(DefaultSkillBlobStore, "get_blobs", unreachable)
+    with (
+        _as(w["grace_bot"], w["room"].id),
+        pytest.raises(RuntimeError, match="temporarily unavailable"),
+    ):
+        await read_skill("handbook")
+
+    async def missing(self: Any, session: Any, hashes: Any) -> dict[str, bytes]:
+        if list(hashes):
+            skill_blob_store._record_storage_omission(session)
+        return {}
+
+    monkeypatch.setattr(DefaultSkillBlobStore, "get_blobs", missing)
+    with (
+        _as(w["grace_bot"], w["room"].id),
+        pytest.raises(RuntimeError, match="unavailable in storage"),
+    ):
+        await read_skill("handbook")
+    monkeypatch.setattr(DefaultSkillBlobStore, "get_blobs", real)
+    with _as(w["grace_bot"], w["room"].id):
+        assert "# handbook" in (await read_skill("handbook"))["content"]
+
+
 def test_a_private_skill_is_never_named_and_names_cant_mention_anyone() -> None:
     skill = Skill(
         owner_id="ada",

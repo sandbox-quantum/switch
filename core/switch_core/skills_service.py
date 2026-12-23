@@ -954,6 +954,25 @@ async def room_skill_content(
     return None
 
 
+async def room_skill_sent(
+    session: AsyncSession, agent_id: str, room_id: str, slug: str
+) -> bool:
+    """Whether the agent gets a skill named `slug` in the room, decided
+    without reading any skill's files: so `read_skill` can say a room skill's
+    files are missing from storage rather than that it isn't the agent's."""
+    inputs = await load_room_skill_inputs(session, [agent_id], with_content=False)
+    resolution = inputs.resolve().get(agent_id)
+    agent = inputs.agents.get(agent_id)
+    if resolution is None or agent is None:
+        return False
+    return any(
+        skill.name == slug and resolution.status.get((room_id, skill.skill_id)) in _GETS
+        for room in agent.rooms
+        if room.room_id == room_id
+        for skill in room.skills
+    )
+
+
 #: A connect writes when the agent last used a room at most this often, so
 #: connects stay cheap; the ranking it feeds is by the minute, not the second.
 ROOM_USE_WRITE_EVERY = timedelta(minutes=10)

@@ -84,6 +84,7 @@ from switch_core.skills_service import (
     nudge_after_commit,
     remove_skill_from_agent,
     room_skill_content,
+    room_skill_sent,
     share_skill_for_user,
     store_new_skill,
     store_skill_changes,
@@ -459,11 +460,16 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         ):
             # Not one of its own: one of the connected room's it gets.
             room_id = await connected_room()
-            in_room = (
-                await room_skill_content(session, agent_id, room_id, slug)
-                if room_id is not None
-                else None
-            )
+            try:
+                in_room = (
+                    await room_skill_content(session, agent_id, room_id, slug)
+                    if room_id is not None
+                    else None
+                )
+            except SkillBlobStorageUnavailableError as exc:
+                raise RuntimeError(
+                    "Skill storage is temporarily unavailable. Please try again."
+                ) from exc
             if in_room is not None:
                 merged = [*merged, in_room]
         for entry in merged:
@@ -498,7 +504,11 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             attached = await _SKILL_STORE.list_agent_skills(
                 session, agent_id, sharing_on=sharing_on
             )
-            if any(s.slug == slug for s in attached):
+            room_id = await connected_room()
+            if any(s.slug == slug for s in attached) or (
+                room_id is not None
+                and await room_skill_sent(session, agent_id, room_id, slug)
+            ):
                 raise RuntimeError(
                     f"Some of skill {slug!r}'s files are unavailable in storage. "
                     "Ask your operator to run switch-skill-storage verify."
