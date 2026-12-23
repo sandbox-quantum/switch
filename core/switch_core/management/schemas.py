@@ -47,6 +47,7 @@ from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
+from switch_core.providers.advanced_fields import COMPACT_AT_TOKENS_KEY
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
 from switch_core.sealed_envelope import key_id
 from switch_core.skill_delivery import (
@@ -112,6 +113,14 @@ RESTART_FEATURE = "controller.restart"
 # It refuses a `controller.restart` (`not_supervised`): it runs by hand, so
 # ending it would only stop it. Today's and older releases say neither.
 UNSUPERVISED_FEATURE = "controller.unsupervised"
+
+# The first agent controller that takes `compactAtTokens` in an agent's
+# advanced configuration (#2779, the dev build of 1aad61823f). An older one
+# refuses a key it does not know and marks the agent's definition invalid, so
+# its assignment leaves the key out (`takes_compact_at_tokens`). This assumes
+# every controller at or above it contains #2779: a release cut from a branch
+# without 1aad61823f would get the key and mark agents invalid again.
+COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION = "0.33.5-dev.1036"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -925,6 +934,7 @@ def assignment_entry(
     room_settings: dict[str, dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None = None,
     skill_pieces: bool = False,
+    compact_at_tokens: bool,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -948,8 +958,26 @@ def assignment_entry(
     even when empty; the controller downloads each piece it lacks. Otherwise
     they go inline as `skills`, as before. An attached skill whose stored
     files couldn't be read or rendered (`unavailable_skill`) keeps its place
-    under the skill limit, and is named in the index only."""
+    under the skill limit, and is named in the index only.
+
+    Without `compact_at_tokens` (a controller older than the setting),
+    `compactAtTokens` is left out of the advanced configuration, the room
+    settings' included, so the controller doesn't refuse the definition."""
     definition = row.definition
+    advanced_config = definition.get("advanced_config", {})
+    if not compact_at_tokens:
+        advanced_config = _without_compact_at_tokens(advanced_config)
+        room_settings = {
+            room_id: {
+                **settings,
+                "advanced_config": _without_compact_at_tokens(
+                    settings["advanced_config"]
+                ),
+            }
+            if "advanced_config" in settings
+            else settings
+            for room_id, settings in room_settings.items()
+        }
     effective_skills = _merge_assignment_skills(
         list(definition.get("skills") or []), attached_skills
     )
@@ -982,7 +1010,7 @@ def assignment_entry(
             "icon_url": agent.icon_url,
             "provider": definition["provider"],
             "model": definition.get("model"),
-            "advanced_config": definition.get("advanced_config", {}),
+            "advanced_config": advanced_config,
             "instructions": definition.get("instructions", ""),
             **skills_field,
             "auto_mode": definition.get("auto_mode", False),
@@ -992,6 +1020,10 @@ def assignment_entry(
             **({"room_settings": room_settings} if room_settings else {}),
         },
     }
+
+
+def _without_compact_at_tokens(config: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in config.items() if key != COMPACT_AT_TOKENS_KEY}
 
 
 def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
@@ -1234,6 +1266,21 @@ def supports_skill_pieces(controller: AgentController | None) -> bool:
     return controller is not None and SKILL_PIECES_FEATURE in (
         controller.features or []
     )
+
+
+def takes_compact_at_tokens(controller: AgentController) -> bool:
+    """Whether the controller takes `compactAtTokens` in an agent's advanced
+    configuration: one that reports
+    `COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION` or newer. One that reports no
+    version, or one that can't be compared, is taken to be older: leaving the
+    setting out only loses early compaction, where sending it to a controller
+    that refuses it stops the agent."""
+    if controller.version is None:
+        return False
+    order = compare_release_versions(
+        controller.version, COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION
+    )
+    return order is not None and order >= 0
 
 
 def public_key_view(controller: AgentController) -> dict[str, str] | None:

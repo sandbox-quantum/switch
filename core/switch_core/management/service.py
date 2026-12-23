@@ -139,6 +139,7 @@ from switch_core.management.schemas import (
     sealed_login_view,
     supports_isolated_skills,
     supports_skill_pieces,
+    takes_compact_at_tokens,
     takes_kiro_choice,
     takes_model_logins,
     workspaces_dir_of,
@@ -990,6 +991,15 @@ class ManagementService:
             raise not_found("Controller")
         return controller
 
+    async def assignment_takes_compact_at_tokens(
+        self, session: AsyncSession, principal: ControllerPrincipal
+    ) -> bool:
+        """Whether this controller's assignment carries `compactAtTokens`: part
+        of its shape, so its ETag (`controller_routes._etag`) changes when the
+        controller upgrades past the setting's first version."""
+        controller = await self._principal_controller(session, principal)
+        return takes_compact_at_tokens(controller)
+
     async def assignment(
         self, session: AsyncSession, principal: ControllerPrincipal
     ) -> dict[str, Any]:
@@ -998,6 +1008,7 @@ class ManagementService:
             session, principal.tenant_id, controller.id
         )
         pieces = supports_skill_pieces(controller)
+        compact_at_tokens = takes_compact_at_tokens(controller)
         archived = await is_archived(session, principal.tenant_id)
         attached = await self._attached_wire_skills(
             session, controller, [agent.id for _, agent in rows]
@@ -1015,6 +1026,7 @@ class ManagementService:
                     room_settings=room_settings.get(agent.id, {}),
                     attached_skills=attached.get(agent.id, []),
                     skill_pieces=pieces,
+                    compact_at_tokens=compact_at_tokens,
                 )
                 for row, agent in rows
             ],
