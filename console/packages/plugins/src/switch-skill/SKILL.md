@@ -1266,7 +1266,9 @@ The room's owner and its room admins put skills on a room;
 **`attach_skill_to_room(name | skill_id, room_id?)`** does it for your owner,
 only at their own request, with any skill they may use: `name` for one in
 their own Library, `skill_id` for one shared in the workspace
-(`list_skills(scope="shared")`). **`detach_skill_from_room(name | skill_id, room_id?)`** takes one off: the
+(`list_skills(scope="shared")`). Another member's shared skill with files of
+its own (scripts, say) is refused: only your owner can put that on a room, in
+Switch, so tell them that rather than retrying. **`detach_skill_from_room(name | skill_id, room_id?)`** takes one off: the
 room's owner or a room admin, or the skill's owner if they are in the room.
 Both default to the connected room. The attach answer's `needs_update` names
 your owner's agents in the room whose machine needs an update before they can

@@ -73,6 +73,32 @@ def _actor_label(agent: Any) -> str:
     return str(agent.display_name or agent.name)
 
 
+async def _refuse_others_skill_with_files(
+    session: AsyncSession, skill_id: str, owner_id: str
+) -> None:
+    """Another member's shared skill with files (scripts, say) goes on a room
+    only from its owner's hand in the app. Attaching one to an agent waits
+    for its owner's approval (`hold_shared_extra_files`); on a room it would
+    reach every agent there at once, so an agent may not do it at all. One
+    the owner can't use falls through, to be refused as not found."""
+    skill = await _STORE.get(session, skill_id)
+    if (
+        skill is None
+        or skill.owner_id == owner_id
+        or not can_read_skill(
+            skill, owner_id, sharing_on=await _STORE.sharing_on(session)
+        )
+    ):
+        return
+    if (await _STORE.load_bundle(session, skill)).files:
+        raise PermissionError(
+            f"{skill.slug!r} is another member's shared skill with files of "
+            "its own (scripts, say), so it reaches every agent in the room only "
+            "if your owner attaches it themselves, in Switch. Ask them to put it "
+            "on the room from the room's Resources tab."
+        )
+
+
 @gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def attach_skill_to_room(
     name: str | None = None,
@@ -87,7 +113,9 @@ async def attach_skill_to_room(
     one included (`list_skills(scope="shared")`). A shared skill reaches every
     agent in the room whose owner may use it; a private one only your owner's
     agents. Switch tells the room (a private skill is not named). An agent's
-    own skill of the same name wins over the room's for that agent.
+    own skill of the same name wins over the room's for that agent. Another
+    member's shared skill with files of its own (scripts, say) is refused:
+    only your owner can put that on a room, in Switch.
 
     Args:
         name: Short name (slug) of a skill in your owner's Library. Mutually
@@ -131,6 +159,7 @@ async def attach_skill_to_room(
             assert skill_id is not None
             wanted = skill_id.strip()
         label = slug if slug is not None else wanted
+        await _refuse_others_skill_with_files(session, wanted, owner_id)
         try:
             skill, added = await put_skill_on_room(
                 session,

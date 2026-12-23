@@ -135,6 +135,7 @@ async def _skill(
     *,
     shared: bool = False,
     title: str | None = None,
+    files: dict[str, str] | None = None,
 ) -> Skill:
     async with factory() as session:
         skill = (
@@ -147,6 +148,7 @@ async def _skill(
                     description=f"About {slug}.",
                 ),
                 content=f"# {slug}\n",
+                files=files,
             )
         ).skill
         if shared:
@@ -259,6 +261,42 @@ async def test_the_tools_hold_an_agent_to_its_owners_rights(
         await attach_skill_to_room("adas", room_id=w["room"].id)
     with _as(w["grace_bot"]), pytest.raises(RoomPermissionError):
         await detach_skill_from_room("adas", room_id=w["room"].id)
+
+
+async def test_an_agent_cant_put_another_members_shared_skill_with_files_on_a_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Attaching such a skill to the agent itself waits for its owner's
+    approval (`hold_shared_extra_files`); on a room it would reach every
+    agent there, so an agent may not do it at all: its owner attaches it in
+    the app. Its owner's own skill with files, and a shared one without,
+    still go on."""
+    w = await _world(session_factory)
+    protocol = _Protocol(session_factory)
+    init_operations_protocol(protocol)  # type: ignore[arg-type]
+    scripted = await _skill(
+        session_factory,
+        w["grace"],
+        "graces-scripted",
+        shared=True,
+        files={"scripts/run.sh": "#!/bin/sh\necho hi\n"},
+    )
+    await _skill(
+        session_factory,
+        w["ada"],
+        "adas-scripted",
+        files={"scripts/run.sh": "#!/bin/sh\necho hi\n"},
+    )
+    with _as(w["ada_bot"]), pytest.raises(PermissionError, match="in Switch"):
+        await attach_skill_to_room(skill_id=scripted.id, room_id=w["room"].id)
+    async with session_factory() as session:
+        on_room = await _STORE.list_room_attachments(session, [w["room"].id])
+    assert on_room == []
+    assert protocol.admin.sent == []
+    with _as(w["ada_bot"]):
+        assert (await attach_skill_to_room("adas-scripted", room_id=w["room"].id))[
+            "attached"
+        ]
 
 
 async def test_what_an_agent_is_told_and_can_read_of_a_rooms_skills(
