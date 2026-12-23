@@ -189,6 +189,13 @@ def plugins_enabled(flags: Mapping[str, bool]) -> bool:
     return flags.get(PLUGINS, False)
 
 
+# Local app connectors in Switch Console (Blender, Unreal Engine): Settings →
+# Local apps, the Local Tool Broker, local/managed MCP tool provisioning, and
+# applying `local_apps:` from templates. Core has nothing of its own behind it
+# (like SWITCH_CLOUD); Switch Console reads it.
+LOCAL_APPS = "local_apps"
+
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -271,5 +278,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         SKILLS,
         AGENT_SECRETS,
         PLUGINS,
+        LOCAL_APPS,
     }
 )
