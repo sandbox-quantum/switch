@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 
 from switch_core.agent_display_name import ZERO_WIDTH_SPACE
+from switch_core.bridges.collaboration.chunking import split_markdown
 
 #: The topic of an agent's post that starts a conversation and says nothing
 #: to name it by.
@@ -54,6 +55,31 @@ _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**|user_id**`, by id alone, as Switch writes a mention: the name is then
 # empty. A name may hold `|`, but Zulip lets none end in `|` and digits.
 _MENTION = re.compile(r"@(_?)\*\*(?=[^*])([^*]*?)(?:\|(\d+))?\*\*")
+# A mention by user id alone, `@**|9**`, as Switch writes one.
+_ID_MENTION = re.compile(r"@\*\*\|(\d+)\*\*")
+# A user group's mention, `@*group*` or the silent `@_*group*`.
+_GROUP_MENTION = re.compile(r"@_?\*(?!\*)([^*\n]+)\*")
+# The info strings of a fenced block Zulip shows as a quote, where it silences
+# every mention (`BlockQuoteProcessor.clean`), and of one it hides as a
+# spoiler, whose lines it reads as Markdown, mentions and all. Any other
+# fenced block is code, with no mentions in it.
+_QUOTE_FENCES = frozenset({"quote", "quoted"})
+_SPOILER_FENCE = "spoiler"
+# What a channel's name can't hold for Zulip to link it as `#**name**`, each
+# as the HTML entity a link's label writes it as (Zulip's own client,
+# `topic_link_util.ts`).
+_UNLINKABLE_IN_CHANNEL_NAME = re.compile(r"[`>*&\[\]]|\$\$")
+_LABEL_ENTITIES = {
+    "`": "&#96;",
+    ">": "&gt;",
+    "*": "&#42;",
+    "&": "&amp;",
+    "[": "&#91;",
+    "]": "&#93;",
+    "$$": "&#36;&#36;",
+}
+#: The prefix Zulip marks a resolved topic with.
+RESOLVED_TOPIC_PREFIX = "\u2714 "
 # What marks a line as a block, at its start: a heading, a quote, or a list
 # item, any of them nested.
 _BLOCK_MARKERS = re.compile(
@@ -121,19 +147,29 @@ def translate_inbound(raw: str, named: Callable[[str, int | None, bool], str]) -
     `named` gives what a mention reads as, from the name and user id it was
     written with (None for a mention by name alone, and "" for one by id
     alone) and whether it is silent (`@_**…**`): an agent's bot stands for
-    the agent, whatever the bot is called."""
-    linked = "\n".join(
-        _outside_inline_code(line, _named_uploads) if prose else line
-        for line, prose in _walk(raw)
-    )
-    return _MENTION.sub(
-        lambda match: named(
-            match.group(2),
-            int(match.group(3)) if match.group(3) is not None else None,
-            match.group(1) == "_",
-        ),
-        linked,
-    )
+    the agent, whatever the bot is called. A mention in a quote is silent,
+    as Zulip makes it, and one in code is none and stays as written."""
+
+    def mentions(text: str, silenced: bool) -> str:
+        return _MENTION.sub(
+            lambda match: named(
+                match.group(2),
+                int(match.group(3)) if match.group(3) is not None else None,
+                silenced or match.group(1) == "_",
+            ),
+            text,
+        )
+
+    def translated(line: str, kind: str) -> str:
+        if kind == "code":
+            return line
+        if kind == "prose":
+            return _outside_inline_code(
+                line, lambda text: mentions(_named_uploads(text), False)
+            )
+        return _outside_inline_code(line, lambda text: mentions(text, kind == "quote"))
+
+    return "\n".join(translated(line, kind) for line, kind in _read_as(raw))
 
 
 def _named_uploads(text: str) -> str:
@@ -158,7 +194,17 @@ def _walk(content: str) -> Iterator[tuple[str, bool]]:
     """Each line of `content`, and whether it is the message's own prose:
     not in a fenced block (quotes are fenced `quote` blocks in Zulip) and not
     a `>` quoted line."""
+    return ((line, kind == "prose") for line, kind in _read_as(content))
+
+
+def _read_as(content: str) -> Iterator[tuple[str, str]]:
+    """Each line of `content` and how Zulip reads the mentions in it:
+    "prose", the message's own; "quote", a `>` line or one in a `quote`
+    fence, where it silences them; "spoiler", in a spoiler, where they stand;
+    and "code", in any other fenced block or a fence's own line, where there
+    are none."""
     fence: str | None = None
+    inside = "code"
     for line in content.split("\n"):
         opened = _FENCE.match(line)
         if fence is not None:
@@ -168,27 +214,84 @@ def _walk(content: str) -> Iterator[tuple[str, bool]]:
                 and len(opened.group(1)) >= len(fence)
             ):
                 fence = None
-            yield line, False
+                yield line, "code"
+            else:
+                yield line, inside
             continue
         if opened:
             fence = opened.group(1)
-            yield line, False
+            info = line[opened.end() :].split(maxsplit=1)
+            lang = info[0].strip("{}.").lower() if info else ""
+            inside = (
+                "quote"
+                if lang in _QUOTE_FENCES
+                else "spoiler"
+                if lang == _SPOILER_FENCE
+                else "code"
+            )
+            yield line, "spoiler" if inside == "spoiler" else "code"
             continue
-        yield line, not line.lstrip().startswith(">")
+        yield line, "quote" if line.lstrip().startswith(">") else "prose"
 
 
-def defuse_mentions(content: str, own_mention: str) -> str:
+def defuse_mentions(content: str, own_mention: str, kept: Callable[[int], bool]) -> str:
     """Every notifying `@**Name**` and `@*group*` in `content` shown as written
-    without notifying anyone, except `own_mention`, the bot's own."""
-    pieces = content.split(own_mention) if own_mention else [content]
-    return own_mention.join(
-        _NOTIFYING_MENTION.sub("@" + ZERO_WIDTH_SPACE, piece) for piece in pieces
-    )
+    without notifying anyone, except `own_mention`, the bot's own, and a
+    mention by id alone of someone `kept`. Code, which mentions nobody, is
+    left as written."""
+
+    def defused(text: str) -> str:
+        pieces: list[str] = []
+        at = 0
+        for found in _ID_MENTION.finditer(text):
+            if kept(int(found.group(1))):
+                pieces.append(
+                    _NOTIFYING_MENTION.sub(
+                        "@" + ZERO_WIDTH_SPACE, text[at : found.start()]
+                    )
+                )
+                pieces.append(found.group(0))
+                at = found.end()
+        pieces.append(_NOTIFYING_MENTION.sub("@" + ZERO_WIDTH_SPACE, text[at:]))
+        return "".join(pieces)
+
+    def outside_own(text: str) -> str:
+        pieces = text.split(own_mention) if own_mention else [text]
+        return own_mention.join(defused(piece) for piece in pieces)
+
+    return _outside_code(content, outside_own)
 
 
 def defuse_mass_mentions(text: str) -> str:
-    """`@**all**` and its kin as text, so a relayed post notifies nobody."""
-    return _MASS_MENTION.sub(lambda match: f"@{ZERO_WIDTH_SPACE}{match.group(1)}", text)
+    """`@**all**` and its kin as text, so a relayed post notifies nobody. Code,
+    which pages nobody, is left as written."""
+    return _outside_code(
+        text,
+        lambda part: _MASS_MENTION.sub(
+            lambda match: f"@{ZERO_WIDTH_SPACE}{match.group(1)}", part
+        ),
+    )
+
+
+def _outside_code(content: str, change: Callable[[str], str]) -> str:
+    """`content` with `change` applied to all but its code: fenced code
+    blocks and inline code."""
+    return "\n".join(
+        line if kind == "code" else _outside_inline_code(line, change)
+        for line, kind in _read_as(content)
+    )
+
+
+def channel_link(name: str, server_url: str, stream_id: int) -> str:
+    """A link to the channel as Zulip writes one: `#**name**`, or where the
+    name holds what would break that, a link to the channel labelled with
+    its name."""
+    if _UNLINKABLE_IN_CHANNEL_NAME.search(name) is None:
+        return f"#**{name}**"
+    label = _UNLINKABLE_IN_CHANNEL_NAME.sub(
+        lambda found: _LABEL_ENTITIES[found.group(0)], name
+    )
+    return f"[#{label}]({server_url.rstrip('/')}/#narrow/channel/{stream_id})"
 
 
 @dataclass(frozen=True)
@@ -330,6 +433,8 @@ def _topic_words(line: str, named: Callable[[int], str]) -> str:
         _code_text, _outside_inline_code(line, lambda text: _undrawn(text, named))
     )
     words = " ".join("".join(char for char in line if _shows(char)).split())
+    while words.startswith(RESOLVED_TOPIC_PREFIX):
+        words = words.removeprefix(RESOLVED_TOPIC_PREFIX)
     return "" if _MARKUP_ONLY.fullmatch(words) else words
 
 
@@ -341,10 +446,13 @@ def _cells(row: str) -> str:
 
 
 def _undrawn(text: str, named: Callable[[int], str]) -> str:
-    """`text` with its mentions as `@name` and without Zulip's emphasis."""
+    """`text` with its mentions, defused or not, as `@name` and a group's as
+    `@group`, and without Zulip's emphasis."""
     text = _MENTION.sub(
-        lambda mention: f"@{mention.group(2) or named(int(mention.group(3)))}", text
+        lambda mention: f"@{mention.group(2) or named(int(mention.group(3)))}",
+        text.replace("@" + ZERO_WIDTH_SPACE, "@"),
     )
+    text = _GROUP_MENTION.sub(r"@\1", text)
     for drawn in (_STRONG_EMPHASIS, _STRONG, _EMPHASIS, _STRIKETHROUGH):
         text = drawn.sub(r"\2", text)
     return text
@@ -393,16 +501,25 @@ def starts_block(text: str) -> bool:
 
 
 def fit_edit(content: str, limit: int) -> str:
-    """`content` cut visibly to one message's `limit`."""
+    """`content` cut visibly to one message's `limit`, between lines or words
+    where it can be, so no mention, link or fence is cut through."""
     if len(content) <= limit:
         return content
-    return content[: limit - len(EDIT_CUT_MARKER)] + EDIT_CUT_MARKER
+    return split_markdown(content, limit - len(EDIT_CUT_MARKER))[0] + EDIT_CUT_MARKER
 
 
-def unmarked(text: str) -> str:
-    """`text` for a place Zulip shows as written, a poll's question: its code
-    spans without the backticks, which there would read as clutter."""
-    return _INLINE_CODE.sub(_code_text, text)
+def unmarked(text: str, named: Callable[[int], str]) -> str:
+    """`text` for a place Zulip shows as written, a poll's question or
+    option: its mentions as `@name` (`named` gives the name of one by id
+    alone), each link as its label, and its code spans without the
+    backticks and the rest without Zulip's emphasis, all of which there
+    would read as clutter."""
+    return _INLINE_CODE.sub(
+        _code_text,
+        _outside_inline_code(
+            _LINK.sub(r"\1", text), lambda part: _undrawn(part, named)
+        ),
+    )
 
 
 def _code_text(span: re.Match[str]) -> str:

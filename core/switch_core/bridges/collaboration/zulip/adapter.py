@@ -54,7 +54,6 @@ import httpx
 from sqlalchemy import exc as sa_exc
 
 from switch_core.account_links import prompt_offer_value
-from switch_core.agent_display_name import ZERO_WIDTH_SPACE
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
@@ -246,8 +245,6 @@ _OWNER_KEYS = frozenset({"owner_email", "owner_api_key"})
 _SELF_MADE_SECONDS = 600.0
 # How many times the id of a channel just made is asked for.
 _CREATED_LOOKUP_TRIES = 3
-# A mention by user id alone, `@**|9**`, as `defuse_mentions` leaves it.
-_DEFUSED_ID_MENTION = re.compile(rf"@{ZERO_WIDTH_SPACE}\*\*\|(\d+)\*\*")
 # What each work mark is drawn as. Only the working mark is drawn
 # (`supports_queue_reaction` is off): one reaction fewer per prompt.
 _ACTIVITY_EMOJI: dict[ActivityMark, str] = {"working": "eyes", "queued": "hourglass"}
@@ -2424,7 +2421,9 @@ class ZulipAdapter(PlatformAdapter):
                 "type": "direct",
                 "to": json.dumps([int(sender_id)]),
                 "content": (
-                    f"You mentioned me in #**{name}**, but Switch isn't in "
+                    "You mentioned me in "
+                    f"{ztext.channel_link(name, self._config.server_url, stream_id)}"
+                    ", but Switch isn't in "
                     "that channel, so it didn't see your message. Ask someone who "
                     "can to subscribe the Switch bot to the channel, then mention "
                     "me again."
@@ -2571,7 +2570,8 @@ class ZulipAdapter(PlatformAdapter):
     def _mentions_bot(self, content: str) -> bool:
         if f"|{self._bot_user_id}**" in content:
             return True
-        return any(name == self._bot_name for name in ztext.mentioned_names(content))
+        own = self._bot_name.casefold()
+        return any(name.casefold() == own for name in ztext.mentioned_names(content))
 
     # ── Events beyond messages ───────────────────────────────────────────────
 
@@ -3148,7 +3148,7 @@ class ZulipAdapter(PlatformAdapter):
         notifies for mentions anywhere in a poll's message, its options
         included, but its poll shows them as plain text: a person Switch
         would mention in a post (`_render_outbound`) would read as markup."""
-        return self.defuse_mass_mentions(self._defused(text))
+        return self.defuse_mass_mentions(self._defused(text, lambda _: False))
 
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
@@ -3198,6 +3198,7 @@ class ZulipAdapter(PlatformAdapter):
                 polls.poll_question(
                     await self._poll_label(agent_name, speaker),
                     polls.question_of(card.request),
+                    self._known_name,
                 )
             )
             topic = await self._topic_for(channel_id, detail_ref, "")
@@ -3429,7 +3430,9 @@ class ZulipAdapter(PlatformAdapter):
         return await self._free_topic(int(channel_id), content)
 
     async def _free_topic(self, stream_id: int, content: str) -> str:
-        topic = ztext.new_topic(content, self._topic_limit, self._known_name)
+        topic = ztext.new_topic(
+            self._render_outbound(content), self._topic_limit, self._known_name
+        )
         for number in range(1, _TOPIC_SUFFIXES + 1):
             candidate = (
                 topic
@@ -4202,6 +4205,7 @@ class ZulipAdapter(PlatformAdapter):
                 polls.poll_question(
                     await self._poll_label(sender_name, speaker),
                     title or "Choose one",
+                    self._known_name,
                 )
             )
             topic = await self._topic_for(channel_id, card_ref, "")
@@ -4335,7 +4339,9 @@ class ZulipAdapter(PlatformAdapter):
         thread = thread_root_id or card_ref
         root = spec.elements[spec.root].props
         title = root.title if isinstance(root, CardProps) and root.title else None
-        question = self._poll_text(polls.poll_question(None, title or "Choose one"))
+        question = self._poll_text(
+            polls.poll_question(None, title or "Choose one", self._known_name)
+        )
         topic = await self._topic_for(channel_id, card_ref, "")
         sent = await self._post_to(
             channel_id, topic, polls.poll_content(question, labels), None
@@ -5135,7 +5141,13 @@ class ZulipAdapter(PlatformAdapter):
         `PrivateNoticeRefused`."""
         body = self._render_outbound(self.translate_outbound(content))
         if _dm_user(channel_id) is None:
-            where = f"#**{channel_name}**" if channel_name else "a channel Switch is in"
+            where = (
+                ztext.channel_link(
+                    channel_name, self._config.server_url, int(channel_id)
+                )
+                if channel_name
+                else "a channel Switch is in"
+            )
             if thread_root_id is not None and thread_root_id.isdigit():
                 link = (
                     f"{self._config.server_url}/#narrow/channel/{channel_id}"
@@ -5943,7 +5955,9 @@ class ZulipAdapter(PlatformAdapter):
         them, outside quotes and code, becomes one. So does an agent's
         `@name` where the agent has a bot of its own, which shows as a link
         to it as a person's mention does."""
-        defused = _DEFUSED_ID_MENTION.sub(self._rearmed, self._defused(content))
+        defused = self._defused(
+            content, lambda user_id: user_id in self._mentionable_ids
+        )
         if not self._mentionable and not self._agent_mentions:
             return defused
         if self._mention_pattern is None:
@@ -5953,18 +5967,12 @@ class ZulipAdapter(PlatformAdapter):
             self._mention_pattern = ztext.people_pattern(spellings)
         return ztext.mention_people(defused, self._mention_pattern, self._named)
 
-    def _defused(self, content: str) -> str:
-        """`content` with every `@**Name**` and `@*group*` but the bot's own
-        shown as written without notifying anyone."""
+    def _defused(self, content: str, kept: Callable[[int], bool]) -> str:
+        """`content` with every `@**Name**` and `@*group*` but the bot's own,
+        and a mention by id alone of someone `kept`, shown as written without
+        notifying anyone."""
         own = self.render_app_mention(self._bot_name) if self._bot_name else ""
-        return ztext.defuse_mentions(content, own)
-
-    def _rearmed(self, match: re.Match[str]) -> str:
-        """A mention by id `defuse_mentions` broke, notifying again where it
-        is of someone Switch knows here."""
-        if int(match.group(1)) not in self._mentionable_ids:
-            return match.group(0)
-        return f"@**|{match.group(1)}**"
+        return ztext.defuse_mentions(content, own, kept)
 
     def _named(self, name: str) -> str | None:
         """The notifying mention of the agent, or else the one person, Switch
