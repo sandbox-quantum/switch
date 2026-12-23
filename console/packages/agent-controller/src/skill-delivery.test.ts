@@ -125,6 +125,28 @@ describe('getting an agent’s skills onto this machine', () => {
     });
   });
 
+  it('hands over inline only the agent’s own skills, never its rooms’', async () => {
+    // A host that can't read pieces can't keep a room's skills to that room's
+    // sessions: they would reach every session. They stay with read_skill.
+    const delivered = await delivery().deliver(
+      'a',
+      1,
+      {
+        skill_index: {
+          skills: [entry(runbook), entry(checklist)],
+          own: [0],
+          rooms: { 'room-1': [1] },
+        },
+      },
+      null
+    );
+    expect(delivered).toEqual({
+      kind: 'inline',
+      skills: [{ name: 'runbook', content: '# Runbook\n', files: { 'notes.md': 'x' } }],
+    });
+    expect(fetched).toEqual(['runbook']);
+  });
+
   it('downloads again a piece damaged in the store', async () => {
     const skills = delivery();
     await skills.deliver('a', 1, indexOf(runbook), localPieceStore(store));
