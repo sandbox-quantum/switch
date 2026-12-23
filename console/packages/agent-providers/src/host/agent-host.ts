@@ -3325,7 +3325,24 @@ export async function runAgentHost(
         });
       void pending.catch((error: Error) => fail(error));
     };
+    // A session placed in a room runs with that room's skills and settings
+    // (`withDefinitionOf` by its room). One that comes to a room after
+    // another (moved, or placed again after being displaced from one) is
+    // brought in step once idle, as for a new definition, so it never takes
+    // the other room's skill of a name for this room's. The room it was last
+    // in is kept through a displacement; a session's first placement is the
+    // room it was started for, and isn't one.
+    const lastRoom = new Map(Object.entries(placements.snapshot()));
     unbind.push(
+      placements.onChange((placed) => {
+        let arrived = false;
+        for (const [sessionId, roomId] of Object.entries(placed)) {
+          const before = lastRoom.get(sessionId);
+          if (before !== undefined && before !== roomId) arrived = true;
+          lastRoom.set(sessionId, roomId);
+        }
+        if (arrived) redefine();
+      }),
       onConfigReplaced(root, stop.signal, () => {
         templateReplaced = true;
         redefine();

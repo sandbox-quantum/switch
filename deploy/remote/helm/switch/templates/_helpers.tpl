@@ -981,6 +981,22 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: SKILL_MAX_PER_AGENT
   value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerAgent" "value" .maxSkillsPerAgent "min" 1) | quote }}
 {{- end }}
+{{- if ne (toString .maxSkillsPerRoom) "" }}
+- name: SKILL_MAX_PER_ROOM
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerRoom" "value" .maxSkillsPerRoom "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxRoomSkillsPerAgent) "" }}
+- name: SKILL_MAX_ROOM_SKILLS_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxRoomSkillsPerAgent" "value" .maxRoomSkillsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillRoomsPerAgent) "" }}
+- name: SKILL_MAX_SKILL_ROOMS_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillRoomsPerAgent" "value" .maxSkillRoomsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .pieceDigestCacheEntries) "" }}
+- name: SKILL_PIECE_DIGEST_CACHE_ENTRIES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.pieceDigestCacheEntries" "value" .pieceDigestCacheEntries "min" 0) | quote }}
+{{- end }}
 {{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES

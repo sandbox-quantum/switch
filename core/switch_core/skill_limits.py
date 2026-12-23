@@ -21,9 +21,11 @@ SKILL_PIECE_MAX_BYTES = 1 * 1024 * 1024
 # What rendering adds to `SKILL.md` on the way out (`render_skill_markdown`'s
 # name and description), on top of the stored frontmatter.
 SKILL_RENDER_OVERHEAD_BYTES = 8 * 1024
-# Count ceilings that keep an agent's skill index small inside its `config.json`
-# and a piece's file list small inside one launcher order.
-SKILL_INDEX_MAX_SKILLS_PER_AGENT = 64
+# The most skills one agent's skill index names, its own and its rooms'
+# together: what a device's index accepts (`skillIndexSchema` in
+# `console/packages/agent-providers/src/host/skill-pieces.ts`).
+SKILL_INDEX_MAX_SKILLS = 4096
+# The most files one skill carries, inside one launcher order.
 SKILL_PIECE_MAX_EXTRA_FILES = 64
 
 
@@ -37,6 +39,13 @@ class SkillLimits:
     max_total_bytes: int = 256 * 1024
     max_extra_files: int = 20
     max_skills_per_agent: int = 16
+    # Skills attached to one room (`room_user_skills`).
+    max_skills_per_room: int = 16
+    # What one agent gets of its rooms' skills, across its active rooms:
+    # distinct skills, and rooms that give it any. Past either the rest are
+    # listed `over_count`, never refused (`room_skills.resolve_room_skills`).
+    max_room_skills_per_agent: int = 256
+    max_skill_rooms_per_agent: int = 1_000
     max_import_decompressed_bytes: int = 50 * 1024 * 1024
     max_import_archive_members: int = 5_000
     max_concurrent_imports: int = 4
@@ -50,6 +59,19 @@ class SkillLimits:
 
     def validate(self, *, request_max_bytes: int | None = None) -> None:
         """Cross-check skill limits so they cannot contradict each other."""
+        for name, value in (
+            ("SKILL_MAX_PER_ROOM", self.max_skills_per_room),
+            ("SKILL_MAX_ROOM_SKILLS_PER_AGENT", self.max_room_skills_per_agent),
+            ("SKILL_MAX_SKILL_ROOMS_PER_AGENT", self.max_skill_rooms_per_agent),
+        ):
+            if value < 1:
+                raise ValueError(f"{name} ({value}) must be at least 1.")
+        if self.max_skills_per_room > self.max_room_skills_per_agent:
+            raise ValueError(
+                f"SKILL_MAX_PER_ROOM ({self.max_skills_per_room}) must not exceed "
+                f"SKILL_MAX_ROOM_SKILLS_PER_AGENT ({self.max_room_skills_per_agent}), "
+                "or a full room could never reach an agent."
+            )
         if self.max_skill_bytes > self.max_total_bytes:
             raise ValueError(
                 f"SKILL_MAX_BYTES ({self.max_skill_bytes}) must not exceed "
@@ -92,10 +114,15 @@ class SkillLimits:
                 f"{SKILL_PIECE_MAX_BYTES} bytes, so SKILL_MAX_TOTAL_BYTES can be at most "
                 f"{SKILL_PIECE_MAX_BYTES - self.max_frontmatter_bytes - SKILL_RENDER_OVERHEAD_BYTES}."
             )
-        if self.max_skills_per_agent > SKILL_INDEX_MAX_SKILLS_PER_AGENT:
+        if (
+            self.max_skills_per_agent + self.max_room_skills_per_agent
+            > SKILL_INDEX_MAX_SKILLS
+        ):
             raise ValueError(
-                f"SKILL_MAX_PER_AGENT ({self.max_skills_per_agent}) must not exceed "
-                f"{SKILL_INDEX_MAX_SKILLS_PER_AGENT}, the most an agent's skill index carries."
+                f"SKILL_MAX_PER_AGENT ({self.max_skills_per_agent}) plus "
+                f"SKILL_MAX_ROOM_SKILLS_PER_AGENT ({self.max_room_skills_per_agent}) "
+                f"must not exceed {SKILL_INDEX_MAX_SKILLS}, the most skills a "
+                "device's skill index takes for one agent."
             )
         if self.max_extra_files > SKILL_PIECE_MAX_EXTRA_FILES:
             raise ValueError(
@@ -111,6 +138,9 @@ class SkillLimits:
             "max_total_bytes": self.max_total_bytes,
             "max_extra_files": self.max_extra_files,
             "max_skills_per_agent": self.max_skills_per_agent,
+            "max_skills_per_room": self.max_skills_per_room,
+            "max_room_skills_per_agent": self.max_room_skills_per_agent,
+            "max_skill_rooms_per_agent": self.max_skill_rooms_per_agent,
         }
 
 

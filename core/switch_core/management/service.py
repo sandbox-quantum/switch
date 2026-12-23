@@ -138,6 +138,7 @@ from switch_core.management.schemas import (
     operation_wire,
     sealed_login_view,
     supports_isolated_skills,
+    supports_room_skills,
     supports_skill_pieces,
     takes_compact_at_tokens,
     takes_kiro_choice,
@@ -180,6 +181,7 @@ from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
 )
+from switch_core.skills_service import room_skill_piece, room_skill_pieces_for
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -1013,6 +1015,9 @@ class ManagementService:
         attached = await self._attached_wire_skills(
             session, controller, [agent.id for _, agent in rows]
         )
+        room_pieces = await self._room_skill_pieces(
+            session, controller, [agent.id for _, agent in rows]
+        )
         room_settings = await self.rooms.agent_settings_by_room(
             session, [agent.id for _row, agent in rows]
         )
@@ -1026,6 +1031,7 @@ class ManagementService:
                     room_settings=room_settings.get(agent.id, {}),
                     attached_skills=attached.get(agent.id, []),
                     skill_pieces=pieces,
+                    room_skill_pieces=room_pieces.get(agent.id),
                     compact_at_tokens=compact_at_tokens,
                 )
                 for row, agent in rows
@@ -1106,13 +1112,51 @@ class ManagementService:
         row = next((row for row, agent in rows if agent.id == agent_id), None)
         if row is None:
             return None
+        # A room skill this process noted the digest of reads just that skill.
+        if self._takes_room_skills(controller):
+            found = await room_skill_piece(session, agent_id, digest)
+            if found is not None:
+                return found
         attached = await self._attached_wire_skills(session, controller, [agent_id])
         delivered = resolve_own_skills(
             list(row.definition.get("skills") or []), attached.get(agent_id, [])
         ).delivered
-        return next(
+        own = next(
             (piece for piece in skill_pieces(delivered) if piece.digest == digest),
             None,
+        )
+        if own is not None:
+            return own
+        # And the room skills its index names, for a device that takes them.
+        rooms = (await self._room_skill_pieces(session, controller, [agent_id])).get(
+            agent_id, {}
+        )
+        return next(
+            (
+                piece
+                for pieces in rooms.values()
+                for piece in pieces
+                if piece.digest == digest
+            ),
+            None,
+        )
+
+    async def _room_skill_pieces(
+        self,
+        session: AsyncSession,
+        controller: AgentController,
+        agent_ids: list[str],
+    ) -> dict[str, dict[str, list[SkillPiece]]]:
+        """Each agent's room skills as pieces by room id, for a controller
+        that puts them on disk (`skills.rooms`) with the `skills` flag on;
+        empty otherwise, so an older device keeps getting them only by name."""
+        if not self._takes_room_skills(controller):
+            return {}
+        return await room_skill_pieces_for(session, agent_ids)
+
+    def _takes_room_skills(self, controller: AgentController) -> bool:
+        return supports_room_skills(controller) and skills_enabled(
+            getattr(self.settings, "feature_flags", None) or {}
         )
 
     async def assignment_revision(
@@ -1220,6 +1264,7 @@ class ManagementService:
             previous_status = controller.status
         before = _status_signature(previous_status)
         logins_before = _provider_logins(previous_status)
+        shape_before = _assignment_shape(controller)
         stored = await self.controllers.record_status(
             session,
             principal.tenant_id,
@@ -1242,6 +1287,16 @@ class ManagementService:
         # above, and the release the controller is told depends on the status
         # it just reported.
         await session.refresh(controller)
+        if stored and _assignment_shape(controller) != shape_before:
+            # The assignment it is sent takes another shape now (skills as
+            # pieces, room skills on disk), but its revision is unchanged, and
+            # the controller pulls only for a newer one: a device updated to
+            # take room skills would keep its old assignment until something
+            # else changed. Moved on here, the answer below tells it to pull.
+            await self.controllers.bump_assignment_revision(
+                session, principal.tenant_id, principal.controller_id
+            )
+            await session.refresh(controller)
         owner_id = controller.owner_id
         if stored and controller.kind == "ec2":
             await record_controller_status(
@@ -3939,6 +3994,12 @@ def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:
 
 # One reader for the machine behind a controller, shared with the switch.
 _controller_backend = controller_backend
+
+
+def _assignment_shape(controller: AgentController) -> tuple[bool, bool]:
+    """What in the controller's features changes the shape of the assignment
+    it is sent: skills as pieces, and room skills in the index."""
+    return supports_skill_pieces(controller), supports_room_skills(controller)
 
 
 def _refuse_box_without_cluster(backend: str | None) -> None:

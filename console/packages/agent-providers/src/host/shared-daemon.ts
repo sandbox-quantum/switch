@@ -41,6 +41,7 @@ import {
 import {
   readProviderLogin,
   readSharedCredentials,
+  sessionAgentSkills,
   sessionServiceGrants,
   sharedConfigSchema,
 } from './shared-config';
@@ -387,7 +388,7 @@ async function main(): Promise<void> {
           config.execution?.binaryPath,
           config.execution?.skill ?? '',
           grantedSkills(services.grants),
-          config.execution?.skills ?? []
+          config.execution ? await sessionAgentSkills(root, config.execution) : []
         ),
         services,
         servicesChange,

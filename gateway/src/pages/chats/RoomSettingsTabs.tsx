@@ -42,7 +42,10 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { agentDirectory } from "../../data/clients";
-import { roomsClient } from "../../data/clients";
+import { roomsClient, skillsClient } from "../../data/clients";
+import { formatSkillApiError } from "../resources/skillFiles";
+import { skillOwnerName, skillPath } from "../resources/skillSharing";
+import { ROOM_SKILL_LIMIT } from "@switch-console/chat-ui/model/room-skills";
 import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { callGateway, webFailures } from "./webChatClient";
 
@@ -71,7 +74,7 @@ function useWebRoomSettingsHost(
 ): RoomSettingsHost {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const { session, user } = useAuth();
   const chatHost = useChatHost();
   const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }) });
   const client = webRoomSettingsClient;
@@ -137,6 +140,30 @@ function useWebRoomSettingsHost(
     requestDelete,
     platformLabel: chatHost.bridgePlatformLabel,
     Markdown: WebMarkdown,
+    roomSkills: {
+      list: () => skillsClient.roomSkills(roomId),
+      attach: (skillId) => skillsClient.attachToRoom(roomId, skillId),
+      detach: (skillId) => skillsClient.detachFromRoom(roomId, skillId),
+      library: async () =>
+        (await skillsClient.list("all", true))
+          .filter((skill) => !skill.hidden_by_sharing_off)
+          .map((skill) => ({
+            id: skill.id,
+            slug: skill.slug,
+            title: skill.title || skill.slug,
+            ownerName: skillOwnerName(skill),
+            mine: skill.owner_id === user?.id,
+            shared: skill.read_visibility === "public",
+            hasScripts: skill.has_scripts === true,
+            kept: Boolean(skill.kept),
+            updatedAt: skill.updated_at,
+          })),
+      openSkill: (skillId) => navigate(skillPath(skillId)),
+      vocabulary: "device",
+      // The skill routes' refusals carry the reason in `detail`.
+      describe: formatSkillApiError,
+      maxSkillsPerRoom: async () => (await skillsClient.limits()).max_skills_per_room ?? ROOM_SKILL_LIMIT,
+    },
   };
 }
 
@@ -311,17 +338,36 @@ export const RoomResourcesTab = observer(function RoomResourcesTab({ roomId }: {
   const chat = useChatHost().chats.chat(roomId);
   const groupChat = chat && isConsoleGroupChatSummary(chat) ? chat : null;
   const host = useWebRoomSettingsHost(roomId, () => {});
-  const query = useRoomSettings(roomId, groupChat === null);
+  // A group chat is a room too: its detail says whether it takes skills.
+  const query = useRoomSettings(roomId, true);
   const permissions = groupChat
     ? { canWrite: groupChat.canManage, canAttach: groupChat.canManage, canUnlink: groupChat.canManage }
     : query.data?.permissions;
   if (!permissions) return <RoomReadState query={query} />;
+  const room = query.data;
   return (
     <RoomResources
       roomId={roomId}
       permissions={permissions}
       viewer={{ id: user?.id ?? null, isAdmin: canAdminTenant }}
       host={host}
+      skills={
+        room?.permissions.canAttachSkills !== undefined
+          ? {
+              canAttach: room.permissions.canAttachSkills,
+              roomName: room.name,
+              readOnly: room.archived || room.frozen === true,
+            }
+          : undefined
+      }
+      skillsError={
+        query.isError
+          ? {
+              message: host.describe(query.error, "Could not read this room's skills."),
+              retry: () => void query.refetch(),
+            }
+          : undefined
+      }
     />
   );
 });

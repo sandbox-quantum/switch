@@ -593,6 +593,9 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   /** What each member agent runs with in this room in place of its own
    * settings, by agent id; an agent that runs here as everywhere is missing. */
   agentRoomSettings: Record<string, RoomAgentSettings>;
+  /** Whether the viewer may put skills on the room or take them off (its
+   * owner and room admins). Absent where the server has no skills on rooms. */
+  canAttachSkills?: boolean;
   /** The member agents whose settings for this room the viewer may change. */
   agentSettingsEditable: string[];
   /** For each of those agents, the advanced settings its provider takes for a room. */
@@ -607,6 +610,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   transportRoomId: string | null;
   /** When the room was archived, or null while it is in use. */
   archivedAt: string | null;
+  /** A workspace admin froze it: read-only, as archived. */
+  frozen?: boolean;
   /** What happens to a message here that tags no agent, and where that
    * comes from. Undefined from a server that predates one routing mode per room. */
   routing?: RoomRouting;

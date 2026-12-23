@@ -4635,6 +4635,8 @@ type RoomDetailJson = RoomSummaryJson & {
   bridge_id?: string | null;
   agent_statuses?: Record<string, string>;
   agent_room_settings?: Record<string, RoomAgentSettings>;
+  can_attach_skills?: boolean | null;
+  freeze?: object | null;
   agent_settings_editable?: string[];
   agent_settings_fields?: Record<string, RoomSettingField[]>;
   roles?: RoomRoleJson[];
@@ -4695,6 +4697,8 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     bridgeId: r.bridge_id ?? null,
     agentStatuses: r.agent_statuses ?? {},
     agentRoomSettings: r.agent_room_settings ?? {},
+    // Absent or null where the server has no skills on rooms.
+    ...(typeof r.can_attach_skills === 'boolean' ? { canAttachSkills: r.can_attach_skills } : {}),
     agentSettingsEditable: r.agent_settings_editable ?? [],
     agentSettingsFields: r.agent_settings_fields ?? {},
     roles: (r.roles ?? []).map(mapRoomRole),
@@ -4702,6 +4706,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     externalChannelId: r.external_channel_id ?? null,
     transportRoomId: r.transport_room_id ?? null,
     archivedAt: r.archived_at ?? null,
+    frozen: r.freeze !== undefined && r.freeze !== null,
     ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
   };
 }

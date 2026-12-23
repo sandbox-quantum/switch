@@ -66,6 +66,7 @@ type RoomJson = {
   bridge_display_name: string | null;
   is_console_chat?: boolean;
   archived: boolean;
+  freeze?: object | null;
   created_at: string;
   owner_name?: string | null;
   viewer_is_room_admin?: boolean;
@@ -89,6 +90,7 @@ type RoomJson = {
   can_archive: boolean;
   can_manage_admins: boolean;
   can_unlink: boolean;
+  can_attach_skills?: boolean | null;
 };
 
 type ScheduleJson = {
@@ -201,6 +203,7 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     bridgeDisplayName: json.bridge_display_name,
     isConsoleChat: json.is_console_chat ?? false,
     archived: json.archived,
+    ...(json.freeze !== undefined ? { frozen: json.freeze !== null } : {}),
     createdAt: json.created_at,
     ownerName: json.owner_name ?? null,
     viewerIsRoomAdmin: json.viewer_is_room_admin ?? false,
@@ -226,6 +229,9 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
       canArchive: json.can_archive,
       canManageAdmins: json.can_manage_admins,
       canUnlink: json.can_unlink,
+      ...(typeof json.can_attach_skills === 'boolean'
+        ? { canAttachSkills: json.can_attach_skills }
+        : {}),
     },
   };
 }

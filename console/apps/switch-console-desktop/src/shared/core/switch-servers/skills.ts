@@ -1,8 +1,38 @@
+import type { SkillRoom } from '@switch-console/switch-client/contracts/skills';
 /**
  * Library skills stored in Switch and attached to managed agents.
  */
+import type { RoomSkillStatus } from '@switch-console/switch-client/contracts/skills';
 
 export type { SkillLimits } from '@switch-console/chat-ui/model/skill-files';
+export type { RoomSkillStatus };
+
+export type LibraryRoomSkillPerson = {
+  id: string;
+  name: string | null;
+};
+
+/** One skill an agent's room gives it, on the agent's Skills tab. */
+export type LibraryAgentRoomSkill = {
+  id: string;
+  name: string;
+  slug: string;
+  title: string;
+  description: string;
+  owner: LibraryRoomSkillPerson;
+  shared: boolean;
+  onlyOwnerAgents: boolean;
+  hasScripts: boolean;
+  status: RoomSkillStatus;
+};
+
+/** The skills one of the agent's active rooms gives it, only while in that room. */
+export type LibraryAgentRoomSkills = {
+  roomId: string;
+  roomName: string;
+  bridge: string | null;
+  skills: LibraryAgentRoomSkill[];
+};
 
 export type LibrarySkillAttachedAgent = {
   id: string;
@@ -23,7 +53,13 @@ export type SkillSharingSetting = {
 };
 
 /** What "Remove from workspace" would take away: counts only. */
-export type SkillRemovalPreview = { title: string; agentsCount: number; peopleCount: number };
+export type SkillRemovalPreview = {
+  title: string;
+  agentsCount: number;
+  peopleCount: number;
+  /** Rooms it is on, which it comes off too; absent from an older server. */
+  roomsCount?: number;
+};
 
 /** What "Remove from workspace" took away. `sourceDeleted` is false when its owner made it private first. */
 export type SkillRemovalResult = {
@@ -78,6 +114,8 @@ export type LibrarySkillSummary = {
   /** Other people's agents that have it, and how many people: its owner only, else null. */
   othersAgentsCount: number | null;
   othersPeopleCount: number | null;
+  /** Rooms it is on: its owner only, else null; absent from a server without skills on rooms. */
+  roomsCount?: number | null;
   /** Set on a copy the caller kept after the skill stopped being shared. */
   kept: LibrarySkillKept | null;
   /** Shown only because the caller is a workspace admin and sharing is off: view-only, to remove it. */
@@ -102,6 +140,9 @@ export type LibrarySkillDetail = LibrarySkillSummary & {
   files: Record<string, string>;
   attachedAgents: LibrarySkillAttachedAgent[];
   editedSinceImport: boolean;
+  /** The rooms it is on that the caller can see, as the server sends them;
+   * absent from a server without skills on rooms. */
+  rooms?: SkillRoom[];
 };
 
 export type LibrarySkillInput = {

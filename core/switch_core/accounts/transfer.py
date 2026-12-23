@@ -421,11 +421,19 @@ async def transfer_ownership(
     if isinstance(resource, Room):
         # The new owner has every right a room admin has, and more.
         await RoomStore().remove_admin(session, resource.id, new_owner_id)
+        # A previous owner who no longer takes part takes their private
+        # skills off with them.
+        await RoomStore().drop_private_skills_of_absent_owners(session, [resource.id])
     if isinstance(resource, Agent):
         # Skills shared with the workspace stay on the agent. The previous
         # owner's private skills and kept copies do not go with it.
         await SkillStore().detach_unreadable_from_agent(
             session, resource.id, new_owner_id
+        )
+        # Its previous owner may have taken part in its rooms only through it.
+        rooms = await RoomStore().room_ids_by_agent(session, [resource.id])
+        await RoomStore().drop_private_skills_of_absent_owners(
+            session, rooms.get(resource.id, set())
         )
     await record_audit_event(
         session,

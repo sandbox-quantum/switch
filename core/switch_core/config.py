@@ -40,6 +40,9 @@ from switch_core.feature_flags import (
 from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.piece_digests import (
+    DEFAULT_MAX_ENTRIES as PIECE_DIGEST_CACHE_DEFAULT_ENTRIES,
+)
 from switch_core.plugins.apps_address import check_apps_url
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
@@ -1378,6 +1381,20 @@ class SwitchConfig(BaseSettings):
     skill_max_per_agent: int = Field(
         default=DEFAULT_SKILL_LIMITS.max_skills_per_agent, ge=1
     )
+    skill_max_per_room: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skills_per_room, ge=1
+    )
+    skill_max_room_skills_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_room_skills_per_agent, ge=1
+    )
+    skill_max_skill_rooms_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skill_rooms_per_agent, ge=1
+    )
+    # How many room-skill digests a process keeps (`piece_digests`), so a
+    # skill download reads only the skill asked for. 0 keeps none.
+    skill_piece_digest_cache_entries: int = Field(
+        default=PIECE_DIGEST_CACHE_DEFAULT_ENTRIES, ge=0
+    )
 
     @property
     def skill_limits(self) -> SkillLimits:
@@ -1388,6 +1405,9 @@ class SwitchConfig(BaseSettings):
             max_total_bytes=self.skill_max_total_bytes,
             max_extra_files=self.skill_max_extra_files,
             max_skills_per_agent=self.skill_max_per_agent,
+            max_skills_per_room=self.skill_max_per_room,
+            max_room_skills_per_agent=self.skill_max_room_skills_per_agent,
+            max_skill_rooms_per_agent=self.skill_max_skill_rooms_per_agent,
         )
 
     @model_validator(mode="after")

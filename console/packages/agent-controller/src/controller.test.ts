@@ -241,6 +241,7 @@ describe('runController', () => {
       'provider.login.browser',
       'skills.isolated',
       'skills.pieces',
+      'skills.rooms',
       'provider.login.kiro_choice',
       'agent.secrets',
       'controller.unsupervised',
@@ -257,6 +258,7 @@ describe('runController', () => {
       'provider.login.browser',
       'skills.isolated',
       'skills.pieces',
+      'skills.rooms',
       'provider.login.kiro_choice',
       'controller.unsupervised',
     ]);

@@ -51,7 +51,13 @@ from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
+    get_client_lifecycle,
     get_session,
+)
+from switch_core.gateway.room_skills import SkillRoom, skill_rooms
+from switch_core.room_skill_notices import (
+    post_room_notice,
+    skill_deleted_notice,
 )
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
 from switch_core.skill_delivery import (
@@ -95,6 +101,7 @@ from switch_core.skills_service import (
     SkillNotOwnedError,
     SkillNotReadable,
     SkillSharingDisabledError,
+    active_rooms_of,
     attach_skill_for_user,
     remove_skill_from_agent,
     share_skill_for_user,
@@ -164,6 +171,9 @@ class SkillLimitsResponse(BaseModel):
     max_total_bytes: int
     max_extra_files: int
     max_skills_per_agent: int
+    max_skills_per_room: int
+    max_room_skills_per_agent: int
+    max_skill_rooms_per_agent: int
 
 
 class SkillAttachedAgent(BaseModel):
@@ -205,6 +215,9 @@ class SkillSummary(BaseModel):
     attached_agents_count: int = 0
     others_agents_count: int | None = None
     others_people_count: int | None = None
+    # Rooms it is on, whoever can see them: the owner's to know, as a number,
+    # before they stop sharing or delete it. Null for everyone else.
+    rooms_count: int | None = None
     kept: SkillKept | None = None
     # Shown only because the viewer is a workspace admin and sharing is off:
     # view-only, to remove it. It can't be attached, duplicated or delivered.
@@ -227,6 +240,8 @@ class SkillDetail(SkillSummary):
     content: str
     files: dict[str, str] = Field(default_factory=dict)
     attached_agents: list[SkillAttachedAgent] = Field(default_factory=list)
+    # The rooms it is on that the viewer can see.
+    rooms: list[SkillRoom] = Field(default_factory=list)
     edited_since_import: bool = False
 
 
@@ -463,6 +478,7 @@ def _summary_fields(
         "attached_agents_count": 0 if hidden else shown.usage.own_agents,
         "others_agents_count": shown.usage.others_agents if is_owner else None,
         "others_people_count": shown.usage.others_people if is_owner else None,
+        "rooms_count": shown.usage.rooms if is_owner else None,
         "kept": shown.kept,
         "file_count": file_count,
         "source_kind": skill.source_kind,
@@ -631,6 +647,13 @@ async def _detail_for(
             []
             if hidden
             else await _own_attached_agents(session, store, skill.id, viewer)
+        ),
+        rooms=(
+            []
+            if hidden
+            else await skill_rooms(
+                session, skill, viewer, await _user_store.administers(session, viewer)
+            )
         ),
     )
 
@@ -1181,6 +1204,8 @@ class SkillRemovalPreview(BaseModel):
     title: str
     agents_count: int
     people_count: int
+    # Rooms it is on, which it comes off too.
+    rooms_count: int = 0
 
 
 class SkillRemovalResult(BaseModel):
@@ -1578,9 +1603,11 @@ async def reimport_skill(
             telemetry=current_telemetry(),
             store=store,
         )
-        # Everyone's agents that have it restart, whoever owns them.
-        agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        # Everyone's agents that have it restart, whoever owns them, on the
+        # rooms it is on as well as attached.
+        revisions = await _notify_agent_skills_changed(
+            session, await store.agents_receiving(session, [updated.skill.id])
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -1932,10 +1959,12 @@ async def preview_skill_removal(
     if targets is None:
         raise _skill_not_found()
     named = targets.source or targets.kept_copies[0]
+    rooms = dict(await store.room_counts(session, [skill_id]))
     return SkillRemovalPreview(
         title=named.title,
         agents_count=targets.agents_count,
         people_count=targets.people_count,
+        rooms_count=rooms.get(skill_id, 0) if targets.source is not None else 0,
     )
 
 
@@ -1958,11 +1987,34 @@ async def remove_skill_from_workspace(
     """
     tenant_id = require_tenant_id()
     try:
+        # The skill's row first (`removal_targets` takes it, and
+        # `remove_from_workspace` takes it again), so an attach to a room
+        # holding it lands before the rooms are read, never between.
+        locked = await store.removal_targets(session, skill_id, lock=True)
+        if locked is None:
+            raise _skill_not_found()
+        # The rooms it is on lose it only when the skill itself goes (a
+        # private one keeps its rooms; only copies kept of it go): their
+        # agents are read, and the rooms told, before the attachments go.
+        source = locked.source if locked.source_deleted else None
+        in_rooms = await store.agents_receiving(session, [skill_id]) if source else []
+        told = await active_rooms_of(session, store, skill_id) if source else []
+        deleted_notice = (
+            skill_deleted_notice(
+                skill=source,
+                private=source.read_visibility != "public"
+                or not await store.sharing_on(session),
+            )
+            if source
+            else None
+        )
         removed = await store.remove_from_workspace(session, skill_id)
         if removed is None:
             raise _skill_not_found()
         targets = removed.targets
-        agent_ids = sorted({agent_id for agent_id, _, _ in targets.agents})
+        agent_ids = sorted(
+            {agent_id for agent_id, _, _ in targets.agents} | set(in_rooms)
+        )
         revisions = await _notify_agent_skills_changed(session, agent_ids)
         await record_audit_event(
             session,
@@ -2005,6 +2057,9 @@ async def remove_skill_from_workspace(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    if deleted_notice is not None:
+        for room in told:
+            await post_room_notice(get_client_lifecycle(), room, deleted_notice)
     owner_name = (
         (await _user_store.names_by_id(session, {removed.owner_id})).get(
             removed.owner_id
@@ -2178,9 +2233,11 @@ async def update_skill(
             telemetry=current_telemetry(),
             store=store,
         )
-        # Everyone's agents that have it restart, whoever owns them.
-        agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        # Everyone's agents that have it restart, whoever owns them, on the
+        # rooms it is on as well as attached.
+        revisions = await _notify_agent_skills_changed(
+            session, await store.agents_receiving(session, [updated.skill.id])
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -2240,8 +2297,17 @@ async def delete_skill(
         was_shared = skill.read_visibility == "public"
         kept_copy = skill.is_kept_copy
         created_at = skill.created_at
+        # The rooms it is on are told it went; named only where it was.
+        told = await active_rooms_of(session, store, skill.id)
+        deleted_notice = skill_deleted_notice(
+            skill=skill, private=not was_shared or not await store.sharing_on(session)
+        )
+        # Read before the delete takes the attachments, room ones included.
+        receiving = await store.agents_receiving(session, [skill.id])
         affected_agent_ids = await store.delete(session, skill.id)
-        revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+        revisions = await _notify_agent_skills_changed(
+            session, sorted(set(affected_agent_ids) | set(receiving))
+        )
         report_skill_deleted(
             session,
             current_telemetry(),
@@ -2268,6 +2334,8 @@ async def delete_skill(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    for room in told:
+        await post_room_notice(get_client_lifecycle(), room, deleted_notice)
     return Response(status_code=204)
 
 

@@ -18,6 +18,7 @@ import {
   prepareSessionSkillsDir,
   realDirectoryUnder,
   sessionSkills,
+  type ManagedSkill,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
 import { sweepRemovals } from './replace-file';
@@ -208,6 +209,19 @@ export type SharedConfigBox = {
   withoutPlantedMarkers: <T extends object>(servers: Record<string, T>) => Record<string, T>;
 };
 
+/**
+ * The agent's own skills a session has: read from the session's copies of
+ * the pieces its `skillRefs` name, or its inline `skills` from a controller
+ * that sends them so. For OpenCode, whose adapter writes them itself.
+ */
+export async function sessionAgentSkills(
+  root: string,
+  execution: NonNullable<SharedHostConfig['execution']>
+): Promise<readonly ManagedSkill[]> {
+  if (!execution.skillRefs) return execution.skills ?? [];
+  return (await loadSessionSkills(root, execution.skillRefs)).skills;
+}
+
 export async function prepareSharedConfig(
   root: string,
   config: SharedHostConfig,
@@ -233,9 +247,12 @@ export async function prepareSharedConfig(
   let pluginDirs: string[] | undefined;
   let skillsDir: string | undefined;
   let nativeSkillsDir = false;
+  // The agent's skills this session has as files (`installedSkills`): not
+  // one that couldn't be read here, nor one a repository's own outranks.
+  let installedSkills: string[] = [];
   if (config.execution) {
     const execution = config.execution;
-    let agentSkills = execution.skills ?? [];
+    let agentSkills: readonly ManagedSkill[] = execution.skills ?? [];
     if (execution.skillRefs) {
       const loaded = await loadSessionSkills(root, execution.skillRefs);
       agentSkills = loaded.skills;
@@ -286,6 +303,21 @@ export async function prepareSharedConfig(
             skillFolders(provider, input.cwd, input.env)
           );
     const skills = precedence.skills;
+    // OpenCode's adapter writes its skills itself, after the same rule
+    // (`opencode/home.ts`), so what it will have is worked out the same way.
+    installedSkills = (
+      provider === 'opencode'
+        ? (
+            await applySkillPrecedence(
+              sessionSkills(agentSkills, grantedSkills(services.grants), () => {}),
+              skillFolders(provider, input.cwd, input.env),
+              () => {}
+            )
+          ).skills
+        : skills
+    )
+      .filter((skill) => !skill.fromConnection)
+      .map((skill) => skill.name);
     // Every provider's files go under `provider-home`. Only the session root
     // is trusted: a link planted there is replaced before anything is written.
     const providerHome = await realDirectoryUnder(root, ['provider-home']);
@@ -418,7 +450,7 @@ export async function prepareSharedConfig(
     ...(nativeSkillsDir ? { nativeSkillsDir } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
-  return { agentApiUrl, token, input: started, notices };
+  return { agentApiUrl, token, input: started, notices, installedSkills };
 }
 
 /**
