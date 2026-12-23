@@ -1086,3 +1086,47 @@ async def test_making_private_or_deleting_a_skill_tells_its_rooms(
         (room, "🧩 “Runbook” was deleted; agents here no longer get it."),
         (room, "🧩 a private skill was removed."),
     ]
+
+
+async def test_a_rooms_skills_list_reads_only_what_its_viewer_is_told(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Grace's agent is in Ada's room and in a room of Grace's own with a
+    skill on it. Ada's view of her room says nothing of Grace's agent beyond
+    that it is there, so nothing of Grace's other room is read for it; and an
+    archived room's list reads nothing at all."""
+    from switch_core.db.stores import skill_store as skill_store_module
+
+    world = _World(session_factory)
+    await world.build()
+    decoded: list[str] = []
+    real = skill_store_module._decode_bundle
+
+    def counting(skill: Any, *args: Any, **kwargs: Any) -> Any:
+        decoded.append(skill.slug)
+        return real(skill, *args, **kwargs)
+
+    async with world.client() as client:
+        world.who[0] = world.grace
+        graces = await world.skill(client, "graces-own")
+        async with session_factory() as session:
+            other = await _room(session, world.grace, world.grace_bot.id)
+            await _STORE.attach_to_room(session, other.id, graces, world.grace.id)
+            await session.commit()
+        world.who[0] = world.ada
+        adas = await world.skill(client, "adas")
+        assert (await client.post(world.url(adas))).status_code == 201
+        monkeypatch.setattr(skill_store_module, "_decode_bundle", counting)
+        listed = await client.get(world.url())
+        assert listed.status_code == 200
+        assert "graces-own" not in decoded
+        assert set(decoded) <= {"adas"}
+        async with session_factory() as session:
+            room = await session.get(Room, world.room.id)
+            assert room is not None
+            room.archived_at = datetime.now(UTC)
+            await session.commit()
+        decoded.clear()
+        assert (await client.get(world.url())).status_code == 200
+        assert decoded == []

@@ -233,7 +233,14 @@ async def _entries(
         .scalars()
         .all()
     }
-    inputs = await load_room_skill_inputs(session, list(agents))
+    # A status is shown only for the viewer's own agents, and none at all in
+    # an archived room: nobody else's rooms are read for it.
+    yours = (
+        [a.id for a in agents.values() if a.owner_id == user.id]
+        if room.archived_at is None
+        else []
+    )
+    inputs = await load_room_skill_inputs(session, yours)
     waiting = await agents_needing_device_update(session, list(agents))
     resolved = inputs.resolve()
     names = await _people_names(
