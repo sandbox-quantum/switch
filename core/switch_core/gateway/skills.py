@@ -51,9 +51,23 @@ from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
+    get_client_lifecycle,
     get_session,
 )
+from switch_core.gateway.room_skills import SkillRoom, skill_rooms
+from switch_core.room_skill_notices import (
+    post_room_notice,
+    skill_deleted_notice,
+)
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
+from switch_core.skill_delivery import (
+    SkillDeliveryStatus,
+    SkillDeviceCode,
+    definition_skills,
+    device_skill_problems,
+    resolve_own_skills,
+    skill_list_statuses,
+)
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
@@ -81,13 +95,19 @@ from switch_core.skill_validation import (
 from switch_core.skills_service import (
     AttachAgentNotFound,
     AttachNotAgentOwner,
+    KeptCopyNotEditableError,
     SkillAttachConflictError,
     SkillAttachLimitError,
+    SkillNotOwnedError,
     SkillNotReadable,
+    SkillSharingDisabledError,
+    active_rooms_of,
     attach_skill_for_user,
     remove_skill_from_agent,
+    share_skill_for_user,
     store_new_skill,
     store_skill_changes,
+    unshare_skill_for_user,
 )
 from switch_core.skills_service import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -105,9 +125,7 @@ from switch_core.telemetry.skills import (
     report_skill_deleted,
     report_skill_duplicated,
     report_skill_removed_by_admin,
-    report_skill_shared,
     report_skill_sharing_setting_changed,
-    report_skill_unshared,
 )
 
 router = APIRouter()
@@ -153,6 +171,9 @@ class SkillLimitsResponse(BaseModel):
     max_total_bytes: int
     max_extra_files: int
     max_skills_per_agent: int
+    max_skills_per_room: int
+    max_room_skills_per_agent: int
+    max_skill_rooms_per_agent: int
 
 
 class SkillAttachedAgent(BaseModel):
@@ -194,6 +215,9 @@ class SkillSummary(BaseModel):
     attached_agents_count: int = 0
     others_agents_count: int | None = None
     others_people_count: int | None = None
+    # Rooms it is on, whoever can see them: the owner's to know, as a number,
+    # before they stop sharing or delete it. Null for everyone else.
+    rooms_count: int | None = None
     kept: SkillKept | None = None
     # Shown only because the viewer is a workspace admin and sharing is off:
     # view-only, to remove it. It can't be attached, duplicated or delivered.
@@ -202,6 +226,12 @@ class SkillSummary(BaseModel):
     source_kind: str | None = None
     imported_at: str | None = None
     delivery_warning: str | None = None
+    # On an agent's skills list, for an agent a controller runs: whether the
+    # skill reached the agent's device (`skill_delivery.SkillDeliveryStatus`)
+    # and why not (`SkillDeviceCode`). Null elsewhere. What the device says of
+    # the agent's skills as a whole is the managed agent's `skills_note`.
+    status: SkillDeliveryStatus | None = None
+    device_code: SkillDeviceCode | None = None
     created_at: str
     updated_at: str
 
@@ -210,6 +240,8 @@ class SkillDetail(SkillSummary):
     content: str
     files: dict[str, str] = Field(default_factory=dict)
     attached_agents: list[SkillAttachedAgent] = Field(default_factory=list)
+    # The rooms it is on that the viewer can see.
+    rooms: list[SkillRoom] = Field(default_factory=list)
     edited_since_import: bool = False
 
 
@@ -446,6 +478,7 @@ def _summary_fields(
         "attached_agents_count": 0 if hidden else shown.usage.own_agents,
         "others_agents_count": shown.usage.others_agents if is_owner else None,
         "others_people_count": shown.usage.others_people if is_owner else None,
+        "rooms_count": shown.usage.rooms if is_owner else None,
         "kept": shown.kept,
         "file_count": file_count,
         "source_kind": skill.source_kind,
@@ -614,6 +647,13 @@ async def _detail_for(
             []
             if hidden
             else await _own_attached_agents(session, store, skill.id, viewer)
+        ),
+        rooms=(
+            []
+            if hidden
+            else await skill_rooms(
+                session, skill, viewer, await _user_store.administers(session, viewer)
+            )
         ),
     )
 
@@ -1064,9 +1104,6 @@ async def get_skills_limits(
     return SkillLimitsResponse(**get_skill_limits().as_dict())
 
 
-SHARING_OFF_DETAIL = "Your workspace admin has turned off skill sharing."
-
-
 class SkillSharingSetting(BaseModel):
     """The workspace's "Members can share skills" setting."""
 
@@ -1167,6 +1204,8 @@ class SkillRemovalPreview(BaseModel):
     title: str
     agents_count: int
     people_count: int
+    # Rooms it is on, which it comes off too.
+    rooms_count: int = 0
 
 
 class SkillRemovalResult(BaseModel):
@@ -1564,9 +1603,11 @@ async def reimport_skill(
             telemetry=current_telemetry(),
             store=store,
         )
-        # Everyone's agents that have it restart, whoever owns them.
-        agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        # Everyone's agents that have it restart, whoever owns them, on the
+        # rooms it is on as well as attached.
+        revisions = await _notify_agent_skills_changed(
+            session, await store.agents_receiving(session, [updated.skill.id])
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -1741,32 +1782,22 @@ async def share_skill(
     agents. Only its owner can, and only its owner goes on changing it.
     Refused while the workspace has sharing off."""
     try:
-        # Before the skill's lock, as every path that takes both does.
-        if not await store.sharing_on(session, lock=True):
-            raise HTTPException(status_code=403, detail=SHARING_OFF_DETAIL)
-        bundle = await _require_owned_bundle(
-            session, store, skill_id, user, for_update=True
-        )
-        if bundle.skill.is_kept_copy:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "A kept copy can't be shared. Duplicate it to your Library "
-                    "and share the duplicate."
-                ),
-            )
-        revisions: dict[str, int] = {}
-        if bundle.skill.read_visibility != "public":
-            await store.set_read_visibility(session, bundle.skill, "public")
-            # Agents still holding a copy kept when it stopped being shared
-            # are back on it, with whatever changed while it was private.
-            rejoined = await store.rejoin_kept_copies(session, bundle.skill)
-            revisions = await _notify_agent_skills_changed(session, rejoined)
-            report_skill_shared(
+        try:
+            outcome = await share_skill_for_user(
                 session,
-                current_telemetry(),
-                rejoined_agent_count=len(rejoined),
+                user_id=user.id,
+                skill_id=skill_id,
+                telemetry=current_telemetry(),
+                store=store,
             )
+        except SkillSharingDisabledError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except SkillNotOwnedError as exc:
+            raise _skill_not_found() from exc
+        except SkillFilesMissingError as exc:
+            await _raise_files_missing(session, exc)
+        except KeptCopyNotEditableError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         await session.commit()
     except HTTPException:
         raise
@@ -1778,8 +1809,8 @@ async def share_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    _nudge_after_commit(revisions)
-    return await _detail_for(session, store, bundle, user)
+    _nudge_after_commit(outcome.revisions)
+    return await _detail_for(session, store, outcome.bundle, user)
 
 
 @router.post("/skills/{skill_id}/unshare", response_model=SkillDetail)
@@ -1794,26 +1825,22 @@ async def unshare_skill(
     Nothing stops it: other people whose agents use the skill keep a copy of
     it as it is now, which gets no further changes, and their agents carry on.
     """
-    revisions: dict[str, int] = {}
     try:
-        bundle = await _require_owned_bundle(
-            session, store, skill_id, user, for_update=True
-        )
-        if bundle.skill.is_kept_copy:
-            # Someone else's content, never the holder's to share or not.
-            raise await _kept_copy_refused(session, store)
-        if bundle.skill.read_visibility == "public":
-            kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
-            await store.set_read_visibility(session, bundle.skill, "private")
-            # Nobody, unless a copy had to take another short name.
-            revisions = await _notify_agent_skills_changed(
-                session, kept.restart_agent_ids
-            )
-            report_skill_unshared(
+        try:
+            outcome = await unshare_skill_for_user(
                 session,
-                current_telemetry(),
-                kept_copy_count=len(kept.copies),
+                user_id=user.id,
+                skill_id=skill_id,
+                telemetry=current_telemetry(),
+                store=store,
             )
+        except SkillNotOwnedError as exc:
+            raise _skill_not_found() from exc
+        except SkillFilesMissingError as exc:
+            await _raise_files_missing(session, exc)
+        except KeptCopyNotEditableError as exc:
+            # Someone else's content, never the holder's to share or not.
+            raise await _kept_copy_refused(session, store) from exc
         await session.commit()
     except HTTPException:
         raise
@@ -1825,8 +1852,8 @@ async def unshare_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    _nudge_after_commit(revisions)
-    return await _detail_for(session, store, bundle, user)
+    _nudge_after_commit(outcome.revisions)
+    return await _detail_for(session, store, outcome.bundle, user)
 
 
 @router.post(
@@ -1932,10 +1959,12 @@ async def preview_skill_removal(
     if targets is None:
         raise _skill_not_found()
     named = targets.source or targets.kept_copies[0]
+    rooms = dict(await store.room_counts(session, [skill_id]))
     return SkillRemovalPreview(
         title=named.title,
         agents_count=targets.agents_count,
         people_count=targets.people_count,
+        rooms_count=rooms.get(skill_id, 0) if targets.source is not None else 0,
     )
 
 
@@ -1958,11 +1987,34 @@ async def remove_skill_from_workspace(
     """
     tenant_id = require_tenant_id()
     try:
+        # The skill's row first (`removal_targets` takes it, and
+        # `remove_from_workspace` takes it again), so an attach to a room
+        # holding it lands before the rooms are read, never between.
+        locked = await store.removal_targets(session, skill_id, lock=True)
+        if locked is None:
+            raise _skill_not_found()
+        # The rooms it is on lose it only when the skill itself goes (a
+        # private one keeps its rooms; only copies kept of it go): their
+        # agents are read, and the rooms told, before the attachments go.
+        source = locked.source if locked.source_deleted else None
+        in_rooms = await store.agents_receiving(session, [skill_id]) if source else []
+        told = await active_rooms_of(session, store, skill_id) if source else []
+        deleted_notice = (
+            skill_deleted_notice(
+                skill=source,
+                private=source.read_visibility != "public"
+                or not await store.sharing_on(session),
+            )
+            if source
+            else None
+        )
         removed = await store.remove_from_workspace(session, skill_id)
         if removed is None:
             raise _skill_not_found()
         targets = removed.targets
-        agent_ids = sorted({agent_id for agent_id, _, _ in targets.agents})
+        agent_ids = sorted(
+            {agent_id for agent_id, _, _ in targets.agents} | set(in_rooms)
+        )
         revisions = await _notify_agent_skills_changed(session, agent_ids)
         await record_audit_event(
             session,
@@ -2005,6 +2057,9 @@ async def remove_skill_from_workspace(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    if deleted_notice is not None:
+        for room in told:
+            await post_room_notice(get_client_lifecycle(), room, deleted_notice)
     owner_name = (
         (await _user_store.names_by_id(session, {removed.owner_id})).get(
             removed.owner_id
@@ -2178,9 +2233,11 @@ async def update_skill(
             telemetry=current_telemetry(),
             store=store,
         )
-        # Everyone's agents that have it restart, whoever owns them.
-        agents = await store.list_skill_agents(session, updated.skill.id)
-        revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
+        # Everyone's agents that have it restart, whoever owns them, on the
+        # rooms it is on as well as attached.
+        revisions = await _notify_agent_skills_changed(
+            session, await store.agents_receiving(session, [updated.skill.id])
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -2240,8 +2297,17 @@ async def delete_skill(
         was_shared = skill.read_visibility == "public"
         kept_copy = skill.is_kept_copy
         created_at = skill.created_at
+        # The rooms it is on are told it went; named only where it was.
+        told = await active_rooms_of(session, store, skill.id)
+        deleted_notice = skill_deleted_notice(
+            skill=skill, private=not was_shared or not await store.sharing_on(session)
+        )
+        # Read before the delete takes the attachments, room ones included.
+        receiving = await store.agents_receiving(session, [skill.id])
         affected_agent_ids = await store.delete(session, skill.id)
-        revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+        revisions = await _notify_agent_skills_changed(
+            session, sorted(set(affected_agent_ids) | set(receiving))
+        )
         report_skill_deleted(
             session,
             current_telemetry(),
@@ -2268,6 +2334,8 @@ async def delete_skill(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    for room in told:
+        await post_room_notice(get_client_lifecycle(), room, deleted_notice)
     return Response(status_code=204)
 
 
@@ -2282,7 +2350,69 @@ async def list_agent_skills(
     skills = await store.list_agent_skills(
         session, agent_id, sharing_on=await store.sharing_on(session)
     )
-    return await _summaries_for(session, store, skills, user)
+    summaries = await _summaries_for(session, store, skills, user)
+    if not summaries:
+        return summaries
+    statuses = await _device_statuses(session, agent_id, skills)
+    if statuses is None:
+        return summaries
+    return [
+        summary.model_copy(
+            update={
+                "status": statuses[summary.slug][0],
+                "device_code": statuses[summary.slug][1],
+            }
+        )
+        for summary in summaries
+    ]
+
+
+async def _device_statuses(
+    session: AsyncSession, agent_id: str, skills: Sequence[Skill]
+) -> dict[str, tuple[SkillDeliveryStatus, SkillDeviceCode | None]] | None:
+    """Whether each of the agent's listed skills reached its device, from the
+    definition and its controller's last status report. None for an agent no
+    controller runs, or one whose controller takes no Library skills
+    (`delivery_warning` covers it). What the device says of the agent's skills
+    as a whole is the agent's `skills_note`, where its status is served."""
+    tenant_id = require_tenant_id()
+    row = (
+        await session.execute(
+            select(AgentDefinition, AgentController)
+            .outerjoin(
+                AgentController,
+                (AgentController.id == AgentDefinition.controller_id)
+                & (AgentController.tenant_id == AgentDefinition.tenant_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id == agent_id,
+            )
+        )
+    ).first()
+    if row is None:
+        return None
+    definition, controller = row
+    if controller is None or _ISOLATED_SKILLS_FEATURE not in (
+        controller.features or []
+    ):
+        return None
+    own = resolve_own_skills(
+        definition_skills(definition.definition),
+        [{"name": s.slug} for s in skills],
+        log=False,
+    )
+    reported = (controller.status or {}).get("agents")
+    entry = next(
+        (
+            each
+            for each in (reported if isinstance(reported, list) else [])
+            if isinstance(each, dict) and each.get("agent_id") == agent_id
+        ),
+        None,
+    )
+    problems = device_skill_problems(entry)
+    return skill_list_statuses([s.slug for s in skills], own, problems)
 
 
 @router.post(

@@ -170,7 +170,36 @@ _AFTER_SEVENTEENTH = (
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
     "52f9cd717c8f",  # the index for the turns running in a room
 )
-_HEAD = _AFTER_SEVENTEENTH[-1]
+_TARGET_ROOM_ID = "c8f1a2b4d903"
+_TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
+_EIGHTEENTH_MERGE = "9a4e7c2f1b86"
+_MAIN_NINETEENTH = (
+    "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
+)
+_NINETEENTH_MERGE = "b3d6f1a8c420"
+_AFTER_NINETEENTH = (
+    "f6a1b4c7d508",  # session_activity_items context and compactions
+)
+_AFTER_TWENTY_FIRST = (
+    "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
+    "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
+)
+_AFTER_TWENTY_SECOND = (
+    "6c2a9e4f1b37",  # service_grants.withheld_permissions
+)
+# Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
+# merge joining it with main's hosted plug-ins revision, the twentieth merge
+# joining that with the nineteenth, the twenty-first, joining that with
+# main's revision after the nineteenth, the twenty-second, joining that
+# with main's two after it, and the twenty-third, joining that with main's
+# one after those: the head.
+_ROOM_USER_SKILLS = "c4a7e2d9b815"
+_ROOM_SKILLS_MERGE = "cf05faad0ccd"
+_TWENTIETH_MERGE = "abad68c23610"
+_TWENTY_FIRST_MERGE = "923ef0b01066"
+_TWENTY_SECOND_MERGE = "be7ac84f0b14"
+_TWENTY_THIRD_MERGE = "2ad7638fad12"
+_HEAD = _TWENTY_THIRD_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -415,8 +444,51 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Ours after the seventeenth merge last, in order, then that merge, and
-    # the support requests revision once, somewhere after its parent.
+    # The twenty-second merge last, with main's two after the nineteenth's
+    # line once each, in order, after their parent; then the twenty-first
+    # last; the twentieth once, after the nineteenth; our room_user_skills
+    # merge once, after both its parents; room_user_skills once, after its
+    # parent.
+    assert ran[-1] == _TWENTY_THIRD_MERGE
+    ran = ran[:-1]
+    after = (*_AFTER_NINETEENTH, *_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND)
+    at = [ran.index(r) for r in after]
+    assert at == sorted(at)
+    assert ran.index(_TWENTY_SECOND_MERGE) > ran.index(_AFTER_TWENTY_FIRST[-1])
+    assert all(ran.count(r) == 1 for r in (*_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND))
+    ran = [r for r in ran if r not in _AFTER_TWENTY_SECOND]
+    assert ran[-1] == _TWENTY_SECOND_MERGE
+    ran = ran[:-1]
+    ran = [r for r in ran if r not in _AFTER_TWENTY_FIRST]
+    assert ran[-1] == _TWENTY_FIRST_MERGE
+    ran = ran[:-1]
+    assert ran.count(_TWENTIETH_MERGE) == 1
+    assert ran.index(_TWENTIETH_MERGE) > ran.index(_NINETEENTH_MERGE)
+    ran = [r for r in ran if r != _TWENTIETH_MERGE]
+    assert ran.count(_ROOM_SKILLS_MERGE) == 1
+    assert ran.index(_ROOM_SKILLS_MERGE) > ran.index(_MAIN_NINETEENTH)
+    ran = [r for r in ran if r != _ROOM_SKILLS_MERGE]
+    assert ran.count(_ROOM_USER_SKILLS) == 1
+    if "52f9cd717c8f" in ran:
+        assert ran.index(_ROOM_USER_SKILLS) > ran.index("52f9cd717c8f")
+    ran = [r for r in ran if r != _ROOM_USER_SKILLS]
+    # Ours after the nineteenth merge last, then that merge, with main's hosted-plugins revision once after
+    # 52f9cd717c8f, then eighteenth merge, with target_room_id once after its
+    # parent, then ours after the seventeenth merge in order.
+    assert ran[-len(_AFTER_NINETEENTH) :] == list(_AFTER_NINETEENTH)
+    ran = ran[: -len(_AFTER_NINETEENTH)]
+    assert ran[-1] == _NINETEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_MAIN_NINETEENTH) == 1
+    if _AFTER_SEVENTEENTH[-1] in ran:
+        assert ran.index(_MAIN_NINETEENTH) > ran.index(_AFTER_SEVENTEENTH[-1])
+    ran = [r for r in ran if r != _MAIN_NINETEENTH]
+    assert ran[-1] == _EIGHTEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_TARGET_ROOM_ID) == 1
+    if _TARGET_ROOM_ID_PARENT in ran:
+        assert ran.index(_TARGET_ROOM_ID) > ran.index(_TARGET_ROOM_ID_PARENT)
+    ran = [r for r in ran if r != _TARGET_ROOM_ID]
     assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
     ran = ran[: -len(_AFTER_SEVENTEENTH)]
     assert ran[-1] == _SEVENTEENTH_MERGE
@@ -516,6 +588,60 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    twenty_third = script.get_revision(_TWENTY_THIRD_MERGE)
+    assert twenty_third is not None
+    assert set(twenty_third._all_down_revisions) == {
+        _AFTER_TWENTY_SECOND[-1],
+        _TWENTY_SECOND_MERGE,
+    }
+    twenty_second = script.get_revision(_TWENTY_SECOND_MERGE)
+    assert twenty_second is not None
+    assert set(twenty_second._all_down_revisions) == {
+        _AFTER_TWENTY_FIRST[-1],
+        _TWENTY_FIRST_MERGE,
+    }
+    twenty_first = script.get_revision(_TWENTY_FIRST_MERGE)
+    assert twenty_first is not None
+    assert set(twenty_first._all_down_revisions) == {
+        _AFTER_NINETEENTH[-1],
+        _TWENTIETH_MERGE,
+    }
+    twentieth = script.get_revision(_TWENTIETH_MERGE)
+    assert twentieth is not None
+    assert set(twentieth._all_down_revisions) == {
+        _NINETEENTH_MERGE,
+        _ROOM_SKILLS_MERGE,
+    }
+    room_skills_merge = script.get_revision(_ROOM_SKILLS_MERGE)
+    assert room_skills_merge is not None
+    assert set(room_skills_merge._all_down_revisions) == {
+        _ROOM_USER_SKILLS,
+        _MAIN_NINETEENTH,
+    }
+    assert (
+        script.get_revision(_ROOM_USER_SKILLS).down_revision  # type: ignore[union-attr]
+        == "52f9cd717c8f"
+    )
+    nineteenth = script.get_revision(_NINETEENTH_MERGE)
+    assert nineteenth is not None
+    assert set(nineteenth._all_down_revisions) == {
+        _MAIN_NINETEENTH,
+        _EIGHTEENTH_MERGE,
+    }
+    assert (
+        script.get_revision(_MAIN_NINETEENTH).down_revision  # type: ignore[union-attr]
+        == _AFTER_SEVENTEENTH[-1]
+    )
+    eighteenth = script.get_revision(_EIGHTEENTH_MERGE)
+    assert eighteenth is not None
+    assert set(eighteenth._all_down_revisions) == {
+        _AFTER_SEVENTEENTH[-1],
+        _TARGET_ROOM_ID,
+    }
+    assert (
+        script.get_revision(_TARGET_ROOM_ID).down_revision  # type: ignore[union-attr]
+        == _TARGET_ROOM_ID_PARENT
+    )
     # Ours after the seventeenth merge, a straight line down to it; it joins
     # the last of ours after the sixteenth with the support requests revision.
     below = _SEVENTEENTH_MERGE
@@ -1302,6 +1428,67 @@ async def test_a_database_at_the_eleventh_merge_runs_mains_three_then_ours(
             *_AFTER_MERGE,
         ]
         assert await _version(engine) == [_HEAD]
+    finally:
+        await engine.dispose()
+        await _drop(postgres_url)
+
+
+async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_revisions(
+    postgres_url: str,
+) -> None:
+    """A database already at `c8f1a2b4d903` (branched off `3b7e1c9a5d24`)
+    upgrades to `head` through the merge migration and gets main's two newer
+    revisions (`44f12dc6c6a7` and `52f9cd717c8f`)."""
+    engine = await _engine(postgres_url, _TARGET_ROOM_ID)
+    try:
+        ran: list[str] = []
+        async with engine.begin() as connection:
+            await connection.run_sync(_upgrade("head", ran))
+        assert ran[-1] == _HEAD
+        assert set(ran) == {
+            "44f12dc6c6a7",
+            "52f9cd717c8f",
+            _EIGHTEENTH_MERGE,
+            _MAIN_NINETEENTH,
+            _NINETEENTH_MERGE,
+            _ROOM_USER_SKILLS,
+            _ROOM_SKILLS_MERGE,
+            _TWENTIETH_MERGE,
+            *_AFTER_NINETEENTH,
+            _TWENTY_FIRST_MERGE,
+            *_AFTER_TWENTY_FIRST,
+            _TWENTY_SECOND_MERGE,
+            *_AFTER_TWENTY_SECOND,
+            _TWENTY_THIRD_MERGE,
+        }
+        assert await _version(engine) == [_HEAD]
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'collaboration_bridges' "
+                "AND column_name = 'adapter_state'",
+            )
+            == 1
+        )
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM pg_indexes "
+                "WHERE tablename = 'session_activity_items' "
+                "AND indexname = 'ix_session_activity_items_running_turns'",
+            )
+            == 1
+        )
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'session_activity_items' "
+                "AND column_name = 'target_room_id'",
+            )
+            == 1
+        )
     finally:
         await engine.dispose()
         await _drop(postgres_url)

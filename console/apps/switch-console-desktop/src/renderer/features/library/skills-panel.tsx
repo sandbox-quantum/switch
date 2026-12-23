@@ -82,6 +82,7 @@ import {
   skillsListKey,
   skillsScopeKey,
 } from './skill-queries';
+import { useConsoleSkillRoomsTab } from './skill-rooms';
 import {
   cardAgentsText,
   isShared,
@@ -807,6 +808,7 @@ function SkillDetailView({
   const queryClient = useQueryClient();
   const { notices } = useSharingState(workspaceId, sharing);
   const detail = useQuery(skillDetailQueryOptions(workspaceId, skillId));
+  const roomsTab = useConsoleSkillRoomsTab(workspaceId, detail.data);
   const limitsQuery = useQuery({
     queryKey: ['skill-limits', workspaceId],
     queryFn: () => rpc.workspaces.getSkillLimits({ workspaceId: workspaceId as string }),
@@ -1057,6 +1059,7 @@ function SkillDetailView({
             badges={shared ? <SharedBadge /> : undefined}
             meta={meta}
             attachedCount={panelAgents.length}
+            attachedRooms={roomsTab?.count}
             onJumpToAgents={() =>
               panelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
             }
@@ -1106,7 +1109,7 @@ function SkillDetailView({
                     {shared && !sharingOff && (
                       <SkillCallout icon={Users}>
                         Everyone in the workspace can see this skill and attach it to their agents.
-                        Only you can change it.{' '}
+                        Only you and your agents can change it.{' '}
                         <strong>Changes you save reach their agents too</strong>
                         {skill.hasScripts ? ', scripts included.' : '.'}
                       </SkillCallout>
@@ -1205,6 +1208,7 @@ function SkillDetailView({
             serverId={serverId}
             vocabulary="machine"
             marks={CONSOLE_PARTICIPANT_MARKS}
+            roomsTab={roomsTab}
           />
         }
       />
@@ -1268,6 +1272,7 @@ function ReadOnlySkillPage({
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const managed = useManagedAgents(serverId);
+  const roomsTab = useConsoleSkillRoomsTab(workspaceId, skill);
   const now = new Date();
   const kept = skill.kept;
   // Seen only because the caller is an admin and sharing is off: Remove is all.
@@ -1394,6 +1399,7 @@ function ReadOnlySkillPage({
           title={skill.title}
           slug={skill.slug}
           badges={kept ? <KeptBadge /> : <SharedBadge />}
+          attachedRooms={roomsTab?.count}
           meta={
             kept ? (
               <span>
@@ -1477,6 +1483,7 @@ function ReadOnlySkillPage({
           serverId={serverId}
           vocabulary="machine"
           marks={CONSOLE_PARTICIPANT_MARKS}
+          roomsTab={roomsTab}
         />
       }
     />
@@ -1858,7 +1865,7 @@ function SkillEditor({
         </label>
 
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground sm:col-span-2">
-          When should an agent use this skill?
+          Description
           <input
             type="text"
             value={description}
@@ -1874,8 +1881,9 @@ function SkillEditor({
           ) : (
             !readOnly && (
               <span className="text-muted-foreground font-normal">
-                Synced with frontmatter <code className="font-mono">description</code> (max 1024
-                chars).
+                This is the only text an agent reads to decide whether to use this skill, so say
+                when it should be used. Synced with frontmatter{' '}
+                <code className="font-mono">description</code> (max 1024 chars).
               </span>
             )
           )}

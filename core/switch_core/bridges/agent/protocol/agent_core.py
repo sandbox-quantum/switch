@@ -27,7 +27,6 @@ from switch_core.agent_display_name import (
     agent_label_with_identifier,
     normalise_display_name,
 )
-from switch_core.agent_exposure import others_can_address
 from switch_core.agent_icon import (
     drop_third_party_avatar,
     generated_icon_url,
@@ -84,6 +83,7 @@ from switch_core.bridges.agent.protocol.types import (
 )
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
+from switch_core.bridges.agent.turn_asker import acts_with_owner_rights
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentIdentityConflict,
@@ -145,9 +145,10 @@ from switch_core.events import (
 from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
+from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
-from switch_core.plugins.relay import relay_url
+from switch_core.plugins.relay import kept_store_url, relay_url
 from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
@@ -180,6 +181,7 @@ from switch_core.room_wide_mention import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.skills_service import note_rooms_used
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
@@ -194,6 +196,7 @@ from switch_core.text_limits import AGENT_NAME_MAX_CHARS, check_length
 from switch_core.transport import (
     TransportError,
 )
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.trust.attachments import check_attachments
 from switch_core.trust.client import (
     GuardrailBlockedError,
@@ -240,6 +243,7 @@ if TYPE_CHECKING:
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
     from switch_core.plugins.items import RoomItems
+    from switch_core.plugins.packages import PluginPackages
     from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
@@ -530,6 +534,9 @@ class AgentCore:
     # the process wiring; None where nothing set it, and anything about a
     # plug-in is refused.
     plugins: Plugins | None = None
+    # The packages of plug-ins Switch hosts (`plugins/packages.py`), set by
+    # the process wiring with `plugins`.
+    plugin_packages: PluginPackages | None = None
 
     def __init__(
         self,
@@ -2366,14 +2373,17 @@ class AgentCore:
                 room, event_id, annotation, outcome
             )
         # The agent has replied, so clear any typing indicator raised when the
-        # inbound message arrived. The message itself is already delivered, so a
-        # failure here is degraded-but-functional, not a reason to fail the send.
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        # inbound message arrived — except on cross-room posts, where another
+        # session of the same agent may be actively working in `room`.
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         # A box start's first reply is timed from here (`agent_replies`).
         await agent_replied(agent_id, datetime.now(UTC))
         telemetry = getattr(self, "telemetry", None)
@@ -2395,6 +2405,8 @@ class AgentCore:
         files: list[tuple[bytes, str, str]],
         caption: str | None = None,
         thread_id: str | None = None,
+        *,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         """Store one or more files in Switch's media store and post them
         to a room as m.image / m.file events. `files` is a list of
@@ -2565,6 +2577,7 @@ class AgentCore:
                     # Held to the length limit on the agent's own caption,
                     # without the file notes Switch added under it.
                     authored=caption if index == 0 else None,
+                    extra_content=extra_content,
                 )
                 if event_id is None:
                     raise ValueError(f"Failed to send media message for '{filename}'")
@@ -2578,12 +2591,15 @@ class AgentCore:
                 notice_error = await self._post_trust_alert_notice(
                     room, posted[0]["event_id"], *caption_alert
                 )
-        try:
-            await self._set_typing(agent_id, room, False)
-        except Exception:
-            logger.warning(
-                "Failed to clear typing indicator for room %s", room_id, exc_info=True
-            )
+        if not (extra_content and CROSS_ROOM_POST_KEY in extra_content):
+            try:
+                await self._set_typing(agent_id, room, False)
+            except Exception:
+                logger.warning(
+                    "Failed to clear typing indicator for room %s",
+                    room_id,
+                    exc_info=True,
+                )
         telemetry = getattr(self, "telemetry", None)
         if telemetry is not None and telemetry.enabled:
             await report_agent_reply(
@@ -2596,6 +2612,7 @@ class AgentCore:
             )
         result: dict[str, object] = {
             "event_id": posted[0]["event_id"],
+            "room_id": room.id,
             "mxc": posted[0]["mxc"],
             "attachments": posted,
         }
@@ -2678,6 +2695,7 @@ class AgentCore:
         thread_id: str | None = None,
         target_roles: list[str] | None = None,
         *,
+        extra_content: dict[str, object] | None = None,
         client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SendTargetedResult:
@@ -2725,6 +2743,7 @@ class AgentCore:
                 "without thread_id."
             )
 
+        await self.require_room_member(agent_id, room_id)
         participants = await self.list_participants(room_id)
         if room_wide:
             await self._refuse_room_wide_mention_collisions(room_id, participants)
@@ -2816,7 +2835,9 @@ class AgentCore:
         mention_tokens += [f"@{name}" for name in target_names]
         mention_tokens += [f"@{role}" for role in roles]
         body = f"{' '.join(mention_tokens)} {content}"
-        extra_content = room_wide_mention_content() if room_wide else None
+        extra_content = dict(extra_content) if extra_content else None
+        if room_wide:
+            extra_content = {**(extra_content or {}), **room_wide_mention_content()}
         if room_row is not None and people_are_members(room_row):
             named = {
                 name: participant_by_name[name]
@@ -4074,8 +4095,10 @@ class AgentCore:
         part in it (`RoomStore.involves`, which counts an agent of theirs in
         it); an agent nobody owns is in the rooms it is itself in. An agent
         that takes requests from people other than its owner gets the "in the
-        room" tier at most (`others_can_address`): otherwise anyone who may
-        address it could change the room with its owner's rights.
+        room" tier at most (`others_can_address`), unless the action is a
+        change to the room's settings and this request is its owner's alone
+        (`acts_with_owner_rights`): otherwise anyone who may address it could
+        change the room with its owner's rights.
         `owns_target` is whether the owner owns the thing acted on. Raises
         ValueError if the room is missing and `RoomPermissionError`, with the
         reason, if the owner may not.
@@ -4086,7 +4109,7 @@ class AgentCore:
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
         principal = acting
-        owner_rights = not await others_can_address(session, agent)
+        owner_rights = await acts_with_owner_rights(session, agent, owner_id, action)
         outside = RoomCaller(principal, in_room=False, owner_rights=owner_rights)
         if room_policy.allows(outside, room, action, owns_target=owns_target):
             return room
@@ -4108,6 +4131,34 @@ class AgentCore:
         )
         return room
 
+    async def note_rooms_used(
+        self, tenant_id: str, agent_id: str, room_ids: set[str]
+    ) -> None:
+        """The agent's sessions were just placed in `room_ids`: record when,
+        for which of its rooms' skills it gets first (`note_rooms_used`).
+        Nothing is written where skills are off."""
+        if not skills_enabled(self.config.feature_flags):
+            return
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            await note_rooms_used(session, agent_id, room_ids)
+            await session.commit()
+
+    async def require_room_skills_action(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        room_id: str,
+        *,
+        owns_target: bool = False,
+    ) -> Room:
+        """Authorize changing a room's skills on the calling agent's behalf:
+        its owner a room owner or admin, or, to take their own skill off,
+        in the room (`room_policy`'s `skills`). Raises as
+        `_require_room_action` does."""
+        return await self._require_room_action(
+            session, agent_id, room_id, "skills", owns_target=owns_target
+        )
+
     async def _owner_writes_room(
         self, session: AsyncSession, agent_id: str, room_id: str
     ) -> bool:
@@ -4122,7 +4173,9 @@ class AgentCore:
             RoomCaller(
                 acting,
                 in_room=False,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=await acts_with_owner_rights(
+                    session, agent, acting.id, "configure"
+                ),
             ),
             room,
             "configure",
@@ -4447,7 +4500,8 @@ class AgentCore:
         room, for an access the item's type lists, and the address to use it
         at: the plug-in's store through Switch's relay, at `switch_url`, the
         address the agent reached Switch at (`plugins/relay.py`). An agent
-        may be somewhere the store itself cannot be reached from."""
+        may be somewhere the store itself cannot be reached from. A store
+        Switch keeps is at that same address (`plugins/kept_store.py`)."""
         async with self._bound_session() as session:
             found = await _ROOM_ITEMS.get(session, item_id)
         if found is None:
@@ -4461,12 +4515,40 @@ class AgentCore:
             access=access,
             subject=agent_id,
             subject_kind="agent",
+            url=lambda plugin: (
+                kept_store_url(switch_url, plugin.id, self.config.https_hosts)
+                if plugin.kept
+                else relay_url(switch_url, plugin.id, self.config.https_hosts)
+            ),
         )
         return {
             "pass": issued.token,
-            "url": relay_url(switch_url, plugin.id, self.config.https_hosts),
+            "url": issued.url,
             "expires_at": issued.expires_at.isoformat(),
         }
+
+    async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
+        """The agent and its owner, for what only a workspace admin's agent
+        does with the plug-ins Switch hosts (`doing`, as "publish a plug-in").
+
+        Raises PermissionError, with a sentence to relay, unless the agent's
+        owner administers the workspace: a plug-in is installed for everyone
+        in it."""
+        async with self._bound_session() as session:
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner = (
+                await session.get(User, acting.id)
+                if acting.is_admin and acting.id is not None
+                else None
+            )
+        if owner is None:
+            raise PermissionError(
+                f"Only a workspace admin's agent can {doing}: your owner is not "
+                "an admin of this workspace. Tell them a workspace admin does "
+                "this from the Plug-ins page of the dashboard, or with an "
+                "agent of their own."
+            )
+        return agent, owner
 
     async def list_room_roles(
         self, agent_id: str, room_id: str
@@ -4961,7 +5043,9 @@ class AgentCore:
             RoomCaller(
                 acting,
                 in_room=where.in_room,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=await acts_with_owner_rights(
+                    session, agent, owner_id, "configure"
+                ),
                 room_admin=where.room_admin,
             ),
             room,

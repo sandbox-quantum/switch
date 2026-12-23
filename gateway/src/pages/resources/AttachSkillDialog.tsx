@@ -231,14 +231,12 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
           <DialogDescription>
             {own ? (
               <>
-                Yours
                 {skill.has_scripts && (
                   <>
-                    {" · "}
-                    <strong className="font-medium text-foreground">includes scripts</strong>
+                    <strong className="font-medium text-foreground">Includes scripts</strong>.{" "}
                   </>
                 )}
-                . Changes you save reach these agents automatically.
+                Agents you pick get this skill, and every change you save after that.
               </>
             ) : (
               <>
@@ -249,7 +247,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
                     <strong className="font-medium text-foreground">includes scripts</strong>
                   </>
                 )}
-                . Updates reach these agents automatically.
+                . Agents you pick get each update automatically.
               </>
             )}
           </DialogDescription>

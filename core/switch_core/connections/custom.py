@@ -673,7 +673,14 @@ class KeylessAdapter:
         return {}
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
-        return IssuedToken(access.token, access.expires_at, {}, revocable=False)
+        return IssuedToken(
+            access.token,
+            access.expires_at,
+            {},
+            revocable=False,
+            reach=request.reach,
+            withheld=[],
+        )
 
     async def revoke_issued(self, token: str) -> None:
         raise ServiceAdapterError(f"{self._name} hands out nothing to revoke.")

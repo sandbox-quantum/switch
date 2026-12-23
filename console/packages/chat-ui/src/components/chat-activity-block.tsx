@@ -59,6 +59,7 @@ function ToolRows({
           state={toolState(item, turn.status)}
           detail={activity.toolDetails.get(item.itemId) ?? null}
           serverId={serverId}
+          turnRoomId={turn.roomId}
         />
       ))}
     </>

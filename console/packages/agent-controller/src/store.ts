@@ -326,6 +326,16 @@ export class ControllerStore {
       .run(agentId, revision, at);
   }
 
+  /** The failure recorded on an agent no longer holds; what it applied stays. */
+  clearFailure(agentId: string): void {
+    this.db
+      .prepare(
+        `UPDATE agents SET failure_revision = NULL, failure_reason = NULL, failure_detail = NULL
+         WHERE agent_id = ?`
+      )
+      .run(agentId);
+  }
+
   recordFailure(
     agentId: string,
     failure: { revision: number; reason: ReasonCode; detail: string },

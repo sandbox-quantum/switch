@@ -131,6 +131,7 @@ from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.retention_store import RetentionStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
@@ -201,6 +202,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("user_skills", "kept_from_owner_id"): "database clears",
     # What they were told about a skill a workspace admin removed goes with them.
     ("skill_removal_notices", "user_id"): "database cascades",
+    # A skill they attached to a room stays on it; who attached it is forgotten.
+    ("room_user_skills", "attached_by"): "database clears",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",
@@ -1710,6 +1713,10 @@ class AccountDeletion:
             .values(created_by=None)
         )
         tenant_id = require_tenant_id()
+        # Their skills come off the rooms they were put on, as when they leave
+        # the workspace (`_hand_over_to_heir`): each room is told, a shared
+        # one by its name, never by whose it was.
+        await RoomStore().drop_room_skills_of_owner(session, user_id)
         # Other people whose agents use a skill of theirs keep a copy of it
         # before the skills go; those agents carry on as they were.
         restart = await SkillStore().stop_sharing_for_owner(session, user_id, "deleted")

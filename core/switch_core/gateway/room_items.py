@@ -123,7 +123,8 @@ async def item_pass(
     items: Items,
 ) -> PassResponse:
     """A pass to the item for the caller, who is in its room, to hand to the
-    plugin at `url`. It lasts five minutes."""
+    plugin at `url`: its store's address, or, for a plug-in whose items Switch
+    keeps, the kept store on the apps address. It lasts five minutes."""
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)

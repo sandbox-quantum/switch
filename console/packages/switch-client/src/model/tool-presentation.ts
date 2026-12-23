@@ -63,11 +63,13 @@ const AGENT = new Set(['Task', 'Agent', 'task']);
 const TODO = new Set(['TodoWrite', 'TodoRead', 'todowrite', 'todoread']);
 
 /**
- * A Switch tool's name as each provider titles it: Claude Code
- * `mcp__switch__post_message`, Codex `switch.post_message`, OpenCode
- * `switch_post_message`.
+ * A Switch tool's name as each provider titles it: Claude Code / DeepSeek /
+ * Pi / Qwen Code `mcp__switch__post_message`, Antigravity / Junie
+ * `mcp_switch_post_message`, Hermes `mcp__editor_switch_<tag>__post_message`,
+ * Codex `switch.post_message`, OpenCode `switch_post_message`.
  */
-const SWITCH_TOOL = /^(?:mcp__switch__|switch[._])(\w+)(?:\s|$)/;
+const SWITCH_TOOL =
+  /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(\w+)(?:[\s:]|$)/;
 
 /** The Switch tool a name or title calls (`post_message`), or null when it is not one. */
 export function switchTool(name: string): string | null {
@@ -228,8 +230,50 @@ const VERBS: Record<Exclude<ToolKind, 'switch' | 'mcp' | 'other'>, Verbs> = {
   },
 };
 
+const WRITE_VERBS: Verbs = {
+  running: 'Writing',
+  done: 'Wrote',
+  bareRunning: 'Writing a file',
+  bareDone: 'Wrote a file',
+};
+
+/**
+ * A title as the subject of its row, or null when it says nothing yet: empty,
+ * or only the tool's name, which is all a call has before its input is known.
+ */
+function unnamed(title: string, tools: Set<string>): string | null {
+  return title && !tools.has(title) ? title : null;
+}
+
 /** What a tool row is drawn from: an activity row's status, title and text. */
-export type ToolItem = { status: string; title: string; text: string };
+export type ToolItem = {
+  status: string;
+  title: string;
+  text: string;
+  roomId?: string | null;
+  targetRoomId?: string | null;
+};
+
+const CROSS_ROOM_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
+
+/**
+ * The target room id when a Switch posting tool (`post_message`,
+ * `send_targeted_message`, `send_attachment`) targeted a room other than the
+ * turn's own room; null for in-room posts, non-posting tools, or when the
+ * turn's own room is not known.
+ */
+export function crossRoomPostTarget(
+  item: Pick<ToolItem, 'title' | 'roomId' | 'targetRoomId'> & { status?: string },
+  turnRoomId?: string | null
+): string | null {
+  const tool = switchTool(item.title);
+  if (!tool || !CROSS_ROOM_POST_TOOLS.has(tool)) return null;
+  const origin = turnRoomId ?? item.roomId ?? null;
+  if (!origin) return null;
+  if (item.targetRoomId === '') return item.status === 'failed' ? '' : null;
+  const target = typeof item.targetRoomId === 'string' ? item.targetRoomId.trim() : '';
+  return target && target !== origin ? target : null;
+}
 
 /** The slug of the custom connector a tool row's call went to, else null. */
 export function customConnectorSlug(item: ToolItem, detail: ToolDetail | null): string | null {
@@ -240,7 +284,9 @@ export function customConnectorSlug(item: ToolItem, detail: ToolDetail | null): 
 export function presentTool(
   item: ToolItem,
   detail: ToolDetail | null,
-  connectorName?: string | null
+  connectorName?: string | null,
+  targetRoomName?: string | null,
+  turnRoomId?: string | null
 ): ToolPresentation {
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
@@ -261,14 +307,18 @@ export function presentTool(
 
   switch (kind) {
     case 'shell': {
-      const command = field(input, 'command') ?? titled.subject ?? item.title;
+      const command = field(input, 'command') ?? titled.subject ?? unnamed(item.title, SHELL);
       return {
         ...base,
         ...labelled(VERBS.shell, command, true),
-        details: detail
-          ? { kind: 'command', command, output, exitCode: detail.exitCode }
+        details: command
+          ? detail
+            ? { kind: 'command', command, output, exitCode: detail.exitCode }
+            : output
+              ? { kind: 'command', command, output, exitCode: null }
+              : null
           : output
-            ? { kind: 'command', command, output, exitCode: null }
+            ? { kind: 'generic', input: null, output }
             : null,
       };
     }
@@ -284,17 +334,13 @@ export function presentTool(
       const path =
         field(input, 'file_path', 'filePath', 'path', 'notebook_path') ??
         titled.subject ??
-        (detail?.type === 'file_change' ? item.title : null);
+        (detail?.type === 'file_change' ? unnamed(item.title, EDIT) : null);
       const diff = editDiff(name, input);
       const lines = diff.length > 0 ? diff : output ? unifiedDiff(output) : [];
       const created = name === 'Write' || name === 'write';
       return {
         ...base,
-        ...labelled(
-          created ? { ...VERBS.edit, running: 'Writing', done: 'Wrote' } : VERBS.edit,
-          path,
-          false
-        ),
+        ...labelled(created ? WRITE_VERBS : VERBS.edit, path, false),
         details: lines.length > 0 ? { kind: 'diff', path, lines } : null,
       };
     }
@@ -326,7 +372,7 @@ export function presentTool(
     case 'agent':
     case 'todo': {
       const subject =
-        kind === 'agent' ? (field(input, 'description') ?? (item.title || null)) : null;
+        kind === 'agent' ? (field(input, 'description') ?? unnamed(item.title, AGENT)) : null;
       const shown = pretty(detail?.input);
       return {
         ...base,
@@ -352,6 +398,32 @@ export function presentTool(
             ...base,
             verb: running ? 'Reading skill' : 'Read skill',
             subject: skillSubject,
+            code: false,
+            details: shown || output ? { kind: 'generic', input: shown, output } : null,
+          };
+        }
+      }
+      if (tool && CROSS_ROOM_POST_TOOLS.has(tool)) {
+        const crossTarget = crossRoomPostTarget(item, turnRoomId ?? item.roomId);
+        if (crossTarget !== null) {
+          const where = targetRoomName?.trim() || 'another room';
+          const failed = item.status === 'failed';
+          const crossLabel =
+            tool === 'send_attachment'
+              ? running
+                ? `Switch: sending an attachment to ${where}`
+                : failed
+                  ? `Switch: couldn't send an attachment to ${where}`
+                  : `Switch: sent an attachment to ${where}`
+              : running
+                ? `Switch: posting in ${where}`
+                : failed
+                  ? `Switch: couldn't post in ${where}`
+                  : `Switch: posted in ${where}`;
+          return {
+            ...base,
+            verb: crossLabel,
+            subject: null,
             code: false,
             details: shown || output ? { kind: 'generic', input: shown, output } : null,
           };

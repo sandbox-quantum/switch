@@ -18,6 +18,7 @@ import {
   prepareSessionSkillsDir,
   realDirectoryUnder,
   sessionSkills,
+  type ManagedSkill,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
 import { sweepRemovals } from './replace-file';
@@ -30,6 +31,7 @@ import {
   machineGitHubHelpers,
   writeGitHubWrapper,
 } from './service-github';
+import { loadSessionSkills, skillIndexSchema, skillRefSchema } from './skill-pieces';
 import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
 
 /**
@@ -48,6 +50,7 @@ export const roomDefinitionSchema = z.strictObject({
   skill: z.string(),
   context: z.string(),
   instructions: z.string().optional(),
+  compactAtTokens: z.number().int().positive().optional(),
 });
 export type RoomDefinition = z.infer<typeof roomDefinitionSchema>;
 
@@ -73,6 +76,12 @@ export const sharedConfigSchema = z.strictObject({
    * Absent from every other session, and from configurations written before it.
    */
   importHistory: z.boolean().optional(),
+  /**
+   * Compact the provider's context as soon as a turn ends with at least this
+   * many tokens in it, rather than leaving it to the provider. Absent leaves
+   * compaction to the provider.
+   */
+  compactAtTokens: z.number().int().positive().optional(),
   /**
    * A watcher template's definitions for the rooms where its agent has
    * settings of its own, by room id. Written only when there are some, so a
@@ -105,6 +114,21 @@ export const sharedConfigSchema = z.strictObject({
       skill: z.string(),
       /** Switch-managed skills (system & attached Library skills) installed only for this session. */
       skills: z.array(managedSkillSchema).optional(),
+      /**
+       * An agent's skills named by digest (`skill-pieces.ts`), in a watcher
+       * template from a controller that keeps them as pieces, never with
+       * `skills`. In memory only: on disk it is `skill-index.json` beside
+       * `config.json` (`skill-index-file.ts`), which an older reader never
+       * sees. Never part of a session's: a session takes its room's
+       * `skillRefs` when it starts.
+       */
+      skillIndex: skillIndexSchema.optional(),
+      /**
+       * A session's skills by digest, read from its own folder's pieces
+       * (`loadSessionSkills`). Made by the host, from `skillIndex`; on disk,
+       * like it, only in `skill-index.json`.
+       */
+      skillRefs: z.array(skillRefSchema).optional(),
       context: z.string(),
       /**
        * The agent's own instructions, alone (they are also part of
@@ -185,6 +209,19 @@ export type SharedConfigBox = {
   withoutPlantedMarkers: <T extends object>(servers: Record<string, T>) => Record<string, T>;
 };
 
+/**
+ * The agent's own skills a session has: read from the session's copies of
+ * the pieces its `skillRefs` name, or its inline `skills` from a controller
+ * that sends them so. For OpenCode, whose adapter writes them itself.
+ */
+export async function sessionAgentSkills(
+  root: string,
+  execution: NonNullable<SharedHostConfig['execution']>
+): Promise<readonly ManagedSkill[]> {
+  if (!execution.skillRefs) return execution.skills ?? [];
+  return (await loadSessionSkills(root, execution.skillRefs)).skills;
+}
+
 export async function prepareSharedConfig(
   root: string,
   config: SharedHostConfig,
@@ -210,9 +247,20 @@ export async function prepareSharedConfig(
   let pluginDirs: string[] | undefined;
   let skillsDir: string | undefined;
   let nativeSkillsDir = false;
+  // The agent's skills this session has as files (`installedSkills`): not
+  // one that couldn't be read here, nor one a repository's own outranks.
+  let installedSkills: string[] = [];
   if (config.execution) {
     const execution = config.execution;
-    const agentSkills = execution.skills ?? [];
+    let agentSkills: readonly ManagedSkill[] = execution.skills ?? [];
+    if (execution.skillRefs) {
+      const loaded = await loadSessionSkills(root, execution.skillRefs);
+      agentSkills = loaded.skills;
+      if (loaded.missing.length > 0)
+        notices.push(
+          `These skills couldn't be read on this device, so this session started without them: ${loaded.missing.join(', ')}. Restarting the agent fetches them again.`
+        );
+    }
     const provider = config.start.provider;
     if (execution.agentDefinition) {
       try {
@@ -255,6 +303,21 @@ export async function prepareSharedConfig(
             skillFolders(provider, input.cwd, input.env)
           );
     const skills = precedence.skills;
+    // OpenCode's adapter writes its skills itself, after the same rule
+    // (`opencode/home.ts`), so what it will have is worked out the same way.
+    installedSkills = (
+      provider === 'opencode'
+        ? (
+            await applySkillPrecedence(
+              sessionSkills(agentSkills, grantedSkills(services.grants), () => {}),
+              skillFolders(provider, input.cwd, input.env),
+              () => {}
+            )
+          ).skills
+        : skills
+    )
+      .filter((skill) => !skill.fromConnection)
+      .map((skill) => skill.name);
     // Every provider's files go under `provider-home`. Only the session root
     // is trusted: a link planted there is replaced before anything is written.
     const providerHome = await realDirectoryUnder(root, ['provider-home']);
@@ -389,7 +452,7 @@ export async function prepareSharedConfig(
     ...(nativeSkillsDir ? { nativeSkillsDir } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
-  return { agentApiUrl, token, input: started, notices };
+  return { agentApiUrl, token, input: started, notices, installedSkills };
 }
 
 /**

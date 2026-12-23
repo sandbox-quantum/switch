@@ -53,6 +53,7 @@ import {
   utf8ByteLength,
 } from "./skillFiles";
 import SkillReadOnlyView from "./SkillReadOnlyView";
+import { useWebSkillRoomsTab } from "./useWebSkillRoomsTab";
 import {
   DELETE_FOR_EVERYONE_LABEL,
   SKILLS_PATH,
@@ -105,6 +106,7 @@ export default function SkillDetailPage() {
   const pageState = location.state as SkillPageState | null;
   const limits = useSkillLimits();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
+  const roomsTab = useWebSkillRoomsTab(skill, () => void refreshAgents(skill?.id));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Deleted, or no longer shared with this viewer.
@@ -223,6 +225,8 @@ export default function SkillDetailPage() {
                 ...prev,
                 attached_agents: data.attached_agents,
                 attached_agents_count: data.attached_agents_count,
+                rooms: data.rooms,
+                rooms_count: data.rooms_count,
               }
             : data,
         );
@@ -599,6 +603,7 @@ export default function SkillDetailPage() {
               </span>
             }
             attachedCount={panelAgents.length}
+            attachedRooms={roomsTab?.count}
             onJumpToAgents={() =>
               panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" })
             }
@@ -636,7 +641,7 @@ export default function SkillDetailPage() {
             {shared && !sharingOff && (
               <SkillCallout icon={Users}>
                 Everyone in the workspace can see this skill and attach it to their agents. Only you
-                can change it. <strong>Changes you save reach their agents too</strong>
+                and your agents can change it. <strong>Changes you save reach their agents too</strong>
                 {skill.has_scripts ? ", scripts included." : "."}
               </SkillCallout>
             )}
@@ -680,12 +685,15 @@ export default function SkillDetailPage() {
                   />
                 </Stack>
                 <TextField
-                  label="When should an agent use this skill?"
+                  label="Description"
                   value={description}
                   disabled={saving}
                   onChange={(e) => handleDescriptionChange(e.target.value)}
                   error={Boolean(descriptionError)}
-                  helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
+                  helperText={
+                    descriptionError ??
+                    "This is the only text an agent reads to decide whether to use this skill, so say when it should be used. Synced with frontmatter description (max 1024 chars)."
+                  }
                   required
                   fullWidth
                 />
@@ -774,6 +782,7 @@ export default function SkillDetailPage() {
             serverId={WEB_SERVER_ID}
             vocabulary="device"
             marks={WEB_PARTICIPANT_MARKS}
+            roomsTab={roomsTab}
           />
         }
       />

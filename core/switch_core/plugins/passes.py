@@ -14,8 +14,8 @@ format is fixed, because each plugin implements the check on its own:
 
 base64url without padding; `iat` and `exp` are Unix seconds, `exp` is `iat`
 plus `PASS_SECONDS`. `plugin` is the plugin's id, `plugin_slug` its slug,
-which is what a plugin declared in configuration checks, being the same in
-every workspace.
+which a service installed under one slug in several workspaces can check,
+being the same in each.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _unb64url(text: str) -> bytes:
+def unb64url(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
@@ -82,8 +82,8 @@ def verify_pass(secret: str, token: str, now: int) -> PassClaims:
         raise PassInvalid("Not a v1 pass.")
     signed = f"{parts[0]}.{parts[1]}"
     try:
-        signature = _unb64url(parts[2])
-        payload = json.loads(_unb64url(parts[1]))
+        signature = unb64url(parts[2])
+        payload = json.loads(unb64url(parts[1]))
     except (binascii.Error, ValueError) as error:
         raise PassInvalid("The pass is not base64url JSON.") from error
     if not hmac.compare_digest(signature, _signature(secret, signed)):

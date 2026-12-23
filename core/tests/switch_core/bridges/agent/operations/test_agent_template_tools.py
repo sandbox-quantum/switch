@@ -25,7 +25,7 @@ from switch_core.agent_templates import (
     room_document,
     template_kind,
 )
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,

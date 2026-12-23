@@ -111,6 +111,7 @@ from switch_core.gateway.room_groups import router as room_groups_router
 from switch_core.gateway.room_items import router as room_items_router
 from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
+from switch_core.gateway.room_skills import router as room_skills_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.gateway.routing import router as routing_router
@@ -234,7 +235,9 @@ def create_gateway_app(
     # Read by the Origin check, sign-in and `GET /auth/config` before a
     # workspace is known; the plug-ins service forgets it on each write.
     app_urls = installed_app_urls(
-        session_factory, enabled=plugins_enabled(config.feature_flags)
+        session_factory,
+        enabled=plugins_enabled(config.feature_flags),
+        apps_url=config.plugin_apps_url,
     )
     app.state.app_urls = app_urls
     set_app_urls(app_urls)
@@ -423,6 +426,7 @@ def create_gateway_app(
     app.include_router(documents_router, tags=["documents"])
     if skills_enabled(config.feature_flags):
         app.include_router(skills_router, tags=["skills"])
+        app.include_router(room_skills_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])

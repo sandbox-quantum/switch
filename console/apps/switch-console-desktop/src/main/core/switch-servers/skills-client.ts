@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { ROOM_SKILL_LIMIT } from '@switch-console/chat-ui/model/room-skills';
 import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
@@ -11,6 +12,13 @@ import {
   skillHeaderProblem,
 } from '@switch-console/chat-ui/model/skill-frontmatter';
 import type {
+  AgentRoomSkills as AgentRoomSkillsJson,
+  RoomSkill,
+  SkillRoom,
+  SkillRoomCandidate,
+} from '@switch-console/switch-client/contracts/skills';
+import type {
+  LibraryAgentRoomSkills,
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
@@ -51,6 +59,7 @@ type SkillSummaryJson = {
   attached_agents_count?: number;
   others_agents_count?: number | null;
   others_people_count?: number | null;
+  rooms_count?: number | null;
   kept?: {
     owner_name?: string | null;
     owner_in_workspace?: boolean;
@@ -62,6 +71,8 @@ type SkillSummaryJson = {
   source_kind?: string | null;
   imported_at?: string | null;
   delivery_warning?: string | null;
+  status?: string | null;
+  device_code?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -76,6 +87,7 @@ type SkillDetailJson = SkillSummaryJson & {
     display_name?: string | null;
     controller_supports_skills?: boolean | null;
   }[];
+  rooms?: SkillRoom[];
 };
 
 type SkillLimitsJson = {
@@ -85,6 +97,7 @@ type SkillLimitsJson = {
   max_total_bytes: number;
   max_extra_files: number;
   max_skills_per_agent: number;
+  max_skills_per_room?: number;
 };
 
 type ImportConfirmationJson = {
@@ -161,12 +174,17 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     attachedAgentsCount: r.attached_agents_count ?? 0,
     othersAgentsCount: r.others_agents_count ?? null,
     othersPeopleCount: r.others_people_count ?? null,
+    ...(r.rooms_count !== undefined ? { roomsCount: r.rooms_count } : {}),
     kept: mapKept(r.kept),
     hiddenBySharingOff: r.hidden_by_sharing_off === true,
     fileCount: r.file_count ?? 1,
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
     deliveryWarning: r.delivery_warning ?? null,
+    delivery: {
+      status: typeof r.status === 'string' ? r.status : null,
+      deviceCode: typeof r.device_code === 'string' ? r.device_code : null,
+    },
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -184,6 +202,7 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
       displayName: a.display_name ?? null,
       controllerSupportsSkills: a.controller_supports_skills ?? null,
     })),
+    ...(r.rooms !== undefined ? { rooms: r.rooms } : {}),
   };
 }
 
@@ -286,6 +305,15 @@ export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimit
         DEFAULT_SKILL_LIMITS.maxSkillsPerAgent,
         HARD_MAX_SKILLS_PER_AGENT
       ),
+      ...(r.max_skills_per_room !== undefined
+        ? {
+            maxSkillsPerRoom: clampPositiveInt(
+              r.max_skills_per_room,
+              ROOM_SKILL_LIMIT,
+              HARD_MAX_SKILLS_PER_AGENT
+            ),
+          }
+        : {}),
     };
   } catch {
     return DEFAULT_SKILL_LIMITS;
@@ -407,8 +435,18 @@ export async function fetchSkillRemovalPreview(
   const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/removal-preview`, {
     authenticated: true,
   });
-  const body = (await res.json()) as { title: string; agents_count: number; people_count: number };
-  return { title: body.title, agentsCount: body.agents_count, peopleCount: body.people_count };
+  const body = (await res.json()) as {
+    title: string;
+    agents_count: number;
+    people_count: number;
+    rooms_count?: number;
+  };
+  return {
+    title: body.title,
+    agentsCount: body.agents_count,
+    peopleCount: body.people_count,
+    ...(body.rooms_count !== undefined ? { roomsCount: body.rooms_count } : {}),
+  };
 }
 
 /** Delete a shared skill and every copy kept of it, off every agent. Workspace admins only. */
@@ -654,6 +692,33 @@ export async function fetchAgentSkills(
   return ((await res.json()) as SkillSummaryJson[]).map(mapSummary);
 }
 
+export async function fetchAgentRoomSkills(
+  server: SwitchServer,
+  agentId: string
+): Promise<LibraryAgentRoomSkills[]> {
+  const res = await gatewayFetch(server, `/agents/${encodeURIComponent(agentId)}/room-skills`, {
+    authenticated: true,
+  });
+  const data = (await res.json()) as AgentRoomSkillsJson[];
+  return data.map((room) => ({
+    roomId: room.room_id,
+    roomName: room.room_name,
+    bridge: room.bridge ?? null,
+    skills: room.skills.map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      slug: skill.slug || skill.name,
+      title: skill.title,
+      description: skill.description,
+      owner: { id: skill.owner.id, name: skill.owner.name ?? null },
+      shared: skill.shared,
+      onlyOwnerAgents: skill.only_owner_agents,
+      hasScripts: skill.has_scripts,
+      status: skill.status,
+    })),
+  }));
+}
+
 export async function attachSkillToAgent(
   server: SwitchServer,
   agentId: string,
@@ -677,4 +742,47 @@ export async function detachSkillFromAgent(
     `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`,
     { method: 'DELETE', authenticated: true }
   );
+}
+
+const roomSkillPath = (roomId: string, skillId?: string) =>
+  `/rooms/${encodeURIComponent(roomId)}/skills${skillId === undefined ? '' : `/${encodeURIComponent(skillId)}`}`;
+
+/** The skills on a room the caller may use, with what each sends to the agents there. */
+export async function fetchRoomSkills(server: SwitchServer, roomId: string): Promise<RoomSkill[]> {
+  const res = await gatewayFetch(server, roomSkillPath(roomId), { authenticated: true });
+  return (await res.json()) as RoomSkill[];
+}
+
+export async function attachSkillToRoom(
+  server: SwitchServer,
+  roomId: string,
+  skillId: string
+): Promise<RoomSkill> {
+  const res = await gatewayFetch(server, roomSkillPath(roomId, skillId), {
+    method: 'POST',
+    authenticated: true,
+  });
+  return (await res.json()) as RoomSkill;
+}
+
+export async function detachSkillFromRoom(
+  server: SwitchServer,
+  roomId: string,
+  skillId: string
+): Promise<void> {
+  await gatewayFetch(server, roomSkillPath(roomId, skillId), {
+    method: 'DELETE',
+    authenticated: true,
+  });
+}
+
+/** The rooms the caller may put a skill on, with what would stop each. */
+export async function fetchSkillRoomCandidates(
+  server: SwitchServer,
+  skillId: string
+): Promise<SkillRoomCandidate[]> {
+  const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/room-candidates`, {
+    authenticated: true,
+  });
+  return (await res.json()) as SkillRoomCandidate[];
 }

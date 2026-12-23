@@ -9,6 +9,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import Plugin, RoomItem, require_tenant_id
+from switch_core.db.stores.plugin_file_store import (
+    PluginFileStore,
+    PluginLookStore,
+    PluginVersionStore,
+    item_owner,
+    look_owner,
+    ui_owner,
+)
+
+_FILES = PluginFileStore()
+_LOOKS = PluginLookStore()
+_VERSIONS = PluginVersionStore()
 
 
 class PluginStore:
@@ -106,15 +118,39 @@ class PluginStore:
         )
         return plugin
 
-    async def delete(self, session: AsyncSession, slug: str) -> bool:
-        """Delete the plugin, and with it every item it keeps in a room.
-        False where there was no such plugin."""
-        deleted = await session.scalar(
-            delete(Plugin)
+    async def set_live_version(
+        self, session: AsyncSession, slug: str, version: int
+    ) -> Plugin | None:
+        """Serve `version` of the hosted plug-in's screens; None where there
+        is no such plug-in."""
+        plugin: Plugin | None = await session.scalar(
+            update(Plugin)
             .where(Plugin.tenant_id == require_tenant_id(), Plugin.slug == slug)
-            .returning(Plugin.id)
+            .values(live_version=version, updated_at=func.now())
+            .returning(Plugin)
+            .execution_options(populate_existing=True)
         )
-        return deleted is not None
+        return plugin
+
+    async def delete(self, session: AsyncSession, slug: str) -> bool:
+        """Delete the plugin, and with it every item it keeps in a room, the
+        files Switch keeps for those items and for its screens, the versions
+        of its package and how the workspace showed it. False where there was
+        no such plugin."""
+        plugin = await self.get_by_slug(session, slug)
+        if plugin is None:
+            return False
+        await _FILES.delete_items_of_plugin(session, plugin.id)
+        await _VERSIONS.delete_slug(session, slug)
+        await session.execute(
+            delete(Plugin).where(
+                Plugin.tenant_id == require_tenant_id(), Plugin.slug == slug
+            )
+        )
+        await _LOOKS.delete(session, slug)
+        await _FILES.delete_owner(session, ui_owner(slug))
+        await _FILES.delete_owner(session, look_owner(slug))
+        return True
 
 
 class RoomItemStore:
@@ -190,8 +226,8 @@ class RoomItemStore:
         return item
 
     async def delete(self, session: AsyncSession, room_id: str, item_id: str) -> bool:
-        """Delete the item from the room; False where the room has no such
-        item."""
+        """Delete the item from the room, and the files Switch keeps for it;
+        False where the room has no such item."""
         deleted = await session.scalar(
             delete(RoomItem)
             .where(
@@ -201,7 +237,10 @@ class RoomItemStore:
             )
             .returning(RoomItem.id)
         )
-        return deleted is not None
+        if deleted is None:
+            return False
+        await _FILES.delete_owner(session, item_owner(item_id))
+        return True
 
     async def apply_change(
         self,

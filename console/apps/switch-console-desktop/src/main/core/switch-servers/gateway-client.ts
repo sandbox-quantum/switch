@@ -4635,6 +4635,8 @@ type RoomDetailJson = RoomSummaryJson & {
   bridge_id?: string | null;
   agent_statuses?: Record<string, string>;
   agent_room_settings?: Record<string, RoomAgentSettings>;
+  can_attach_skills?: boolean | null;
+  freeze?: object | null;
   agent_settings_editable?: string[];
   agent_settings_fields?: Record<string, RoomSettingField[]>;
   roles?: RoomRoleJson[];
@@ -4695,6 +4697,8 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     bridgeId: r.bridge_id ?? null,
     agentStatuses: r.agent_statuses ?? {},
     agentRoomSettings: r.agent_room_settings ?? {},
+    // Absent or null where the server has no skills on rooms.
+    ...(typeof r.can_attach_skills === 'boolean' ? { canAttachSkills: r.can_attach_skills } : {}),
     agentSettingsEditable: r.agent_settings_editable ?? [],
     agentSettingsFields: r.agent_settings_fields ?? {},
     roles: (r.roles ?? []).map(mapRoomRole),
@@ -4702,6 +4706,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     externalChannelId: r.external_channel_id ?? null,
     transportRoomId: r.transport_room_id ?? null,
     archivedAt: r.archived_at ?? null,
+    frozen: r.freeze !== undefined && r.freeze !== null,
     ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
   };
 }
@@ -6631,6 +6636,8 @@ export type ManagedAgent = {
   revision: number;
   canEdit?: boolean;
   controllerSupportsSkills?: boolean;
+  /** What its machine says of its skills as a whole (`skills_note`); absent when nothing. */
+  skillsNote?: string;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and
@@ -6709,6 +6716,7 @@ type ManagedAgentJson = {
   controller_kind?: string | null;
   controller_state?: 'online' | 'offline' | 'unknown' | 'revoked' | null;
   controller_supports_skills?: boolean;
+  skills_note?: string | null;
   desired_state: 'running' | 'stopped';
   description?: string;
   revision?: number;
@@ -7239,6 +7247,7 @@ function toManagedAgent(json: ManagedAgentJson): ManagedAgent {
     ...(json.controller_supports_skills !== undefined
       ? { controllerSupportsSkills: json.controller_supports_skills }
       : {}),
+    ...(typeof json.skills_note === 'string' ? { skillsNote: json.skills_note } : {}),
     ...(json.template !== undefined ? { template: json.template } : {}),
     provider: typeof json.definition?.provider === 'string' ? json.definition.provider : 'unknown',
     model: typeof json.definition?.model === 'string' ? json.definition.model : null,

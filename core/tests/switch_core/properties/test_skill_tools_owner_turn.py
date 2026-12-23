@@ -28,15 +28,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_and_owner_agents_policy, owner_only_policy
+from switch_core.bridges.agent.callctx import (
+    CallContext,
+    CallerSession,
+    call_context,
+)
 from switch_core.bridges.agent.operations import skills as skills_module
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
     enable_agent_management,
-)
-from switch_core.bridges.agent.operations.callctx import (
-    CallContext,
-    CallerSession,
-    call_context,
 )
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.registry import (
@@ -58,9 +58,11 @@ from switch_core.db.models import (
     User,
     agent_user_skills,
     require_tenant_id,
+    room_user_skills,
 )
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.room_policy import RoomPermissionError
 from switch_core.skills_service import set_skills_change_notifier
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.bridges.agent.skill_tools_harness import (
@@ -86,7 +88,12 @@ _WORN_BY = {
     "loose": None,
     "peer-kept": "peer",
     "peer-worn": "peer",
+    "on-room": None,
+    "to-share": None,
+    "to-unshare": None,
+    "bobs-worn": "bobs-bot",
 }
+_ALICES_SHARED = frozenset({"to-unshare", "bobs-worn"})
 # bob's skills, each under the id a call names it by: its name, whether it is
 # shared, and whether it is in the calling agent's workspace. The two he
 # shares differ only in the workspace they are in. No agent wears any of them.
@@ -100,6 +107,8 @@ _BOBS = {
     _SHARED_ELSEWHERE: ("far-shared", True, False),
 }
 _BOBS_NAMES = {name for name, _shared, _here in _BOBS.values()}
+# alice's room, which `on-room` of hers is on, and `loose` can go on.
+_ALICES_ROOM = "room-alice-owns"
 # Every table a skill tool writes to. An agent's revision is not among them:
 # the tools raise it only through the notifier, which `_held` keeps as well.
 _WRITTEN_TO = (
@@ -107,6 +116,7 @@ _WRITTEN_TO = (
     SkillFile.__table__,
     SkillBlob.__table__,
     agent_user_skills,
+    room_user_skills,
     AuditEvent.__table__,
 )
 
@@ -121,6 +131,8 @@ class _Held:
     # The same, as the checks below ask of it.
     worn: frozenset[tuple[str, str]]
     texts: dict[str, str]
+    on_room: frozenset[str]
+    shared: frozenset[str]
 
 
 async def _held(
@@ -138,16 +150,26 @@ async def _held(
             .join(agent_user_skills, agent_user_skills.c.agent_id == Agent.id)
             .join(Skill, Skill.id == agent_user_skills.c.skill_id)
         )
+        on_room = await session.execute(
+            select(Skill.slug)
+            .join(room_user_skills, room_user_skills.c.skill_id == Skill.id)
+            .where(room_user_skills.c.room_id == _ALICES_ROOM)
+        )
         texts = await session.execute(
             select(Skill.slug, SkillFile.content_sha256)
             .join(SkillFile, SkillFile.skill_id == Skill.id)
             .where(SkillFile.path == "SKILL.md")
+        )
+        shared = await session.scalars(
+            select(Skill.slug).where(Skill.read_visibility == "public")
         )
         return _Held(
             rows=rows,
             told=[list(agents) for agents in notifier.changed],
             worn=frozenset((agent, skill) for agent, skill in worn),
             texts={skill: text for skill, text in texts},
+            on_room=frozenset(on_room.scalars()),
+            shared=frozenset(shared),
         )
 
 
@@ -205,6 +227,26 @@ def _takes_off(agent: str, skill: str) -> Shown:
     return lambda answer, was, now: was.worn - now.worn == {(agent, skill)}
 
 
+def _puts_on_room(skill: str) -> Shown:
+    return lambda answer, was, now: now.on_room - was.on_room == {skill}
+
+
+def _takes_off_room(skill: str) -> Shown:
+    return lambda answer, was, now: was.on_room - now.on_room == {skill}
+
+
+def _shares(skill: str) -> Shown:
+    return lambda answer, was, now: (
+        answer["shared"] is True and skill not in was.shared and skill in now.shared
+    )
+
+
+def _unshares(skill: str) -> Shown:
+    return lambda answer, was, now: (
+        answer["shared"] is False and skill in was.shared and skill not in now.shared
+    )
+
+
 # What a call is told when what it names is not there for it to act on.
 _NOT_WORN = "Skill {!r} is not attached to this agent"
 _NOT_THE_OWNERS_AGENT = "Managed agent {!r} not found for your owner."
@@ -225,6 +267,13 @@ class _Call:
     # What it is told when nothing else refuses it and what it names is not
     # there for it: a skill the agent does not wear, an agent not its owner's.
     finds_nothing: str | None = None
+    # Whether it changes a room's settings on the owner's behalf, which an
+    # agent that takes requests from anyone else may not do with its owner's
+    # rights (the room rule's `owner_rights`).
+    configures_room: bool = False
+    # For `read_skill` on an unattached Library skill: on a non-owner turn it
+    # answers "not attached" rather than leaking whether the skill exists.
+    hidden_if_refused: str | None = None
 
     def __str__(self) -> str:
         arguments = ", ".join(
@@ -250,19 +299,24 @@ def _on_another(operation: str, skill: str, agent: str, shows: Shown | None) -> 
 # call going through does not change what the next one finds.
 _CALLS = (
     _Call("list_skills", {}, "list", _lists_the_library),
-    # `read_skill` is the one skill tool the owner's turn does not gate. It
-    # reads only a skill the agent wears, which the agent is sent anyway, so
-    # reading one is not acting for the owner. A skill of the owner's that the
-    # agent does not wear is not read, whoever asked.
+    # `read_skill` on a skill the agent wears is not gated by the owner's turn
+    # (the agent is sent it anyway). Reading an unattached skill in the owner's
+    # Library (`loose`, `peer-kept`) succeeds only on the owner's turn and
+    # answers "not attached" on any other turn so it neither reads nor leaks it.
     _Call("read_skill", {"name": "kept"}, None, _reads("kept")),
     _Call(
-        "read_skill", {"name": "loose"}, None, finds_nothing=_NOT_WORN.format("loose")
+        "read_skill",
+        {"name": "loose"},
+        "read",
+        _reads("loose"),
+        hidden_if_refused=_NOT_WORN.format("loose"),
     ),
     _Call(
         "read_skill",
         {"name": "peer-kept"},
-        None,
-        finds_nothing=_NOT_WORN.format("peer-kept"),
+        "read",
+        _reads("peer-kept"),
+        hidden_if_refused=_NOT_WORN.format("peer-kept"),
     ),
     _Call(
         "save_skill",
@@ -275,13 +329,39 @@ _CALLS = (
     ),
     _Call("attach_skill", {"name": "loose"}, "attach", _puts_on("helper", "loose")),
     _Call("detach_skill", {"name": "worn"}, "detach", _takes_off("helper", "worn")),
+    # A room's skills, in a room alice owns: changing them is held to her
+    # turn like every other change, and reaches no other agent of hers.
+    _Call(
+        "attach_skill_to_room",
+        {"name": "loose", "room_id": _ALICES_ROOM},
+        "change",
+        _puts_on_room("loose"),
+        configures_room=True,
+    ),
+    # Taking her own skill off needs only that she is in the room, which any
+    # agent of hers may do for her.
+    _Call(
+        "detach_skill_from_room",
+        {"name": "on-room", "room_id": _ALICES_ROOM},
+        "change",
+        _takes_off_room("on-room"),
+    ),
     _Call(
         "save_skill",
         {"name": "peer-kept", "content": "# Edited\n"},
         "save",
         _edits("peer-kept"),
-        reaches_another=True,
     ),
+    # A shared skill worn by another member's agent: editing it needs only the
+    # owner's turn, never "can manage agents".
+    _Call(
+        "save_skill",
+        {"name": "bobs-worn", "content": "# Edited for bob\n"},
+        "save",
+        _edits("bobs-worn"),
+    ),
+    _Call("share_skill", {"name": "to-share"}, "share", _shares("to-share")),
+    _Call("unshare_skill", {"name": "to-unshare"}, "unshare", _unshares("to-unshare")),
     _on_another("attach_skill", "loose", "peer", _puts_on("peer", "loose")),
     _on_another("detach_skill", "peer-worn", "peer", _takes_off("peer", "peer-worn")),
     _on_another("attach_skill", "loose", "bobs-bot", None),
@@ -330,7 +410,14 @@ def test_every_skill_tool_is_in_the_table() -> None:
     finally:
         if found == without:
             disable_operation_group(SKILL_LIBRARY_OPERATIONS)
-    assert in_the_group >= {"list_skills", "save_skill", "attach_skill", "detach_skill"}
+    assert in_the_group >= {
+        "list_skills",
+        "save_skill",
+        "attach_skill",
+        "detach_skill",
+        "share_skill",
+        "unshare_skill",
+    }
     tools = in_the_group | {
         name
         for name, tool in declared_operations().items()
@@ -376,6 +463,11 @@ _AN_OPEN_DOOR_YET = (
     "agents)."
 )
 _NO_OWNER = "Agent helper has no owner, so it cannot {action} skills."
+_NOT_WITH_OWNER_RIGHTS = (
+    "This agent takes requests from people other than its owner, so it can't "
+    "use its owner's rights to change this room. Ask the room's owner, or "
+    "change it yourself."
+)
 _MAY_NOT_MANAGE = (
     "Agent helper is not allowed to manage agents. Ask your owner to enable 'can "
     "manage agents' for helper on its agent page in the Switch gateway."
@@ -588,9 +680,13 @@ def _refusal(situation: _Situation, call: _Call) -> tuple[type[Exception], str] 
     it names is there."""
     if call.verb is not None:
         if situation.refused is not None:
+            if call.hidden_if_refused is not None:
+                return ValueError, call.hidden_if_refused
             return PermissionError, situation.refused.format(action=call.verb)
         if call.reaches_another and situation.refused_reach is not None:
             return PermissionError, situation.refused_reach
+        if call.configures_room and situation.answers == "anyone":
+            return RoomPermissionError, _NOT_WITH_OWNER_RIGHTS
     if call.finds_nothing is not None:
         return ValueError, call.finds_nothing
     return None
@@ -670,12 +766,23 @@ async def _seed_here(
     if situation.open_door:
         open_door = await add_agent(session, name="open-door", owner_id=alice.id)
         open_door.addressing_policy = None
-    await add_agent(session, name="bobs-bot", owner_id=bob.id)
+    bobs_bot = await add_agent(session, name="bobs-bot", owner_id=bob.id)
     other_workspace = Tenant(slug="elsewhere", name="Elsewhere")
     session.add(other_workspace)
     await session.flush()
 
-    wearers = {"helper": helper.id, "peer": peer.id}
+    session.add(
+        Room(
+            id=_ALICES_ROOM,
+            tenant_id=require_tenant_id(),
+            name="alice's",
+            description="",
+            transport_room_id="!alices:local",
+            owner_id=alice.id,
+        )
+    )
+    await session.flush()
+    wearers = {"helper": helper.id, "peer": peer.id, "bobs-bot": bobs_bot.id}
     for slug, wearer in _WORN_BY.items():
         skill = Skill(
             tenant_id=require_tenant_id(),
@@ -683,10 +790,13 @@ async def _seed_here(
             title=slug,
             description="A skill.",
             owner_id=alice.id,
+            read_visibility="public" if slug in _ALICES_SHARED else "private",
         )
         await _add_skill(session, skill)
         if wearer is not None:
             await SkillStore().attach_to_agent(session, wearers[wearer], skill.id)
+        if slug == "on-room":
+            await SkillStore().attach_to_room(session, _ALICES_ROOM, skill.id, alice.id)
     await _add_bobs_skills(session, bob.id, here=True)
 
     caller = await _seed_turns(session, situation.turn, helper, peer, alice, bob)

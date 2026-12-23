@@ -39,9 +39,8 @@
               "elements": [
                 {
                   "action_id": "switch:turn-interrupt",
-                  "style": "danger",
                   "text": {
-                    "text": "Stop current work",
+                    "text": "Stop",
                     "type": "plain_text"
                   },
                   "type": "button",

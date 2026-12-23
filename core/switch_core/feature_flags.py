@@ -178,10 +178,9 @@ def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
 # actions, agents, settings). Off, the gateway's `/plugins` and room-item
 # routes and the stores' change notices are not mounted (`gateway/app.py`,
 # `main.py`), the agent tools for plug-ins and room items are not offered
-# (`bridges/agent/app.py`), a plug-in's screens are no place for sign-in to
-# hand back to (`plugins/urls.py`), and declaring one in SWITCH_PLUGINS stops
-# the server. Nothing saved is deleted, and rooms of a plug-in's kind still
-# refuse to be made any other way.
+# (`bridges/agent/app.py`), and a plug-in's screens are no place for sign-in
+# to hand back to (`plugins/urls.py`). Nothing saved is deleted, and rooms of
+# a plug-in's kind still refuse to be made any other way.
 PLUGINS = "plugins"
 
 

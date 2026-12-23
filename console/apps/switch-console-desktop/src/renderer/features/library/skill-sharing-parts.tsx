@@ -1,3 +1,4 @@
+import { deleteRoomsText, unshareRoomsText } from '@switch-console/chat-ui/model/room-skills';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -52,7 +53,8 @@ export function SharedBadge({ mine = false }: { mine?: boolean }) {
     <Tooltip>
       <TooltipTrigger render={badge} />
       <TooltipContent>
-        Everyone in the workspace can see it and attach it to their agents. Only you change it.
+        Everyone in the workspace can see it and attach it to their agents. Only you and your agents
+        can change it.
       </TooltipContent>
     </Tooltip>
   );
@@ -114,12 +116,16 @@ type Question = Pick<
 type Asked = Pick<
   LibrarySkillSummary,
   'title' | 'hasScripts' | 'attachedAgentsCount' | 'othersAgentsCount' | 'othersPeopleCount'
->;
+> &
+  Partial<Pick<LibrarySkillSummary, 'roomsCount'>>;
 
-const lines = (first: ReactNode, second: ReactNode) => (
+const lines = (...paragraphs: ReactNode[]) => (
   <div className="flex flex-col gap-2">
-    <p>{first}</p>
-    <p>{second}</p>
+    {paragraphs
+      .filter((paragraph) => paragraph !== null)
+      .map((paragraph, index) => (
+        <p key={index}>{paragraph}</p>
+      ))}
   </div>
 );
 
@@ -128,7 +134,7 @@ export function shareQuestion(skill: Asked): Question {
   return {
     title: `Share "${skill.title}"?`,
     description: lines(
-      'Everyone in the workspace will be able to see it and attach it to their agents. Only you can change it.',
+      'Everyone in the workspace will be able to see it and attach it to their agents. Only you and your agents can change it.',
       <>
         <strong>Every change you save reaches their agents</strong>
         {skill.hasScripts ? ', including its scripts.' : '.'}
@@ -146,16 +152,21 @@ export function shareQuestion(skill: Asked): Question {
  * nobody else has it: there is nothing to warn about, so it just switches.
  */
 export function makePrivateQuestion(skill: Asked): Question | null {
-  if (othersAgents(skill) === 0) return null;
+  const inRooms = unshareRoomsText(skill.roomsCount);
+  if (othersAgents(skill) === 0 && inRooms === null) return null;
   return {
     title: `Make "${skill.title}" private?`,
-    description: lines(
-      <>
-        It&apos;s on <strong>{othersText(skill)}</strong>. They keep the version they have now, but
-        it stops getting your updates.
-      </>,
-      "Your own agents aren't affected."
-    ),
+    description:
+      othersAgents(skill) === 0
+        ? lines(inRooms)
+        : lines(
+            <>
+              It&apos;s on <strong>{othersText(skill)}</strong>. They keep the version they have
+              now, but it stops getting your updates.
+            </>,
+            "Your own agents aren't affected.",
+            inRooms
+          ),
     cancelLabel: 'Cancel',
     confirmLabel: 'Make private',
     pendingLabel: 'Making private…',
@@ -173,14 +184,13 @@ export function deleteQuestion(skill: Asked): Question {
     pendingLabel: 'Deleting…',
     variant: 'destructive',
   } as const;
+  const inRooms = deleteRoomsText(skill.roomsCount);
   if (othersAgents(skill) === 0) {
-    return {
-      ...base,
-      description:
-        own > 0
-          ? `It will be detached from ${agentsText(own)}. This cannot be undone.`
-          : 'This cannot be undone.',
-    };
+    const first =
+      own > 0
+        ? `It will be detached from ${agentsText(own)}. This cannot be undone.`
+        : 'This cannot be undone.';
+    return { ...base, description: inRooms === null ? first : lines(first, inRooms) };
   }
   return {
     ...base,
@@ -198,7 +208,8 @@ export function deleteQuestion(skill: Asked): Question {
           ? 'keeps the version it has now.'
           : 'keep the version they have now.'}{' '}
         It won&apos;t get updates.
-      </>
+      </>,
+      inRooms
     ),
   };
 }
@@ -270,7 +281,8 @@ export function removeQuestion(preview: SkillRemovalPreview): Question {
   const { title, body } = removeQuestionText(
     preview.title,
     preview.agentsCount,
-    preview.peopleCount
+    preview.peopleCount,
+    preview.roomsCount
   );
   return {
     title,

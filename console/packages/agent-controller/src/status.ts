@@ -23,10 +23,12 @@ import type { BoxModelLogins } from './box/box-model-logins';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
+import { isConfigProblemDetail } from './config-problems';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { ReasonedError } from './errors';
 import { errorMessage, type Logger } from './log';
 import { loginChecker } from './model-logins';
+import type { ConfigPart } from './reconcile';
 import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
@@ -49,6 +51,7 @@ import {
   type UpdatedBy,
 } from './schemas';
 import type { GivenLogin, LoginProblem, SealedLogins } from './sealed-logins';
+import type { SkillsProblem } from './skill-delivery';
 import type { AgentRow, ControllerStore } from './store';
 
 export const PROVIDER_TTL_MS = 10 * 60 * 1000;
@@ -1555,7 +1558,15 @@ export function mapAgentProcess(input: {
   const { assignment, row, observation } = input;
   // A failure recorded at this revision wins over resting and waking, so a
   // host that will not start always shows as failed.
-  if (row?.failure && row.failure.revision === assignment.revision)
+  // Running on its last settings because its new ones are too large: running,
+  // and why its newest changes haven't reached it.
+  // Or left as it is under a config only a newer Switch reads: running, and why.
+  const stuck =
+    row?.failure?.revision === assignment.revision &&
+    (row.failure.reason === 'config_too_large' || isConfigProblemDetail(row.failure.detail))
+      ? { reason: row.failure.reason, detail: truncate(row.failure.detail) }
+      : null;
+  if (row?.failure && row.failure.revision === assignment.revision && !(stuck && observation.alive))
     return {
       process: 'failed',
       attached: false,
@@ -1571,9 +1582,16 @@ export function mapAgentProcess(input: {
   if (observation.alive) {
     if (desiredStopped || observation.flags?.enabled === false)
       return { process: 'stopping', attached: false };
-    if (!health) return { process: 'starting', attached: false };
+    if (!health) return { process: 'starting', attached: false, ...stuck };
     switch (health.state) {
       case 'connected':
+        if (stuck)
+          return {
+            process: 'running',
+            attached: input.relayAttached,
+            since: health.since,
+            ...stuck,
+          };
         // Running, but a session of its own could not start: why, for its owner.
         if (health.startFailure)
           return {
@@ -1585,7 +1603,7 @@ export function mapAgentProcess(input: {
           };
         return { process: 'running', attached: input.relayAttached, since: health.since };
       case 'connecting':
-        return { process: 'starting', attached: false, since: health.since };
+        return { process: 'starting', attached: false, since: health.since, ...stuck };
       case 'disconnected':
         return {
           process: 'running',
@@ -1659,6 +1677,10 @@ export class StatusCollector {
     private readonly deps: {
       store: ControllerStore;
       runtime: AgentRuntime;
+      /** Skills that didn't reach an agent, by name (`SkillDelivery.problemsOf`). */
+      skillsProblems?: (agentId: string) => SkillsProblem[];
+      /** The largest part of an agent's config too large to write (`ReconcileDeps.configTooLarge`). */
+      configTooLarge?: (agentId: string) => ConfigPart | undefined;
       providers: ProviderStatuses;
       /** The tools sessions are set up with (`toolStatuses`). */
       tools: () => Promise<ToolStatus[]>;
@@ -1824,6 +1846,25 @@ export class StatusCollector {
         since,
         ...(mapped.reason ? { reason: mapped.reason } : {}),
         ...(detail ? { detail: truncate(detail) } : {}),
+        ...skillsProblemField([
+          ...(this.deps.skillsProblems?.(entry.agent_id) ?? []),
+          // An index it can't read, or none at all for a running agent this
+          // runtime gives pieces to and that has skills assigned, leaves it
+          // without its skills. Read from disk and the assignment, so a
+          // controller that restarted says it too.
+          ...(observation.skillIndex === 'damaged' ||
+          (observation.skillIndex === 'missing' &&
+            observation.alive &&
+            !observation.outdated &&
+            (row?.appliedRevision ?? null) === entry.revision &&
+            assignedSkills(entry) &&
+            Boolean(this.deps.runtime.skillStore?.(entry.agent_id)))
+            ? [{ code: 'unreadable' as const, names: [] }]
+            : []),
+        ]),
+        ...(mapped.reason === 'config_too_large' && this.deps.configTooLarge?.(entry.agent_id)
+          ? { config_too_large_part: this.deps.configTooLarge(entry.agent_id) }
+          : {}),
       });
     }
     for (const agentId of this.previous.keys())
@@ -2045,4 +2086,22 @@ function gatewayCountsOf(counts: GatewayCounts | null): {
 } {
   if (!counts) return {};
   return { gateway_agents: counts.agents, gateway_refused: counts.refused };
+}
+
+/** What an agent's status says about skills that didn't reach it: absent when nothing. */
+/** Whether the agent is assigned any skill, by index or inline. */
+function assignedSkills(entry: AgentAssignment): boolean {
+  return (entry.definition.skill_index?.skills.length ?? entry.definition.skills?.length ?? 0) > 0;
+}
+
+function skillsProblemField(problems: SkillsProblem[]): { skills_problem?: SkillsProblem[] } {
+  return problems.length > 0
+    ? {
+        skills_problem: problems.map((p) => ({
+          code: p.code,
+          names: p.names.slice(0, 64),
+          ...(p.previous ? { previous: true as const } : {}),
+        })),
+      }
+    : {};
 }

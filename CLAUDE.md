@@ -140,6 +140,7 @@ the text rather than split into copies.
 - mypy with `ignore_missing_imports = true`.
 - **Avoid optional parameters and defaults unless truly needed.** Making a parameter optional (e.g., `config: dict | None = None`) hides the caller's responsibility to provide a value. If every call site will pass the argument, make it required. Use defaults only for genuinely optional behavior, not to paper over incomplete call sites.
 - **Don't add comments that narrate the change.** Don't drop in multi-line comments explaining what a fix did or why it changed (that belongs in the commit message/PR, not the code). Comments should explain non-obvious intent that stands on its own over time — not document this edit. When in doubt, leave no comment.
+- **Reuse existing UI patterns, components, and styles** before making new ones.
 
 ## Error Handling Philosophy: Fail Loud, Never Fake
 

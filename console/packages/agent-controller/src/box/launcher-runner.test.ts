@@ -9,16 +9,19 @@ import { credentialsCrossing, failureLine, LauncherRunner } from './launcher-run
 import { OwnerMarkers } from './owner-marker';
 
 const AGENT = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
+const PIECES: ReadonlySet<string> = new Set(['skill-pieces']);
 type Reply = Extract<LauncherReport, { kind: 'reply' }>;
 
 function setup(
-  answer: (order: Omit<LauncherOrder, 'id'>) => Partial<Reply> = () => ({ ok: true })
+  answer: (order: Omit<LauncherOrder, 'id'>) => Partial<Reply> = () => ({ ok: true }),
+  launcherFeatures: ReadonlySet<string> = new Set()
 ) {
   const orders: Omit<LauncherOrder, 'id'>[] = [];
   const tickets = new HostTickets();
   const markers = new OwnerMarkers(Buffer.alloc(32, 5));
   const runner = new LauncherRunner({
     link: {
+      launcherFeatures,
       order: async (order) => {
         orders.push(order);
         return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;
@@ -292,5 +295,59 @@ describe('LauncherRunner', () => {
     expect(notAnswered.failure).toBe('The launcher in the agents container is not connected.');
     // A rejected credential keeps the words the status looks for.
     expect(isCredentialFailure(failureLine('credentials_rejected'))).toBe(true);
+  });
+
+  it('asks a launcher that named skill-pieces what is wrong with the config and the index, and no other', async () => {
+    const observation = {
+      alive: true,
+      health: null,
+      failure: null,
+      outdated: false,
+      configProblem: 'newer',
+      skillIndex: 'damaged',
+    };
+    const current = setup(() => ({ ok: true, observation }), PIECES);
+    expect(await current.runner.observe(AGENT)).toMatchObject({
+      configProblem: 'newer',
+      skillIndex: 'damaged',
+    });
+    expect(current.orders[0]).toEqual({ kind: 'observe', agentId: AGENT, extras: true });
+    // A launcher that named no features is never sent the field it would refuse.
+    const older = setup(
+      () => ({
+        ok: true,
+        observation: { alive: true, health: null, failure: null, outdated: false },
+      }),
+      new Set()
+    );
+    await older.runner.observe(AGENT);
+    expect(older.orders[0]).toEqual({ kind: 'observe', agentId: AGENT });
+  });
+
+  it('reads a config or index code it doesn’t know as absent, not as a failure', async () => {
+    const newer = setup(
+      () => ({
+        ok: true,
+        observation: {
+          alive: true,
+          health: null,
+          failure: null,
+          outdated: false,
+          configProblem: 'from-the-future',
+          skillIndex: 'sideways',
+        },
+      }),
+      PIECES
+    );
+    const seen = await newer.runner.observe(AGENT);
+    expect(seen.alive).toBe(true);
+    expect(seen.failure).toBeNull();
+    expect(seen).not.toHaveProperty('configProblem');
+    expect(seen).not.toHaveProperty('skillIndex');
+  });
+
+  it('marks an observation the launcher didn’t answer as unobserved', async () => {
+    const lost = setup(() => ({ ok: false, code: 'launcher_lost' }));
+    expect(await lost.runner.observe(AGENT)).toMatchObject({ unobserved: true, alive: false });
   });
 });

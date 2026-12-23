@@ -799,7 +799,7 @@ it('sets GitHub up in one click: the App made on GitHub, saved, and named', asyn
   );
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog.textContent).toContain('Switch (switch.example.test)');
-  expect(dialog.textContent).toContain('Contents, Pull requests: read and write');
+  expect(dialog.textContent).toContain('Contents, Pull requests, Issues: read and write');
   expect(dialog.textContent).toContain('Only my account can install it');
   expect(dialog.textContent).toContain('Any account');
   const onlyOwner = dialog.querySelector<HTMLElement>('[role="checkbox"]')!;
@@ -862,6 +862,7 @@ it('keeps the steps by hand one click away', async () => {
   expect(dialog.textContent).toContain('Step 1 of 2');
   expect(dialog.textContent).toContain('Fill in these fields:');
   expect(dialog.textContent).toContain('Pull requests: Read and write');
+  expect(dialog.textContent).toContain('Issues: Read and write');
 });
 
 it('marks the value the vendor refused, and saves once it is right', async () => {

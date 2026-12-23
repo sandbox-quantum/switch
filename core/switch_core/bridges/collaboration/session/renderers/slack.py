@@ -53,7 +53,6 @@ from . import (
     ANSWER_ACTION,
     CLOSED,
     INTERRUPT_ACTION,
-    INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
     NO_OPTIONS,
     PICKS_ACTION,
@@ -270,6 +269,11 @@ _SAID_ICON = "comment"
 _TOOL_ICON = "code"
 # A call that started another agent, so a subagent stands apart from a tool.
 _SUBAGENT_ICON = "bot"
+
+# Slack's plainest button: no style, a white one. The control sits under the
+# agent's own words, and a red one there outshouts them. A queued turn's control
+# has its sentence (`INTERRUPT_QUEUED_NOTE`) to say what it stops.
+_STOP_LABEL = "Stop"
 
 _DANGEROUS = {"decline", "cancel"}
 
@@ -1460,7 +1464,7 @@ def _interrupt_block(
     press can be routed on it without parsing.
 
     A queued turn's control has to say what it does, because there the button is
-    not about the message it sits on, and a bare "Stop current work" under a
+    not about the message it sits on, and a bare "Stop" under a
     message reading "Queued" invites a reader to take it as a cancel. An
     `actions` block holds interactive elements and nothing else, so the sentence
     needs a block that can carry text: the button becomes the accessory of a
@@ -1476,8 +1480,7 @@ def _interrupt_block(
     button = {
         "type": "button",
         "action_id": INTERRUPT_ACTION,
-        "text": {"type": "plain_text", "text": INTERRUPT_LABEL},
-        "style": "danger",
+        "text": {"type": "plain_text", "text": _STOP_LABEL},
         "value": _truncate(interrupt_turn_id, _MAX_VALUE),
     }
     if turn.status == "queued":
@@ -1676,11 +1679,15 @@ def _at_work(items: list[Item], turn: TurnUpsert) -> tuple[list[Item], list[str]
     well.
     """
     listed = turn.status in ("running", "completed") and turn.background is not None
-    jobs = [" ".join(task.description.split()) for task in turn.background or []]
+    jobs = [
+        " ".join((task.description or "").split()) for task in turn.background or []
+    ]
     started_by = {
-        " ".join((item.description or item.title).split()): item.item_id
+        name: item.item_id
         for item in items
-        if item.kind == "tool-activity" and item.status != "failed"
+        if item.kind == "tool-activity"
+        and item.status != "failed"
+        and (name := " ".join((item.description or item.title or "").split()))
     }
     claimed = {started_by[job] for job in jobs if listed and job in started_by}
     at_work = [
@@ -1923,7 +1930,7 @@ def _plan_task(item: Item) -> dict[str, Any]:
     to tell a code span from a word.
     """
     if item.kind == "user-message":
-        excerpt = " ".join(item.text.split()) or "(attachment)"
+        excerpt = " ".join((item.text or "").split()) or "(attachment)"
         return {
             "task_id": _task_id(item.item_id),
             "title": _truncate(f"{STEERED_MARKER}: {excerpt}", _MAX_PLAN_TASK_TITLE),
@@ -1931,14 +1938,14 @@ def _plan_task(item: Item) -> dict[str, Any]:
             "status": "complete",
         }
     if item.kind == "assistant-message":
-        preview = f"{SAID_MARKER} {' '.join(plain_text(item.text).split())}"
+        preview = f"{SAID_MARKER} {' '.join(plain_text(item.text or '').split())}"
         return {
             "task_id": _task_id(item.item_id),
             "title": _truncate(preview, _MAX_PLAN_TASK_TITLE),
             "hide_title": True,
             "icon": {"type": "icon", "name": _SAID_ICON},
             "status": "complete",
-            "details": _rich_text(_truncate_prose(item.text, _MAX_SAID_DETAILS)),
+            "details": _rich_text(_truncate_prose(item.text or "", _MAX_SAID_DETAILS)),
         }
     title = plain_text(item.title) if item.title else ""
     if is_subagent(item):

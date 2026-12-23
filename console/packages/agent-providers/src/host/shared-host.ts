@@ -73,6 +73,9 @@ import {
   recordToldRoomInstructions,
   roomInstructionsNote,
   roomInstructionsUnreadNote,
+  roomSkillsNote,
+  roomSkillsText,
+  type ToldRooms,
 } from './told-room-instructions';
 import { startVendorClis } from './vendor-cli';
 import {
@@ -116,6 +119,8 @@ export type SharedHostOptions = {
   grant?: { roomId: string; messageId: string };
   /** The session continues a native conversation started outside Switch. */
   importHistory: boolean;
+  /** Compact as soon as a turn ends with this many tokens in context; null leaves it to the provider. */
+  compactAtTokens: number | null;
   /** The IPC channel to the process that started this host, or null if none did. */
   parent: ParentChannel | null;
   /** How long the host waits with nothing to do before parking; null never parks. */
@@ -125,6 +130,15 @@ export type SharedHostOptions = {
    * configuration written before they were recorded apart.
    */
   instructions: string | null;
+  /**
+   * The names of the agent's skills this session has as files
+   * (`prepareSharedConfig`), not every one its `skillRefs` asked for: one
+   * that couldn't be read here, or that a repository's own skill outranks,
+   * is left out. A room skill among them is marked installed when the
+   * room's skills are listed, rather than looking like a second copy; one
+   * left out keeps its read_skill pointer. Empty when none.
+   */
+  installedSkills?: readonly string[];
   /** The service tokens this session has been handed, scrubbed from every event it records. */
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
@@ -157,7 +171,20 @@ export type SharedHostBox = {
 };
 
 /** How long a session sits idle before its host parks, unless the environment says otherwise. */
-const roomInstructionsAnswerSchema = z.object({ instructions: z.string() });
+const roomInstructionsAnswerSchema = z.object({
+  instructions: z.string(),
+  /** The room's skills for this agent; null where the server has skills off or predates them. */
+  skills: z
+    .array(
+      z.object({
+        name: z.string(),
+        description: z.string(),
+        yours_instead: z.boolean().optional(),
+      })
+    )
+    .nullable()
+    .optional(),
+});
 
 const PARK_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -212,9 +239,11 @@ export function sessionBusy(
 }
 
 /**
- * The Switch tools that put something the agent wrote in front of a room.
- * Each posts to the room the session is connected to (only `send_attachment`
- * can name another), so a refusal counts whichever room it was for.
+ * The Switch tools that put something the agent wrote in front of a room: a
+ * turn that called one of them has answered only if the post reached the room
+ * the turn came from. Each posts to the room the session is connected to
+ * unless the call names another (`room_id`); the result says which room it
+ * reached when the server reports it.
  */
 export const ROOM_POSTING_TOOLS = new Set([
   'post_message',
@@ -238,14 +267,17 @@ export function postFailure(name: string, result: unknown): string | null {
   return text || 'Switch refused the post.';
 }
 
-/** Whether a Switch tool result is a post that landed. */
-export function postedToRoom(name: string, result: unknown): boolean {
-  if (!ROOM_POSTING_TOOLS.has(name)) return false;
-  return (
-    typeof result === 'object' &&
-    result !== null &&
-    (result as { isError?: unknown }).isError !== true
-  );
+/**
+ * Whether a Switch tool result is a post that landed: null when it is not,
+ * else the room it reached when the result says (`roomId` absent when not).
+ */
+export function postedToRoom(name: string, result: unknown): { roomId?: string } | null {
+  if (!ROOM_POSTING_TOOLS.has(name)) return null;
+  if (typeof result !== 'object' || result === null) return null;
+  const landed = result as { isError?: unknown; structuredContent?: Record<string, unknown> };
+  if (landed.isError === true) return null;
+  const roomId = landed.structuredContent?.room_id;
+  return typeof roomId === 'string' && roomId ? { roomId } : {};
 }
 
 /**
@@ -289,12 +321,13 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
 ]);
 
 /**
- * Whether a Switch tool call did something in Switch: it succeeded, and the
- * tool is not one that only reads. Every call through this session's Switch
- * MCP server is a Switch tool, whatever it is called.
+ * Whether a Switch tool call did something in Switch other than posting to a
+ * room: it succeeded, and the tool is neither read-only nor one of
+ * `ROOM_POSTING_TOOLS` (which are tracked per-room by `postedToRoom` so a post
+ * to another room does not silence the asking room's fallback).
  */
 export function actedInSwitch(name: string, result: unknown): boolean {
-  if (READ_ONLY_SWITCH_TOOLS.has(name)) return false;
+  if (READ_ONLY_SWITCH_TOOLS.has(name) || ROOM_POSTING_TOOLS.has(name)) return false;
   return (
     typeof result === 'object' &&
     result !== null &&
@@ -525,6 +558,7 @@ export async function runSharedHost(
         session: options.session,
         input: options.input,
         importHistory: options.importHistory,
+        compactAtTokens: options.compactAtTokens,
         resumeOperationId: options.resumeOperationId,
         authenticate: options.authenticate,
         redactions: options.redactions,
@@ -550,13 +584,47 @@ export async function runSharedHost(
     );
     // Every Switch tool call the provider makes goes up this pipe, whatever
     // the provider calls the tool in its own transcript.
+    const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
+    const SWITCH_POST_TITLE =
+      /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+    const MAX_TARGET_ROOM_ID = 200;
+    const answeredTargetRooms = new Map<string, { roomId?: string; failed: boolean }[]>();
+    let connectedRoomId: string | undefined;
     const hosted = host;
     stopHearingTools =
-      parentChannel?.onToolAnswered((name, result) => {
-        if (postedToRoom(name, result)) hosted.agentPostedToRoom();
-        if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
+      parentChannel?.onToolAnswered((name, result, args) => {
+        if (
+          name === 'connect_to_room' &&
+          typeof result === 'object' &&
+          result !== null &&
+          (result as { isError?: unknown }).isError !== true
+        ) {
+          const structured = (result as { structuredContent?: Record<string, unknown> })
+            .structuredContent;
+          const roomFromResult =
+            typeof structured?.room_id === 'string' && structured.room_id.trim()
+              ? structured.room_id.trim()
+              : typeof args?.room_id === 'string' && args.room_id.trim()
+                ? args.room_id.trim()
+                : undefined;
+          if (roomFromResult) connectedRoomId = roomFromResult;
+        }
+        const callRoomId =
+          typeof args?.room_id === 'string' && args.room_id.trim()
+            ? args.room_id.trim().slice(0, MAX_TARGET_ROOM_ID)
+            : undefined;
         const failure = postFailure(name, result);
-        if (failure !== null) hosted.agentPostFailed(failure);
+        if (SWITCH_POST_TOOLS.has(name)) {
+          const queue = answeredTargetRooms.get(name) ?? [];
+          queue.push({ roomId: callRoomId, failed: failure !== null });
+          answeredTargetRooms.set(name, queue);
+        }
+        const posted = postedToRoom(name, result);
+        if (posted) hosted.agentPostedToRoom(posted.roomId);
+        if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
+        if (failure !== null) {
+          hosted.agentPostFailed(failure, callRoomId ?? connectedRoomId);
+        }
       }) ?? null;
 
     options.serviceNotices.attach((message) => host!.serviceFallback(message));
@@ -594,21 +662,74 @@ export async function runSharedHost(
     // then on rather than refused, and warned about, every two seconds.
     let refusesDescription = false;
     let refusesTool = false;
+    let refusesTargetRoom = false;
     let refusesTokenCount = false;
     let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
+      const clearOnSuccess =
+        report.kind === 'activity' &&
+        report.row.kind === 'turn' &&
+        report.row.status !== 'queued' &&
+        report.row.status !== 'running';
+      let matchedAnswer: {
+        queue: { roomId?: string; failed: boolean }[];
+        entry: { roomId?: string; failed: boolean };
+      } | null = null;
       if (
         report.kind === 'activity' &&
-        (refusesDescription || refusesTool || refusesTokenCount || refusesBackground)
+        report.row.kind === 'tool-activity' &&
+        (report.row.status === 'completed' || report.row.status === 'failed')
       ) {
-        const { description, tool, output_tokens, background, ...row } = report.row;
+        const bare =
+          SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
+          SWITCH_POST_TITLE.exec(report.row.title)?.[1];
+        const queue = bare ? answeredTargetRooms.get(bare) : undefined;
+        if (queue && queue.length > 0) {
+          const rowRoomId = report.row.target_room_id;
+          const rowFailed = report.row.status === 'failed';
+          // Match terminal reports only: oldest answer for the row's target
+          // room (or oldest overall when the row carries no target), using
+          // outcome only as a tie-break when the row arrives failed. Peek now
+          // and splice only after `send(report)` succeeds so retries keep it.
+          let idx = -1;
+          if (rowRoomId !== undefined) {
+            if (rowFailed) idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed);
+            if (idx === -1) idx = queue.findIndex((e) => e.roomId === rowRoomId);
+          } else {
+            if (rowFailed) idx = queue.findIndex((e) => e.failed);
+            if (idx === -1) idx = 0;
+          }
+          if (idx !== -1) {
+            const entry = queue[idx]!;
+            matchedAnswer = { queue, entry };
+            const nextRow = {
+              ...report.row,
+              ...(entry.roomId && report.row.target_room_id === undefined
+                ? { target_room_id: entry.roomId }
+                : {}),
+              ...(entry.failed && report.row.status === 'completed' ? { status: 'failed' } : {}),
+            };
+            report = { kind: 'activity', row: nextRow };
+          }
+        }
+      }
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription ||
+          refusesTool ||
+          refusesTargetRoom ||
+          refusesTokenCount ||
+          refusesBackground)
+      ) {
+        const { description, tool, target_room_id, output_tokens, background, ...row } = report.row;
         report = {
           kind: 'activity',
           row: {
             ...row,
             ...(description !== undefined && !refusesDescription ? { description } : {}),
             ...(tool !== undefined && !refusesTool ? { tool } : {}),
+            ...(target_room_id !== undefined && !refusesTargetRoom ? { target_room_id } : {}),
             ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
             ...(background !== undefined && !refusesBackground ? { background } : {}),
           },
@@ -617,6 +738,11 @@ export async function runSharedHost(
       for (;;) {
         try {
           await send(report);
+          if (matchedAnswer) {
+            const idx = matchedAnswer.queue.indexOf(matchedAnswer.entry);
+            if (idx !== -1) matchedAnswer.queue.splice(idx, 1);
+          }
+          if (clearOnSuccess) answeredTargetRooms.clear();
           return;
         } catch (error) {
           if (
@@ -625,7 +751,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.error_kind) {
+          if (report.row.context || report.row.compactions) {
+            const { context: _context, compactions: _compactions, ...row } = report.row;
+            console.warn(
+              `Switch does not take how full the context was after turn ${row.turn_id}, so its summary leaves it out: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.error_kind) {
             const { error_kind: _errorKind, ...row } = report.row;
             console.warn(
               `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
@@ -641,6 +773,16 @@ export async function runSharedHost(
             const { delivery, ...row } = report.row;
             console.warn(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (
+            report.row.target_room_id !== undefined &&
+            error.message.includes('target_room_id')
+          ) {
+            const { target_room_id: _targetRoomId, ...row } = report.row;
+            if (error.message.includes('extra_forbidden')) refusesTargetRoom = true;
+            console.warn(
+              `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.description !== undefined) {
@@ -693,8 +835,7 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId),
-          (turnId) => host!.errorKindOf(turnId)
+          (turnId) => host!.endOf(turnId)
         );
         for (const item of reports) {
           try {
@@ -902,28 +1043,41 @@ export async function runSharedHost(
      */
     const contextSeen = new Set<string>();
     // ── Telling a conversation the instructions of the rooms it is in ─────
-    let toldRooms = await readToldRoomInstructions(options.root);
-    const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
-      toldRooms = rooms;
-      await recordToldRoomInstructions(options.root, rooms);
+    let toldRooms: ToldRooms = await readToldRoomInstructions(options.root);
+    const roomInstructionsTold = async (told: ToldRooms): Promise<void> => {
+      toldRooms = told;
+      await recordToldRoomInstructions(options.root, told);
     };
     /**
-     * What to tell the conversation about a room's instructions before its
-     * message, and the instructions to record as told once the message runs
+     * What to tell the conversation about a room's instructions and skills
+     * before its message, and what to record as told once the message runs
      * (null when they could not be read, so the next message tries again).
+     * Skills are told as instructions are: with the first message from the
+     * room, and again after the list changes.
      */
     const roomInstructionsFor = async (
       roomId: string
-    ): Promise<{ note: string | null; instructions: string | null }> => {
-      if (!parentChannel || !options.roomConnection) return { note: null, instructions: null };
-      if (!startedHere()) toldRooms = {};
+    ): Promise<{ note: string | null; instructions: string | null; skills: string | null }> => {
+      if (!parentChannel || !options.roomConnection)
+        return { note: null, instructions: null, skills: null };
+      if (!startedHere()) toldRooms = { rooms: {}, skills: {} };
       try {
-        const { instructions } = roomInstructionsAnswerSchema.parse(
+        const answer = roomInstructionsAnswerSchema.parse(
           await parentChannel.ask({ type: 'room-instructions', roomId })
         );
+        // Where the server has skills off (or predates them) nothing is said of them.
+        const skills =
+          answer.skills == null
+            ? null
+            : roomSkillsText(answer.skills, new Set(options.installedSkills ?? []));
+        const notes = [
+          roomInstructionsNote(roomId, answer.instructions, toldRooms.rooms[roomId]),
+          skills === null ? null : roomSkillsNote(roomId, skills, toldRooms.skills[roomId]),
+        ].filter((note) => note !== null);
         return {
-          note: roomInstructionsNote(roomId, instructions, toldRooms[roomId]),
-          instructions,
+          note: notes.length ? notes.join('\n\n') : null,
+          instructions: answer.instructions,
+          skills: skills?.text ?? null,
         };
       } catch (error) {
         executionSignal.throwIfAborted();
@@ -931,7 +1085,11 @@ export async function runSharedHost(
         console.warn(
           `Could not read room ${roomId}'s instructions for session ${options.session.sessionId} (${reason}); the session is told to read them itself.`
         );
-        return { note: roomInstructionsUnreadNote(roomId, reason), instructions: null };
+        return {
+          note: roomInstructionsUnreadNote(roomId, reason),
+          instructions: null,
+          skills: null,
+        };
       }
     };
     /**
@@ -1110,7 +1268,7 @@ export async function runSharedHost(
       // and has been told no room's.
       if (command.body.type === 'session.reset' && status?.status === 'applied') {
         await instructionsTold();
-        await roomInstructionsTold({});
+        await roomInstructionsTold({ rooms: {}, skills: {} });
       }
       return status ?? 'The host did not record the command.';
     };
@@ -1171,7 +1329,13 @@ export async function runSharedHost(
         if (typeof outcome !== 'string' && outcome.status !== 'rejected') {
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
-            await roomInstructionsTold({ ...toldRooms, [event.roomId]: room.instructions });
+            await roomInstructionsTold({
+              rooms: { ...toldRooms.rooms, [event.roomId]: room.instructions },
+              skills:
+                room.skills === null
+                  ? toldRooms.skills
+                  : { ...toldRooms.skills, [event.roomId]: room.skills },
+            });
         } else secretNotes.unshift(...told);
         await inbox.acknowledge(event);
       }
@@ -1620,9 +1784,11 @@ export async function hostSessionProcess(input: {
         roomConnection: config.roomConnection,
         grant: config.grant,
         importHistory: config.importHistory ?? false,
+        compactAtTokens: config.compactAtTokens ?? null,
         parent,
         parkAfterMs: parkAfterMs(),
         instructions: config.execution?.instructions ?? null,
+        installedSkills: prepared.installedSkills,
         redactions,
         serviceNotices,
         secretsDir: secrets.filesDir,

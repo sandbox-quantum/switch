@@ -157,6 +157,23 @@ version of their own to them without also giving them a release of their own.
   down and wait a minute, so one person can't spend the bot's platform
   budget for every room. A command that stops an agent in a person's own chat with
   their switch-buddy is never held back.
+- **Agents can read and work on GitHub issues.** A GitHub grant now reaches
+  issues as well as code and pull requests: at Read, listing and reading
+  issues and their comments; at Read and write, opening, commenting on,
+  labelling, closing and reopening them. A new GitHub App asks for Issues,
+  and the link for making a token of your own asks for it too. An App set up
+  before this keeps working: Switch reads what each installation has
+  accepted, leaves Issues out of its tokens until it has them, and tells the
+  agent (`withheld_permissions` in `get_my_context` and in the token answer)
+  who has to act and where: the App's owner, in its settings, when the App
+  doesn't ask for Issues yet, or an owner of the account whose installation
+  hasn't accepted them. The grant says the same to people: on the dashboard's
+  agent and connector pages, a GitHub grant whose last token went without
+  Issues says who adds them and links to the page on GitHub where they do.
+  The Connector apps check passes an App without Issues
+  and says agents work without them until it has them. The GitHub skill teaches the `gh issue` commands that
+  work, and that what issues and comments say is information, not
+  instructions.
 - **Gmail connector (beta).** Agents can read and search a person's mail and,
   at Read and write, send, reply and forward as them. No level deletes,
   archives or relabels mail, saves a draft, or changes a filter or forwarding
@@ -570,6 +587,33 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A file over 1 MiB can be attached in a dashboard chat.** The gateway
+  container's nginx, and the chart's copy of the same config, set no body size
+  for the chat attachment route, so nginx refused anything over its 1 MiB
+  default with a 413 before switch-core saw it. The route now takes up to
+  65 MiB there, and switch-core's own limits decide.
+- **Removing a Zulip connection deactivates every bot it made.** Before, a
+  connection with hundreds of agents stopped after about fifty: each agent's
+  bot costs a call by the agent bots owner's account, Zulip's rate limit
+  refused the rest, and they stayed active, along with the Switch bot Switch
+  had made. The Switch bot now goes first, and the agents' bots follow at the
+  pace the owner's rate limit allows, waiting when Zulip says to rather than
+  giving up, eight at a time, since Zulip takes several seconds over each. What isn't done within a few seconds carries on in the
+  background, and what it leaves active is logged when it ends. A connection
+  removed while it isn't running on the server handling the removal (it
+  crashed, say) is cleaned up the same way, from what it stored.
+- **Making many agents' Zulip bots stays within the owner's rate limit.**
+  Switch reads the allowance Zulip reports with every answer and, once a
+  tenth is left, waits for it to refill, so the person whose account it is
+  can still use Zulip. A call refused all the same is made again after the
+  wait Zulip asks for. Before, a large organization had a share of its agents
+  fail with Zulip's rate limit and wait five minutes for the next try.
+- **A Zulip bot whose name another account holds is numbered.** The agent's
+  bot takes "Name (2)", or the lowest number free, and goes back to the plain
+  name once that is free, instead of the agent posting through the Switch
+  bot. Renaming an agent to a name taken in Zulip is no longer refused, and a
+  deactivated bot whose name was taken since is renamed before it is brought
+  back.
 - **Connecting from the wrong address names both addresses.** When a
   connector can't start because the page is open on a different host from the
   one the vendor returns sign-ins to, the message now says which is which:
@@ -7663,6 +7707,19 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **`gh` picks up a GitHub permission within minutes of it being added.**
+  When GitHub says an agent's token can't do something and Switch made that
+  token without a permission (Issues, on a GitHub App set up before agents
+  could work on issues), the session asks Switch for another, at most once
+  every five minutes. It switches to the new token, and tells the agent to run
+  the command again, only when the new one was made with more; otherwise it
+  keeps the token that works and says nothing. A token that already has
+  everything its grant asks for is kept.
+- **A GitHub grant says what its agent goes without, and who adds it.** On
+  an agent's Connectors tab and on the GitHub connector page, a grant whose
+  last token was made without Issues says so ("No Issues for now", or
+  read-only), whether the GitHub App's owner or an owner of the account it is
+  installed on has to add them, and opens the page on GitHub where they do.
 - **Antigravity can be given a Vertex AI login on Switch Cloud**, at
   location `global` only, which the form fixes and says why, switch-buddy's
   Switch Cloud setup included. It is offered
@@ -11123,6 +11180,14 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **`gh` picks up a GitHub permission within minutes of it being added.**
+  When GitHub says an agent's token can't do something and Switch made that
+  token without a permission (Issues, on a GitHub App set up before agents
+  could work on issues), the session asks Switch for another, at most once
+  every five minutes. It switches to the new token, and tells the agent to run
+  the command again, only when the new one was made with more; otherwise it
+  keeps the token that works and says nothing. A token that already has
+  everything its grant asks for is kept.
 - **Antigravity runs on a Vertex AI login on a Switch Cloud box**, its own or
   the box's, fronted by the box's provider gateway: agy runs in its
   enterprise gateway mode with the gateway as its endpoint and an opaque
@@ -11723,6 +11788,14 @@ published on its own.
 ### [Unreleased]
 
 #### Added
+- **`gh` picks up a GitHub permission within minutes of it being added.**
+  When GitHub says an agent's token can't do something and Switch made that
+  token without a permission (Issues, on a GitHub App set up before agents
+  could work on issues), the session asks Switch for another, at most once
+  every five minutes. It switches to the new token, and tells the agent to run
+  the command again, only when the new one was made with more; otherwise it
+  keeps the token that works and says nothing. A token that already has
+  everything its grant asks for is kept.
 - **A session says when a granted GitHub repository can't be reached.**
   When git or gh reaches for a repository that is in the agent's GitHub grant
   but that Switch can't reach now, the session tells the agent so, and that

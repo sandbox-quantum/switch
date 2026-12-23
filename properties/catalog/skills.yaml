@@ -71,13 +71,16 @@ properties:
   - id: skills.owner-turn-only
     title: An agent changes or lists its owner's skills only when its owner asked
     statement: >
-      An agent's `list_skills`, `save_skill`, `attach_skill` and
-      `detach_skill` act only in a turn every message of which is the owner's
-      own, or, when Switch cannot tell who asked, only for an agent nobody but
-      its owner and their agents can address, none of which takes requests
-      from anyone else. A call that reaches another agent also needs leave to
-      manage agents, and that agent has to be the same owner's. A call that is
-      refused writes nothing.
+      An agent's `list_skills`, `save_skill`, `attach_skill`, `detach_skill`,
+      `share_skill`, `unshare_skill`, `attach_skill_to_room` and
+      `detach_skill_from_room` — and `read_skill` when reading an
+      unattached skill of its owner's — act only in a turn every message of
+      which is the owner's own, or, when Switch cannot tell who asked, only
+      for an agent nobody but its owner and their agents can address, none of
+      which takes requests from anyone else. Attaching or detaching a skill on
+      another agent also needs leave to manage agents, and that agent has to
+      be the same owner's; editing, sharing or unsharing the owner's own
+      Library skill does not. A call that is refused writes nothing.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -117,12 +120,12 @@ properties:
       of the skills operation group, read from the registry with the group
       switched on, plus any declared tool with `skill` in its name; one the
       table does not list fails the test, and so does a group without the
-      four tools.
-      `read_skill` is in the table as the one skill tool the owner's turn
-      does not gate, because it reads only a skill the agent wears or its
-      template carries, which the agent is delivered anyway, so reading one
-      is not acting for the owner; its columns assert that a skill of the
-      owner's the agent does not wear is not read in any row. Someone else's
+      six tools.
+      `read_skill` is in the table with two paths: reading a skill the agent
+      wears or its template carries is not gated on the owner's turn, because
+      the agent is delivered that skill anyway; reading an unattached skill of
+      the owner's from the Library is gated on the owner's turn, and on any
+      other turn is answered as not attached so it leaks nothing. Someone else's
       skills are in the table too, with columns that list what is shared and
       attach by an id: here they show that those calls wait on the owner's
       turn like the rest, and what they reach where the row lets them through
@@ -219,9 +222,11 @@ properties:
     statement: >
       In a workspace where nobody has shared a skill: what an agent's
       controller is handed, what the agent's own `list_skills` (default
-      scope) and `read_skill` show, and what its page in the gateway lists
-      are the skills attached to it and no others, each under its current
-      name with its current text and files. A skill is attached only to an
+      scope) shows, and what its page in the gateway lists are the skills
+      attached to it and no others, each under its current name with its
+      current text and files; and `read_skill` shows those attached skills
+      plus, on the owner's turn, the owner's own unattached Library skills
+      and no others. A skill is attached only to an
       agent of its owner's in its own workspace, and to no agent beyond the
       limit. A deleted skill is delivered to nobody; a deleted agent's
       attachments go with it, and its owner's skills and every other agent's
@@ -385,3 +390,63 @@ properties:
       so the cut goes to the later line and the text between is dropped (the
       render a save runs refuses that file); and the render with half a
       surrogate pair on the row, which it refuses as text that is not UTF-8.
+  - id: skills.room-skills-reach-whom-the-owner-may
+    title: An agent gets a room's skill only if its owner may use it, and the agent's own skill of that name wins
+    statement: >
+      Of the skills on the rooms an agent is in, it gets, for each room, only
+      those its owner may use (their own, or one shared with the workspace
+      while sharing is on; never a copy someone else keeps), never one with
+      the name of a skill it has of its own (its template's, one attached to
+      it, or `switch`), and never two of one name in a room. Each skill it
+      doesn't get is given a reason.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `resolve_room_skills` in `switch_core/room_skills.py`, which
+      the room's skills list, the agent's room skills and an agent's room
+      index all ask. `properties/test_room_skills_resolver.py` writes the rule
+      out again, apart from the code, and holds the resolver to it over
+      generated agents (owners, the sharing switch, own skills, rooms whose
+      skills share names, owners and ids, kept copies), then checks the claims
+      on their own: nothing the owner may not use, own name wins, unique
+      names. Planted and caught: the owner check skipped. Not claimed: that
+      the store hands the resolver what the database holds, which is held by
+      `tests/switch_core/gateway/test_room_skills_routes.py` against real
+      Postgres (a private skill reaching and showing to its owner only, the
+      header cut down for another owner's agent, reach lost on unshare, and
+      the store's tenant filters holding on a connection that skips row-level
+      security); and how a device receives them, which is CHOO-5125's.
+  - id: skills.room-skill-changes-resync-their-agents
+    title: Whenever what an agent gets of its rooms' skills changes, its device is told in the same commit
+    statement: >
+      A skill put on a room or taken off, shared, unshared, renamed or
+      deleted, the workspace's sharing switch, an agent joining or leaving a
+      room, and an agent changing owner: whenever one of these changes what
+      an agent gets of its rooms' skills, that agent's revision is raised in
+      the same transaction, and its device is told once that transaction
+      commits. What each agent gets is, room by room, the skills its owner
+      may use, the first of each name, and nothing from another workspace.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    supports: [skills.room-skills-reach-whom-the-owner-may]
+    notes: >
+      The writers are `skills_service.attach_skill_to_room` and
+      `detach_skill_from_room`, `RoomStore.add_agents`, `remove_agents` and
+      `delete`, the skill routes' notify sites (now `agents_receiving`),
+      `SkillStore.stop_sharing_for_owner` and `accounts.transfer`.
+      `properties/room_skills_machine.py` drives them through the assembled
+      gateway app, the room store and the transfer on real Postgres, with a
+      second workspace whose room and skill must never be read from the
+      first, and after every step compares what the server resolves for
+      each agent with a model, and checks that every agent whose rooms'
+      skills changed was re-synced and its device told. Planted and caught:
+      the owner check skipped, the tenant filter dropped, and the membership
+      re-sync removed. Not claimed: an owner leaving the workspace, which
+      shares `stop_sharing_for_owner` with the unshare the machine drives but
+      is not a step of it; and what a device then does, which is slice 4's.

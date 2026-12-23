@@ -145,6 +145,49 @@ async def test_the_plugin_relay_takes_its_own_cap() -> None:
     assert over.status_code == 413
 
 
+async def test_a_kept_store_and_a_package_upload_take_the_relays_cap() -> None:
+    app = _echo_app()
+    gateway = FastAPI()
+
+    @app.post("/plugins/v1/kept/p1/items/d/versions")
+    async def kept(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    @app.post("/plugins/v1/packages")
+    async def published(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    @gateway.post("/plugins/packages")
+    @gateway.post("/plugins/other")
+    async def package(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    app.mount("/gateway", gateway)
+    guarded = BodyLimit(
+        app,
+        request_max_bytes=REQUEST_CAP,
+        upload_max_bytes=UPLOAD_CAP,
+        plugin_relay_max_bytes=16 * 1024,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url="http://test"
+    ) as client:
+        for path in (
+            "/plugins/v1/kept/p1/items/d/versions",
+            "/plugins/v1/packages",
+            "/gateway/plugins/packages",
+        ):
+            within = await client.post(path, content=b"x" * 12 * 1024)
+            over = await client.post(path, content=b"x" * (128 * 1024))
+            assert within.json() == {"size": 12 * 1024}, path
+            assert over.status_code == 413, path
+        # No other gateway route is given the room.
+        elsewhere = await client.post(
+            "/gateway/plugins/other", content=b"x" * 12 * 1024
+        )
+    assert elsewhere.status_code == 413
+
+
 async def test_a_body_streamed_to_a_mounted_app_is_cut_off_at_the_cap() -> None:
     app = FastAPI()
     gateway = FastAPI()
@@ -208,6 +251,7 @@ class _Config:
     upload_max_bytes = UPLOAD_CAP
     plugin_relay_max_bytes = 50 * 1024 * 1024
     skill_limits = DEFAULT_SKILL_LIMITS
+    skill_piece_digest_cache_entries = 20_000
     skill_storage_settings = SkillStorageSettings()
     feature_flags: dict[str, bool] = {}
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
@@ -284,6 +328,14 @@ class _Protocol:
             agent_media_max_bytes=max_bytes,
             media_max_bytes_per_post=max_post_bytes,
         )
+
+        async def _refresh(_agent_id: str) -> None:
+            return None
+
+        self.connections = SimpleNamespace(
+            live_in_room=lambda _a, _r: True,
+            refresh=_refresh,
+        )
         self.sent: list[list[tuple[bytes, str, str]]] = []
 
     async def send_media(
@@ -294,6 +346,7 @@ class _Protocol:
         *,
         caption: str | None,
         thread_id: str | None,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         self.sent.append(files)
         return {"event_id": "$e1"}

@@ -88,6 +88,17 @@ export function mapCodexItem(raw: CodexThreadItem, lifecycle: ItemLifecycle): Pr
           title = skillPath ? `read_skill: ${skillName}/${skillPath}` : `read_skill: ${skillName}`;
         }
       }
+      const rawArgs =
+        item.server === 'switch' &&
+        item.arguments &&
+        typeof item.arguments === 'object' &&
+        !Array.isArray(item.arguments)
+          ? (item.arguments as Record<string, unknown>)
+          : null;
+      const roomId =
+        rawArgs && typeof rawArgs.room_id === 'string' && rawArgs.room_id.trim()
+          ? rawArgs.room_id.trim()
+          : undefined;
       return {
         id: item.id,
         type: 'mcp_tool_call',
@@ -95,7 +106,7 @@ export function mapCodexItem(raw: CodexThreadItem, lifecycle: ItemLifecycle): Pr
         title,
         toolName: item.tool,
         text: item.error?.message,
-        payload: { server: item.server },
+        payload: { server: item.server, ...(roomId ? { room_id: roomId } : {}) },
       };
     }
     case 'dynamicToolCall':
@@ -141,11 +152,16 @@ export function mapCodexItem(raw: CodexThreadItem, lifecycle: ItemLifecycle): Pr
         title: item.query ?? 'Web search',
       };
     case 'contextCompaction':
+      // Inside a turn, a compaction is always Codex's own: the one Console asks
+      // for runs outside any turn.
       return {
         id: item.id,
         type: 'context_compaction',
         status: lifecycleStatus,
         title: 'Context compaction',
+        ...(lifecycleStatus === 'completed'
+          ? { compaction: { trigger: 'auto', tokensBefore: null, tokensAfter: null } }
+          : {}),
       };
     default: {
       const unknown = item as CodexUnknownItem;

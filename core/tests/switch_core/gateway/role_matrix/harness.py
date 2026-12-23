@@ -104,6 +104,7 @@ from switch_core.management.wiring import (
 from switch_core.organization_directory import LocalDirectory
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
 from switch_core.plugins.items import RoomItems
+from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.service import Plugins
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
@@ -454,12 +455,19 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         session_factory=session_factory,
         router=router_on(session_factory),
         keyring=settings.keyring,
+        apps_url=None,
     )
     gateway.state.plugins = Plugins(
         session_factory=session_factory,
         keyring=settings.keyring,
-        declared=[],
         urls=gateway.state.app_urls,
+        apps_url=None,
+    )
+    gateway.state.plugin_packages = PluginPackages(
+        plugins=gateway.state.plugins,
+        keyring=settings.keyring,
+        apps_url=None,
+        max_bytes=1024 * 1024,
     )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()

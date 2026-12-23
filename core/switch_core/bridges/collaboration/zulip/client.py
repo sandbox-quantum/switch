@@ -9,7 +9,11 @@ a channel, or tell an admin the bot is broken.
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import logging
+import time
+from email.utils import parsedate_to_datetime
+from typing import Any, ClassVar
 
 import httpx
 
@@ -19,6 +23,8 @@ from switch_core.outbound import (
     OutboundPolicy,
     guarded_async_client,
 )
+
+logger = logging.getLogger(__name__)
 
 # Zulip holds a long poll open for about 90 seconds before it answers with a
 # heartbeat, so a read must be allowed to wait longer than that.
@@ -31,6 +37,14 @@ DEFAULT_RETRY_AFTER = 5.0
 # How far down a chain of causes to look: exceptions raised from one another
 # a few times, never this many on purpose.
 _MAX_CAUSES = 32
+# Of the calls Zulip lets an account make in each window, the share a paced
+# caller (`Pace`) leaves unspent, for the person whose account it is.
+_LEFT_UNSPENT = 0.1
+# How many times in all a paced call refused for the rate limit is made.
+_PACED_TRIES = 5
+# The longest a paced call waits: Zulip's window is a minute, so a longer
+# wait is a limit of another kind, left to the caller's own retry.
+_LONGEST_PACED_WAIT = 60.0
 
 #: Codes that mean the bot itself can no longer act, whatever it asks.
 DEAD_BOT_CODES = frozenset(
@@ -154,7 +168,12 @@ async def call(
     http: httpx.AsyncClient, method: str, path: str, **kwargs: Any
 ) -> dict[str, Any]:
     """One API call; Zulip's error answers raise `ZulipError` with its own words."""
-    response = await http.request(method, path, **kwargs)
+    return answer(await http.request(method, path, **kwargs))
+
+
+def answer(response: httpx.Response) -> dict[str, Any]:
+    """What Zulip answered a call, its error answers raised as `ZulipError`
+    with its own words."""
     try:
         body = response.json()
     except ValueError as exc:
@@ -184,6 +203,134 @@ async def call(
     return body
 
 
+class Pace:
+    """Keeps one account's calls inside Zulip's rate limit, for work that
+    makes many with an account a person uses too, several at once: the agent
+    bots owner making, renaming or deactivating hundreds of bots.
+
+    Zulip answers every call with what is left of the account's allowance
+    (`X-RateLimit-Remaining`, out of `X-RateLimit-Limit`) and when it is
+    whole again (`X-RateLimit-Reset`, seconds since the epoch by Zulip's
+    clock). A call is made only while more than a tenth of what was last
+    said to be left would still be left with it and every call not yet
+    answered spent; otherwise it waits for the allowance to be whole, so the
+    person keeps the rest. A call refused for the limit all the same waits
+    as long as Zulip asks and is made again, up to `_PACED_TRIES` times in
+    all, and never longer than `_LONGEST_PACED_WAIT`: a refusal asking for
+    more is raised. `account` names the account in the log."""
+
+    #: Added to each wait: Zulip gives the moment in whole seconds, rounded
+    #: down, and its clock is read from its `Date` header, also in seconds.
+    margin_seconds: ClassVar[float] = 1.0
+
+    def __init__(self, account: str) -> None:
+        self._account = account
+        self._resume_at = 0.0
+        self._in_flight = 0
+        # The allowance as last said: what was left (None until Zulip says,
+        # and once it is whole), out of how many (0 until Zulip says), and
+        # when, by this machine's monotonic clock, it is whole again.
+        self._left: float | None = None
+        self._limit = 0.0
+        self._whole_at = 0.0
+
+    async def call(
+        self, http: httpx.AsyncClient, method: str, path: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        tries = 0
+        while True:
+            while (wait := self._wait()) > 0:
+                await asyncio.sleep(wait)
+            self._in_flight += 1
+            try:
+                response = await http.request(method, path, **kwargs)
+            finally:
+                self._in_flight -= 1
+            self._note(response)
+            try:
+                return answer(response)
+            except ZulipError as exc:
+                tries += 1
+                wait = exc.retry_after or DEFAULT_RETRY_AFTER
+                if (
+                    not throttled(exc)
+                    or tries >= _PACED_TRIES
+                    or wait > _LONGEST_PACED_WAIT
+                ):
+                    raise
+                self._hold(wait)
+                logger.warning(
+                    "Zulip refused a call by %s for its rate limit; trying "
+                    "again in %.0f s",
+                    self._account,
+                    wait,
+                )
+
+    def _wait(self) -> float:
+        """How long the next call waits: none where it may be made now."""
+        now = time.monotonic()
+        if self._left is not None and now >= self._whole_at:
+            self._left = None
+        if self._resume_at > now:
+            return self._resume_at - now
+        if self._spare():
+            return 0.0
+        # Whole already, but the calls being answered would spend it: wait
+        # for one of them.
+        return max(self._whole_at - now, 0.05)
+
+    def _spare(self) -> bool:
+        """Whether one more call leaves more than `_LEFT_UNSPENT` of the
+        allowance, counting the calls not yet answered as spent."""
+        if not self._limit:
+            return True
+        left = self._limit if self._left is None else self._left
+        return left - self._in_flight - 1 > self._limit * _LEFT_UNSPENT
+
+    def _note(self, response: httpx.Response) -> None:
+        headers = response.headers
+        remaining = _number(headers.get("x-ratelimit-remaining"))
+        limit = _number(headers.get("x-ratelimit-limit"))
+        reset = _number(headers.get("x-ratelimit-reset"))
+        if remaining is None or limit is None or reset is None:
+            return
+        spare = self._spare()
+        wait = min(
+            max(0.0, reset - _server_time(response)) + self.margin_seconds,
+            _LONGEST_PACED_WAIT,
+        )
+        # Answers can come back in another order than their calls were
+        # counted in: the least left and the latest whole are the truest.
+        self._left = remaining if self._left is None else min(self._left, remaining)
+        self._limit = limit
+        self._whole_at = max(self._whole_at, time.monotonic() + wait)
+        if spare and not self._spare():
+            logger.info(
+                "Zulip's rate limit leaves %s %d of %d calls, so its next "
+                "calls wait %.0f s",
+                self._account,
+                remaining,
+                limit,
+                wait,
+            )
+
+    def _hold(self, seconds: float) -> None:
+        """Hold the next call for `seconds` from now, unless it already is."""
+        self._resume_at = max(self._resume_at, time.monotonic() + seconds)
+
+
+def _server_time(response: httpx.Response) -> float:
+    """The time by Zulip's clock as it answered, from its `Date` header, or
+    by this machine's where it sent none Switch can read."""
+    stamp = response.headers.get("date")
+    if stamp:
+        try:
+            return parsedate_to_datetime(stamp).timestamp()
+        except (TypeError, ValueError):
+            pass
+    return time.time()
+
+
 def _not_json(status: int) -> str:
     if status == 413:
         return "too large for the server (HTTP 413)"
@@ -205,13 +352,17 @@ def _raise(
 
 
 def _seconds(value: object) -> float | None:
+    seconds = _number(value)
+    return None if seconds is None else max(0.0, seconds)
+
+
+def _number(value: object) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
-        seconds = float(str(value))
+        return float(str(value))
     except ValueError:
         return None
-    return max(0.0, seconds)
 
 
 def zulip_error_in(exc: BaseException) -> ZulipError | None:
