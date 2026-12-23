@@ -1,4 +1,4 @@
-import { removalRoomsText } from "@switch-console/chat-ui/model/room-skills";
+import { removalRoomsText, removalWithoutAgentsText } from "@switch-console/chat-ui/model/room-skills";
 import type { SkillKept, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { ApiError } from "../../data/gatewayCall";
 import { formatDate, formatRelative } from "../../theme/format";
@@ -304,9 +304,9 @@ export function removeQuestionText(
 ): { title: string; body: string } {
   const body =
     agents === 0
-      ? "It will be deleted for its owner. No agents have it. This can't be undone."
+      ? removalWithoutAgentsText(rooms)
       : `It will be deleted for its owner and taken off ${agentsText(agents)} belonging to ${peopleText(people)}, including any frozen copies. This can't be undone.`;
-  const inRooms = removalRoomsText(agentsText(agents), rooms);
+  const inRooms = removalRoomsText(agents === 0 ? null : agentsText(agents), rooms);
   return { title: `Delete "${title}" for everyone?`, body: inRooms === null ? body : `${inRooms} ${body}` };
 }
 

@@ -1,8 +1,4 @@
-import {
-  deleteRoomsText,
-  removalRoomsText,
-  unshareRoomsText,
-} from '@switch-console/chat-ui/model/room-skills';
+import { deleteRoomsText, unshareRoomsText } from '@switch-console/chat-ui/model/room-skills';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -285,12 +281,12 @@ export function removeQuestion(preview: SkillRemovalPreview): Question {
   const { title, body } = removeQuestionText(
     preview.title,
     preview.agentsCount,
-    preview.peopleCount
+    preview.peopleCount,
+    preview.roomsCount
   );
-  const inRooms = removalRoomsText(agentsText(preview.agentsCount), preview.roomsCount);
   return {
     title,
-    description: inRooms === null ? body : lines(inRooms, body),
+    description: body,
     cancelLabel: 'Cancel',
     confirmLabel: 'Delete for everyone',
     pendingLabel: 'Deleting…',

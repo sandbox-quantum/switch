@@ -222,10 +222,23 @@ export function deleteRoomsText(rooms: number | null | undefined): string | null
     : null;
 }
 
-/** Added to a workspace admin's "Delete for everyone?"; null when it is on no room. */
+/**
+ * Added to a workspace admin's "Delete for everyone?"; null when it is on no
+ * room. `agentsWord` is null when no agent has it.
+ */
 export function removalRoomsText(
-  agentsWord: string,
+  agentsWord: string | null,
   rooms: number | null | undefined
 ): string | null {
-  return rooms ? `Attached to ${agentsWord} and ${roomsWord(rooms)}.` : null;
+  if (!rooms) return null;
+  return agentsWord === null
+    ? `Attached to ${roomsWord(rooms)}.`
+    : `Attached to ${agentsWord} and ${roomsWord(rooms)}.`;
+}
+
+/** The body of "Delete for everyone?" for a skill no agent has: on rooms, or nowhere. */
+export function removalWithoutAgentsText(rooms: number | null | undefined): string {
+  return rooms
+    ? "It will be deleted for its owner and taken off those rooms. This can't be undone."
+    : "It will be deleted for its owner. No agents have it. This can't be undone.";
 }

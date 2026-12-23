@@ -157,6 +157,13 @@ describe('skill sharing words', () => {
       "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone."
     );
     expect(removeQuestionText('Triage', 5, 3).body).toContain('5 agents belonging to 3 people');
+    // On rooms and no agent: neither "0 agents" nor "No agents have it".
+    expect(removeQuestionText('Triage', 0, 0, 2).body).toBe(
+      "Attached to 2 rooms. It will be deleted for its owner and taken off those rooms. This can't be undone."
+    );
+    expect(removeQuestionText('Triage', 5, 3, 2).body).toContain(
+      'Attached to 5 agents and 2 rooms.'
+    );
     expect(removeQuestionText('Triage', 0, 0).body).toBe(
       "It will be deleted for its owner. No agents have it. This can't be undone."
     );
