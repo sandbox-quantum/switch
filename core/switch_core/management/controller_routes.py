@@ -217,19 +217,31 @@ ASSIGNMENT_FORMAT = hashlib.sha256(
 ).hexdigest()[:12]
 
 
-def _etag(revision: int, skill_pieces: bool = False, room_skills: bool = False) -> str:
+def _etag(
+    revision: int,
+    skill_pieces: bool,
+    compact_at_tokens: bool,
+    room_skills: bool = False,
+) -> str:
     # Skills as pieces change the assignment's shape, not its revision: a
     # controller that starts taking them must not be told its saved inline
     # assignment is unchanged. Room skills in its index the same way, for one
-    # that starts taking those.
-    shape = ("-p" if skill_pieces else "") + ("r" if room_skills else "")
+    # that starts taking those. So does `compactAtTokens`: a controller that
+    # upgrades past COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION must not keep the
+    # assignment it saved with the key left out.
+    shape = (
+        ("-p" if skill_pieces else "")
+        + ("r" if room_skills else "")
+        + ("-c" if compact_at_tokens else "")
+    )
     return f'"{ASSIGNMENT_FORMAT}{shape}-{revision}"'
 
 
 def _etag_matches(
     if_none_match: str | None,
     revision: int,
-    skill_pieces: bool = False,
+    skill_pieces: bool,
+    compact_at_tokens: bool,
     room_skills: bool = False,
 ) -> bool:
     if if_none_match is None:
@@ -240,7 +252,7 @@ def _etag_matches(
             return True
         if tag.startswith("W/"):
             tag = tag[2:]
-        if tag == _etag(revision, skill_pieces, room_skills):
+        if tag == _etag(revision, skill_pieces, compact_at_tokens, room_skills):
             return True
     return False
 
@@ -419,8 +431,9 @@ async def get_assignment(
         "rooms" in agent["definition"].get("skill_index", {})
         for agent in assignment["agents"]
     )
-    headers = {"ETag": _etag(revision, pieces, rooms)}
-    if _etag_matches(if_none_match, revision, pieces, rooms):
+    compact = await management.assignment_takes_compact_at_tokens(session, principal)
+    headers = {"ETag": _etag(revision, pieces, compact, rooms)}
+    if _etag_matches(if_none_match, revision, pieces, compact, rooms):
         return Response(status_code=304, headers=headers)
     return JSONResponse(assignment, headers=headers)
 
