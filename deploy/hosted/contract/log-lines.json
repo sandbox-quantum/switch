@@ -43,7 +43,55 @@
     "pages": true,
     "service": "switch-hosted-provisioner",
     "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image update progress ("
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: the box image update is paused for room"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: boxes stuck on a critical update were moved back to their old image"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: boxes moved back from the target didn't come ready on their old image either"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: more release names than Core takes"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
     "words": "Box operator ALERT: the box image rollout stage is stalled"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image update pass keeps failing"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: Core keeps refusing the movable boxes"
   },
   {
     "pages": true,

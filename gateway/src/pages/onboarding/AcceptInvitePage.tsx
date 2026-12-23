@@ -2,12 +2,8 @@ import { useEffect, useState } from "react";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import {
-  type InvitationPreview,
-  acceptInvitation,
-  emailUnverified,
-  previewInvitation,
-} from "../../data/api";
+import { type InvitationPreview, emailUnverified } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { clearPendingInvite } from "../../data/sessionState";
 import { workspaceRoleLabel } from "../workspace/roles";
@@ -17,9 +13,12 @@ import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 /** "Join Acme in Acme Inc as Member": what the person is about to join,
- * before they accept. */
+ * before they accept. An organization invite link joins the organization,
+ * so it names that alone: "Join Acme Inc as Member". */
 export function joinSentence(preview: InvitationPreview): string {
   const role = workspaceRoleLabel(preview.role);
+  if (preview.joins_organization && preview.organization_name !== null)
+    return `Join ${preview.organization_name} as ${role}`;
   // An organization named as its workspace is said once.
   return preview.organization_name === null || preview.organization_name === preview.workspace_name
     ? `Join ${preview.workspace_name} as ${role}`
@@ -43,7 +42,7 @@ export default function AcceptInvitePage({ token }: { token: string }) {
 
   useEffect(() => {
     let current = true;
-    previewInvitation(token).then(
+    accountClient.previewInvitation(token).then(
       (found) => {
         if (!current) return;
         reportDone("invite_opened");
@@ -70,7 +69,7 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     setSubmitting(true);
     setError(null);
     try {
-      const joined = await acceptInvitation(token);
+      const joined = await accountClient.acceptInvitation(token);
       reportDone("invitation_accepted");
       clearPendingInvite();
       if (joined.already_member) {
@@ -100,7 +99,10 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     preview === null ? "You've been invited to a Switch workspace." : `${joinSentence(preview)}?`;
 
   return (
-    <CenteredCard title="Join a workspace" subtitle={subtitle}>
+    <CenteredCard
+      title={preview?.joins_organization ? "Join an organization" : "Join a workspace"}
+      subtitle={subtitle}
+    >
       {alreadyIn !== null ? (
         <div className="flex flex-col gap-3">
           <Alert variant="info">{alreadyIn}</Alert>

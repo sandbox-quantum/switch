@@ -1,3 +1,4 @@
+import { AddParticipantsPanel } from "@switch-console/chat-ui/components/add-participants-panel";
 import { ChatPanel, useAgentActivities } from "@switch-console/chat-ui/components/chat-panel";
 import { ChatHeaderTitle, ChatHeaderControls } from "@switch-console/chat-ui/components/chat-header";
 import {
@@ -5,8 +6,14 @@ import {
   type RosterPerson,
   RoomRoster,
 } from "@switch-console/chat-ui/components/room-roster";
-import { type ChatSummary, chatAgentNaming } from "@switch-console/chat-ui/contracts/chats";
-import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
+import { type ChatSummary } from "@switch-console/switch-client/contracts/chats";
+import { chatAgentNaming } from "@switch-console/chat-ui/model/agent-naming";
+import {
+  agentParticipant,
+  type Participant,
+  personParticipant,
+} from "@switch-console/chat-ui/model/participant-search";
+import { canAddToChat, isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
 import { AgentAvatar, useChatHost } from "@switch-console/chat-ui/host";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
@@ -19,20 +26,20 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DoorOpen } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type AgentListEntry,
-  addRoomAgents,
-  fetchRoom,
-  loadAgents,
-  removeRoomAgent,
-} from "../../data/api";
+import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
 import { RoomConfigurationTab, RoomResourcesTab } from "./RoomSettingsTabs";
+import { useInvitePeople } from "../../layout/useInvitePeople";
 import { webChatsClient, webFailures } from "./webChatClient";
+import { WEB_PARTICIPANT_MARKS } from "./WebChatHost";
 
-type RoomTab = "chat" | "resources" | "configuration";
+const listAgentEntries = () => agentDirectory.listEntries();
+
+export type RoomTab = "chat" | "resources" | "configuration";
 
 export const RoomChat = observer(function RoomChat({
   serverId,
@@ -66,7 +73,7 @@ export const RoomChat = observer(function RoomChat({
       <div className="flex min-h-0 flex-1">
         {tab === "chat" && (
           <>
-            <WebRoomRoster serverId={serverId} chat={chat} />
+            <WebRoomRoster serverId={serverId} roomId={roomId} bridgeType={chat.bridgeType} chat={chat} />
             <div className="relative flex min-w-0 flex-1 flex-col">
               <ChatPanel key={roomId} serverId={serverId} roomId={roomId} />
             </div>
@@ -119,32 +126,7 @@ function RoomHeader({
           </span>
         </div>
       </div>
-      <nav aria-label="Room" className="flex shrink-0 items-center gap-1">
-        <Button
-          size="sm"
-          variant={tab === "chat" ? "secondary" : "ghost"}
-          aria-current={tab === "chat" ? "page" : undefined}
-          onClick={() => onTabChange("chat")}
-        >
-          Chat
-        </Button>
-        <Button
-          size="sm"
-          variant={tab === "resources" ? "secondary" : "ghost"}
-          aria-current={tab === "resources" ? "page" : undefined}
-          onClick={() => onTabChange("resources")}
-        >
-          Resources
-        </Button>
-        <Button
-          size="sm"
-          variant={tab === "configuration" ? "secondary" : "ghost"}
-          aria-current={tab === "configuration" ? "page" : undefined}
-          onClick={() => onTabChange("configuration")}
-        >
-          Configuration
-        </Button>
-      </nav>
+      <RoomTabsNav tab={tab} onTabChange={onTabChange} />
       <ChatHeaderControls
         serverId={serverId}
         chat={chat}
@@ -155,39 +137,74 @@ function RoomHeader({
   );
 }
 
-/** Who is in the room, from the web's own reads: the chat's members, or the room's roster on Switch. */
-const WebRoomRoster = observer(function WebRoomRoster({
+/** The room's tabs, the same for a room talked in here and one talked in on a messaging app. */
+export function RoomTabsNav({ tab, onTabChange }: { tab: RoomTab; onTabChange: (tab: RoomTab) => void }) {
+  const tabs: { value: RoomTab; label: string }[] = [
+    { value: "chat", label: "Chat" },
+    { value: "resources", label: "Resources" },
+    { value: "configuration", label: "Configuration" },
+  ];
+  return (
+    <nav aria-label="Room" className="flex shrink-0 items-center gap-1">
+      {tabs.map(({ value, label }) => (
+        <Button
+          key={value}
+          size="sm"
+          variant={tab === value ? "secondary" : "ghost"}
+          aria-current={tab === value ? "page" : undefined}
+          onClick={() => onTabChange(value)}
+        >
+          {label}
+        </Button>
+      ))}
+    </nav>
+  );
+}
+
+/**
+ * Who is in the room, from the web's own reads: the chat's members, or the
+ * room's roster on Switch. `chat` is the person's chat there, or null for a
+ * room that is not one of their chats (one talked in on a messaging app).
+ */
+export const WebRoomRoster = observer(function WebRoomRoster({
   serverId,
+  roomId,
+  bridgeType,
   chat,
 }: {
   serverId: string;
-  chat: ChatSummary;
+  roomId: string;
+  bridgeType: string | null;
+  chat: ChatSummary | null;
 }) {
   const { chats, isOwnBuddy } = useChatHost();
   const { user, session } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [adding, setAdding] = useState(false);
-  const roomId = chat.roomId;
-  const inSwitch = chat.bridgeType === null;
+  const inSwitch = bridgeType === null;
   const viewerId = user?.id ?? null;
 
   const room = useQuery({
     queryKey: ["chat-room-roster", roomId],
-    queryFn: () => fetchRoom(roomId),
+    queryFn: () => roomsClient.get(roomId),
     refetchInterval: 15_000,
   });
   const members = useQuery({
-    queryKey: ["chat-members", roomId],
+    // Keyed by who the pushed summary says is in the room, so a person an
+    // agent adds or removes shows without this page's own refresh.
+    queryKey: ["chat-members", roomId, chat?.memberUserIds.join(",") ?? ""],
     queryFn: () => webChatsClient.listChatMembers(roomId),
     enabled: inSwitch,
   });
-  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
+  const agents = useQuery({ queryKey: ["chat-agents"], queryFn: listAgentEntries });
   const byId = new Map((agents.data ?? []).map((agent) => [agent.id, agent]));
-  const chatAgents = new Map(chat.agents.map((agent) => [agent.id, agent]));
+  const chatAgents = new Map((chat?.agents ?? []).map((agent) => [agent.id, agent]));
   const detail = room.data ?? null;
-  const agentIds = inSwitch ? chat.agents.map((agent) => agent.id) : (detail?.agent_ids ?? []);
-  const manageChat = isConsoleGroupChatSummary(chat) && chat.canManage;
+  const agentIds = inSwitch ? [...chatAgents.keys()] : (detail?.agent_ids ?? []);
+  const groupChat = chat !== null && isConsoleGroupChatSummary(chat) ? chat : null;
+  const manageChat = groupChat !== null && groupChat.canManage;
+  const addToChat = groupChat !== null && canAddToChat(groupChat);
   const manageRoom = !inSwitch && detail?.can_manage === true;
 
   const refresh = async () => {
@@ -239,7 +256,7 @@ const WebRoomRoster = observer(function WebRoomRoster({
           }
         : manageRoom || (ownedHere && !inSwitch)
           ? async () => {
-              await removeRoomAgent(roomId, agentId);
+              await roomsClient.removeAgent(roomId, agentId);
               await refresh();
             }
           : null,
@@ -282,7 +299,7 @@ const WebRoomRoster = observer(function WebRoomRoster({
 
   return (
     <RoomRoster
-      addParticipants={manageChat ? () => setAdding(true) : null}
+      addParticipants={addToChat ? () => setAdding(true) : null}
       agents={{
         title: "Agents",
         count: agentIds.length,
@@ -341,9 +358,13 @@ const WebRoomRoster = observer(function WebRoomRoster({
             <DialogContentArea className="flex flex-col gap-3 pt-0">
               {adding && (
                 <AddToRoom
-                  chat={chat}
+                  roomId={roomId}
+                  inSwitch={inSwitch}
+                  serverId={serverId}
                   tenantId={session?.tenant?.id ?? null}
-                  agents={agents.data ?? []}
+                  viewerId={viewerId}
+                  agents={agents.data ?? null}
+                  agentsError={agents.error}
                   agentIds={new Set(agentIds)}
                   memberIds={new Set((members.data ?? []).map((member) => member.userId))}
                   onAdded={refresh}
@@ -357,108 +378,135 @@ const WebRoomRoster = observer(function WebRoomRoster({
   );
 });
 
+const ADD_PARTICIPANT_INPUT = "room-add-participant";
+
+function SmallButton(props: ComponentProps<typeof Button>) {
+  return <Button variant="outline" size="sm" {...props} />;
+}
+
 /**
- * Who can be added: the agents the viewer may add and, to a chat in Switch,
- * the workspace's people. Each is added on its own click.
+ * The Add participants dialog Console has: agents and, to a chat in Switch,
+ * the workspace's people, found in one field and added together. A room on a
+ * messaging app takes agents only, those the server lets the viewer invite.
  */
 function AddToRoom({
-  chat,
+  roomId,
+  inSwitch,
+  serverId,
   tenantId,
+  viewerId,
   agents,
+  agentsError,
   agentIds,
   memberIds,
   onAdded,
 }: {
-  chat: ChatSummary;
+  roomId: string;
+  inSwitch: boolean;
+  serverId: string;
   tenantId: string | null;
-  agents: AgentListEntry[];
+  viewerId: string | null;
+  agents: AgentListEntry[] | null;
+  agentsError: unknown;
   agentIds: Set<string>;
   memberIds: Set<string>;
   onAdded: () => Promise<void>;
 }) {
-  const inSwitch = chat.bridgeType === null;
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const candidates = useQuery({
-    queryKey: ["chat-agent-candidates", chat.roomId],
-    queryFn: () => webChatsClient.listAgentCandidates(chat.roomId),
+  const { isOwnBuddy } = useChatHost();
+  const { capabilities } = useAuth();
+  const invite = useInvitePeople();
+  const allowed = useQuery({
+    queryKey: ["chat-agent-candidates", roomId],
+    queryFn: () => webChatsClient.listAgentCandidates(roomId),
     enabled: inSwitch,
+  });
+  const invitable = useQuery({
+    queryKey: ["room-agent-candidates", roomId],
+    queryFn: () => roomsClient.agentCandidates(roomId),
+    enabled: !inSwitch,
   });
   const people = useQuery({
     queryKey: ["workspace-members", tenantId],
     queryFn: () => webChatsClient.listWorkspaceMembers(tenantId as string),
     enabled: inSwitch && tenantId !== null,
   });
-  const allowed = inSwitch ? new Set(candidates.data ?? []) : null;
-  const addable = agents.filter(
-    (agent) => !agentIds.has(agent.id) && (allowed === null || allowed.has(agent.id)),
-  );
-  const addablePeople = (people.data ?? []).filter((person) => !memberIds.has(person.userId));
-
-  const add = async (key: string, action: () => Promise<unknown>) => {
-    setBusy(key);
-    setError(null);
-    try {
-      await action();
-      await onAdded();
-    } catch (cause) {
-      setError(webFailures.describe(cause, "That could not be added.").headline);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const offered = inSwitch
+    ? new Set(allowed.data ?? [])
+    : invitable.data === null
+      ? null
+      : new Set(invitable.data ?? []);
+  const candidates: Participant[] = [
+    ...(agents ?? [])
+      .filter((agent) => !agentIds.has(agent.id) && (offered === null || offered.has(agent.id)))
+      .map((agent) =>
+        agentParticipant(
+          {
+            id: agent.id,
+            name: agent.name,
+            displayName: agent.display_name ?? null,
+            iconUrl: agent.icon_url ?? null,
+          },
+          agent.owner_id !== null && agent.owner_id === viewerId
+            ? "Your agent"
+            : (agent.owner_name ?? "Shared agent"),
+          isOwnBuddy(serverId, agent.id),
+        ),
+      ),
+    ...(inSwitch
+      ? (people.data ?? [])
+          .filter((person) => !person.serviceAccount && !memberIds.has(person.userId))
+          .map(personParticipant)
+      : []),
+  ];
+  const describe = (cause: unknown) => webFailures.describe(cause, "It could not be added.").headline;
+  const errors: string[] = [];
+  const agentFailure = agentsError ?? (inSwitch ? allowed.error : invitable.error);
+  if (agentFailure) errors.push(webFailures.describe(agentFailure, "Could not list the agents.").headline);
+  if (inSwitch && tenantId === null) errors.push("This workspace has no tenant to list people from.");
+  else if (people.isError) errors.push(webFailures.describe(people.error, "Could not list the people.").headline);
 
   return (
     <>
-      <p className="text-xs font-medium text-foreground-muted">Agents</p>
-      {addable.length === 0 && <p className="text-sm text-foreground-muted">No agents to add.</p>}
-      {addable.map((agent) => (
-        <div key={agent.id} className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm">
-            {agent.display_name ?? agent.name}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy !== null}
-            onClick={() =>
-              void add(agent.id, () =>
-                inSwitch
-                  ? webChatsClient.addChatAgent(chat.roomId, agent.id)
-                  : addRoomAgents(chat.roomId, [agent.id]),
-              )
-            }
-          >
-            Add
-          </Button>
-        </div>
-      ))}
-      {inSwitch && (
-        <>
-          <p className="pt-2 text-xs font-medium text-foreground-muted">People</p>
-          {addablePeople.length === 0 && (
-            <p className="text-sm text-foreground-muted">No one else to add.</p>
-          )}
-          {addablePeople.map((person) => (
-            <div key={person.userId} className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-sm">{person.name}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy !== null}
-                onClick={() =>
-                  void add(person.userId, () =>
-                    webChatsClient.addChatMember(chat.roomId, person.userId),
-                  )
-                }
-              >
-                Add
-              </Button>
-            </div>
-          ))}
-        </>
-      )}
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      <AddParticipantsPanel
+        inputId={ADD_PARTICIPANT_INPUT}
+        serverId={serverId}
+        candidates={candidates}
+        loading={
+          agents === null ||
+          (inSwitch ? allowed.isPending || (tenantId !== null && people.isPending) : invitable.isPending)
+        }
+        errors={errors}
+        add={async (participant) => {
+          if (participant.kind === "person") await webChatsClient.addChatMember(roomId, participant.id);
+          else if (inSwitch) await webChatsClient.addChatAgent(roomId, participant.id);
+          else await roomsClient.addAgents(roomId, [participant.id], []);
+          await onAdded();
+        }}
+        describe={describe}
+        hint={
+          inSwitch && (
+            <p className="px-1 text-xs text-foreground-muted">
+              Don&apos;t see someone?{" "}
+              {invite.canInvite ? (
+                <button
+                  type="button"
+                  className="cursor-pointer underline hover:text-foreground"
+                  onClick={invite.open}
+                >
+                  Invite them to the {capabilities.membersFromDirectory ? "organization" : "workspace"}
+                </button>
+              ) : capabilities.membersFromDirectory ? (
+                "Ask an admin of your organization to invite them."
+              ) : (
+                "Ask a workspace admin to invite them."
+              )}
+            </p>
+          )
+        }
+        marks={WEB_PARTICIPANT_MARKS}
+        ConfirmButton={SmallButton}
+      />
+      {invite.dialog}
     </>
   );
 }

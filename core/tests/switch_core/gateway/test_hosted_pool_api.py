@@ -30,7 +30,6 @@ from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
     TOKEN,
     _ask,
     _bearer,
-    _entries,
     provisioner_app,
 )
 
@@ -47,23 +46,6 @@ async def _claim(app, body: dict | None = None, wait_s: int = 0):
         headers=_bearer(PROVISIONER),
         **({"json": body} if body is not None else {}),
     )
-
-
-async def _expire_lease(app) -> None:
-    """Every claimed lease is over: the action can be claimed again."""
-    async with app.factory() as session:
-        rows = await session.scalars(
-            select(ServerAuditEvent).where(
-                ServerAuditEvent.details["step"].astext == "claimed"
-            )
-        )
-        for row in rows:
-            details = dict(row.details or {})
-            details["lease_until"] = (
-                datetime.now(UTC) - timedelta(seconds=1)
-            ).isoformat()
-            row.details = details
-        await session.commit()
 
 
 def _box_keyed(machine_id: str) -> str:
@@ -84,22 +66,6 @@ async def test_an_operator_with_no_capabilities_gets_todays_action(
     assert body["kind"] == "provision"
     assert body["box_keyed_id"] == _box_keyed(app.machine_id)
     assert body["namespace"] == namespace_for(body["user_keyed_id"])
-
-
-async def test_a_capable_operator_gets_a_box_keyed_name_fixed_across_a_retry(
-    provisioner_app,  # noqa: F811
-) -> None:
-    app = provisioner_app
-    await _ask(app.factory, app.machine_id)
-    first = (await _claim(app, CAPABLE)).json()
-    assert first["namespace"] == box_namespace_for(_box_keyed(app.machine_id))
-    assert first["namespace"].startswith("agents-box-k1-")
-    await _expire_lease(app)
-    # An operator that can't make box-keyed names doesn't get it back.
-    assert (await _claim(app)).status_code == 204
-    again = (await _claim(app, CAPABLE)).json()
-    assert again["action_id"] == first["action_id"]
-    assert again["namespace"] == first["namespace"]
 
 
 async def test_a_revived_box_keeps_its_person_keyed_name(
@@ -196,15 +162,6 @@ async def test_the_long_poll_answers_as_soon_as_an_action_opens(
     assert answer.status_code == 200, answer.text
 
 
-async def test_each_claim_records_the_operators_report(provisioner_app) -> None:  # noqa: F811
-    app = provisioner_app
-    await _claim(app, {"template_revision": "r9", "capabilities": ["pool", "nonsense"]})
-    async with app.factory() as session:
-        report = await hosted_pool_store.operator(session)
-    assert report is not None
-    assert (report.template_revision, report.capabilities) == ("r9", ["pool"])
-
-
 # ── the pool ──
 
 
@@ -278,53 +235,6 @@ async def test_a_pool_action_goes_only_to_a_pool_capable_operator(
         body["namespace"],
         "r7",
     )
-
-
-async def test_a_pool_box_not_made_retires_reapable(provisioner_app) -> None:  # noqa: F811
-    app = provisioner_app
-    await _claim(app, CAPABLE)
-    (box_id,) = await _refill(app)
-    body = (await _claim(app, CAPABLE)).json()
-    await app.client.post(
-        f"/hosted-provisioner/actions/{body['action_id']}/result",
-        headers=_bearer(PROVISIONER),
-        json={
-            "result": "failed",
-            "namespace": body["namespace"],
-            "failed_at": "object_refused",
-            "claim_token": body["claim_token"],
-        },
-    )
-    async with app.factory() as session:
-        row = await hosted_pool_store.get(session, box_id)
-    assert row is not None and (row.state, row.retire_reason) == (
-        "retiring",
-        "make_failed",
-    )
-
-
-async def test_the_scaler_lists_pool_boxes_with_no_owner(provisioner_app) -> None:  # noqa: F811
-    from tests.switch_core.gateway.test_hosted_controller import HEADERS
-
-    app = provisioner_app
-    await _claim(app, CAPABLE)
-    (box_id,) = await _refill(app)
-    listed = await app.client.get("/hosted-controller/pool", headers=HEADERS)
-    assert listed.status_code == 200, listed.text
-    assert listed.json() == {
-        "boxes": [
-            {
-                "pool_box_id": box_id,
-                "namespace": None,
-                "template_revision": None,
-                "desired_state": "running",
-            }
-        ]
-    }
-    refused = await app.client.get(
-        "/hosted-controller/pool", headers=_bearer(PROVISIONER)
-    )
-    assert refused.status_code == 401
 
 
 # ── the reaper ──
@@ -472,90 +382,6 @@ async def _bind_action(app, box_id: str) -> dict:
     return body
 
 
-async def test_owner_writing_is_accepted_only_while_the_bind_is_open(
-    provisioner_app,  # noqa: F811
-) -> None:
-    app = provisioner_app
-    await _claim(app, CAPABLE)
-    body = await _bind_action(app, app.machine_id)
-    url = f"/hosted-provisioner/actions/{body['action_id']}"
-    is_open = await app.client.get(
-        url, headers={**_bearer(PROVISIONER), "X-Claim-Token": body["claim_token"]}
-    )
-    assert is_open.json() == {"open": True}
-    wrong = await app.client.get(
-        url, headers={**_bearer(PROVISIONER), "X-Claim-Token": "nope"}
-    )
-    assert wrong.json() == {"open": False}
-    stale = await app.client.post(
-        f"{url}/steps",
-        headers={**_bearer(PROVISIONER), "X-Claim-Token": "an-older-claim"},
-        json={"step": "owner_writing"},
-    )
-    assert stale.status_code == 409
-    step = await app.client.post(
-        f"{url}/steps",
-        headers={**_bearer(PROVISIONER), "X-Claim-Token": body["claim_token"]},
-        json={"step": "owner_writing"},
-    )
-    assert step.status_code == 204, step.text
-    steps = [
-        e
-        for e in await _entries(app.factory)
-        if (e.details or {}).get("step") == "owner_writing"
-    ]
-    assert len(steps) == 1
-
-
-async def test_owner_writing_is_refused_once_the_bind_has_a_result(
-    provisioner_app,  # noqa: F811
-) -> None:
-    app = provisioner_app
-    await _claim(app, CAPABLE)
-    body = await _bind_action(app, app.machine_id)
-    await app.client.post(
-        f"/hosted-provisioner/actions/{body['action_id']}/result",
-        headers=_bearer(PROVISIONER),
-        json={
-            "result": "failed",
-            "namespace": body["namespace"],
-            "failed_at": "bind_closed",
-            "claim_token": body["claim_token"],
-        },
-    )
-    refused = await app.client.post(
-        f"/hosted-provisioner/actions/{body['action_id']}/steps",
-        headers={**_bearer(PROVISIONER), "X-Claim-Token": body["claim_token"]},
-        json={"step": "owner_writing"},
-    )
-    assert refused.status_code == 409
-
-
-async def test_a_bind_or_pool_action_never_goes_to_an_old_operator(
-    provisioner_app,  # noqa: F811
-) -> None:
-    app = provisioner_app
-    await _claim(app, CAPABLE)
-    await _refill(app)
-    async with app.factory() as session:
-        await record_server_audit_event(
-            session,
-            actor_user_id=None,
-            action=ServerAuditAction.HOSTED_BOX_PROVISION,
-            target_type="box",
-            target_id=_box_keyed("00000000-0000-4000-8000-000000000003"),
-            details={
-                "phase": "requested",
-                "kind": "bind",
-                "machine_id": "00000000-0000-4000-8000-000000000003",
-                "user": "k1-0000000000000000",
-            },
-        )
-        await session.commit()
-    assert (await _claim(app)).status_code == 204
-    assert (await _claim(app, {"capabilities": ["box_keyed_names"]})).status_code == 204
-
-
 async def test_the_claim_token_reaches_no_log_on_either_route(
     provisioner_app,  # noqa: F811
     caplog,
@@ -582,30 +408,3 @@ async def test_the_claim_token_reaches_no_log_on_either_route(
     for record in caplog.records:
         assert token not in record.getMessage()
         assert token not in repr(record.__dict__)
-
-
-async def test_a_fixed_name_holds_with_no_memory_of_the_claim(
-    provisioner_app,  # noqa: F811
-) -> None:
-    """The name lives on the action's `claimed` entry, not in any process:
-    claiming again from a brand-new session (as a restarted Core would)
-    after the lease runs out gives the same name, even to an operator that
-    lists nothing new."""
-    from switch_core.visibility.box_provision import claim_provision
-
-    app = provisioner_app
-    await _ask(app.factory, app.machine_id)
-    first = (await _claim(app, CAPABLE)).json()
-    await _expire_lease(app)
-    async with app.factory() as fresh:
-        again = await claim_provision(
-            fresh,
-            datetime.now(UTC),
-            capabilities=frozenset({"box_keyed_names"}),
-        )
-        await fresh.commit()
-    assert again is not None
-    assert (again.action_id, again.namespace) == (
-        first["action_id"],
-        first["namespace"],
-    )

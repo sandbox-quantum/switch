@@ -2,10 +2,16 @@ import { BrowserSignInPanel } from '@switch-console/chat-ui/components/browser-s
 import type { BuddyLogin } from '@switch-console/chat-ui/components/buddy-login-form';
 import {
   GetStartedAlert,
+  type GetStartedFrame,
   SettingUpScreen,
   SettingUpSignIn,
 } from '@switch-console/chat-ui/components/get-started';
-import { buddySetupLines, buddySetupStages } from '@switch-console/chat-ui/model/buddy-setup';
+import {
+  browserSignInAccount,
+  buddySetupLines,
+  buddySetupStages,
+  buddySignInTurn,
+} from '@switch-console/chat-ui/model/buddy-setup';
 import { type BuddySetupStep, useBuddySetup } from '@switch-console/chat-ui/model/use-buddy-setup';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,12 +21,12 @@ import {
   SealingKeyNote,
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
-import { GetStartedWindowFrame } from '@renderer/features/onboarding/first-run-frame';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import {
   type AgentProviderId,
   providerDisplayName,
+  providerSupport,
 } from '@shared/core/providers/agent-provider-registry';
 import { buddyPerson } from './buddy-person';
 import { reportBuddyStep } from './buddy-telemetry';
@@ -47,6 +53,7 @@ export const REPORTED: Partial<
  * providers with why (`onRefused`).
  */
 export function CloudBuddySettingUp({
+  Frame,
   serverId,
   workspaceId,
   switchCloud,
@@ -57,6 +64,8 @@ export function CloudBuddySettingUp({
   onBack,
   onCreated,
 }: {
+  /** The first-run window in Meet switch-buddy, or the setup dialog's. */
+  Frame: GetStartedFrame;
   serverId: string;
   workspaceId: string;
   switchCloud: boolean;
@@ -185,18 +194,20 @@ export function CloudBuddySettingUp({
   const retryable = state.kind === 'failed' && state.retryable;
   const waitingToStart = !deviceError && !setup.error && login === 'browser' && !up;
   const takingLong = !deviceError && !setup.error && !waitingToStart && setup.long;
+  const signInTurn = buddySignInTurn(setup.signIn?.state ?? null);
   const lines = buddySetupLines({
     done: setup.done,
     deviceName: place,
     providerName,
-    signingIn: setup.signIn !== null,
+    account: browserSignInAccount(providerSupport(provider), providerName),
+    signIn: signInTurn,
     waitingToStart,
     takingLong,
   });
 
   return (
     <SettingUpScreen
-      Frame={GetStartedWindowFrame}
+      Frame={Frame}
       done={setup.done}
       leaving={false}
       lines={lines}
@@ -204,6 +215,7 @@ export function CloudBuddySettingUp({
         deviceLabel: `Getting ${place} ready`,
         providerName,
         stage: setup.stage,
+        yourTurn: signInTurn === 'copy-code' || signInTurn === 'sign-in',
       })}
       note={state.kind === 'starting' ? state.line : null}
       actions={
@@ -239,9 +251,11 @@ export function CloudBuddySettingUp({
       {setup.signIn !== null && machine !== null && (
         <SettingUpSignIn>
           <BrowserSignInPanel
+            key={setup.signIn.id}
             machineName={place}
             provider={provider}
             providerName={providerName}
+            account={browserSignInAccount(providerSupport(provider), providerName)}
             state={setup.signIn.state}
             sendCode={(code) =>
               rpc.managedAgents.sendMachineSignInCode({

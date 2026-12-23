@@ -22,6 +22,7 @@ from switch_core.telemetry.deployment import (
     record_telemetry_switch,
     settle_from_evidence,
 )
+from switch_core.telemetry.excluded import ExcludedWorkspaces, workspace_name
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.reporter import read_watermark
 from switch_core.telemetry.service import TelemetryService
@@ -243,4 +244,8 @@ def _service(
         session_factory=session_factory,
         installed_at=installed_at,
         enabled_since=enabled_since,
+        excluded=ExcludedWorkspaces(
+            config.telemetry_excluded_workspaces,
+            lambda tenant_id: workspace_name(session_factory, tenant_id),
+        ),
     )

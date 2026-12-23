@@ -10,7 +10,10 @@ Model:
   - A rule constrains four dimensions of the *incoming* addressing attempt:
       * `rooms`       — the room the message is in
       * `room_groups` — the group that room belongs to (``None`` if ungrouped)
-      * `users`       — matched when the sender is a human
+      * `users`       — matched when the sender is a human: the id of the
+                        account they speak from on a messaging app, or the id
+                        of a Switch user, which admits that person in a Switch
+                        chat and from any messaging app account they claimed
       * `agents`      — matched when the sender is another agent
   - Each dimension is either ``"*"`` (any), or an explicit list of ids. An
     empty list ``[]`` is the "none" value: it matches nothing. The sender is
@@ -115,8 +118,11 @@ class AddressingRule(BaseModel):
             sender_owner_user_id, owner_user_id
         ):
             return True
-        sender_dim = self.users if sender_kind == "user" else self.agents
-        return _dim_contains(sender_dim, sender_id)
+        if sender_kind == "agent":
+            return _dim_contains(self.agents, sender_id)
+        return _dim_contains(self.users, sender_id) or (
+            self.users != ANY and any(user in self.users for user in sender_user_ids)
+        )
 
     def _is_owner(self, sender_user_ids: list[str], owner_user_id: str | None) -> bool:
         """Whether this rule admits the sender as the agent's owner.
@@ -316,6 +322,39 @@ def parse_policy(raw: dict | None) -> AddressingPolicy:
     if not raw:
         return AddressingPolicy()
     return AddressingPolicy.model_validate(raw)
+
+
+def with_person_in_room(
+    policy: AddressingPolicy, room_id: str, user_id: str
+) -> AddressingPolicy:
+    """`policy` letting the person `user_id` in, in room `room_id` only;
+    `policy` itself when it already does. The rule Switch Console adds when
+    an owner lets someone in on their agent in one room
+    (`switch-client/model/addressing.ts`)."""
+    if policy.allows(
+        room_id=room_id,
+        group_id=None,
+        sender_kind="user",
+        sender_id=user_id,
+        sender_user_ids=[user_id],
+        sender_owner_user_id=None,
+        owner_user_id=None,
+    ):
+        return policy
+    return AddressingPolicy(
+        rules=[
+            *policy.rules,
+            AddressingRule(
+                rooms=[room_id],
+                room_groups=ANY,
+                users=[user_id],
+                agents=[],
+                owner=False,
+                owner_agents=False,
+                platform=False,
+            ),
+        ]
+    )
 
 
 def owner_only_policy(allowed_agent_ids: list[str]) -> AddressingPolicy:

@@ -49,11 +49,9 @@ describe('switch skill', () => {
 
   it('says who may change the routing mode, and who may name the triage agent', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
+    expect(text).toContain("Changing it is for the room's owner or a room admin.");
     expect(text).toContain(
-      "Changing it is for the room's owner, a room admin or a workspace admin"
-    );
-    expect(text).toContain(
-      "The room's owner, a room admin or a workspace admin can name a triage agent for those messages"
+      "The room's owner or a room admin can name a triage agent for those messages"
     );
   });
 

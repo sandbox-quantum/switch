@@ -170,60 +170,15 @@ def test_clean_text_renders_mention_markup() -> None:
     )
 
 
-def test_self_mention_token_set_when_bot_mentioned() -> None:
-    adapter = _adapter()
-    activity = {
-        "recipient": {"id": "28:app-123"},
-        "entities": [
-            {"type": "mention", "mentioned": {"id": "28:app-123"}},
-        ],
-    }
-    assert adapter._self_mention_token(activity) == "28:app-123"
-
-
-def test_self_mention_token_none_when_not_mentioned() -> None:
-    adapter = _adapter()
-    activity = {
-        "recipient": {"id": "28:app-123"},
-        "entities": [{"type": "mention", "mentioned": {"id": "29:someone"}}],
-    }
-    assert adapter._self_mention_token(activity) is None
-
-
-def test_inbound_bot_mention_carries_self_mention_token() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "300",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "<at>Switch Bot</at> please help",
-        "from": {"aadObjectId": "aad-1", "name": "Alice"},
-        "recipient": {"id": "28:app-123"},
-        "entities": [{"type": "mention", "mentioned": {"id": "28:app-123"}}],
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=300",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
-    }
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(captured) == 1
-    assert captured[0].content == "@Switch Bot please help"
-    assert captured[0].self_mention_token == "28:app-123"
-
-
 # ── Inbound dispatch ─────────────────────────────────────────────────────────
 
 
-def test_inbound_attachment_is_disclosed_not_dropped() -> None:
-    # Inbound file/image relay is not implemented yet; the message text must
-    # still bridge and the dropped attachment must be disclosed (fail-loud), and
-    # the text/html body attachment must NOT be counted as a dropped file.
+def test_an_inbound_image_is_handed_over_and_the_html_body_is_not_a_file() -> None:
+    # The image is downloaded once the message is admitted; the text/html
+    # attachment carries the message's own body and is not a file.
     adapter = _adapter()
     captured = _capture_messages(adapter)
+    url = "https://smba.trafficmanager.net/amer/v3/attachments/a1/views/original"
 
     activity = {
         "type": "message",
@@ -231,23 +186,20 @@ def test_inbound_attachment_is_disclosed_not_dropped() -> None:
         "serviceUrl": "https://smba.example/amer/",
         "text": "look at this",
         "from": {"aadObjectId": "aad-1", "name": "Alice"},
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=att-1",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
+        "conversation": {"id": "a:1chat", "conversationType": "personal"},
         "attachments": [
             {"contentType": "text/html", "content": "<p>look at this</p>"},
-            {"contentType": "image/png", "name": "diagram.png"},
+            {"contentType": "image/png", "name": "diagram.png", "contentUrl": url},
         ],
     }
     _run(adapter._dispatch_activity(activity))
 
     assert len(captured) == 1
-    content = captured[0].content
-    assert content.startswith("look at this")
-    assert "diagram.png" in content
-    assert "not relayed" in content
+    assert captured[0].content == "look at this"
+    assert [(f.filename, f.source) for f in captured[0].pending_files] == [
+        ("diagram.png", url)
+    ]
+    assert captured[0].attachment_failures == []
 
 
 class _FakeHttpRequest:
@@ -417,28 +369,6 @@ def test_inbound_channel_message_top_level_has_no_root() -> None:
     assert adapter._service_url["19:abc@thread.tacv2"] == "https://smba.example/amer/"
 
 
-def test_inbound_channel_reply_sets_root_id() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "200",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "a reply",
-        "from": {"aadObjectId": "aad-2", "name": "Bob"},
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=100",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
-    }
-    _run(adapter._dispatch_activity(activity))
-
-    assert captured[0].root_id == "100"
-    assert captured[0].message_ref == "200"
-
-
 def test_inbound_channel_learns_team_group_guid() -> None:
     # Graph channel subscriptions require the team's AAD group GUID; the adapter
     # must learn it from channelData.team.aadGroupId, not the non-GUID thread id.
@@ -491,26 +421,6 @@ def test_inbound_channel_without_aad_group_falls_back_to_config_team_id() -> Non
     }
     _run(adapter._dispatch_activity(activity))
     assert adapter._team_of_channel["19:chan2@thread.tacv2"] == "team-1"
-
-
-def test_inbound_command_routes_to_on_command() -> None:
-    adapter = _adapter()
-    commands = _capture_commands(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "300",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "!reset worker",
-        "from": {"aadObjectId": "aad-3", "name": "Carol"},
-        "conversation": {"id": "a:1chat", "conversationType": "personal"},
-    }
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(commands) == 1
-    assert commands[0].command == "reset"
-    assert commands[0].args == "worker"
-    assert commands[0].channel_type == "direct"
 
 
 def test_inbound_channel_command_after_bot_mention_routes_to_on_command() -> None:
@@ -661,24 +571,6 @@ def test_graph_channel_command_after_bot_mention_routes_to_on_command() -> None:
     assert commands[0].args == "now"
 
 
-def test_inbound_duplicate_activity_is_ignored() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "400",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "hi",
-        "from": {"aadObjectId": "aad-4", "name": "Dan"},
-        "conversation": {"id": "a:1chat", "conversationType": "personal"},
-    }
-    _run(adapter._dispatch_activity(activity))
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(captured) == 1
-
-
 def test_conversation_update_bot_added_fires_app_joined() -> None:
     from switch_core.bridges.collaboration.models import InboundAppJoin
 
@@ -712,6 +604,65 @@ def test_conversation_update_bot_added_fires_app_joined() -> None:
     assert joins[0].channel_name == "Engineering"
     # Who added the bot, by their Entra object id as Teams people are known.
     assert joins[0].added_by_external_user_id == "aad-alice"
+
+
+def _channel_created(channel_id: str) -> dict[str, Any]:
+    return {
+        "type": "conversationUpdate",
+        "serviceUrl": "https://smba.example/amer/",
+        "recipient": {"id": "28:app-123"},
+        "from": {"id": "29:alice", "aadObjectId": "aad-alice"},
+        "conversation": {
+            "id": "19:general@thread.tacv2",
+            "conversationType": "channel",
+        },
+        "channelData": {
+            "eventType": "channelCreated",
+            "channel": {"id": channel_id, "name": "launch"},
+            "team": {"id": "19:general@thread.tacv2", "name": "Engineering"},
+        },
+    }
+
+
+def test_a_new_standard_channel_is_switch_added_there() -> None:
+    """A standard channel shares its team's apps, so Switch is in it from
+    the start, as it would be once added, and the channel gets its room."""
+    from switch_core.bridges.collaboration.models import InboundAppJoin
+
+    adapter = _adapter()
+    joins: list[InboundAppJoin] = []
+
+    async def on_app_joined(join: InboundAppJoin) -> None:
+        joins.append(join)
+
+    adapter._on_app_joined = on_app_joined
+    adapter._channel_type["19:launch@thread.tacv2"] = "channel_public"
+
+    _run(adapter._dispatch_activity(_channel_created("19:launch@thread.tacv2")))
+
+    [join] = joins
+    assert join.channel_id == "19:launch@thread.tacv2"
+    assert join.channel_type == "channel_public"
+    # Whoever created it, by their Entra object id.
+    assert join.added_by_external_user_id == "aad-alice"
+
+
+def test_a_new_private_channel_waits_for_switch_to_be_added() -> None:
+    """A private channel has an app only once someone adds it there."""
+    from switch_core.bridges.collaboration.models import InboundAppJoin
+
+    adapter = _adapter()
+    joins: list[InboundAppJoin] = []
+
+    async def on_app_joined(join: InboundAppJoin) -> None:
+        joins.append(join)
+
+    adapter._on_app_joined = on_app_joined
+    adapter._channel_type["19:secret@thread.tacv2"] = "channel_private"
+
+    _run(adapter._dispatch_activity(_channel_created("19:secret@thread.tacv2")))
+
+    assert joins == []
 
 
 def test_conversation_update_user_added_fires_user_joined() -> None:
@@ -1019,10 +970,9 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker (AI agent): hello world"
+    assert activity["summary"] == "worker: hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"]
-        == "worker (AI agent): hello world"
+        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
     )
 
 

@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentDetail, AgentSummary } from "../../data/api";
-import * as api from "../../data/api";
+import type { AgentDetail, AgentSummary } from "@switch-console/switch-client/contracts/agents";
 import { useAuth } from "../../data/AuthContext";
+import { agentDirectory } from "../../data/clients";
 import { ALL_OFF } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import AgentDetailPage from "./AgentDetailPage";
@@ -11,6 +11,7 @@ import { labelFromName } from "./RenameAgentDialog";
 vi.mock("react-router", () => ({
   useNavigate: () => vi.fn(),
   useParams: () => ({ agentId: "a1" }),
+  useSearchParams: () => [new URLSearchParams()],
 }));
 
 vi.mock("../../data/AuthContext", () => ({
@@ -22,14 +23,15 @@ vi.mock("../../data/hooks", () => ({
   useKnownAgentTypes: vi.fn(),
 }));
 
-vi.mock("../../data/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../data/api")>();
-  return { ...actual, renameAgent: vi.fn() };
-});
+
+vi.mock("../../data/useManagedAgent", () => ({
+  useManagedAgent: () => ({ data: null, loading: false, error: null, refetch: vi.fn() }),
+}));
 
 // The page's other sections fetch on their own; they are not under test here.
 vi.mock("./AgentAddressingSetting", () => ({ default: () => null }));
 vi.mock("./AgentManagementSection", () => ({ default: () => null }));
+vi.mock("./AgentSkillsSection", () => ({ default: () => null }));
 vi.mock("./ServiceAccessSection", () => ({ default: () => null }));
 
 describe("labelFromName", () => {
@@ -72,12 +74,15 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
   suspension: null,
   can_change_manage_agents: true,
   can_widen_addressing: true,
   can_grant_services: true,
 };
+
+vi.spyOn(agentDirectory, "rename");
 
 function showPage(detail: AgentDetail) {
   vi.mocked(hooks.useAgent).mockReturnValue({
@@ -115,7 +120,7 @@ describe("RenameAgentDialog", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-    vi.mocked(api.renameAgent).mockReset();
+    vi.mocked(agentDirectory.rename).mockReset();
   });
 
   it("suggests the new name written out while the label is the old name written out", () => {
@@ -147,7 +152,7 @@ describe("RenameAgentDialog", () => {
   });
 
   it("sends the name and the display name together", async () => {
-    vi.mocked(api.renameAgent).mockResolvedValue({
+    vi.mocked(agentDirectory.rename).mockResolvedValue({
       agent: { ...agent, name: "meeting-scribe", display_name: "Meeting Scribe" } as AgentSummary,
       old_name: "notes-taker",
       bridge_failures: [],
@@ -159,7 +164,7 @@ describe("RenameAgentDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
 
     await waitFor(() =>
-      expect(api.renameAgent).toHaveBeenCalledWith("a1", "meeting-scribe", "Meeting Scribe"),
+      expect(agentDirectory.rename).toHaveBeenCalledWith("a1", "meeting-scribe", "Meeting Scribe"),
     );
     expect(
       await screen.findByText('Renamed "notes-taker" to "meeting-scribe", shown as "Meeting Scribe".'),
@@ -167,7 +172,7 @@ describe("RenameAgentDialog", () => {
   });
 
   it("sends null for a cleared display name", async () => {
-    vi.mocked(api.renameAgent).mockResolvedValue({
+    vi.mocked(agentDirectory.rename).mockResolvedValue({
       agent: { ...agent, name: "meeting-scribe", display_name: null } as AgentSummary,
       old_name: "notes-taker",
       bridge_failures: [],
@@ -180,12 +185,12 @@ describe("RenameAgentDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
 
     await waitFor(() =>
-      expect(api.renameAgent).toHaveBeenCalledWith("a1", "meeting-scribe", null),
+      expect(agentDirectory.rename).toHaveBeenCalledWith("a1", "meeting-scribe", null),
     );
   });
 
   it("says which platforms are behind after a rename", async () => {
-    vi.mocked(api.renameAgent).mockResolvedValue({
+    vi.mocked(agentDirectory.rename).mockResolvedValue({
       agent: { ...agent, name: "meeting-scribe" } as AgentSummary,
       old_name: "notes-taker",
       bridge_failures: ["slack: Slack is down"],

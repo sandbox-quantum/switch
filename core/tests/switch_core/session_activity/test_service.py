@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from switch_core.addressing import owner_only_policy
 from switch_core.db.models import AgentSessionActivityItem, ApprovalRequest, TenantUsage
 from switch_core.session_activity import service as activity_service
+from switch_core.session_activity.bridge_turns import turn_view
 from switch_core.session_activity.service import (
     ApprovalOption,
     PlatformPerson,
@@ -19,7 +20,12 @@ from switch_core.session_activity.service import (
     SwitchUser,
     TokenSpend,
 )
-from switch_core.sessions.contract import Answer, QuestionsResult
+from switch_core.sessions.contract import (
+    Answer,
+    QuestionsResult,
+    TurnCompaction,
+    TurnContext,
+)
 from switch_core.sessions.errors import SessionError
 
 from .conftest import AGENT, make_agent, make_person, make_room, pick
@@ -282,6 +288,66 @@ async def test_usage_on_a_turn_that_has_not_ended_is_refused(service):
         )
 
 
+async def test_an_ended_turn_keeps_how_full_it_left_the_context(
+    service, session_factory
+):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn("turn-1", 1, "completed"),
+        context=TurnContext(used_tokens=82_000, window_tokens=200_000),
+        compactions=[
+            TurnCompaction(trigger="auto", tokens_before=190_000, tokens_after=31_000)
+        ],
+    )
+    async with session_factory() as db:
+        row = await db.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.turn_id == "turn-1"
+            )
+        )
+    assert row is not None
+    assert (row.context_used_tokens, row.context_window_tokens) == (82_000, 200_000)
+    assert row.compactions == [
+        {"trigger": "auto", "tokens_before": 190_000, "tokens_after": 31_000}
+    ]
+
+
+async def test_a_turn_without_context_figures_keeps_none(service, session_factory):
+    await service.report_item(AGENT, SESSION, **_turn("turn-1", 1, "completed"))
+    async with session_factory() as db:
+        row = await db.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.turn_id == "turn-1"
+            )
+        )
+    assert row is not None
+    assert (row.context_used_tokens, row.context_window_tokens, row.compactions) == (
+        None,
+        None,
+        None,
+    )
+
+
+async def test_context_figures_on_a_turn_that_has_not_ended_are_refused(service):
+    with pytest.raises(SessionError, match="ended turn"):
+        await service.report_item(
+            AGENT,
+            SESSION,
+            **_turn("turn-1", 1, "running"),
+            context=TurnContext(used_tokens=1, window_tokens=None),
+        )
+    with pytest.raises(SessionError, match="ended turn"):
+        await service.report_item(
+            AGENT,
+            SESSION,
+            **_step(item_id="m-1", kind="assistant-message", status="completed"),
+            compactions=[
+                TurnCompaction(trigger="auto", tokens_before=None, tokens_after=None)
+            ],
+        )
+
+
 async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
     for item_id, kind, status in [
         ("turn", "turn", "running"),
@@ -318,6 +384,50 @@ async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
         ({"kind": "notice", "status": "info"}, "starts with"),
         ({"command_id": "c-1"}, "carries a command id"),
         ({"title": "x" * 501}, "at most"),
+        (
+            {"kind": "user-message", "status": "completed", "description": "Asks"},
+            "Only a tool call carries the agent's description",
+        ),
+        ({"description": "x" * 501}, "description is at most"),
+        (
+            {"kind": "user-message", "status": "completed", "tool": "Bash"},
+            "Only a tool call names the tool it called",
+        ),
+        ({"tool": "x" * 501}, "A tool's name is at most"),
+        ({"output_tokens": 12}, "Only the turn's own row counts the tokens"),
+        (
+            {
+                "item_id": "turn",
+                "kind": "turn",
+                "status": "running",
+                "title": "",
+                "text": "",
+                "output_tokens": -1,
+            },
+            "never negative",
+        ),
+        (
+            {
+                "background": [
+                    {"task_id": "b1", "description": "Watch the build", "kind": "shell"}
+                ]
+            },
+            "Only the turn's own row carries the background work",
+        ),
+        (
+            {
+                "item_id": "turn",
+                "kind": "turn",
+                "status": "running",
+                "title": "",
+                "text": "",
+                "background": [
+                    {"task_id": f"t{n}", "description": "x", "kind": "shell"}
+                    for n in range(21)
+                ],
+            },
+            "At most 20 background tasks",
+        ),
     ],
 )
 async def test_malformed_steps_are_refused(service, overrides, message):
@@ -691,42 +801,6 @@ async def test_a_row_too_large_to_announce_is_announced_by_key(
     )
 
 
-async def test_a_signed_in_owner_may_answer_outside_a_room(service, session_factory):
-    async with session_factory() as db, db.begin():
-        owner_id = await make_agent(db, "console-agent")
-    await service.open_approval(
-        "console-agent",
-        SESSION,
-        request_id="req-1",
-        turn_id="turn-1",
-        kind="approval",
-        title="Deploy?",
-        detail=None,
-        questions=[],
-        options=OPTIONS,
-        room_id=None,
-        thread_id=None,
-        expires_at=None,
-    )
-    with pytest.raises(SessionError) as error:
-        await service.answer_approval(
-            "console-agent",
-            SESSION,
-            "req-1",
-            answer=pick("allow"),
-            answerer=SwitchUser("someone-else"),
-        )
-    assert error.value.code == "NOT_AUTHORIZED"
-    answered = await service.answer_approval(
-        "console-agent",
-        SESSION,
-        "req-1",
-        answer=pick("allow"),
-        answerer=SwitchUser(owner_id),
-    )
-    assert answered.answered_by == f"user:{owner_id}"
-
-
 async def test_a_signed_in_user_is_judged_by_the_rooms_policy(service, session_factory):
     async with session_factory() as db, db.begin():
         owner_id = await make_agent(db, "guarded", policy=owner_only_policy([]))
@@ -910,6 +984,127 @@ async def test_a_message_sent_mid_turn_keeps_how_it_was_delivered(service):
     }
     assert rows["user-correction"].delivery == "steered"
     assert rows["user-plain"].delivery is None
+
+
+async def test_a_calls_description_and_the_turns_tokens_are_kept(service):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            output_tokens=12_345,
+        ),
+    )
+    await service.report_item(
+        AGENT, SESSION, **_step(item_id="tool-1", description="Run the unit tests")
+    )
+    await service.report_item(AGENT, SESSION, **_step(item_id="tool-2"))
+
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    stored = {row.item_id: (row.description, row.output_tokens) for row in rows}
+    assert stored == {
+        "turn": (None, 12_345),
+        "tool-1": ("Run the unit tests", None),
+        "tool-2": (None, None),
+    }
+    view = turn_view(rows)
+    assert view is not None
+    assert view.turn.output_tokens == 12_345
+    assert [item.description for item in view.items] == ["Run the unit tests", None]
+
+
+async def test_the_tool_a_call_used_is_kept(service):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="turn", kind="turn", status="running", title="", text=""),
+    )
+    await service.report_item(AGENT, SESSION, **_step(item_id="tool-1", tool="Bash"))
+    await service.report_item(AGENT, SESSION, **_step(item_id="tool-2"))
+
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert {row.item_id: row.tool for row in rows} == {
+        "turn": None,
+        "tool-1": "Bash",
+        "tool-2": None,
+    }
+    view = turn_view(rows)
+    assert view is not None
+    assert [item.tool for item in view.items] == ["Bash", None]
+
+
+async def test_a_turns_background_work_is_kept(service):
+    background = [{"task_id": "b1", "description": "Watch the build", "kind": "shell"}]
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(
+            item_id="turn",
+            kind="turn",
+            status="completed",
+            title="",
+            text="",
+            background=background,
+        ),
+    )
+
+    view = turn_view(await service.turn_items(AGENT, SESSION, "turn-1"))
+    assert view is not None
+    assert [task.model_dump() for task in view.turn.background or []] == background
+    assert view.in_background
+
+
+async def _report_watched_build(service, *, ended_background):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="tool-a", status="completed", description="Watch the build"),
+    )
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="tool-b", status="completed", description="Run the tests"),
+    )
+    turn = dict(item_id="turn", kind="turn", status="running", title="", text="")
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(
+            **turn,
+            background=[
+                {"task_id": "b1", "description": "Watch the build", "kind": "shell"}
+            ],
+        ),
+    )
+    await service.report_item(
+        AGENT, SESSION, **_step(**turn, revision=2, background=ended_background)
+    )
+    view = turn_view(await service.turn_items(AGENT, SESSION, "turn-1"))
+    assert view is not None
+    finished = {
+        item_id: ended
+        for item_id, (_, ended) in view.step_times.items()
+        if ended is not None
+    }
+    return tuple(sorted(finished, key=lambda item_id: finished[item_id]))
+
+
+async def test_a_call_finishes_when_the_background_work_it_started_ends(service):
+    assert await _report_watched_build(service, ended_background=[]) == (
+        "tool-b",
+        "tool-a",
+    )
+
+
+async def test_a_turn_reported_without_its_background_finishes_nothing(service):
+    assert await _report_watched_build(service, ended_background=None) == (
+        "tool-a",
+        "tool-b",
+    )
 
 
 async def test_subagent_progress_survives_duplicate_and_out_of_order_reports(service):

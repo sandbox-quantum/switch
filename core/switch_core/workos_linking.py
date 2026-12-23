@@ -22,8 +22,14 @@ the WorkOS directory (`workos_directory.py`).
   exactly one WorkOS user has its address, verified, and that user is linked
   to no other account. Every account is reported, and without `--apply`
   nothing is written.
+- `switch-link-workos user-ids [--apply]` writes each account's id onto the
+  WorkOS user it signs in as (`metadata.switch_user_id`), so someone looking a
+  person up in WorkOS finds the id switch-core logs them by. A sign-in through
+  AuthKit writes it too; this is for the accounts that have not signed in
+  since. Every identity is reported, and without `--apply` nothing is written.
+  It needs `GATEWAY_SIGN_IN_PROVIDER=workos`.
 
-Both need `WORKOS_API_KEY` and the gateway's sign-in configured against the
+All need `WORKOS_API_KEY` and the gateway's sign-in configured against the
 WorkOS environment, as the server does: run them with the settings the server
 signs in with after the move.
 """
@@ -50,10 +56,16 @@ from switch_core.db.audit import (
 from switch_core.db.engine import create_engine_from_config, create_session_factory
 from switch_core.db.models import OidcIdentity, Organization, User
 from switch_core.db.session_scope import organization_session
-from switch_core.db.stores.user_store import UserStore
+from switch_core.db.stores.user_store import OidcIdentityConflictError, UserStore
 from switch_core.organization_directory import DirectoryError
 from switch_core.outbound import guarded_async_client
 from switch_core.tenant_context import no_tenant
+from switch_core.workos_authkit import (
+    AuthKit,
+    AuthKitError,
+    AuthKitRefused,
+    switch_user_id_of,
+)
 from switch_core.workos_directory import WorkOSDirectory, applicable_customer_id
 
 logger = logging.getLogger(__name__)
@@ -396,6 +408,8 @@ async def _link(
     except IntegrityError:
         # A sign-in linked it meanwhile, which a live server does.
         return result(f"{which} was linked meanwhile, by a sign-in{note}", False)
+    except OidcIdentityConflictError as refused:
+        return result(f"{which} is not linked: {refused}{note}", False)
     email = workos_user.get("email")
     if workos_user.get("email_verified") is True and isinstance(email, str):
         # `user` was read on a session of its own; this one writes.
@@ -404,6 +418,79 @@ async def _link(
             raise RuntimeError(f"Account {user.id} was deleted while being linked")
         await user_store.record_email_verified(session, linked, email)
     return result(f"linked {which}{note}", True)
+
+
+@dataclass(frozen=True)
+class UserIdRecord:
+    """What writing one account's id onto its WorkOS user did, or would do."""
+
+    user_id: str
+    workos_user_id: str
+    outcome: str
+    written: bool
+
+
+async def record_user_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+    directory: WorkOSDirectory,
+    authkit: AuthKit,
+    issuer: str,
+    *,
+    apply: bool,
+) -> list[UserIdRecord]:
+    """Write each account's id onto the WorkOS user it signs in as under
+    `issuer`, where that user does not carry it already. Writes only when
+    `apply`. A run stopped partway is finished by running it again."""
+    with no_tenant():
+        async with session_factory() as session:
+            identities = [
+                (user_id, sub)
+                for user_id, sub in await session.execute(
+                    select(OidcIdentity.user_id, OidcIdentity.sub)
+                    .where(OidcIdentity.iss == issuer)
+                    .order_by(OidcIdentity.user_id, OidcIdentity.sub)
+                )
+            ]
+    results: list[UserIdRecord] = []
+    for user_id, sub in identities:
+        results.append(
+            await _record_user_id(directory, authkit, user_id, sub, apply=apply)
+        )
+        await asyncio.sleep(_PACE_SECONDS)
+    return results
+
+
+async def _record_user_id(
+    directory: WorkOSDirectory,
+    authkit: AuthKit,
+    user_id: str,
+    sub: str,
+    *,
+    apply: bool,
+) -> UserIdRecord:
+    def result(outcome: str, written: bool = False) -> UserIdRecord:
+        return UserIdRecord(user_id, sub, outcome, written)
+
+    workos_user = await directory.user(sub)
+    if workos_user is None:
+        return result("this WorkOS environment has no such user")
+    carried = switch_user_id_of(workos_user)
+    if carried == user_id:
+        return result("already carries it")
+    replacing = "" if carried is None else f" in place of {carried}"
+    if not apply:
+        return result(f"would write it{replacing}")
+    try:
+        await authkit.record_switch_user_id(sub, user_id)
+    except AuthKitRefused as refused:
+        if refused.status_code in (401, 403):
+            raise LinkingError(
+                "WorkOS refused to update a user with WORKOS_API_KEY "
+                f"({refused.message}). Does the key have permission to update "
+                "users?"
+            ) from refused
+        return result(f"not written: {refused.message}")
+    return result(f"wrote it{replacing}", True)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -438,6 +525,13 @@ def _parser() -> argparse.ArgumentParser:
             "first: the server's sign-in before the move"
         ),
     )
+    user_ids = commands.add_parser(
+        "user-ids",
+        help="write each account's id onto the WorkOS user it signs in as",
+    )
+    user_ids.add_argument(
+        "--apply", action="store_true", help="write them (default: report only)"
+    )
     return parser
 
 
@@ -449,7 +543,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
             "(GATEWAY_SIGN_IN_PROVIDER=workos, or GATEWAY_OIDC_*) configured "
             "against the WorkOS environment."
         )
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(config, "switch-link-workos")
     try:
         async with guarded_async_client(config.outbound_policy) as http:
             # Linking reads WorkOS and changes nobody's membership there.
@@ -470,6 +564,42 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                             arguments.organization_id,
                             arguments.workos_organization_id,
                             replace=arguments.replace,
+                        )
+                    )
+                    return 0
+                if arguments.command == "user-ids":
+                    if (
+                        not config.gateway_workos_sign_in
+                        or config.workos_client_id is None
+                    ):
+                        raise LinkingError(
+                            "switch-link-workos user-ids needs "
+                            "GATEWAY_SIGN_IN_PROVIDER=workos."
+                        )
+                    records = await record_user_ids(
+                        session_factory,
+                        directory,
+                        AuthKit(
+                            http,
+                            config.workos_api_key,
+                            config.workos_api_url,
+                            config.workos_client_id,
+                        ),
+                        issuer,
+                        apply=arguments.apply,
+                    )
+                    for record in records:
+                        print(
+                            f"{record.user_id}\t{record.workos_user_id}\t"
+                            f"{record.outcome}"
+                        )
+                    print(
+                        f"{sum(record.written for record in records)} written, "
+                        f"{len(records)} identities from {issuer}"
+                        + (
+                            ""
+                            if arguments.apply
+                            else " (report only: pass --apply to write)"
                         )
                     )
                     return 0
@@ -494,7 +624,7 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     from_issuer=from_issuer,
                     apply=arguments.apply,
                 )
-            except (LinkingError, DirectoryError) as error:
+            except (LinkingError, DirectoryError, AuthKitError) as error:
                 print(error, file=sys.stderr)
                 return 1
             for link in links:

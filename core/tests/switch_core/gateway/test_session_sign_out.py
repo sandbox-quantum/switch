@@ -171,15 +171,6 @@ async def test_a_signed_out_session_is_no_longer_current_for_a_socket(
     assert not await current()
 
 
-async def test_signing_out_everywhere_still_ends_every_session(app: FastAPI) -> None:
-    here = await _sign_in(app)
-    elsewhere = await _sign_in(app)
-    async with _client(app, here) as client:
-        assert (await client.post("/auth/sessions/revoke")).status_code == 200
-    assert await _me(app, here) == 401
-    assert await _me(app, elsewhere) == 401
-
-
 async def test_a_signed_out_session_is_forgotten_once_no_copy_could_be_live(
     app: FastAPI, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:

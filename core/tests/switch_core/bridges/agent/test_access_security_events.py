@@ -4,18 +4,19 @@ it, so a log monitor can count one agent's access."""
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.definitions import list_all_rooms
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import TENANT_ZERO_ID
@@ -81,8 +82,16 @@ async def test_a_file_an_agent_fetches_is_logged_and_a_refused_one_is_not(
         ),
     )
     member = AsyncMock()
+    has_attachment = AsyncMock(return_value=True)
+
+    @asynccontextmanager
+    async def bound_session():
+        yield None
+
     core = SimpleNamespace(
         require_room_member=member,
+        _bound_session=bound_session,
+        message_store=SimpleNamespace(has_attachment=has_attachment),
         client_lifecycle=SimpleNamespace(
             get_tenant_agent=lambda _agent_id, _tenant_id: client
         ),
@@ -92,6 +101,12 @@ async def test_a_file_an_agent_fetches_is_logged_and_a_refused_one_is_not(
         await AgentCore.download_media(
             cast(Any, core), AGENT, "room-1", "switch-media://a"
         )
+        has_attachment.return_value = False
+        with pytest.raises(ValueError, match="not found in room"):
+            await AgentCore.download_media(
+                cast(Any, core), AGENT, "room-1", "switch-media://other-room"
+            )
+        has_attachment.return_value = True
         member.side_effect = PermissionError("not a member")
         with pytest.raises(PermissionError):
             await AgentCore.download_media(

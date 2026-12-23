@@ -6,13 +6,8 @@ import DataTable, { type TableColumn, TableEmptyState } from "../../../component
 import ConfirmDialog from "../../../components/ConfirmDialog";
 import RowActionsMenu, { type RowAction } from "../../../components/RowActionsMenu";
 import { useAuth } from "../../../data/AuthContext";
-import {
-  type OrganizationWorkspace,
-  archiveOrganizationWorkspace,
-  renameOrganizationWorkspace,
-  restoreOrganizationWorkspace,
-  setOrganizationWorkspaceAdmins,
-} from "../../../data/api";
+import type { OrganizationWorkspace } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { EM_DASH, TABULAR_SX, formatDate } from "../../../theme/format";
 import { adminsNotice, archiveWorkspaceBody } from "./copy";
 import ManageAdminsDialog from "./ManageAdminsDialog";
@@ -62,8 +57,8 @@ function StatsCell({ row }: { row: OrganizationWorkspace }) {
       <Stat
         icon={<DoorOpen size={18} />}
         count={row.rooms}
-        singular="room"
-        plural="rooms"
+        singular="room in this workspace"
+        plural="rooms in this workspace"
       />
     </Stack>
   );
@@ -86,7 +81,7 @@ function AdminsCell({ admins }: { admins: readonly string[] }) {
   if (admins.length === 0) {
     return (
       <Tooltip title={NO_ADMINS_REASON}>
-        <Typography variant="body2" color="text.secondary" aria-label={NO_ADMINS_REASON}>
+        <Typography variant="body2" aria-label={NO_ADMINS_REASON} sx={{ color: "text.secondary" }}>
           {EM_DASH}
         </Typography>
       </Tooltip>
@@ -102,7 +97,7 @@ function AdminsCell({ admins }: { admins: readonly string[] }) {
     <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
       <Typography variant="body2">{shown}</Typography>
       <Tooltip title={all}>
-        <Typography variant="body2" color="text.secondary" aria-label={all}>
+        <Typography variant="body2" aria-label={all} sx={{ color: "text.secondary" }}>
           +{rest}
         </Typography>
       </Tooltip>
@@ -162,7 +157,7 @@ export default function WorkspacesTable({
 
   const restore = async (workspace: OrganizationWorkspace) => {
     try {
-      const result = await restoreOrganizationWorkspace(workspace.id);
+      const result = await workspaceClient.restoreOrganizationWorkspace(workspace.id);
       onNotice(`Restored ${result.name}.`);
       await onChanged();
     } catch (err) {
@@ -171,19 +166,19 @@ export default function WorkspacesTable({
   };
 
   const archive = async (workspace: OrganizationWorkspace) => {
-    const result = await archiveOrganizationWorkspace(workspace.id);
+    const result = await workspaceClient.archiveOrganizationWorkspace(workspace.id);
     onNotice(`Archived ${result.name}.`);
     await onChanged();
   };
 
   const rename = async (workspace: OrganizationWorkspace, name: string) => {
-    const result = await renameOrganizationWorkspace(workspace.id, name);
+    const result = await workspaceClient.renameOrganizationWorkspace(workspace.id, name);
     onNotice(`Renamed to ${result.name}.`);
     await onChanged();
   };
 
   const saveAdmins = async (workspace: OrganizationWorkspace, userIds: string[]) => {
-    const result = await setOrganizationWorkspaceAdmins(workspace.id, userIds);
+    const result = await workspaceClient.setOrganizationWorkspaceAdmins(workspace.id, userIds);
     onNotice(adminsNotice(result.name, result.admins.length));
     await onChanged();
   };

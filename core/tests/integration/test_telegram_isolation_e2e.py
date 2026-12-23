@@ -460,7 +460,7 @@ async def test_a_room_cannot_be_bound_to_another_organisations_chat(
                 bridge_id=bridge_a,
                 external_channel_id=str(chat_b["id"]),
                 acting_user_id=None,
-                acting_is_admin=True,
+                acting_is_operator=True,
             )
 
     assert str(chat_b["id"]) not in await _scoped(

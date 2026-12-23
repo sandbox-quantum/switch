@@ -19,6 +19,7 @@ import {
   bundleIdentity,
   type OpenAgentStream,
   readSharedCredentials,
+  SKILL_INDEX_FILE,
 } from '@switch-console/agent-providers';
 import {
   SERVICE_ACCOUNT_KEY_FIXTURE,
@@ -217,6 +218,49 @@ describe('InProcessRuntime', () => {
       health: null,
     });
     expect(opened[0]!.signal.aborted).toBe(true);
+  });
+
+  it('says when the skill index beside an agent’s config is there but doesn’t read', async () => {
+    const root = join(dir, 'data', 'watchers', 'agent-1');
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'config.json'), JSON.stringify(template()));
+    const observe = () => observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null);
+    expect((await observe()).skillIndex).toBe('missing');
+    writeFileSync(join(root, SKILL_INDEX_FILE), '{"index": ');
+    expect((await observe()).skillIndex).toBe('damaged');
+    writeFileSync(join(root, SKILL_INDEX_FILE), JSON.stringify({ index: { skills: [], own: [] } }));
+    expect((await observe()).skillIndex).toBe('present');
+  });
+
+  it('observes an agent whose config from before is too large to read, and only that', async () => {
+    const root = join(dir, 'data', 'watchers', 'agent-1');
+    mkdirSync(root, { recursive: true });
+    const big = template();
+    big.execution!.skills = [{ name: 'big', content: 'x'.repeat(1024 * 1024) }];
+    writeFileSync(join(root, 'config.json'), JSON.stringify(big));
+    expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
+      configured: null,
+      configProblem: 'too_large',
+    });
+    // One it can't parse is never taken for a large one: it is left alone.
+    writeFileSync(join(root, 'config.json'), '{"session":');
+    expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
+      configured: null,
+      configProblem: 'damaged',
+    });
+    // Valid JSON of the wrong shape is damaged too, not a newer one's.
+    for (const text of ['{}', 'null', JSON.stringify({ ...template(), session: undefined })]) {
+      writeFileSync(join(root, 'config.json'), text);
+      expect(
+        (await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).configProblem
+      ).toBe('damaged');
+    }
+    // Only keys it doesn't know mean a newer one's.
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ ...template(), fromLater: true }));
+    expect(await observeOnDisk(dataLayout(join(dir, 'data')), 'agent-1', null)).toMatchObject({
+      configured: null,
+      configProblem: 'newer',
+    });
   });
 
   it('restarts into a new provider or directory, replacing the saved configuration', async () => {
@@ -611,6 +655,18 @@ describe('box mode (InProcessBox)', () => {
       gateway: { ...gateway, token: 'not-a-gateway-token' },
     });
     expect(parseRelayCredentials(forged, 'agent-1')).toEqual(RELAY);
+  });
+
+  it('round-trips the controller that opens secrets over the hub, and writes none when there is none', () => {
+    const named = relayCredentialsBody('agent-1', { ...RELAY, controllerId: 'controller-1' });
+    expect(JSON.parse(named).env.SWITCH_CONTROLLER_ID).toBe('controller-1');
+    expect(parseRelayCredentials(named, 'agent-1')).toEqual({
+      ...RELAY,
+      controllerId: 'controller-1',
+    });
+    const plain = relayCredentialsBody('agent-1', RELAY);
+    expect(JSON.parse(plain).env).not.toHaveProperty('SWITCH_CONTROLLER_ID');
+    expect(parseRelayCredentials(plain, 'agent-1')).toEqual(RELAY);
   });
 
   it('answers a provider check the same way, in its own process group', async () => {

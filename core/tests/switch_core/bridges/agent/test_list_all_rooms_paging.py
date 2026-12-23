@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import Room, Tenant
 from switch_core.db.stores.room_store import RoomStore
@@ -47,7 +48,9 @@ def _list(session_factory: async_sessionmaker[AsyncSession], **kwargs: object):
     protocol = SimpleNamespace(
         session_factory=session_factory,
         room_store=RoomStore(),
-        _resolve_acting_identity=AsyncMock(return_value=(None, "owner-1", True)),
+        _resolve_acting_identity=AsyncMock(
+            return_value=(None, Principal("owner-1", is_admin=True, is_operator=True))
+        ),
     )
     defaults: dict[str, object] = {
         "include_archived": False,

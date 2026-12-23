@@ -24,13 +24,8 @@ import DataTable, {
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import { TransferOwnershipDialog } from "../../components/TransferOwnershipSection";
 import { useAuth } from "../../data/AuthContext";
-import {
-  deleteReferenceType,
-  loadOwnedReferenceTypes,
-  loadReferenceTypes,
-  type ReferenceTypeDetail,
-  updateReferenceType,
-} from "../../data/api";
+import type { ReferenceTypeDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import {
   ACCESS_HELPERS_FOR_OTHERS,
   ACCESS_LEVELS,
@@ -43,6 +38,9 @@ import { MONO_SX } from "../../theme/format";
 import { useLoad } from "../workspace/useLoad";
 import { INSTRUCTIONS_DISCLOSURE } from "./CreateReferenceTypeDialog";
 import { ListBody, TruncatedText, createdColumn, useRefetchOnRefresh } from "./resourceList";
+
+const listOwnedReferenceTypes = () => resourcesClient.ownedReferenceTypes();
+const listReferenceTypes = () => resourcesClient.referenceTypes();
 
 interface Props {
   refreshKey: number;
@@ -85,8 +83,8 @@ export default function ReferenceTypesTab({ refreshKey }: Props) {
   const { session, capabilities } = useAuth();
   const workspace = session?.tenant?.name ?? "this workspace";
   const administers = capabilities.administersWorkspace;
-  const visible = useLoad(loadReferenceTypes);
-  const stored = useLoad(loadOwnedReferenceTypes);
+  const visible = useLoad(listReferenceTypes);
+  const stored = useLoad(listOwnedReferenceTypes);
   const refetchVisible = visible.refetch;
   const refetchStored = stored.refetch;
   const refreshBoth = useCallback(() => {
@@ -170,7 +168,7 @@ export default function ReferenceTypesTab({ refreshKey }: Props) {
         headerName: "Slug",
         width: 220,
         renderCell: ({ row }) => (
-          <Stack direction="row" alignItems="center" spacing={1} sx={{ minWidth: 0, height: "100%" }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", minWidth: 0, height: "100%" }}>
             <Box component="span" title={row.type} sx={{ ...MONO_SX, overflow: "hidden", textOverflow: "ellipsis" }}>
               {row.type}
             </Box>
@@ -291,7 +289,7 @@ export default function ReferenceTypesTab({ refreshKey }: Props) {
         }
         onConfirm={async () => {
           if (!deleting) return;
-          await deleteReferenceType(deleting.type);
+          await resourcesClient.deleteReferenceType(deleting.type);
           refreshBoth();
         }}
         onClose={() => setDeleting(null)}
@@ -325,7 +323,7 @@ function EditReferenceTypeDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await updateReferenceType(referenceType.type, {
+      await resourcesClient.updateReferenceType(referenceType.type, {
         display_name: displayName,
         instructions,
         value_hint: valueHint,

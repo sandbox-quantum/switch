@@ -171,7 +171,7 @@ export function accountInitials(user: { name: string; email: string } | null): s
 
 const NavRailContent = observer(function NavRailContent() {
   const location = useLocation();
-  const { user, session, isOperator, capabilities, logout, logoutEverywhere } = useAuth();
+  const { user, session, isOperator, capabilities, logout } = useAuth();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // What the menu last failed to do: signing out.
@@ -346,13 +346,6 @@ const NavRailContent = observer(function NavRailContent() {
         <MenuItem onClick={() => signOut(logout, "Couldn't sign out")} sx={{ gap: 1 }}>
           <LogOut size={16} />
           Sign out
-        </MenuItem>
-        <MenuItem
-          onClick={() => signOut(logoutEverywhere, "Couldn't sign out of every device")}
-          sx={{ gap: 1 }}
-        >
-          <LogOut size={16} />
-          Sign out of all devices
         </MenuItem>
       </Menu>
 

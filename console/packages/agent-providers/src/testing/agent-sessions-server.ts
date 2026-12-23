@@ -15,7 +15,10 @@ export type AgentSessionsCall = { method: string; path: string; body: unknown };
  * unreachable Switch would, and `state.refusesUsage` refuses an activity row
  * carrying usage with 422, as a server that predates it does, and
  * `state.refusesDelivery` one saying how a message sent mid-turn was delivered,
- * and `state.refusesCancelled` does the same for a turn row that says `cancelled`.
+ * and `state.refusesStatusLine` one carrying a step's description, or a turn's
+ * token count or background work, and `state.refusesTool` one carrying the
+ * name of the tool a call invoked, and `state.refusesCancelled` does the same
+ * for a turn row that says `cancelled`.
  * `state.startUnknown` answers a session start report with a bare 404, as a
  * server that predates that route does, and `state.startRefused` refuses one
  * with 422.
@@ -25,10 +28,14 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
   const state = {
     outcomes,
     unavailable: false,
+    failNextActivity: false,
     refusesUsage: false,
     refusesSubagent: false,
     refusesDelivery: false,
     refusesCancelled: false,
+    refusesStatusLine: false,
+    refusesTool: false,
+    refusesTargetRoom: false,
     startUnknown: false,
     startRefused: false,
   };
@@ -55,10 +62,31 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
     }
     if (path.endsWith('/activity')) {
       const body = calls.at(-1)!.body as Record<string, unknown>;
+      if (state.failNextActivity && body.kind === 'tool-activity') {
+        state.failNextActivity = false;
+        return new Response('unavailable', { status: 503 });
+      }
       if (state.refusesSubagent && 'subagent' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesDelivery && 'delivery' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+      if (
+        state.refusesStatusLine &&
+        ['description', 'output_tokens', 'background'].some((key) => key in body)
+      )
+        return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+      if (state.refusesTool && 'tool' in body)
+        return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+      if (state.refusesTargetRoom && 'target_room_id' in body)
+        return Response.json(
+          { detail: [{ type: 'extra_forbidden', loc: ['body', 'target_room_id'] }] },
+          { status: 422 }
+        );
+      if (typeof body.target_room_id === 'string' && body.target_room_id.length > 200)
+        return Response.json(
+          { detail: [{ type: 'string_too_long', loc: ['body', 'target_room_id'] }] },
+          { status: 422 }
+        );
       if (state.refusesUsage && 'usage' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesCancelled && body.status === 'cancelled')

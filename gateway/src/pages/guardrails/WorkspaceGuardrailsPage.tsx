@@ -2,9 +2,11 @@ import { Alert, Box, Button, CircularProgress, Link, Typography } from "@mui/mat
 import type { ReactNode } from "react";
 import { Link as RouterLink } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { loadWorkspaceGuardrails } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 import GuardrailPolicyCard from "./GuardrailPolicyCard";
+
+const loadWorkspaceGuardrails = (...args: Parameters<typeof workspaceClient.workspaceGuardrails>) => workspaceClient.workspaceGuardrails(...args);
 
 const ORGANIZATION_GUARDRAILS = "/settings/org/guardrails";
 
@@ -52,13 +54,13 @@ export default function WorkspaceGuardrailsPage() {
       <Box sx={{ mb: 3 }}>
         <Typography variant="h5">Guardrails</Typography>
         {configured ? (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
             Switch Trust checks every message in {workspace}.
             {capabilities.administersOrganization && <> Edit in {editLink("organization settings")}.</>}
           </Typography>
         ) : (
           data !== null && (
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
               No guardrails configured. Guardrails are configured at the {editLink("organization level")}.
             </Typography>
           )

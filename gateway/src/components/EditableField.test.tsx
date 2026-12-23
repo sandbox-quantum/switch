@@ -31,6 +31,16 @@ describe("EditableField", () => {
     expect(screen.queryByText("An org admin or a workspace admin can change this.")).toBeNull();
   });
 
+  it("keeps the read-only box out of the way: out of the tab order, with no caret or focus ring", () => {
+    render(field({ canEdit: false }));
+
+    expect(box().tabIndex).toBe(-1);
+    expect(getComputedStyle(box()).caretColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+    expect(getComputedStyle(box()).cursor).toBe("default");
+    act(() => box().focus());
+    expect(box().closest(".Mui-focused")).toBeNull();
+  });
+
   it("gives someone who may not change it no pencil, and says who can", () => {
     render(field({ canEdit: false }));
 

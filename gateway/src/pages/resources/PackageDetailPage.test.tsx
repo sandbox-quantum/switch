@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PackageDetail } from "../../data/api";
+import type { PackageDetail } from "@switch-console/switch-client/contracts/resources";
 import { useAuth } from "../../data/AuthContext";
 import { answerFetch } from "../../test/answerFetch";
 import PackageDetailPage from "./PackageDetailPage";
@@ -12,6 +12,7 @@ const PKG: PackageDetail = {
   id: "p1",
   owner_id: "u1",
   owner_name: "Ada",
+  owner_in_workspace: true,
   read_visibility: "public",
   write_visibility: "private",
   name: "Onboarding",
@@ -68,7 +69,7 @@ describe("PackageDetailPage", () => {
     await screen.findByDisplayValue("Onboarding");
     expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete package" })).toBeNull();
-    expect(screen.queryByText(/Only they or a workspace admin can change it/)).toBeNull();
+    expect(screen.queryByText(/Only they can change it/)).toBeNull();
   });
 
   it("says whose a package the viewer can't change is", async () => {
@@ -78,7 +79,7 @@ describe("PackageDetailPage", () => {
     });
     show();
 
-    expect(await screen.findByText("This package belongs to Grace. Only they or a workspace admin can change it.")).toBeTruthy();
+    expect(await screen.findByText("This package belongs to Grace. Only they can change it.")).toBeTruthy();
   });
 
   it("asks before deleting, with nothing said about packages a package is not in", async () => {

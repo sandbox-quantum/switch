@@ -36,11 +36,14 @@ POST /v1/management/controllers/enroll               auth: one of the proofs bel
          | { kind: "machine_secret", assertion: string }  // Switch EC2, from the boot secret
     controller: { kind: "console" | "daemon" | "ec2", name: string, platform: Platform, version: string },
     public_key: { alg: "X25519", key: base64 } }     // used to seal provider logins to this controller
-  → 201 { controller_id: string, credential: string } // credential returned once, stored in the local secret store
+  → 201 { controller_id: string, credential: string, // credential returned once, stored in the local secret store
+           adopted: boolean,                         // took over this device's existing controller
+           workspace: { id: string, name: string } } // the code's workspace; the CLI keeps one data folder per workspace
 
 POST /v1/management/controllers/{id}/token           auth: none (credential in body)
   { credential: string }
-  → 200 { access_token: string, expires_at: Time }    // about 1h. Claims: controller_id, owner_id, tenant_id
+  → 200 { access_token: string, expires_at: Time,     // about 1h. Claims: controller_id, owner_id, tenant_id
+           workspace: { id: string, name: string } } // the controller's workspace, for one enrolled before enroll named it
 
 POST /v1/management/controllers/{id}/credential/rotate   → 200 { credential: string }
 PATCH /v1/management/controllers/{id}                     auth: the controller's access token
@@ -122,7 +125,8 @@ PUT /v1/management/controllers/{id}/status
   → 200 {
       assignment_revision: number,                 // tells the controller if it's behind
       report_within_s: number,
-      controller_release: ControllerRelease | null // the release to run; null = none named
+      controller_release: ControllerRelease | null, // the release to run; null = none named
+      feature_flags?: Record<string, boolean>      // the deployment's flags a controller acts on itself
     }
 ```
 
@@ -141,12 +145,42 @@ version downloads the package, refuses it unless its SHA-256 matches, and instal
 it and restarts once no agent session is in the middle of a turn (idle sessions
 are restarted with it and resume their conversations). It says how that is going in
 its report's `update` (`{ target, state, problem? }`), which Core stores with the
-rest of the report. Rolling back is pointing the setting at the previous
-release's package. A controller older than the field ignores it. A controller
+rest of the report. A controller refuses an older version (old releases stay
+validly signed), so rolling a machine back is done on the machine, by installing
+the older release there. A controller older than the field ignores it. A controller
 Switch Console updates is always told null: one of kind `console` (Console's own),
 or one whose last status said `controller.updated_by: "console"` (one Console runs
 on an SSH host, which enrolls as a `daemon`). It ships with Console and updates
 with it.
+
+**Release lines.** A version is on the stable line (`x.y.z`) or the prerelease
+line (`x.y.z-<prerelease>`). Core names a release only when the version the
+controller last reported and the named one parse and are on the same line;
+otherwise `controller_release` is null, and the owner's views say why
+(`release_withheld`). A development build ranks below the stable release it
+follows, so following across the line by version order would install older
+code. A controller with the rule refuses a release on the other line itself
+too, reporting `update: {state: "failed", problem}`: it is what protects it
+from a server without the rule. Both sides read the ordering and line vectors
+in `properties/contracts/controller-release-vectors.json`.
+
+**A release that doesn't start.** A self-updating controller run by the
+systemd user unit `install-service` wrote arms a start guard before switching
+releases (the agent controller README, "The start guard"). When the new release
+isn't confirmed by its first `200` from this endpoint within 120 s, or its
+service fails or keeps restarting, the guard puts the previous release back,
+which then reports `update: {target, state: "failed", problem}` with the
+reason (for example "0.33.4 was installed but did not start (exit code 2)").
+It holds that release back for a day (an hour for other failures); a release
+named again with another `sha256` is a new attempt. Nothing new on the wire:
+the guard works from the controller's own disk.
+
+`feature_flags` carries the flags a controller acts on itself
+(`CONTROLLER_FEATURE_FLAGS` in Core), each on or off: today only `grok_build`,
+which makes the `cursor` provider Grok Build on the machine (it looks for
+`grok` before Cursor's `agent`, installs Grok Build's CLI and takes an xAI API
+key). A controller treats a flag it is not sent as off, and one older than the
+field ignores it.
 
 ```ts
 type StatusReport = {
@@ -155,7 +189,7 @@ type StatusReport = {
   controller: {
     version: string; protocol: 1; assignment_revision: number
     updated_by?: "self" | "console"    // who moves it onto another release: itself, following controller_release, or Switch Console, which runs it and replaces its bundle. Absent from older controllers
-    features?: string[]                // what it can do, since every controller reports the same version: "provider.login.browser" (it runs a provider.login with method "browser"). At most 32, each matching ^[a-z0-9][a-z0-9._-]{0,63}$. Absent from older controllers, which can do none of them
+    features?: string[]                // what it can do, since every controller reports the same version: "provider.login.browser" (it runs a provider.login with method "browser"), "controller.restart" (it runs a controller.restart: Switch Console or a service starts it again), "controller.unsupervised" (it runs by hand and refuses a controller.restart with not_supervised; releases older than both list neither). At most 32, each matching ^[a-z0-9][a-z0-9._-]{0,63}$. Absent from older controllers, which can do none of them
   }
   machine: {
     platform: Platform
@@ -170,7 +204,7 @@ type StatusReport = {
   update?: {                           // why it does not run controller_release yet. Absent when it does, and from older controllers
     target: string                     // the version it is moving to
     state: "waiting_idle" | "failed" | "restart_needed"   // waiting_idle: a session on the machine is in the middle of a turn
-    problem?: string                   // human-readable, when it failed
+    problem?: string                   // human-readable, when it failed: also after the start guard put the previous release back
   }
 }
 
@@ -267,7 +301,7 @@ GET /agents/{agent_id}/service-grants                auth: controller token acti
   → 200 { grants: ServiceGrant[] }
 
 POST /agents/{agent_id}/service-tokens/{service}     auth: as above. No body
-  → 200 { token: string, expires_at: Time | null, expires_in: number | null, use_until: Time, resources: ServiceResources, grant_revision: number }
+  → 200 { token: string, expires_at: Time | null, expires_in: number | null, use_until: Time, resources: ServiceResources, grant_revision: number, missing_repositories: { name: string | null, reason: string | null }[] }
                                                      // Cache-Control: no-store. Every issuance is recorded
   → 403 grant_missing | not_assigned | forbidden     // forbidden also: the service is switched off on this server
   → 404 connector_not_connected | not_found          // not_found: no such service
@@ -278,6 +312,7 @@ POST /agents/{agent_id}/service-tokens/{service}     auth: as above. No body
 
 - **`expires_in`** is the token's remaining life in seconds, as Core counts it. Time the token from when the answer arrived, not by comparing `expires_at` with your own clock.
 - **`use_until`** is when to ask again: `expires_at`, or an hour after the issue if that is sooner. A token may outlive it (a service whose tokens live longer than an hour), but it is not used past it, so Core's checks run at least hourly. Both fields are additive; a holder that predates them keeps using `expires_at`.
+- **`missing_repositories`** names each repository a GitHub grant chose that this token does not reach now, with why (`not_in_installation`, `app_not_installed`, `sso_hidden`, `suspended`, `other_account`, `not_writable`, `unreachable`); empty for every other grant. A host tells the session when a command reaches for one, rather than calling it ungranted. Additive.
 - **A pasted credential** (a token or keys the owner pasted in place of an OAuth sign-in) has no expiry Core knows: its vendor ends it. `expires_at` and `expires_in` are null, and `use_until`, an hour after the issue, is always present with them; hold the credential until then. Core checks it at the vendor on every issue. A holder from before null expiries refuses such an answer as not a token, so the service fails in its sessions rather than running on a credential it cannot time.
 - **Minted and pass-through tokens.** GitHub's token is minted for the one request and lives at most an hour. A pass-through service hands out its owner's own access token, shared by every agent they grant; it cannot be revoked per agent, and Core renews it while at least 15 minutes remain.
 
@@ -351,7 +386,7 @@ type SealedLogin = {
 ```
 
 - **The key.** The controller makes an X25519 keypair at enrollment and sends `public_key`. A controller enrolled before then registers it once with `PATCH /v1/management/controllers/{id}` `{ public_key }`. A different key afterwards is refused (409): the machine is enrolled again. A controller that keeps no secrets across starts (its credential handed over by a parent) registers none, and uses only the machine's own logins.
-- **Sealing.** The owner's client (Console) seals `{ kind: "api-key" | "setup-token" | "auth-json" | "vertex", credential }` to that key (a `vertex` login, Claude or Antigravity only, holds `{"v": 1, "project", "region", "credentials"}` as JSON, `credentials` being a Google service account key or `authorized_user` sign-in): an ephemeral X25519 key, `HKDF-SHA256(shared, salt = ephemeral public ‖ controller public, info = "switch provider login v1")`, and AES-256-GCM with `aad = "switch-provider-login-v1\n<controller id>\n<provider>"`. The server checks the envelope's shape and that `key_id` names the machine's current key, stores only the ciphertext, and can never open it. The same construction is in `core/switch_core/management/sealed_logins.py` (checks) and `@switch-console/agent-providers` `sealed-login.ts` (seal and open).
+- **Sealing.** The owner's client (Console) seals `{ kind: "api-key" | "setup-token" | "auth-json" | "vertex", credential }` to that key (a `vertex` login, Claude or Antigravity only, holds `{"v": 1, "project", "region", "credentials"}` as JSON, `credentials` being a Google service account key or `authorized_user` sign-in): an ephemeral X25519 key, `HKDF-SHA256(shared, salt = ephemeral public ‖ controller public, info = "switch provider login v1")`, and AES-256-GCM with `aad = "switch-provider-login-v1\n<controller id>\n<provider>"`. The server checks the envelope's shape and that `key_id` names the machine's current key, stores only the ciphertext, and can never open it. The same construction is in `core/switch_core/sealed_envelope.py` (checks) and `@switch-console/agent-providers` `sealed-login.ts` (seal and open).
 - **On demand.** The owner gives a machine a login with `PUT /gateway/management/controllers/{id}/provider-logins/{provider}` `{ sealed }`, which answers `{ login: { provider, revision, key_id, updated_at }, operation }`. The operation is `provider.login` `{ provider, method: "sealed", revision }`: the controller fetches the login, opens it, checks the provider signs in with it, and reports `succeeded` with its provider status, or `failed` with `provider_login_missing`, `provider_login_expired` or `internal`. `GET …/provider-logins` lists what was given (never the ciphertext). `DELETE …/provider-logins/{provider}` takes it back and queues `provider.recheck`. Revoking the machine deletes its logins.
 - **Browser sign-in.** The owner has the machine sign a provider in itself with `POST /gateway/management/controllers/{id}/provider-logins/{provider}/browser`, which answers `{ operation }`: `provider.login` `{ provider, method: "browser" }`. Starting another for the same provider there cancels the one running. The controller runs the provider's own sign-in (Claude Code: `claude setup-token`, under a terminal; Codex: `codex login --device-auth`, with a `CODEX_HOME` of its own; OpenCode: `opencode auth login` with its ChatGPT device-code method, under XDG folders of its own; Cursor: `agent login`; Antigravity: `agy acp --login`) and reports `progress` every couple of seconds with `sign_in` once the CLI printed its page. The owner opens `url` in a browser; for Codex and OpenCode they type `user_code` there, for Cursor they only sign in, for Claude Code and Antigravity they paste the code the page shows (for Antigravity, or the page's full address) back with `POST /gateway/management/operations/{op_id}/sign-in-code` `{ code }` (the owner's alone, printable ASCII on one line, once per sign-in, and only while `needs_code`), which the controller types in when its next `progress` answers with it. The CLI ends with a setup token (Claude Code) or an `auth.json` (Codex and OpenCode, read and then removed): the controller seals it to its own key, keeps it with `PUT /v1/management/operations/{op_id}/provider-login` (only while it holds that operation), and then takes it up exactly as a login given on demand, reporting the result the same way. So it outlives the controller and is withdrawn with `DELETE …/provider-logins/{provider}`. Cursor and Antigravity keep the login inside their own CLI (the system keychain, or a file in the user's profile without one), the only place they read such a sign-in from: the controller keeps nothing with Switch, checks the provider, and reports the result; the machine is signed in as if by hand, and is signed out there, not from Switch. The sign-in is ended after 10 minutes, when the operation is cancelled, and when the controller stops; a code the CLI refuses fails it at once with the CLI's words. A cloud device (`kind: "ec2"`) signs in each of the five this way; any other provider is refused (422) and takes a login given on demand instead. There the provider gateway fronts Claude Code's setup token and Codex's and OpenCode's ChatGPT sign-in, so its agents' CLIs never hold those. Cursor's and Antigravity's sign-in runs with a home of its own and the box puts the login files it wrote in its agents' home (`kept-logins.ts` in the controller's box mode), so for those two the agents hold the real login; Switch keeps nothing of it and can't withdraw it.
 - The controller **prefers a local login** (`auth_source: "local"`). It uses a sealed one (`auth_source: "sealed"`) only for a provider it has no local login for, and only once the provider signs in with it. An agent using one gets it with its relay credentials, and is restarted when the login changes or is withdrawn.
@@ -497,10 +532,12 @@ The personal agent relays that reason to the user as is.
 | `connector_not_connected` / `connector_revoked` | tokens | User hasn't connected the service, or revoked it |
 | `grant_missing` | tokens | The agent has no grant for that service |
 | `grant_account_changed` | tokens | The owner re-linked a different account at the vendor; the grant must be made again |
+| `grant_no_access` | tokens | The grant reaches none of what it chose now (a GitHub App that reaches none of its repositories); its owner can fix it, and asking again later may succeed |
 | `forbidden` | any | Authenticated, but not allowed this action, and `message` says why |
 | `definition_invalid` | status | The definition can't be applied, and `detail` says why |
 | `repo_clone_failed` | status | Clone or worktree failed |
 | `crash_loop` | status | 5 restarts in 10 minutes, stopped retrying |
+| `config_too_large` | status | The agent's config would be larger than its host reads (1 MiB); not written, the agent runs as it was |
 | `out_of_memory` | status | Killed by the memory limit |
 | `disk_full` / `capacity_exceeded` | status, placement | No disk / no session slots |
 | `controller_offline` | placement | Target is not `online`, or its last status is stale |

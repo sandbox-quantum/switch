@@ -1,0 +1,7235 @@
+{
+  "contract_version": 1,
+  "openapi": "3.1.0",
+  "paths": {
+    "/agent-secrets": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/deliveries": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/requests": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agent-secrets/requests/{request_id}/decline": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}/expiry": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}/grants/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}/note": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-sessions/approvals": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/avatar-settings": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agents/by-name/{agent_name}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_name",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/icon-choices": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/known-types": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agents/register": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/register-known-bulk": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/register-other": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/addressing-policy": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/can-manage-agents": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/description": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/display-name": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/icon": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/key/rotate": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/mid-turn-delivery": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/name": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/options": {
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/room-skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/service-grants": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/service-grants/{service}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/service-grants/{service}/check": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/service-grants/{service}/drop": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/skills/{skill_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/suspend": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/unsuspend": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api-keys": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api-keys/workspace": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api-keys/{key_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/api-keys/{key_id}/reveal": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/config": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/email/confirm": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/email/confirmation": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/handoff": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/auth/handoff/peek": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/handoff/redeem": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/login": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/logout": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/me": {
+      "DELETE": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "progress",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/me/deletion": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/me/free-beta-seen": {
+      "PUT": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/me/identities": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/me/identities/pending": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/me/license": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/me/password": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/me/reset-test-account": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/me/start-over": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/me/team-survey": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/oidc/callback": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/oidc/exchange": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/oidc/login": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "authkit_provider",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "challenge",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "next",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "referral",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "restart",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "return_to",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/auth/refresh": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/session": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/sessions/revoke": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/auth/signup": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/chats": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/activity/events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/agent-candidates": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "groupId",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomId",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/archived": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/activity": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/agents": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/agents/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/archive": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/attachments": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/cards/{card_id}/press": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "card_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/commands": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/controls": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "202",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/hidden": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/items": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/items/{item_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/items/{item_id}/pass": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/media": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "uri",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/members": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/members/{member_user_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "member_user_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/messages": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "beforeSeq",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/read": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/threads/{root_id}/messages": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "root_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "beforeSeq",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/unarchive": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/chats/{room_id}/warm": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "202",
+          "422"
+        ]
+      }
+    },
+    "/collaborations": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/slack": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/collaborations/setup/slack/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/account": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/server": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/types": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/default": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/directory": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities/require-confirmation": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities/unconfirmed": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities/{external_user_row_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "external_user_row_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities/{external_user_row_id}/code": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "external_user_row_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities/{external_user_row_id}/request": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "external_user_row_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/identities/{external_user_row_id}/verify-session": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "external_user_row_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/restart": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/teams": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/teams-package": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/teams/{team_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/{bridge_id}/users": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bridge_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/connector-apps": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/connector-apps/{service}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/connector-apps/{service}/check": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/connector-apps/{service}/impact": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "new_pins",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/connector-apps/{service}/import": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/connector-apps/{service}/manifest": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/connector-apps/{service}/manifest/conversion": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/icon": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/inspect": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/test": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/{slug}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/{slug}/connect": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/{slug}/tools": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/decision-settings": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "204"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/decision-settings/default-routing": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/decision-settings/test": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/documents": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/documents/{document_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/documents/{document_id}/rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/ecosystem/graph": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/feature-flags": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-controller/actions": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-controller/actions/{action_id}/steps": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-controller/cluster": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-controller/machines": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-controller/machines/{machine_id}/observation": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-controller/machines/{machine_id}/prepare": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-controller/pool": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-machines": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-machines/ensure": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-machines/wake": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-machines/{machine_id}": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-machines/{machine_id}/lifecycle": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-machines/{machine_id}/update": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "202",
+          "422"
+        ]
+      }
+    },
+    "/hosted-network/report": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-network/threat": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/actions/{action_id}": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/actions/{action_id}/result": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/actions/{action_id}/steps": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/claim": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait_s",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/pool/retiring": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-provisioner/pool/{pool_box_id}/gone": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pool_box_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/removals/claim": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/hosted-provisioner/removals/listed": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/removals/{machine_id}": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "namespace",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/removals/{machine_id}/gone": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/hosted-provisioner/rollout/health": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/invitations/accept": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/invitations/mine": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/invitations/mine/accept": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/invitations/preview": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/joinable-tenants": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/joinable-tenants/{tenant_id}/join": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/license": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/linked-rooms/graph": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/management/advanced-config": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/management/agents": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/management/agents/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/controller-release": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/management/controllers": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/management/controllers/{controller_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/controllers/{controller_id}/provider-logins": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/controllers/{controller_id}/provider-logins/{provider}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/controllers/{controller_id}/provider-logins/{provider}/browser": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/controllers/{controller_id}/provider-logins/{provider}/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/enrollment-codes": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "201"
+        ]
+      }
+    },
+    "/management/operations": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "controller_id",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "full",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/management/operations/{operation_id}/sign-in-code": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/management/providers": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/management/workspace": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/messaging-apps": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/messaging-apps/installs": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/messaging-apps/installs/{install_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/messaging-apps/{platform}/claim": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/messaging-apps/{platform}/install": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/moderation/agents/{agent_id}/remove-from-all-rooms": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/moderation/people/{user_id}/remove-from-all-rooms": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/audit-events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/connector-apps": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/organizations/current/connector-apps/{service}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/connector-apps/{service}/check": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/connector-apps/{service}/impact": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/connector-apps/{service}/manifest": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/connector-apps/{service}/manifest/conversion": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/devices": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/organizations/current/guardrails": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/invitation-links": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/invitation-links/{invitation_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/invitations": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/invitations/{invitation_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/invitations/{invitation_id}/resend": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/issues": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/organizations/current/members": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/organizations/current/members/{user_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "delete_owned",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/services": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/organizations/current/services/{service}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}": {
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/admins": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/archive": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/devices/{controller_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/invitations": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/managed-agents/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/members": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/members/{user_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "delete_owned",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/members/{user_id}/removal": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/current/workspaces/{workspace_id}/restore": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/organizations/without-workspace": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/organizations/{organization_id}/leave": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organization_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organization_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "delete_owned",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/ownership/transfer": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/packages": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/packages/{package_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/packages/{package_id}/documents": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/packages/{package_id}/documents/{document_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/packages/{package_id}/references": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/packages/{package_id}/references/{reference_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/packages/{package_id}/rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/plugins/drafts": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/plugins/packages": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201"
+        ]
+      }
+    },
+    "/plugins/{slug}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/actions/{name}": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/cover": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/manifest": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/secret": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/setup": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}/live": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/provider-connections/catalog": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/provider-connections/github": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/provider-connections/github/authorize": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/provider-connections/github/callback": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/provider-connections/github/flows": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/provider-connections/github/flows/web": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/provider-connections/github/flows/{flow_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/provider-connections/github/flows/{flow_id}/complete": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/references": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/references/reference-types": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/references/reference-types/owned": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/references/reference-types/{type}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/references/{reference_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/references/{reference_id}/rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/room-groups": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/room-groups/{group_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/room-groups/{group_id}/rooms": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "include_archived",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/agent-candidates": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "room_id",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/bulk-archive": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/bulk-delete": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/from-template": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/from-template-document": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/from-yaml": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "201"
+        ]
+      }
+    },
+    "/rooms/template-schema": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/rooms/{room_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "retire_channel",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/admins": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/admins/{target_user_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "target_user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "target_user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/agents": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/agents/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/agents/{agent_id}/settings": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/archive": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/auto-route": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/documents": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/documents/{document_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/freeze": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/group": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/linked-rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/linked-rooms/inbound": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/linked-rooms/{target_room_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "target_room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/observe": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/packages": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/packages/{package_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "package_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/references": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/references/{reference_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/roles": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/roles/{name}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/routing": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/schedules": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/schedules/{schedule_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/schedules/{schedule_id}/paused": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/skills/{skill_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/sync-name": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/unarchive": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/unfreeze": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/users": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/users/remove": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/yaml": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "agents",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "docs",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "packages",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "references",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "roles",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "users",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/service-connections/{service}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/agents": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/client-metadata.json": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/authorize": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/callback": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/paste": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/web": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/{flow_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/{flow_id}/complete": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/{flow_id}/fail": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/flows/{flow_id}/paste": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flow_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/key": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/paste": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/people/{user_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/tool-levels": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/service-connections/{service}/workspace": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/shared-cloud/audit-events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "action",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "target_id",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/shared-cloud/boxes/{box_keyed_id}/restart": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "box_keyed_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/shared-cloud/machines/{machine_keyed_id}/drain": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_keyed_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/shared-cloud/operators": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/shared-cloud/overview": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/shared-cloud/reveal": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/shared-cloud/users/{user_keyed_id}/pause": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_keyed_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/shared-cloud/users/{user_keyed_id}/resume": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_keyed_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_kept",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/skills/import": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/skills/limits": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/skills/removal-notices": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/skills/removal-notices/{notice_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notice_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/skills/sharing-setting": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "impact",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/duplicate": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/reimport": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/removal-preview": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/remove-from-workspace": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/room-candidates": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/share": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/unshare": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/support/requests": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/telemetry/events": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/template-runs": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/template-runs/{root_room_id}/continue": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "root_room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/template-runs/{root_room_id}/stop": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "root_room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/templates": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "owner_id",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/templates/validate": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/templates/{template_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/templates/{template_id}/content": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/templates/{template_id}/runs": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/tenants": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/tenants/counts": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/tenants/current": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}": {
+      "DELETE": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/audit-events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/budgets": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/budgets/{budget_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "budget_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "budget_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/erasures": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "202",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/hosted-people/{user_id}": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/invitations": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/invitations/{invitation_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/join-domains": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/join-domains/{domain}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domain",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/members": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/members/{user_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/members/{user_id}/removal": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/people": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/private-channel-rooms": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/private-channel-rooms/ask-platform": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/private-channel-rooms/count": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/private-channel-rooms/make-private": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/retention": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/retention/preview": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/switch": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/tenants/{tenant_id}/usage": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/trust-settings": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "PUT": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/users/{user_id}/suspend": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/users/{user_id}/unsuspend": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/version": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/workspace/guardrails": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/workspace/services": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/workspace/services/{service}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    }
+  },
+  "route_count": 491
+}

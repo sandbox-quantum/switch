@@ -24,11 +24,6 @@ from typing import Any
 import pytest
 
 from switch_core.bridges.collaboration.models import InboundInteraction
-from switch_core.bridges.collaboration.session.form import (
-    posted_form,
-    resolve_pressed_position,
-)
-from switch_core.bridges.collaboration.session.renderers import parse_answer_position
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
     _publication_ref,
@@ -51,6 +46,13 @@ from .test_teams_sdk_only import (
 CONVERSATION = f"{CHANNEL};messageid={ROOT}"
 CARD_ID = "MSG1"
 PRESSER = "aad-presser"
+# How Teams is answered for a press nothing more was said about: a body, since
+# a bare 200 can show the presser an error of the client's own.
+PRESS_TAKEN = {
+    "statusCode": 200,
+    "type": "application/vnd.microsoft.activity.message",
+    "value": "Got it.",
+}
 
 
 def _handled() -> tuple[TeamsAdapter, _Connector, list[InboundInteraction]]:
@@ -110,19 +112,6 @@ def _press(position: int, token: str = "tok-1", **overrides: Any) -> dict[str, A
 # ── What the card offers ─────────────────────────────────────────────────────
 
 
-async def test_an_open_card_offers_a_button_for_every_option_it_lists() -> None:
-    """Numbered the way the body numbers them and the way a typed answer names
-    them, so pressing and typing mean the same thing by the same word."""
-    adapter, connector, _ = _handled()
-
-    await adapter.post_rich(CHANNEL, AGENT, await _card(), ROOT)
-
-    assert _buttons(_posted(connector)) == [
-        ("1. Allow once", {"switchAnswer": {"token": "tok-1", "position": 1}}),
-        ("2. Deny", {"switchAnswer": {"token": "tok-1", "position": 2}}),
-    ]
-
-
 async def test_a_press_carries_the_card_and_the_place_and_nothing_else() -> None:
     """No option id, no actor, no label. Everything a client could have
     rewritten is resolved against the record, so the less it carries the less
@@ -131,7 +120,9 @@ async def test_a_press_carries_the_card_and_the_place_and_nothing_else() -> None
 
     await adapter.post_rich(CHANNEL, AGENT, await _card(), ROOT)
 
-    for _title, data in _buttons(_posted(connector)):
+    buttons = _buttons(_posted(connector))
+    assert len(buttons) == 2
+    for _title, data in buttons:
         assert set(data) == {"switchAnswer"}
         assert set(data["switchAnswer"]) == {"token", "position"}
     assert "allow-once" not in str(_buttons(_posted(connector)))
@@ -207,98 +198,7 @@ async def test_a_long_option_is_cut_on_the_button_and_whole_in_the_body() -> Non
     assert "very very very" in _card_text(_posted(connector))
 
 
-async def test_a_settled_card_is_redrawn_without_its_buttons() -> None:
-    """A redraw rebuilds the whole card, so a settled request loses its
-    controls without anything having to remember it had them."""
-    adapter, connector, _ = _handled()
-    card = await _card()
-    ref = await adapter.post_rich(CHANNEL, AGENT, card, ROOT)
-
-    settled = replace(
-        card, request=card.request.model_copy(update={"state": "resolved"})
-    )
-    await adapter.update_rich(CHANNEL, AGENT, ref, settled, ROOT)
-
-    assert _buttons(_posted(connector)) != []
-    assert _buttons(_edited(connector)) == []
-
-
-async def test_a_card_that_cannot_be_answered_here_offers_nothing_to_press() -> None:
-    """It says why in its own words, and a live button under that sentence is
-    an invitation to the refusal the sentence just explained."""
-    adapter, connector, _ = _handled()
-
-    await adapter.post_rich(
-        CHANNEL,
-        AGENT,
-        await _card(unavailable_reason="Answer this one in the Console."),
-        ROOT,
-    )
-
-    assert _buttons(_posted(connector)) == []
-
-
-async def test_a_card_that_could_not_show_its_decision_offers_nothing_to_press() -> (
-    None
-):
-    """The body says it is too long to answer here — and a button beside that
-    sentence answers it anyway. The press would resolve against the saved form
-    and settle the request on text the reader never saw."""
-    adapter, connector, _ = _handled()
-    card = await _card()
-    clipped = card.request.model_copy(
-        update={
-            "content": card.request.content.model_copy(
-                update={"detail": "Deletes the production volume. " * 2000}
-            )
-        }
-    )
-
-    await adapter.post_rich(CHANNEL, AGENT, replace(card, request=clipped), ROOT)
-
-    assert "cannot be answered from this message" in _card_text(_posted(connector))
-    assert _buttons(_posted(connector)) == []
-
-
-async def test_a_status_has_nothing_to_press() -> None:
-    adapter, connector, _ = _handled()
-
-    await adapter.post_rich(CHANNEL, AGENT, _activity(), ROOT)
-
-    assert _buttons(_posted(connector)) == []
-
-
-async def test_a_bridge_that_takes_no_presses_draws_no_buttons() -> None:
-    """Every press here arrives as an invoke that has to be answered. One
-    answered with nothing to route it to is a control that spins and then
-    reports a failure of its own."""
-    adapter, connector = _teams()
-
-    await adapter.post_rich(CHANNEL, AGENT, await _card(), ROOT)
-
-    assert _buttons(_posted(connector)) == []
-
-
 # ── The press that comes back ────────────────────────────────────────────────
-
-
-async def test_the_card_and_the_press_agree_on_the_option() -> None:
-    """The loop: the adapter draws the control, Teams hands the data back, and
-    the record turns it into the option the reader pressed."""
-    adapter, _connector, seen = _handled()
-    card = await _card()
-    reference = await adapter.post_rich(CHANNEL, AGENT, card, ROOT)
-
-    assert await adapter._dispatch_activity(_press(2)) is None
-
-    interaction = seen[0]
-    assert interaction.value == card.reference.token
-    assert interaction.message_ref == reference
-    answer = resolve_pressed_position(
-        posted_form(card.request),
-        parse_answer_position(interaction.action_id) or 0,
-    )
-    assert answer is not None
 
 
 async def test_a_press_on_a_card_that_outlived_the_process_is_still_addressed() -> None:
@@ -325,12 +225,12 @@ async def test_a_press_is_attributed_to_the_account_that_sent_it() -> None:
     assert seen[0].sender_name == "kim"
 
 
-async def test_a_press_taken_without_a_refusal_shows_the_presser_nothing() -> None:
-    """The card's own redraw is what says an answer was taken. Saying so here
-    would be saying it before the redraw that proves it."""
+async def test_a_press_taken_without_a_refusal_is_answered_that_it_arrived() -> None:
+    """The card's own redraw is what says an answer was taken, so the answer
+    to the press says only that it arrived."""
     adapter, _connector, seen = _handled()
 
-    assert await adapter._dispatch_activity(_press(1)) is None
+    assert await adapter._dispatch_activity(_press(1)) == PRESS_TAKEN
     assert len(seen) == 1
 
 

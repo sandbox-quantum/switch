@@ -222,6 +222,20 @@ class _CollabLifecycle:
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
     async def check_edited_connection_config(self, **_: Any) -> None:
         self._calls.record("platform credential check")
 
@@ -259,6 +273,8 @@ class _Protocol:
         self.room_role_store = RoomRoleStore()
         self.agent_store = AgentStore()
         self.connections = SimpleNamespace(live_connection_ids=lambda: set())
+        # Skills off: room detail leaves `can_attach_skills` out.
+        self.config = SimpleNamespace(feature_flags={})
         self._calls = calls
         self._session_factory = session_factory
 
@@ -290,6 +306,7 @@ def _config() -> SimpleNamespace:
         decision_endpoint_url=None,
         decision_api_key=None,
         feature_flags={"switch_cloud": False},
+        deployment_kind="self_hosted",
         default_routing=RoutingMode.FOLLOW_UPS,
         hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,

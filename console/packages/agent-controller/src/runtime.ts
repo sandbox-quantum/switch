@@ -10,6 +10,8 @@ import {
   clearTakenOver,
   commandLineNames,
   ensureSharedProcess,
+  FileTooLargeError,
+  GIVEN_LOGIN_VARIABLES,
   hostedCredentialSchema,
   inProcessSupervision,
   isProcessAlive,
@@ -29,6 +31,8 @@ import {
   runAgentHost,
   SessionLinks,
   sharedConfigSchema,
+  SKILL_PIECES_DIR,
+  sweepSessionSecrets,
   type SharedHostConfig,
   type Supervision,
   type TakenOver,
@@ -38,14 +42,18 @@ import {
   WatcherControl,
   type WatcherHealthFile,
   watcherHealthFileSchema,
+  skillIndexFileState,
   watchFlagsSchema,
+  withSkillIndexFile,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { ReasonedError } from './errors';
+import { localAppMcpSignature } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
 import { agentWorkspace, type DataLayout, expandHome, insideDataDir } from './paths';
 import type { Isolation, Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import { localPieceStore, type PieceStore } from './skill-delivery';
 
 const execute = promisify(execFile);
 
@@ -86,6 +94,11 @@ export type AgentObservation = {
     cwd: string;
     runtimeMode: string | null;
     permissionMode: string | null;
+    /**
+     * Fingerprint of the local-app MCP servers its saved configuration
+     * starts it with (`localAppMcpSignature`); empty when it has none.
+     */
+    localMcpSignature: string;
   } | null;
   flags: WatchFlags | null;
   /** `current` is false when the process that wrote it is gone. */
@@ -100,6 +113,30 @@ export type AgentObservation = {
    * host's current health only; false otherwise.
    */
   outdated: boolean;
+  /**
+   * `too_large`: the saved `config.json` is larger than this controller reads
+   * (`MAX_CONFIG_BYTES`), written before skills moved out of it; the next
+   * start rewrites it, keeping its identity. `newer`: it is JSON this
+   * controller doesn't know the shape of, as a newer one writes; the agent is
+   * left as it is, and only it. `damaged`: it isn't JSON at all; the next
+   * start writes it afresh. `unobservable`: the agent's files couldn't be
+   * read at all (set by reconcile, never by a runtime). `configured` is null
+   * for each.
+   */
+  configProblem?: 'too_large' | 'newer' | 'damaged' | 'unobservable';
+  /**
+   * The skill index beside the config (`skill-index.json`): `missing` when
+   * there is none (normal for inline skills), `damaged` when it is there and
+   * doesn't read, which leaves the agent without its skills. Absent from a
+   * runtime that can't look (a split box).
+   */
+  skillIndex?: 'present' | 'missing' | 'damaged';
+  /**
+   * Nothing could be observed (a split box's launcher didn't answer): the
+   * rest stands in for a host that isn't running, and says nothing about
+   * its config.
+   */
+  unobserved?: true;
 };
 
 /** What an agent with no agent host root at all looks like. */
@@ -152,6 +189,12 @@ export type RelayCredentials = {
    * is then not in the file (`providerLogin` is null). Never set on desktop or a self-installed machine.
    */
   gateway?: GatewayRecord | null;
+  /**
+   * Where the controller opens the agent's secrets over its hub
+   * (`hubSecrets`): its own id, which the sessions' secret files are kept
+   * under. Absent elsewhere.
+   */
+  controllerId?: string;
 };
 
 /** An agent's place on the provider gateway, as its credentials file keeps it (no secret). */
@@ -182,6 +225,26 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
    * split box): their skills go with each launch, written on that side.
    */
   readonly skillsAtLaunch?: boolean;
+  /**
+   * The agent hosts run in processes of their own, each ending its sessions
+   * with it (the split box, agents as users of their own): the controller
+   * opens their secrets over the hub, and names itself in their credentials.
+   */
+  readonly hubSecrets?: true;
+  /**
+   * Where the agent's skill pieces go, beside its `config.json`, when its agent
+   * host reads them (`skill-pieces.ts`): null where it can't (a split box whose
+   * launcher is too old), and absent from a runtime that never can. Its skills
+   * then go in the config instead.
+   */
+  skillStore?(agentId: string): PieceStore | null;
+  /**
+   * The config the agent's host was last written with, its skills put back
+   * on it: what it starts on when a newer one can't be written
+   * (`config_too_large`). Null when there is none, or it can't be read;
+   * absent where this controller can't read it (a split box).
+   */
+  writtenConfig?(agentId: string): Promise<SharedHostConfig | null>;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */
@@ -202,7 +265,8 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options?: ProbeOptions
   ): Promise<ProviderReadiness>;
   /** The agent host's state root as the agent host sees it: where a given login's files go. */
   agentStateRoot(agentId: string): string;
@@ -275,7 +339,7 @@ export async function probeWithLogin<T>(
  * from an agent's saved configuration when the login is withdrawn or the
  * agent removed; a launch writes them again from the login in use then.
  */
-const LOGIN_TOKEN_VARIABLES = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CURSOR_API_KEY'];
+const LOGIN_TOKEN_VARIABLES = GIVEN_LOGIN_VARIABLES;
 
 /** `config.json` without a login's token, or null when it holds none. */
 export function configWithoutLoginToken(text: string): string | null {
@@ -324,15 +388,29 @@ const PROBE_TIMEOUT_MS = 90_000;
  * Asks a provider's CLI, through the shared-host bundle's `--probe`, whether
  * it is signed in, with the environment the agents would have.
  */
+/**
+ * `verify`: also try a login the CLI says it has with one real request, where
+ * the provider has such a test (Claude Code's test prompt). For a login given
+ * or rechecked, never a periodic check: it costs a request and a few seconds.
+ */
+export type ProbeOptions = { verify?: boolean };
+
 export async function probeProvider(
   bundlePath: string,
   provider: Provider,
   binaryPath: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  options: { box: boolean; timeoutMs?: number } = { box: false }
+  options: { box: boolean; timeoutMs?: number; verify?: boolean } = { box: false }
 ): Promise<ProviderReadiness> {
-  const args = [bundlePath, '--probe', provider, cwd, binaryPath];
+  const args = [
+    bundlePath,
+    '--probe',
+    provider,
+    cwd,
+    binaryPath,
+    ...(options.verify ? ['--verify'] : []),
+  ];
   const stdout = options.box
     ? await runProbeGrouped(args, env, options.timeoutMs ?? PROBE_TIMEOUT_MS)
     : (
@@ -420,6 +498,7 @@ export function relayCredentialsBody(agentId: string, credentials: RelayCredenti
       SWITCH_API_TOKEN: credentials.token,
       SWITCH_AGENT_ID: agentId,
       SWITCH_AGENT_HUB: credentials.hub,
+      ...(credentials.controllerId ? { SWITCH_CONTROLLER_ID: credentials.controllerId } : {}),
     },
     providerLogin: credentials.providerLogin,
     ...(credentials.gateway ? { gateway: credentials.gateway } : {}),
@@ -457,8 +536,17 @@ export function parseRelayCredentials(text: string, agentId: string): RelayCrede
     const providerLogin = login.success && login.data?.status === 'connected' ? login.data : null;
     // Only a box's controller writes one; a file without it reads exactly as before.
     const gateway = gatewayRecord(parsed.gateway);
+    const controllerId =
+      typeof env.SWITCH_CONTROLLER_ID === 'string' ? env.SWITCH_CONTROLLER_ID : undefined;
     return typeof endpoint === 'string' && typeof token === 'string'
-      ? { endpoint, token, hub, providerLogin, ...(gateway ? { gateway } : {}) }
+      ? {
+          endpoint,
+          token,
+          hub,
+          providerLogin,
+          ...(gateway ? { gateway } : {}),
+          ...(controllerId ? { controllerId } : {}),
+        }
       : null;
   } catch {
     return null;
@@ -577,17 +665,84 @@ export async function readRoot(
   root: string
 ): Promise<Omit<AgentObservation, 'alive' | 'outdated'>> {
   const configPath = join(root, 'config.json');
-  const config = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+  let config: string | null;
+  try {
+    config = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+  } catch (error) {
+    // A config from before skills moved out of it: its size alone. Anything
+    // else unreadable is still an error, never taken for this.
+    if (!(error instanceof FileTooLargeError)) throw error;
+    return {
+      configured: null,
+      configProblem: 'too_large',
+      ...(await readRootRest(root)),
+    };
+  }
   let configured: AgentObservation['configured'] = null;
   if (config !== null) {
-    const parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
+    let parsed: SharedHostConfig;
+    try {
+      parsed = parseUntrustedJson(config, sharedConfigSchema, configPath);
+    } catch {
+      return {
+        configured: null,
+        configProblem: configProblemOf(config),
+        ...(await readRootRest(root)),
+      };
+    }
     configured = {
       provider: parsed.start.provider,
       cwd: parsed.start.input.cwd,
       runtimeMode: parsed.start.input.runtimeMode ?? null,
       permissionMode: parsed.start.input.agentDefinition?.permissionMode ?? null,
+      localMcpSignature: localAppMcpSignature({
+        mcpServers: parsed.start.input.mcpServers ?? {},
+        connectorMcpServers: parsed.start.input.connectorMcpServers ?? [],
+      }),
     };
   }
+  return { configured, skillIndex: await skillIndexFileState(root), ...(await readRootRest(root)) };
+}
+
+/**
+ * The config in `root` as its host reads it, skills beside it put back
+ * (`withSkillIndexFile`); null when there is none, or it is too large or
+ * unreadable.
+ */
+export async function readWrittenConfig(root: string): Promise<SharedHostConfig | null> {
+  const configPath = join(root, 'config.json');
+  try {
+    const text = await readUntrusted(configPath, { maxBytes: MAX_CONFIG_BYTES, within: root });
+    if (text === null) return null;
+    return await withSkillIndexFile(root, parseUntrustedJson(text, sharedConfigSchema, configPath));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why a config this controller can't parse can't be used: `newer` when the
+ * only thing wrong is keys it doesn't know (what a newer controller adds),
+ * `damaged` for anything else (not JSON, not an object, a key missing).
+ */
+function configProblemOf(text: string): 'newer' | 'damaged' {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return 'damaged';
+  }
+  const parsed = sharedConfigSchema.safeParse(json);
+  if (parsed.success) return 'damaged';
+  return parsed.error.issues.every((issue) => issue.code === 'unrecognized_keys')
+    ? 'newer'
+    : 'damaged';
+}
+
+/** Everything `readRoot` reads but the configuration. */
+async function readRootRest(
+  root: string
+): Promise<Pick<AgentObservation, 'flags' | 'health' | 'failure' | 'takenOver'>> {
   let flags: WatchFlags | null = null;
   try {
     flags = await readWatchFlags(root);
@@ -595,7 +750,6 @@ export async function readRoot(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   return {
-    configured,
     flags,
     health: null,
     failure: await readFailure(root),
@@ -603,7 +757,8 @@ export async function readRoot(
   };
 }
 
-const MAX_CONFIG_BYTES = 1024 * 1024;
+/** The largest `config.json` a controller reads back, and so writes. */
+export const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_RECORD_BYTES = 64 * 1024;
 const failureRecordSchema = z.object({ message: z.string() });
 
@@ -657,6 +812,8 @@ export class InProcessRuntime implements AgentRuntime {
   private readonly crashes = new Map<string, number[]>();
   private readonly links = new SessionLinks();
   private readonly lifetime = new AbortController();
+  /** The secret files an earlier run's sessions left, removed before this runtime starts any. */
+  private swept: Promise<void> | null = null;
 
   constructor(
     private readonly deps: {
@@ -704,8 +861,22 @@ export class InProcessRuntime implements AgentRuntime {
 
   async forgetProviderLogin(agentId: string): Promise<void> {
     // Sessions here keep their state in the folder of the controller user's
-    // home, shared with every other agent's, so their copies are left.
+    // home, shared with every other agent's. Off a box their copies are left,
+    // as a session may run on the machine's own login. On a box every login
+    // is Switch's, so the agent's own sessions' copies go too, whether or not
+    // the marker of the login they came from is still there.
+    const sessions = this.deps.box
+      ? await (
+          await import('./box/agent-removal')
+        ).deleteSessionLoginCopies({ layout: this.deps.layout, log: this.deps.log }, agentId)
+      : null;
+    if (sessions?.failed.length)
+      this.deps.log.error('Could not remove a provider login from an agent’s sessions', {
+        agentId,
+        failed: sessions.failed,
+      });
     const removed = await forgetLoginIn(this.agentStateRoot(agentId), null, writeAtomic);
+    removed.push(...(sessions?.deleted ?? []));
     if (removed.length)
       this.deps.log.info('Removed a provider login from an agent’s directory', {
         agentId,
@@ -807,6 +978,15 @@ export class InProcessRuntime implements AgentRuntime {
     if (options.clearTakenOver) await clearTakenOver(root);
     await this.writeFlags(root, { enabled: true, spawn: true });
     this.crashes.delete(agentId);
+    // Its sessions are this process's children, so none of them is live yet.
+    const controllerId = this.deps.openStream(agentId).openSecret?.controllerId;
+    if (controllerId !== undefined)
+      this.swept ??= sweepSessionSecrets(controllerId, []).catch((error: unknown) =>
+        this.deps.log.error('Could not remove the secret files of earlier sessions', {
+          error: errorMessage(error),
+        })
+      );
+    await this.swept;
     await this.ensure(agentId, root, template);
   }
 
@@ -850,7 +1030,10 @@ export class InProcessRuntime implements AgentRuntime {
         start: async ({ root: prepared, configPath }) => {
           // What was written, not what was asked for: an earlier run's
           // configuration keeps its session identity.
-          const written = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+          const written = await withSkillIndexFile(
+            prepared,
+            sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')))
+          );
           this.start(agentId, prepared, written);
         },
         stop: async () => {
@@ -980,11 +1163,16 @@ export class InProcessRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
     const box = this.deps.box !== null;
+    const verify = options.verify === true;
     if (!login)
-      return probeProvider(this.deps.bundlePath, provider, binaryPath, cwd, process.env, { box });
+      return probeProvider(this.deps.bundlePath, provider, binaryPath, cwd, process.env, {
+        box,
+        verify,
+      });
     const dir = join(this.deps.layout.root, 'login-check', provider);
     return probeWithLogin(dir, this.deps.log, provider, async () =>
       probeProvider(
@@ -993,13 +1181,21 @@ export class InProcessRuntime implements AgentRuntime {
         binaryPath,
         cwd,
         { ...process.env, ...(await loginProbeEnvironment(dir, login, binaryPath)) },
-        { box }
+        { box, verify }
       )
     );
   }
 
   agentStateRoot(agentId: string): string {
     return this.deps.layout.watcherRoot(agentId);
+  }
+
+  skillStore(agentId: string): PieceStore {
+    return localPieceStore(join(this.deps.layout.watcherRoot(agentId), SKILL_PIECES_DIR));
+  }
+
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return readWrittenConfig(this.deps.layout.watcherRoot(agentId));
   }
 
   /** False when the agent host does not run in this process. */

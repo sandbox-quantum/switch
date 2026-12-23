@@ -1,15 +1,18 @@
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from switch_core.connections.broker import get_service_broker
 from switch_core.db.models import User
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.connection_catalog import router
 from switch_core.gateway.dependencies import get_session
 from switch_core.keys import Keyring
+from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
 
@@ -38,6 +41,13 @@ async def catalog_app(session_factory):
     app.include_router(router, prefix="/gateway")
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[get_session] = sessions
+    app.dependency_overrides[get_service_broker] = lambda: SimpleNamespace(
+        catalog=BEFORE_SPLIT_CATALOG,
+        is_enabled=lambda slug: (
+            BEFORE_SPLIT_CATALOG[slug].definition.enabled
+            and BEFORE_SPLIT_CATALOG[slug].definition.feature_flag is None
+        ),
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.com"
     ) as client:
@@ -87,11 +97,26 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("notion") == "not_connected"
     assert result.pop("sentry") == "not_connected"
     assert result.pop("linear") == "not_connected"
+    assert result.pop("monday") == "not_connected"
     assert result.pop("pendo") == "not_connected"
     assert result.pop("salesforce") == "not_connected"
     assert result.pop("supabase") == "not_connected"
     assert result.pop("trello") == "not_connected"
-    assert len(result) == 23
+    for graduated in (
+        "box",
+        "calendly",
+        "canva",
+        "hubspot",
+        "intercom",
+        "miro",
+        "pagerduty",
+        "vercel",
+        "zoom",
+    ):
+        assert result.pop(graduated) == "not_connected"
+    # Disabled placeholders (8) plus beta-flagged connectors (6) report coming_soon
+    # when beta_connectors is off.
+    assert len(result) == 14
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"

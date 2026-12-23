@@ -1,3 +1,4 @@
+import type { CloudUpdateRequest } from '@switch-console/chat-ui/model/cloud-update';
 import type { Result } from '@switch-console/shared';
 import { z } from 'zod';
 import { propagateServerApiUrl } from '@main/core/agents/propagate-server-api-url';
@@ -31,10 +32,12 @@ import {
 import {
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
+import { cloudUpdateRequestSchema } from '@shared/core/cloud-agents/cloud-agents';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
 import type {
   ConnectorAppManagement,
@@ -42,11 +45,14 @@ import type {
   SaveConnectorAppResult,
 } from '@shared/core/switch-servers/connector-apps';
 import type {
+  LeaveOrganizationPreviewResult,
+  LeftOrganization,
+  MyOrganizations,
   OnboardingState,
   OrganizationsWithoutWorkspace,
   TeamSurveyAnswers,
 } from '@shared/core/switch-servers/onboarding';
-import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type { ConnectLevel, ServicePaste } from '@shared/core/switch-servers/service-connection';
 import {
   type InviteServer,
   SWITCH_CLOUD_NAME,
@@ -67,7 +73,7 @@ import {
   type ServerConnectionStatus,
   type SignupParams,
   type SignupResult,
-  type StoppedForDeletedAccount,
+  type DeleteAccountProgress,
   type SwitchApiKey,
   type SignInViewBounds,
   type SwitchAuthConfig,
@@ -118,8 +124,10 @@ import {
   fetchAgentIconChoices,
   fetchAvatarSettings,
   cloudMachineLifecycle,
+  updateCloudMachine,
   ensureCloudMachine,
   listCloudMachines,
+  wakeCloudMachine,
   disconnectGitHub,
   connectServiceWithKey,
   connectServiceWithPaste,
@@ -163,6 +171,8 @@ import {
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
+  fetchLeavePreview,
+  fetchMyOrganizations,
   fetchOrganizationsWithoutWorkspace,
   leaveOrganization,
 } from './gateway-client';
@@ -276,6 +286,25 @@ async function adoptWorkspaces(server: SwitchServer): Promise<void> {
     await reconcileServerWorkspaces(server.id);
   } catch (error) {
     log.warn('workspaces: signed in, but could not read the account’s workspaces', {
+      server: server.id,
+      error: String(error),
+    });
+  }
+}
+
+/**
+ * Match the server's workspaces again after the account left an organization,
+ * so the rows it no longer holds read as left and the window moves off them.
+ * Logged rather than raised: the leave itself succeeded, and reporting it as a
+ * failure would offer to leave again an organization already left. The next
+ * reconcile, at sign-in or launch, catches up.
+ */
+async function followMembershipChange(server: SwitchServer): Promise<void> {
+  try {
+    await reconcileServerWorkspaces(server.id);
+    await moveOffWorkspaceLeft();
+  } catch (error) {
+    log.warn('workspaces: left an organization, but could not read the account’s workspaces', {
       server: server.id,
       error: String(error),
     });
@@ -633,6 +662,11 @@ export const switchServersController = createRPCController({
     withServerWorkspaceSession(serverId, async (server) =>
       (await hostedAgentsOn(server)) ? listCloudMachines(server) : null
     ),
+  /** Wake the caller's sleeping cloud machine: they came back to the app. */
+  wakeCloudMachine: (serverId: string) =>
+    withServerWorkspaceSession(serverId, async (server) =>
+      (await hostedAgentsOn(server)) ? wakeCloudMachine(server) : null
+    ),
   cloudMachineLifecycle: (
     serverId: string,
     machineId: string,
@@ -644,6 +678,14 @@ export const switchServersController = createRPCController({
       withReachableServerWorkspaceSession(serverId, (server) =>
         cloudMachineLifecycle(server, machineId, checked, revision)
       )
+    );
+  },
+
+  /** Update the caller's cloud device now, or once its agents finish. */
+  updateCloudMachine: (serverId: string, machineId: string, request: CloudUpdateRequest) => {
+    const checked = cloudUpdateRequestSchema.parse(request);
+    return withReachableServerWorkspaceSession(serverId, (server) =>
+      updateCloudMachine(server, machineId, checked)
     );
   },
 
@@ -756,9 +798,16 @@ export const switchServersController = createRPCController({
     withReachableServerWorkspaceSession(serverId, (server) => cancelGitHubBrowserFlow(server, id)),
   disconnectGitHub: (serverId: string) =>
     withReachableServerWorkspaceSession(serverId, (server) => disconnectGitHub(server)),
-  startServiceConnection: (serverId: string, service: string, choices: Record<string, string>) =>
+  startServiceConnection: (
+    serverId: string,
+    service: string,
+    choices: Record<string, string>,
+    level: ConnectLevel | null
+  ) =>
     withReachableServerWorkspaceSession(serverId, (server) =>
-      startServiceBrowserFlow(server, service, choices, (url) => appService.openExternal(url))
+      startServiceBrowserFlow(server, service, choices, level, (url) =>
+        appService.openExternal(url)
+      )
     ),
   getServiceFlow: (serverId: string, service: string, id: string) =>
     withReachableServerWorkspaceSession(serverId, (server) =>
@@ -951,12 +1000,42 @@ export const switchServersController = createRPCController({
     fetchOrganizationsWithoutWorkspace(await requireReachableServer(serverId)),
 
   /**
-   * Leave one of the organizations `listOrganizationsWithoutWorkspace`
-   * answered. Only ever on the person's own press: its admins have to invite
-   * them back.
+   * The organizations the signed-in account belongs to on a server, as
+   * Settings → Account lists them, each with Leave.
    */
-  leaveOrganization: async (params: { serverId: string; organizationId: string }): Promise<void> =>
-    leaveOrganization(await requireReachableServer(params.serverId), params.organizationId),
+  listMyOrganizations: async (serverId: string): Promise<MyOrganizations> =>
+    fetchMyOrganizations(await requireReachableServer(serverId)),
+
+  /**
+   * What leaving an organization would do, as the server answers it, for the
+   * Leave dialog to show before anything changes.
+   */
+  leavePreview: async (params: {
+    serverId: string;
+    organizationId: string;
+  }): Promise<LeaveOrganizationPreviewResult> =>
+    fetchLeavePreview(await requireReachableServer(params.serverId), params.organizationId),
+
+  /**
+   * Leave an organization, from Settings → Account or from the first-run list
+   * of organizations without a workspace. Only ever on the person's own press:
+   * its admins have to invite them back. `deleteOwned` is the person's
+   * confirmation that what the preview listed for deletion goes.
+   *
+   * The server's workspaces are matched again afterwards, so the rows of the
+   * organization's workspaces read as left and the window moves to a
+   * workspace still open to the account, as after any membership change.
+   */
+  leaveOrganization: async (params: {
+    serverId: string;
+    organizationId: string;
+    deleteOwned: boolean;
+  }): Promise<LeftOrganization> => {
+    const server = await requireReachableServer(params.serverId);
+    const left = await leaveOrganization(server, params.organizationId, params.deleteOwned);
+    await followMembershipChange(server);
+    return left;
+  },
 
   /**
    * Accept an invitation addressed to the signed-in account, and return the
@@ -1136,11 +1215,17 @@ export const switchServersController = createRPCController({
     checkConnectorApp(await requireReachableServer(params.serverId), params.service),
 
   /** Who would have to reconnect if the app `clientId` names replaced the one in use. */
-  getConnectorAppImpact: async (params: { serverId: string; service: string; clientId: string }) =>
+  getConnectorAppImpact: async (params: {
+    serverId: string;
+    service: string;
+    clientId: string;
+    newPins: boolean;
+  }) =>
     fetchConnectorAppImpact(
       await requireReachableServer(params.serverId),
       params.service,
-      params.clientId
+      params.clientId,
+      params.newPins
     ),
 
   /** Remove a connector's saved app; the connections made through it are kept. */
@@ -1249,8 +1334,14 @@ export const switchServersController = createRPCController({
     // caught, because nobody should be unable to sign out because of it.
     const server = await getServer(serverId).catch(() => null);
     if (server) await signOutOnServer(server);
+    // Reported before the session is forgotten: forgetting it deletes the id
+    // this server reported the signed-in person under
+    // (`servers-store.ts`'s `deleteSessionCookie`), and a report made after
+    // that can no longer be sent under their person.
+    if (server) {
+      trackEvent('server_sign_out', { server_kind: serverKindOf(server) }, { serverId: server.id });
+    }
     await forgetSession(serverId);
-    if (server) trackEvent('server_sign_out', { server_kind: serverKindOf(server) });
   },
 
   /** Change the signed-in person's display name, answering with the updated user. The caller re-reads the signed-in status (`refreshStatus`) so the new name shows everywhere. */
@@ -1302,17 +1393,21 @@ export const switchServersController = createRPCController({
   /**
    * Delete the signed-in account on the server, forget its session here, and
    * stop what this computer ran for it, answering with what was stopped so
-   * the person is told.
+   * the person is told. While the server still waits on its cloud box, say
+   * what on and keep the session: nothing of the account is gone yet, and
+   * asking again carries on.
    */
   deleteAccount: async (params: {
     serverId: string;
     email: string;
-  }): Promise<StoppedForDeletedAccount> => {
+  }): Promise<DeleteAccountProgress> => {
     const server = await requireReachableServer(params.serverId);
+    // Asked on every try: a deletion still waiting has deleted none of them yet.
     const owned = await ownedBySignedInAccount(server);
-    await deleteMyAccount(server, params.email);
+    const progress = await deleteMyAccount(server, params.email);
+    if (!progress.finished) return { finished: false, waiting: progress.waiting };
     await forgetSession(params.serverId);
-    return stopForDeletedAccount(params.serverId, owned);
+    return { finished: true, stopped: await stopForDeletedAccount(params.serverId, owned) };
   },
 
   /** Wipe the signed-in test account on the server, then forget its session

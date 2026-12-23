@@ -18,12 +18,20 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
-import { CONSOLE_SIGN_IN_NOTE, initialChoices, pastedLasts, prefilledAccess } from "./connectorProfile";
+import type {
+  ServiceConnection,
+  ServicePasteMethod,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import { CONSOLE_SIGN_IN_NOTE, initialChoices, isPasted, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));
 }
+
+/** Said when GitHub, signed in through its App, is connected with a token instead. */
+export const SWITCH_TO_TOKEN_NOTE =
+  "This replaces your GitHub App sign-in. Your agents keep their grants, but a token can't be limited to their repositories, so those grants give no access until you sign in with the GitHub App again.";
 
 /**
  * Connecting a service that signs in only through Switch Console by pasting
@@ -68,7 +76,7 @@ export default function PasteDialog({
     setError(null);
     try {
       const fields = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.trim()]));
-      const { warning } = await connectServiceWithPaste(connection.slug, { method: method.method, fields, choices });
+      const { warning } = await connectorsClient.connectServiceWithPaste(connection.slug, { method: method.method, fields, choices });
       onSaved(warning);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -185,13 +193,19 @@ export default function PasteDialog({
               onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
             />
           ))}
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {method.create_url
               ? method.access_note
               : `${pastedLasts(connection.name, method.expires)} ${method.access_note}`}
           </Typography>
-          {!replacing && !connection.web_sign_in && connection.sign_in_unavailable_reason === null && (
-            <Typography variant="caption" color="text.secondary">
+          {!replacing && connection.slug === "github" && connection.status === "active" && !isPasted(connection) && (
+            <Alert severity="info">{SWITCH_TO_TOKEN_NOTE}</Alert>
+          )}
+          {!replacing &&
+            !connection.web_sign_in &&
+            !connection.manual_sign_in &&
+            connection.sign_in_unavailable_reason === null && (
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
               {CONSOLE_SIGN_IN_NOTE}
             </Typography>
           )}

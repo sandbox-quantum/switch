@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.accounts.service_account import sign_in_refusal
 from switch_core.authz import (
     ORGANIZATION_ADMIN_ROLE,
     TENANT_ADMIN_ROLES,
@@ -61,7 +62,9 @@ class OidcUser(NamedTuple):
 
 
 class OidcIdentityConflictError(Exception):
-    """An unverified OIDC login's email already belongs to a different account.
+    """An unverified OIDC login's email already belongs to a different account,
+    or the account it would link to is one nobody signs in as
+    (`service_account.sign_in_refusal`).
 
     Raised instead of silently linking the IdP identity to a pre-existing
     account: an unverified email is attacker-controllable, so trusting it to
@@ -545,6 +548,9 @@ class UserStore:
         sub: str,
         join_tenant: bool,
     ) -> None:
+        refusal = sign_in_refusal(user)
+        if refusal is not None:
+            raise OidcIdentityConflictError(refusal)
         session.add(OidcIdentity(user_id=user.id, iss=iss, sub=sub))
         await session.flush()
         # The most security-relevant event this store performs: it decides
@@ -880,6 +886,45 @@ class UserStore:
             )
         )
         return [(row[0], row[1]) for row in result.all()]
+
+    async def on_roster(
+        self, session: AsyncSession, tenant_id: str, user_ids: Collection[str]
+    ) -> set[str]:
+        """Of `user_ids`, those `tenant_id`'s roster still lists, as
+        `count_people` counts it: its members, and the `org_admin`s of its
+        organization. Someone not among them has left the workspace, so
+        whatever they still own there is theirs no longer to change.
+
+        For the pages that name an owner: one read for every owner on them,
+        and a second only for owners who are not members."""
+        if not user_ids:
+            return set()
+        members = set(
+            (
+                await session.scalars(
+                    select(TenantMember.user_id).where(
+                        TenantMember.tenant_id == tenant_id,
+                        TenantMember.user_id.in_(user_ids),
+                    )
+                )
+            ).all()
+        )
+        others = set(user_ids) - members
+        if not others:
+            return members
+        tenant = await session.get(Tenant, tenant_id)
+        if tenant is None or tenant.organization_id is None:
+            return members
+        org_admins = (
+            await session.scalars(
+                select(OrganizationMember.user_id).where(
+                    OrganizationMember.organization_id == tenant.organization_id,
+                    OrganizationMember.role == ORGANIZATION_ADMIN_ROLE,
+                    OrganizationMember.user_id.in_(others),
+                )
+            )
+        ).all()
+        return members | set(org_admins)
 
     async def count_people(self, session: AsyncSession, tenant: Tenant) -> int:
         """How many people `tenant`'s roster lists: its members, and the

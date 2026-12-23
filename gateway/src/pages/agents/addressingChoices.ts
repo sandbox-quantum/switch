@@ -9,7 +9,7 @@ import { useAgents, useAllExternalUsers, useBridges, useMyIdentities, useRoomGro
  */
 export function useAddressingChoices(
   forOwner: boolean,
-): Omit<AddressingPolicyHost, "onOpenMessagingApps" | "save"> & { loadErrors: string[] } {
+): Omit<AddressingPolicyHost, "canWiden" | "onOpenMessagingApps" | "save"> & { loadErrors: string[] } {
   const rooms = useRooms();
   const groups = useRoomGroups();
   const agents = useAgents();
@@ -30,6 +30,7 @@ export function useAddressingChoices(
     roomGroups: (groups.data ?? []).map((group) => ({ id: group.id, label: group.name })),
     users: (users.data ?? []).map((person) => ({ id: person.id, label: person.external_username })),
     agents: (agents.data ?? []).map((agent) => ({ id: agent.id, label: agent.name })),
+    choicesLoaded: rooms.data !== null && users.data !== null && agents.data !== null,
     unlinkedApps:
       !forOwner || bridges.data === null || linked === null
         ? null

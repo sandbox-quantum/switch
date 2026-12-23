@@ -8,12 +8,16 @@ import {
   ProviderActionPanel,
   ProviderChoiceCard,
 } from "@switch-console/chat-ui/components/provider-choice";
+import { SetupChecklist } from "@switch-console/chat-ui/components/setup-checklist";
+import { WithCode } from "@switch-console/chat-ui/components/with-code";
 import {
-  SetupChecklist,
-  type SetupStageState,
-} from "@switch-console/chat-ui/components/setup-checklist";
+  browserSignInAccount,
+  buddySetupLines,
+  buddySetupStages,
+  buddySignInTurn,
+} from "@switch-console/chat-ui/model/buddy-setup";
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import {
   OpenAiKeyMenu,
   OpenAiKeyPanel,
@@ -21,11 +25,24 @@ import {
 } from "@switch-console/chat-ui/components/openai-key-panel";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
 import {
+  ModelKeyDetails,
+  type ModelKeyDraft,
+  modelKeyDraft,
+  modelKeyDraftReady,
+  ModelKeyProvider,
+} from "@switch-console/chat-ui/components/model-key-fields";
+import { type ModelKeySupport, modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
+import { isOpenCodeKey, OpenCodeKeySteps } from "@switch-console/chat-ui/components/opencode-key-steps";
+import {
   type LoginKind,
   type LoginKindOption,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
+  keptOffCloud,
   loginHint,
   machineProviderOptions,
+  modelKeyOn,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -33,7 +50,12 @@ import { BuddyNamesTaken, BuddyTemplateRefused } from "@switch-console/chat-ui/m
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { type ProviderLogin, signInFileCredential } from "@switch-console/chat-ui/model/seal-login";
 import {
+  googleCredentialsAs,
+  ownSignInWarning,
   VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
   vertexLoginCredential,
 } from "@switch-console/chat-ui/model/vertex-login";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -46,19 +68,16 @@ import {
   SelectValue,
 } from "@switch-console/chat-ui/primitives/select";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { ChevronLeft, CircleAlert } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
-import { fetchAuthConfig } from "../../data/api";
+import { Textarea } from "@switch-console/chat-ui/primitives/textarea";
+import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { ChevronLeft, CircleAlert, TriangleAlert } from "lucide-react";
+import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { fetchAuthConfig } from "../../data/signIn";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type Controller,
-  type ProviderInfo,
-  cloudMachineLifecycle,
-  fetchProviders,
-  sendSignInCode,
-} from "../../data/management";
+import { providerSupport } from "../../data/management";
+import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import {
   PROVIDERS_KEY,
   browserSignInHost,
@@ -68,7 +87,6 @@ import {
 } from "../ai-providers/DeviceProviders";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import {
-  CLOUD_DEVICE_PROVIDERS,
   LOGIN_NOT_TAKEN_UP,
   buddyOf,
   createBuddy,
@@ -79,7 +97,7 @@ import {
   wakeCloudMachine,
   welcomeChat,
 } from "./onboarding";
-import type { BuddyFailure, DevicePath } from "../../telemetry/events";
+import type { BuddyFailure, BuddySource, DevicePath } from "../../telemetry/events";
 import { failureReason, statusOf } from "../../telemetry/failure";
 import {
   buddyFailure,
@@ -91,14 +109,16 @@ import {
   useOnboardingPage,
 } from "../../telemetry/onboarding";
 import { report } from "../../telemetry/report";
+import { MANAGED_AGENTS_QUERY_KEY } from "./buddyPresence";
 import { forgetGetStartedVisit } from "./CloudWarmUp";
 import { connectOpenAiKey, removeOpenAiKey } from "./codex-key";
 import { ConsoleHint } from "./ConsoleHint";
-import { noteSentToGetStarted } from "./paths";
+import { FROM_PENDING, noteSentToGetStarted } from "./paths";
 import { ProviderIcon } from "./ProviderIcon";
+import { signedIn } from "./readyProvider";
 import BuddyFrame from "../onboarding/BuddyFrame";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
-import { useLocalDevice, localDeviceReady } from "./useLocalDevice";
+import { type LocalDeviceSnapshot, useLocalDevice, localDeviceReady } from "./useLocalDevice";
 
 /** Where Skip goes, so an AI provider can be connected later. */
 const AI_PROVIDERS = "/settings/ai-providers";
@@ -113,13 +133,6 @@ function message(error: unknown, fallback: string): string {
 /** The provider's name as Switch lists it. */
 function providerName(providers: ProviderInfo[] | null, provider: string): string {
   return providers?.find((each) => each.id === provider)?.label ?? provider;
-}
-
-/** A provider the device reports signed in. */
-function signedIn(controller: Controller | null, provider: string): boolean {
-  return (controller?.status?.providers ?? []).some(
-    (each) => each.provider === provider && each.installed && each.auth === "ok",
-  );
 }
 
 /** Why the device says the provider's login does not work, or null while it has not said. */
@@ -140,6 +153,54 @@ type Page =
 
 /** What switch-buddy's provider is given: a login pasted or picked, a browser sign-in on the device, or nothing (it has one). */
 type GivenLogin = ProviderLogin | "browser" | null;
+
+/** The query parameter a pending switch-buddy entry opens Get started with: the provider to start it with. */
+export const START_PARAM = "start";
+
+/**
+ * What `?start=<provider>` leads to, from what the page has read so far:
+ * - `wait`: not known yet. The device has not been read, or has not reported
+ *   its sign-ins (it may still be waking), or the providers are loading.
+ * - `start`: the provider is signed in on the device and they have no buddy:
+ *   straight to setting up with it.
+ * - `open`: they already have a buddy: its chat opens.
+ * - `as_today`: the provider is one Switch does not list, it is known not to
+ *   be signed in, or the device or providers could not be read: Get started
+ *   goes on as it does without the parameter, and says what went wrong.
+ */
+export type StartDecision = "wait" | "start" | "open" | "as_today";
+
+export function startDecision(input: {
+  asked: string;
+  providers: ProviderInfo[] | null;
+  providersError: string | null;
+  cloud: { snapshot: CloudSnapshot | null; error: string | null };
+  local: { snapshot: LocalDeviceSnapshot | null; error: string | null };
+}): StartDecision {
+  const { asked, providers, cloud, local } = input;
+  if (input.providersError !== null) return "as_today";
+  if (providers === null) return "wait";
+  if (!providers.some((each) => each.id === asked)) return "as_today";
+  if (cloud.snapshot === null) return cloud.error === null ? "wait" : "as_today";
+  if (buddyOf(cloud.snapshot.agents) !== null) return "open";
+  let controller: Controller | null;
+  let readError: string | null;
+  if (cloud.snapshot.available === false) {
+    if (local.snapshot === null) return local.error === null ? "wait" : "as_today";
+    // No device of their own online: Get started asks them to add one.
+    if (local.snapshot.selected === null) return "as_today";
+    controller = local.snapshot.selected;
+    readError = local.error;
+  } else {
+    controller = cloud.snapshot.controller;
+    readError = cloud.error;
+  }
+  if (controller === null || controller.status === null) return readError === null ? "wait" : "as_today";
+  return signedIn(controller, asked) ? "start" : "as_today";
+}
+
+/** Where `?start=<provider>` stands: being decided, the existing buddy's chat opening, or done with (and why opening failed, if it did). */
+type DeepStart = { kind: "deciding" } | { kind: "opening" } | { kind: "done"; openFailure: string | null };
 
 /**
  * Getting started on Switch Cloud from the web: Console's first run, page for
@@ -173,6 +234,14 @@ export default function GetStartedPage() {
   const error = useLocal ? local.error : cloud.error;
   const refresh = useLocal ? local.refresh : cloud.refresh;
   const buddy = cloudBuddy;
+  const queryClient = useContext(QueryClientContext);
+  const [searchParams] = useSearchParams();
+  // Read as the page opens: the start it asks for is acted on once, not again on coming back here.
+  const [asked] = useState(() => searchParams.get(START_PARAM));
+  const [fromPending] = useState(() => searchParams.get("from") === FROM_PENDING);
+  const [deepStart, setDeepStart] = useState<DeepStart>(() =>
+    asked === null ? { kind: "done", openFailure: null } : { kind: "deciding" },
+  );
   const [testServer, setTestServer] = useState(false);
   // Leaving getting started half done is for trying it out on a test server.
   const exit: WizardExit | null = testServer
@@ -187,7 +256,7 @@ export default function GetStartedPage() {
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | null>(null);
   useEffect(() => {
-    fetchProviders().then(setProviders, (caught: unknown) =>
+    managementClient.providers().then(setProviders, (caught: unknown) =>
       setProvidersError(message(caught, "The AI providers Switch runs could not be read.")),
     );
   }, []);
@@ -222,6 +291,54 @@ export default function GetStartedPage() {
     () => ({ name: user?.name ?? null, email: user?.email ?? null }),
     [user?.name, user?.email],
   );
+  // Opened from a pending switch-buddy entry, unless it named a provider Switch does not list.
+  const source: BuddySource =
+    fromPending || (asked !== null && (providers === null || providers.some((each) => each.id === asked)))
+      ? "pending_entry"
+      : "get_started";
+  const decision =
+    asked !== null && deepStart.kind === "deciding"
+      ? startDecision({
+          asked,
+          providers,
+          providersError,
+          cloud: { snapshot: cloud.snapshot, error: cloud.error },
+          local: { snapshot: local.snapshot, error: local.error },
+        })
+      : null;
+  useEffect(() => {
+    if (asked === null || decision === null || decision === "wait") return;
+    if (decision === "as_today") {
+      setDeepStart({ kind: "done", openFailure: null });
+      return;
+    }
+    if (decision === "start") {
+      reportBuddyStep("start", { provider: asked, path, source, loginKind: "already_signed_in" });
+      setPage({ kind: "setting-up", provider: asked, login: null });
+      setDeepStart({ kind: "done", openFailure: null });
+      return;
+    }
+    if (buddy === null) return;
+    setDeepStart({ kind: "opening" });
+    openChat({ agentId: buddy.agent_id, name: buddy.name }, Promise.resolve()).then(
+      () => reportBuddyStep("opened_existing", { path, source }),
+      (caught: unknown) => {
+        reportBuddyStep("opened_existing", { path, source, failure: buddyFailure(caught) });
+        setDeepStart({
+          kind: "done",
+          openFailure: message(caught, "Your chat with switch-buddy could not be opened."),
+        });
+      },
+    );
+  }, [asked, decision, path, source, buddy, openChat]);
+  // A buddy just made: Home, Agents and Chats read the person's agents again.
+  const onCreated = useCallback(
+    (agent: { agentId: string; name: string }, shown: Promise<void>) => {
+      void queryClient?.invalidateQueries({ queryKey: MANAGED_AGENTS_QUERY_KEY });
+      return openChat(agent, shown);
+    },
+    [queryClient, openChat],
+  );
   // Where switch-buddy can be set up straight away, getting started opens on
   // choosing its AI provider; Meet switch-buddy is for everything else (a
   // buddy they already have, no device to run one on yet, no cloud box to be
@@ -233,7 +350,7 @@ export default function GetStartedPage() {
     !cloud.limited &&
     (!useLocal || (local.snapshot !== null && local.snapshot.controllers.length > 0));
   useOnboardingPage(
-    !pathKnown
+    !pathKnown || deepStart.kind !== "done"
       ? null
       : page.kind === "meet" && !choosingFirst
         ? "meet_buddy"
@@ -245,7 +362,17 @@ export default function GetStartedPage() {
 
   return (
     <div className={SHARED_UI_CLASS} style={{ height: "100vh" }}>
-      {page.kind === "meet" && !choosingFirst ? (
+      {deepStart.kind !== "done" ? (
+        <StartingPage
+          exit={exit}
+          name={providerName(providers, asked ?? "")}
+          opening={deepStart.kind === "opening"}
+          onSetUpInstead={() => {
+            reportBuddyStep("setup_opened", { path, source });
+            setDeepStart({ kind: "done", openFailure: null });
+          }}
+        />
+      ) : page.kind === "meet" && !choosingFirst ? (
         <MeetPage
           exit={exit}
           firstName={firstName}
@@ -255,18 +382,20 @@ export default function GetStartedPage() {
           limited={!useLocal && cloud.limited}
           providers={providers}
           existing={buddy ? { agentId: buddy.agent_id, name: buddy.name } : null}
+          openFailure={deepStart.openFailure}
           path={path}
+          source={source}
           onOpen={(agent) => openChat(agent, Promise.resolve())}
           onStart={(provider) => {
-            reportBuddyStep("start", { provider, path, loginKind: "already_signed_in" });
+            reportBuddyStep("start", { provider, path, source, loginKind: "already_signed_in" });
             setPage({ kind: "setting-up", provider, login: null });
           }}
           onSetUp={() => {
-            reportBuddyStep("setup_opened", { path });
+            reportBuddyStep("setup_opened", { path, source });
             setPage({ kind: "provider", failure: null });
           }}
           onSkip={() => {
-            reportBuddyStep("skip", { path });
+            reportBuddyStep("skip", { path, source });
             navigate(AI_PROVIDERS);
           }}
           testServer={testServer}
@@ -305,19 +434,21 @@ export default function GetStartedPage() {
           providersError={providersError}
           failure={page.kind === "provider" ? page.failure : null}
           path={path}
+          source={source}
           refresh={refresh}
           onBack={() => {
-            reportBuddyStep("back", { path });
+            reportBuddyStep("back", { path, source });
             setPage({ kind: "meet" });
           }}
           onSkip={() => {
-            reportBuddyStep("skip", { path });
+            reportBuddyStep("skip", { path, source });
             navigate(AI_PROVIDERS);
           }}
           onStart={(provider, login) => {
             reportBuddyStep("start", {
               provider,
               path,
+              source,
               loginKind: givenLoginKind(login),
             });
             setPage({ kind: "setting-up", provider, login });
@@ -332,12 +463,17 @@ export default function GetStartedPage() {
           readError={error}
           provider={page.provider}
           name={providerName(providers, page.provider)}
+          account={browserSignInAccount(
+            providerSupport(providers ?? [], page.provider),
+            providerName(providers, page.provider),
+          )}
           login={page.login}
           person={person}
           path={path}
+          source={source}
           onRefused={refused}
           onBack={() => setPage({ kind: "provider", failure: null })}
-          onCreated={openChat}
+          onCreated={onCreated}
         />
       ) : null}
     </div>
@@ -385,6 +521,52 @@ function Alert({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * While `?start=<provider>` is being decided: the device is read (and may be
+ * waking) before Get started can say the provider is signed in there, or the
+ * person's buddy's chat is opening. Setting up another way goes on as Get
+ * started does without the parameter.
+ */
+function StartingPage({
+  exit,
+  name,
+  opening,
+  onSetUpInstead,
+}: {
+  exit: WizardExit | null;
+  /** The provider's name as Switch lists it. */
+  name: string;
+  /** Their buddy exists, and its chat is opening. */
+  opening: boolean;
+  onSetUpInstead: () => void;
+}) {
+  return (
+    <BuddyFrame
+      intro={null}
+      step="starting"
+      title="Starting switch-buddy"
+      lines={[opening ? "Opening our chat…" : `Let’s start with ${name}.`]}
+      carriedLineId={null}
+      lastLineId={null}
+      cardDelay={0}
+      exit={exit}
+      actions={
+        opening ? null : (
+          <Button variant="ghost" onClick={onSetUpInstead}>
+            Set up another way
+          </Button>
+        )
+      }
+      leaving={false}
+    >
+      <p role="status" className="flex items-center justify-center gap-2 text-sm text-foreground-muted">
+        <Spinner className="size-3.5" />
+        {opening ? "Opening switch-buddy…" : `Checking that ${name} is signed in on your device…`}
+      </p>
+    </BuddyFrame>
+  );
+}
+
 /** Meet switch-buddy: who it is, in its own lines, and how to start it. */
 function MeetPage({
   exit,
@@ -395,7 +577,9 @@ function MeetPage({
   limited,
   providers,
   existing,
+  openFailure,
   path,
+  source,
   onOpen,
   onStart,
   onSetUp,
@@ -413,7 +597,10 @@ function MeetPage({
   /** The providers Switch runs; null while they load. */
   providers: ProviderInfo[] | null;
   existing: { agentId: string; name: string } | null;
+  /** Why their buddy's chat, opened for them as the page did, could not be; null when it was not or could. */
+  openFailure: string | null;
   path: DevicePath;
+  source: BuddySource;
   onOpen: (agent: { agentId: string; name: string }) => Promise<void>;
   onStart: (provider: string) => void;
   onSetUp: () => void;
@@ -426,7 +613,7 @@ function MeetPage({
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const [openError, setOpenError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(openFailure);
   const [addingDevice, setAddingDevice] = useState(false);
   const unavailable = snapshot?.available === false;
   const useLocal = localDevice !== null;
@@ -435,9 +622,9 @@ function MeetPage({
     setOpening(true);
     setOpenError(null);
     onOpen(agent).then(
-      () => reportBuddyStep("opened_existing", { path }),
+      () => reportBuddyStep("opened_existing", { path, source }),
       (caught: unknown) => {
-        reportBuddyStep("opened_existing", { path, failure: buddyFailure(caught) });
+        reportBuddyStep("opened_existing", { path, source, failure: buddyFailure(caught) });
         setOpening(false);
         setOpenError(message(caught, "Your chat with switch-buddy could not be opened."));
       },
@@ -514,7 +701,7 @@ function MeetPage({
                         </p>
                         <Button
                           onClick={() => {
-                            reportBuddyStep("add_device", { path });
+                            reportBuddyStep("add_device", { path, source });
                             setAddingDevice(true);
                           }}
                         >
@@ -531,7 +718,7 @@ function MeetPage({
                               <Select
                                 value={localDevice.snapshot.selected?.id ?? ""}
                                 onValueChange={(value) => {
-                                  reportBuddyStep("device_picked", { path });
+                                  reportBuddyStep("device_picked", { path, source });
                                   localDevice.select(value);
                                 }}
                               >
@@ -579,7 +766,7 @@ function MeetPage({
                         />
                         <ConsoleHint
                           lead="switch-buddy runs on your Switch Cloud."
-                          onOpen={() => reportBuddyStep("use_console", { path })}
+                          onOpen={() => reportBuddyStep("use_console", { path, source })}
                         />
                       </>
                     )}
@@ -654,6 +841,12 @@ type ProviderCard = {
   browserNote: string | null;
   /** Codex on Switch Cloud: an OpenAI API key goes through the key panel, which has the box check it first. */
   apiKeyOnly: boolean;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
+  /** How it takes a model provider key on this device (`modelKeyOn`), or null. */
+  modelKey: ModelKeySupport | null;
+  /** The one Vertex AI region its Vertex AI login may name on this device (`fixedVertexRegion`), or null. */
+  vertexRegion: { region: string; why: string } | null;
 };
 
 /**
@@ -702,16 +895,32 @@ function providerCards(
       controller?.status?.observed_at ?? null,
     ),
   );
-  return options.map(({ id, name, ready, problem }) => {
+  // Switch Cloud leaves out the providers no cloud box runs: a card for one could never be picked.
+  const offered = cloud
+    ? options.filter((option) => option.ready || !keptOffCloud(providerSupport(providers, option.id)))
+    : options;
+  return offered.map(({ id, name, ready, problem }) => {
+    const support = cloudSupportOn(providerSupport(providers, id), {
+      antigravityVertex: controller?.antigravity_vertex,
+    });
     const { kind: browser, note: browserNote } = browserSignInOffer(
-      id,
+      support,
       cloud,
       signsInWithBrowser(controller, cloud),
     );
-    const pasted = providerLoginKinds(id, false, cloud);
+    const pasted = providerLoginKinds(support, false, cloud);
     const logins = browser ? [browser, ...pasted] : pasted;
     const apiKeyOnly = codexOnCloud(id, cloud);
-    const card = { id, name, logins, browserNote, apiKeyOnly };
+    const card = {
+      id,
+      name,
+      logins,
+      browserNote,
+      apiKeyOnly,
+      account: browserSignInAccount(support, name),
+      modelKey: modelKeyOn(support, cloud),
+      vertexRegion: fixedVertexRegion(id, cloud),
+    };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
@@ -721,7 +930,8 @@ function providerCards(
       return { ...card, tag: `Not installed on ${deviceName}`, tone: "plain", disabled: true };
     if (problem === "not available")
       return { ...card, tag: `Not available on ${deviceName}`, tone: "plain", disabled: true };
-    if (problem === "not checked yet" && !(cloud && CLOUD_DEVICE_PROVIDERS.includes(id)))
+    // Every Switch Cloud device installs the providers a box runs, so those can be picked before it reports.
+    if (problem === "not checked yet" && !(cloud && support.cloud !== null))
       return started
         ? { ...card, tag: `Checking ${deviceName}…`, tone: "checking", disabled: true }
         : { ...card, tag: `Available once ${deviceName} has started`, tone: "plain", disabled: true };
@@ -752,6 +962,7 @@ function ProviderPage({
   providersError,
   failure,
   path,
+  source,
   refresh,
   onBack,
   onSkip,
@@ -772,6 +983,7 @@ function ProviderPage({
   /** The login setting up could not use, if it just could not. */
   failure: LoginFailure | null;
   path: DevicePath;
+  source: BuddySource;
   /** Reads the device again now. */
   refresh: () => void;
   onBack: () => void;
@@ -811,12 +1023,12 @@ function ProviderPage({
   const shown = signingIn ? [selected] : cards;
   useOnboardingPage(signingIn ? "provider_login" : null, path);
   const select = (id: string) => {
-    if (id !== selectedId) reportBuddyStep("provider_selected", { provider: id, path });
+    if (id !== selectedId) reportBuddyStep("provider_selected", { provider: id, path, source });
     if (id !== failed?.provider) setFailed(null);
     setSelectedId(id);
   };
   const chooseAnother = () => {
-    reportBuddyStep("choose_another", { provider: selectedId, path });
+    reportBuddyStep("choose_another", { provider: selectedId, path, source });
     setFailed(null);
     setSelectedId(null);
   };
@@ -976,13 +1188,16 @@ function ProviderPage({
                         machineName={deviceName}
                         provider={selected.id}
                         providerName={selected.name}
+                        account={selected.account}
                         kinds={selected.logins.filter((each) => each.value === "browser")}
+                        modelKey={null}
                         thisComputer={false}
                         browser={browserSignInHost(controller, selected.id)}
                         browserNote={null}
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
+                        withdraw={() => managementClient.removeProviderLogin(controller.id, selected.id)}
                         failureText={failureText}
                         sealing={null}
                         onClose={() => {
@@ -996,12 +1211,14 @@ function ProviderPage({
                       key="browser"
                       provider={selected.id}
                       name={selected.name}
+                      account={selected.account}
                       kinds={selected.logins.filter((each) => each.value === "browser")}
                       onStart={(login) => onStart(selected.id, login)}
                       onUnusable={(kind) =>
                         reportBuddyStep("login_failed", {
                           provider: selected.id,
                           path,
+                          source,
                           loginKind: loginKindOf(kind),
                           failure: "invalid_login",
                         })
@@ -1018,7 +1235,7 @@ function ProviderPage({
                     }}
                     onConnected={() => {
                       refresh();
-                      reportBuddyStep("login_given", { provider: selected.id, path, loginKind: "api_key" });
+                      reportBuddyStep("login_given", { provider: selected.id, path, source, loginKind: "api_key" });
                       if (replacing) {
                         setReplacing(false);
                         setKeySaved(true);
@@ -1059,12 +1276,16 @@ function ProviderPage({
                   key={selected.id}
                   provider={selected.id}
                   name={selected.name}
+                  account={selected.account}
                   kinds={selected.logins}
+                  modelKey={selected.modelKey}
+                  vertexRegion={selected.vertexRegion}
                   onStart={(login) => onStart(selected.id, login)}
                   onUnusable={(kind) =>
                     reportBuddyStep("login_failed", {
                       provider: selected.id,
                       path,
+                      source,
                       loginKind: loginKindOf(kind),
                       failure: "invalid_login",
                     })
@@ -1093,39 +1314,13 @@ function ProviderPage({
         {firstPage && localDevice === null && (
           <ConsoleHint
             lead="switch-buddy runs on your Switch Cloud."
-            onOpen={() => reportBuddyStep("use_console", { path })}
+            onOpen={() => reportBuddyStep("use_console", { path, source })}
           />
         )}
       </div>
     </BuddyFrame>
   );
 }
-
-/** `text`, with what is between backticks shown as code. */
-function WithCode({ text }: { text: string }) {
-  return (
-    <>
-      {text.split("`").map((part, index) =>
-        index % 2 === 1 ? (
-          <code key={index} className="rounded bg-background-tertiary px-1">
-            {part}
-          </code>
-        ) : (
-          part
-        ),
-      )}
-    </>
-  );
-}
-
-/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
-const SIGN_IN_ACCOUNTS: Record<string, string> = {
-  claude: "Claude",
-  codex: "ChatGPT",
-  opencode: "ChatGPT",
-  cursor: "Cursor",
-  antigravity: "Google",
-};
 
 const INPUT_CLASS =
   "h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-foreground";
@@ -1140,14 +1335,23 @@ function typedLogin(kind: "setup-token" | "api-key" | null, credential: string):
 function LoginForm({
   provider,
   name,
+  account,
   kinds,
+  modelKey = null,
+  vertexRegion = null,
   onStart,
   onUnusable,
 }: {
   provider: string;
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** The logins it can be given here, the first picked at first. */
   kinds: LoginKindOption[];
+  /** How it takes a model provider key here, where `kinds` offers one. */
+  modelKey?: ModelKeySupport | null;
+  /** The one Vertex AI region a Vertex AI login may name here, and why; null where it may name any. */
+  vertexRegion?: { region: string; why: string } | null;
   onStart: (login: ProviderLogin | "browser") => void;
   /** What was given cannot be used, which is checked here before anything is sent. */
   onUnusable: (kind: LoginKindOption["value"]) => void;
@@ -1155,20 +1359,27 @@ function LoginForm({
   const [kind, setKind] = useState(kinds[0]!.value);
   const shown = kinds.find((each) => each.value === kind) ?? kinds[0]!;
   const [credential, setCredential] = useState("");
+  const [vertexSource, setVertexSource] = useState<VertexSource>("key");
   const [project, setProject] = useState("");
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
-  const account = SIGN_IN_ACCOUNTS[provider] ?? name;
   const vertex = shown.value === "vertex";
+  const ownSignIn = vertex && vertexSource === "own";
+  const googleName = ownSignIn ? "Google sign-in" : "Service account key";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
+  const modelKeyed = shown.value === "model-key" && modelKey !== null;
+  const [draft, setDraft] = useState<ModelKeyDraft | null>(() => (modelKey ? modelKeyDraft(modelKey) : null));
   const ready = browser
     ? true
+    : modelKeyed
+    ? credential.trim() !== "" && draft !== null && modelKeyDraftReady(modelKey, draft)
     : vertex
-    ? file !== null && project.trim() !== "" && region.trim() !== ""
+    ? credential.trim() !== "" && project.trim() !== "" && region.trim() !== ""
     : signInFile
       ? file !== null
       : credential.trim() !== "";
@@ -1182,22 +1393,37 @@ function LoginForm({
     try {
       onStart(
         vertex
-          ? {
-              kind: "vertex",
-              credential: vertexLoginCredential({
-                project,
-                region,
-                googleCredentials: file?.text ?? "",
-              }),
-            }
+          ? { kind: "vertex", credential: vertexCredential() }
           : signInFile
             ? { kind: "auth-json", credential: signInFileCredential(file?.text ?? "") }
-            : typedLogin(typed, credential),
+            : modelKeyed && draft
+              ? { kind: "model-key", credential: modelKeyLoginCredential({ ...draft, key: credential }) }
+              : typedLogin(typed, credential),
       );
     } catch (caught) {
       onUnusable(shown.value);
       setError(message(caught, "That login cannot be used."));
     }
+  };
+
+  const vertexCredential = () => {
+    const given = vertexLoginCredential({ project, region, googleCredentials: credential });
+    googleCredentialsAs(credential, vertexSource);
+    return given;
+  };
+
+  const chooseKind = (next: LoginKindOption["value"]) => {
+    setKind(next);
+    setCredential("");
+    setFile(null);
+    setError(null);
+  };
+
+  const chooseVertexSource = (next: VertexSource) => {
+    setVertexSource(next);
+    setCredential("");
+    setFile(null);
+    setError(null);
   };
 
   const filePicker = (
@@ -1210,13 +1436,16 @@ function LoginForm({
         hidden
         type="file"
         accept="application/json,.json"
-        aria-label={vertex ? "Google credential file" : `${name} sign-in file`}
+        aria-label={vertex ? `${googleName} file` : `${name} sign-in file`}
         onChange={(event) => {
           const picked = event.target.files?.[0];
           event.target.value = "";
           if (!picked) return;
           void picked.text().then(
-            (text) => setFile({ name: picked.name, text }),
+            (text) => {
+              setFile({ name: picked.name, text });
+              if (vertex) setCredential(text);
+            },
             () => {
               onUnusable(shown.value);
               setError(`${picked.name} could not be read.`);
@@ -1233,23 +1462,40 @@ function LoginForm({
       {kinds.length > 1 && (
         <SegmentedControl
           value={shown.value}
-          onChange={setKind}
+          onChange={chooseKind}
           ariaLabel="How it signs in"
           className="self-start"
           options={kinds}
         />
       )}
-      <p className="text-xs text-foreground-muted">
-        <WithCode
-          text={
-            browser
-              ? `Sign in with your ${account} account`
-              : vertex
-              ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
-              : loginHint(provider, name, shown.value, "key")
-          }
+      {vertex && (
+        <SegmentedControl
+          value={vertexSource}
+          onChange={chooseVertexSource}
+          ariaLabel="Google credential"
+          className="self-start"
+          options={VERTEX_SOURCES}
         />
-      </p>
+      )}
+      {isOpenCodeKey(provider, shown.value) ? (
+        <OpenCodeKeySteps />
+      ) : (
+        <p className="text-xs text-foreground-muted">
+          <WithCode
+            text={
+              browser
+                ? `Sign in with your ${account} account`
+                : loginHint(provider, name, shown.value, vertexFrom(vertexSource, false), modelKey?.baseUrl === true)
+            }
+          />
+        </p>
+      )}
+      {ownSignIn && (
+        <p className="flex items-start gap-2 text-xs" role="note">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+          {ownSignInWarning("the device")}
+        </p>
+      )}
       {browser ? null : vertex ? (
         <>
           <div className="flex gap-2">
@@ -1270,25 +1516,47 @@ function LoginForm({
                 aria-label="Region"
                 className={INPUT_CLASS}
                 value={region}
+                disabled={vertexRegion !== null}
                 onChange={(event) => setRegion(event.target.value)}
               />
             </label>
           </div>
+          {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
+          <Textarea
+            aria-label={googleName}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'}
+            className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
+            value={credential}
+            onChange={(event) => {
+              setCredential(event.target.value);
+              setFile(null);
+            }}
+          />
           {filePicker}
         </>
       ) : signInFile ? (
         filePicker
       ) : (
+        <>
+          {modelKeyed && draft && (
+            <ModelKeyProvider support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
         <input
           type="password"
-          aria-label={shown.label}
+          aria-label={modelKeyed ? "API key" : shown.label}
           autoFocus
-          placeholder={shown.label}
+          placeholder={isOpenCodeKey(provider, shown.value) ? "oc_sk_…" : shown.label}
           autoComplete="off"
           className={INPUT_CLASS}
           value={credential}
           onChange={(event) => setCredential(event.target.value)}
         />
+          {modelKeyed && draft && (
+            <ModelKeyDetails cli={provider} support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
+        </>
       )}
       {!browser && (
         <p className="text-xs text-foreground-muted">
@@ -1334,9 +1602,11 @@ function SettingUpPage({
   readError,
   provider,
   name,
+  account,
   login,
   person,
   path,
+  source,
   onRefused,
   onBack,
   onCreated,
@@ -1350,10 +1620,13 @@ function SettingUpPage({
   provider: string;
   /** The provider's name as Switch lists it. */
   name: string;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
   /** What was given; null to use the sign-in the device already has. */
   login: GivenLogin;
   person: { name: string | null; email: string | null };
   path: DevicePath;
+  source: BuddySource;
   onRefused: (provider: string, reason: string) => void;
   /** Back to the AI providers, to pick another. */
   onBack: () => void;
@@ -1364,8 +1637,8 @@ function SettingUpPage({
   const loginKind = givenLoginKind(login);
   const step = useCallback(
     (action: Parameters<typeof reportBuddyStep>[0], failure?: BuddyFailure) =>
-      reportBuddyStep(action, { provider, path, loginKind, failure }),
-    [provider, path, loginKind],
+      reportBuddyStep(action, { provider, path, source, loginKind, failure }),
+    [provider, path, source, loginKind],
   );
   const refuse = useCallback((reason: string) => onRefused(provider, reason), [onRefused, provider]);
   const controller = localDevice?.snapshot?.selected ?? snapshot?.controller ?? null;
@@ -1384,7 +1657,6 @@ function SettingUpPage({
   // buddy's chat opens next: what it needs fetched now, it opens without a wait.
   useEffect(() => {
     void import("../chats/ChatsPage");
-    void import("../chats/WebChatHost");
   }, []);
   const [error, setError] = useState<string | null>(null);
   const [long, setLong] = useState(false);
@@ -1414,7 +1686,7 @@ function SettingUpPage({
     if (!needsWaking(machine) && !putAway) return;
     woken.current = true;
     (putAway
-      ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+      ? managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
       : wakeCloudMachine(machine)
     )
       .then(() => refresh())
@@ -1574,8 +1846,6 @@ function SettingUpPage({
   }, [up, providerReady, controller, provider, person, onCreated, attempt, step]);
 
   const stage = !up ? 0 : !providerReady ? 1 : 2;
-  const stateOf = (index: number): SetupStageState =>
-    index < stage ? "done" : index === stage ? "current" : "next";
   const stoppedByAdmin = !useLocal && machine?.stopped_by_admin === true;
   const deviceError = stoppedByAdmin
     ? `A Switch administrator stopped ${deviceName}. Contact them to have it released.`
@@ -1592,14 +1862,16 @@ function SettingUpPage({
 
   const waitingToStart = !deviceError && !error && !readError && login === "browser" && !up;
   const takingLong = !deviceError && !error && !readError && !waitingToStart && long;
-  const lines = done
-    ? ["Everything is set up, let’s start!"]
-    : [
-        `Great choice! I’m setting myself up on ${deviceName} with ${name}.`,
-        ...(signInId !== null ? [`I need my own ${name} sign-in. Open the page and sign in for me:`] : []),
-        ...(waitingToStart ? [`Waiting for ${deviceName} to start… I’ll open the sign-in here once it’s up.`] : []),
-        ...(takingLong ? ["Still on it: the first setup can take a few minutes."] : []),
-      ];
+  const signInTurn = buddySignInTurn(signInId === null ? null : signInState);
+  const lines = buddySetupLines({
+    done,
+    deviceName,
+    providerName: name,
+    account,
+    signIn: signInTurn,
+    waitingToStart,
+    takingLong,
+  });
 
   return (
     <BuddyFrame
@@ -1629,7 +1901,7 @@ function SettingUpPage({
               onClick={() => {
                 step("device_retry");
                 setError(null);
-                cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
+                managementClient.cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
                   .then(() => refresh())
                   .catch((caught: unknown) =>
                     setError(message(caught, `${deviceName} could not be started again.`)),
@@ -1659,22 +1931,25 @@ function SettingUpPage({
           <SetupChecklist
             title="Setting up switch-buddy…"
             showTitle={false}
-            stages={[
-              { label: stageLabel, state: stateOf(0) },
-              { label: `Connecting ${name}`, state: stateOf(1) },
-              { label: "Finalizing your buddy", state: stateOf(2) },
-            ]}
+            stages={buddySetupStages({
+              deviceLabel: stageLabel,
+              providerName: name,
+              stage,
+              yourTurn: signInTurn === "copy-code" || signInTurn === "sign-in",
+            })}
             note={null}
           />
           {signInId !== null && (
             <div className="border-t border-black/10 pt-5 dark:border-white/10">
               <QueryClientProvider client={providersQueryClient}>
                 <BrowserSignInPanel
+                  key={signInId}
                   machineName={deviceName}
                   provider={provider}
                   providerName={name}
+                  account={account}
                   state={signInState}
-                  sendCode={(code) => sendSignInCode(signInId, code)}
+                  sendCode={(code) => managementClient.sendSignInCode(signInId, code)}
                   openPage={null}
                   failureText={failureText}
                   centered

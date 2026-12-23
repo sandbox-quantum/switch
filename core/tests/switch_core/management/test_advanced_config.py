@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
 from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.schemas import DefinitionV1
 from switch_core.providers.schema import advanced_config_schema, providers_schema
@@ -18,8 +18,8 @@ def test_a_definition_refuses_a_provider_switch_does_not_run() -> None:
         DefinitionV1(provider="gemini")
     assert (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
-        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie"
-        in str(raised.value)
+        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
+        "hermes, muse" in str(raised.value)
     )
 
 
@@ -42,6 +42,8 @@ def test_the_served_provider_list() -> None:
         ("droid", "Factory Droid"),
         ("cline", "Cline CLI"),
         ("junie", "Junie"),
+        ("hermes", "Hermes Agent"),
+        ("muse", "Muse Code"),
     ]
     by_id = {provider["id"]: provider for provider in providers}
     served = advanced_config_schema()["providers"]
@@ -50,6 +52,19 @@ def test_the_served_provider_list() -> None:
     assert by_id["cursor"]["advanced_fields"] == []
     assert by_id["kiro"]["advanced_fields"] == []
     assert by_id["droid"]["advanced_fields"] == []
+
+
+def test_the_served_provider_list_names_cursor_grok_build_with_its_flag_on() -> None:
+    def labels(flags: dict[str, bool]) -> dict[str, str]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: False, **flags})
+        return {p["id"]: p["label"] for p in served["providers"]}
+
+    assert labels({GROK_BUILD: True})["cursor"] == "Grok Build (formerly Cursor)"
+    assert labels({GROK_BUILD: False})["cursor"] == "Cursor CLI"
+    on, off = labels({GROK_BUILD: True}), labels({GROK_BUILD: False})
+    assert {k: v for k, v in on.items() if k != "cursor"} == {
+        k: v for k, v in off.items() if k != "cursor"
+    }
 
 
 def test_the_served_provider_list_without_the_additional_providers() -> None:
@@ -83,6 +98,8 @@ def test_the_served_schema() -> None:
         "droid",
         "cline",
         "junie",
+        "hermes",
+        "muse",
     }
     assert [field["key"] for field in providers["claude"]["fields"]] == [
         "tools",
@@ -94,6 +111,7 @@ def test_the_served_schema() -> None:
         "isolation",
         "effort",
         "memory",
+        "compactAtTokens",
     ]
     assert [field["key"] for field in providers["opencode"]["fields"]] == [
         "variant",
@@ -102,7 +120,12 @@ def test_the_served_schema() -> None:
         "maxSteps",
         "webSearch",
         "smallModel",
+        "compactAtTokens",
     ]
+    assert [field["key"] for field in providers["codex"]["fields"]][-1] == (
+        "compactAtTokens"
+    )
+    assert [field["key"] for field in providers["pi"]["fields"]] == ["compactAtTokens"]
     assert providers["cursor"] == {"fields": []}
     assert providers["deepseek-harness"] == {"fields": []}
     assert providers["antigravity"] == {"fields": []}
@@ -112,6 +135,7 @@ def test_the_served_schema() -> None:
     assert providers["qwen"] == {"fields": []}
     assert providers["droid"] == {"fields": []}
     assert providers["junie"] == {"fields": []}
+    assert providers["hermes"] == {"fields": []}
     claude = {field["key"]: field for field in providers["claude"]["fields"]}
     assert claude["isolation"] == {
         "key": "isolation",
@@ -150,8 +174,11 @@ def test_the_served_schema() -> None:
                 "isolation": "worktree",
                 "effort": "xhigh",
                 "memory": "project",
+                "compactAtTokens": 150000,
             },
         ),
+        ("pi", {"compactAtTokens": 1000}),
+        ("codex", {"compactAtTokens": 200000.0}),
         (
             "codex",
             {
@@ -205,6 +232,14 @@ def test_valid_settings_pass(provider: str, config: dict[str, Any]) -> None:
         ("opencode", {"variant": 3}, "opencode setting 'variant' must be a string"),
         ("opencode", {"variant": "x" * 4097}, "at most 4096 characters"),
         ("claude", {f"k{n}": "v" for n in range(33)}, "at most 32 fields"),
+        (
+            "claude",
+            {"compactAtTokens": 999},
+            "claude setting 'compactAtTokens' must be a whole number of tokens, at least 1000",
+        ),
+        ("pi", {"compactAtTokens": 150000.5}, "must be a whole number of tokens"),
+        ("codex", {"compactAtTokens": "150000"}, "must be a number"),
+        ("cursor", {"compactAtTokens": 150000}, "it has no advanced configuration"),
     ],
 )
 def test_invalid_settings_are_refused(
@@ -230,6 +265,18 @@ def test_a_definition_holds_its_settings_to_its_provider() -> None:
     assert accepted.model_dump()["advanced_config"] == {"effort": "high"}
     assert DefinitionV1(provider="claude").advanced_config == {}
     assert "opencode has no setting 'effort'" in str(raised.value)
+
+
+def test_a_definition_names_the_box_model_login_its_agent_uses() -> None:
+    validate_advanced_config("goose", {"modelLogin": "anthropic"})
+    validate_advanced_config("qwen", {"modelLogin": "openai"})
+
+    with pytest.raises(ValueError, match="'modelLogin' must be one of"):
+        validate_advanced_config("goose", {"modelLogin": "mistral"})
+    with pytest.raises(ValueError, match="'modelLogin' must be one of"):
+        validate_advanced_config("goose", {"modelLogin": ["anthropic"]})
+    with pytest.raises(ValueError, match="kiro uses no box model login"):
+        validate_advanced_config("kiro", {"modelLogin": "anthropic"})
 
 
 def test_a_definition_refuses_model_options() -> None:

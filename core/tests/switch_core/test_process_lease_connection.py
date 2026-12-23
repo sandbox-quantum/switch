@@ -59,7 +59,7 @@ async def lease_engine(
         DB_PASSWORD=str(url.password),
         DB_NAME=str(url.database),
     )
-    engine = create_lease_engine(config)
+    engine = create_lease_engine(config, "test lease")
     try:
         yield engine
     finally:

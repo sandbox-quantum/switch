@@ -17,9 +17,12 @@ holds for it, when its owner asks (`accounts/organization_purge.py`).
   alone.
 
 `ORGANIZATION` is its id, slug or WorkOS organization id. Before it
-deletes anything it has Switch Trust delete what it holds, and once
-Switch's side is done it takes the organization out of WorkOS
-(`accounts/purge_elsewhere.py`).
+deletes anything it has Switch Trust delete what it holds. By default it
+leaves WorkOS untouched — another product sharing the WorkOS environment
+(such as Switch Trust) may still depend on the organization — and lists what
+remains there, exiting 4. Pass `--delete-workos` to take the organization
+out of WorkOS too (`accounts/purge_elsewhere.py`), once you have confirmed
+no Switch Trust tenant depends on it.
 
 Exit codes:
 
@@ -71,6 +74,7 @@ from switch_core.accounts.organization_purge import (
 from switch_core.accounts.purge_elsewhere import (
     ElsewhereOutcome,
     PurgeElsewhere,
+    SkillStorageErasure,
     TrustErasure,
 )
 from switch_core.accounts.workos_offboarding import (
@@ -100,11 +104,10 @@ from switch_core.config import SwitchConfig
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.connections.registry import ClientRegistration
 from switch_core.db.engine import (
-    create_engine_from_config,
-    create_session_factory,
+    connection_name,
     create_unpooled_engine,
 )
-from switch_core.db.runtime_role import RuntimeRoleError, verify_restricted_role
+from switch_core.db.runtime_role import RuntimeRoleError
 from switch_core.db.stores.organization_app_credential_store import (
     OrganizationAppCredentialStore,
 )
@@ -113,6 +116,7 @@ from switch_core.main import (
     build_service_broker,
     controller_removal_publisher,
 )
+from switch_core.operator_commands import database as operator_database
 from switch_core.outbound import guarded_async_client
 from switch_core.signals import SignalBus
 from switch_core.trust.client import GuardrailsCheckError
@@ -317,6 +321,28 @@ def _print_outcome(
         assert leftover is not None
         if leftover.empty:
             print("  WorkOS: nothing there for this organization.")
+        elif elsewhere.workos_skipped_by_operator:
+            print(
+                "  WorkOS: NOT CLEANED. --delete-workos was not passed. Before "
+                "deleting the organization or any listed user at WorkOS, confirm "
+                "no Switch Trust tenant or other product still depends on them:"
+            )
+            if leftover.organization:
+                print(
+                    f"    - the organization {leftover.organization} "
+                    "(confirm no Switch Trust tenant or other product uses it)"
+                )
+            for user_id in leftover.users:
+                print(
+                    f"    - user {user_id}{_account_of(plan, user_id)} "
+                    "(confirm no Switch Trust tenant or other product still signs them in)"
+                )
+            for user_id in leftover.memberships_only:
+                print(
+                    f"    - only the membership of user {user_id}"
+                    f"{_account_of(plan, user_id)} in the organization: Switch "
+                    "still uses the user"
+                )
         else:
             print(
                 "  WorkOS: NOT CLEANED. This server has no WORKOS_API_KEY. Remove "
@@ -339,9 +365,32 @@ def _print_outcome(
                     "still uses the user"
                 )
     _print_trust(plan, elsewhere.trust)
+    _print_skill_storage(elsewhere.skill_storage)
     print(f"\n{BACKUPS_NOTE}")
     if outcome.failed_accounts or elsewhere.failed:
         print("\nRun the same command again to retry what failed.")
+
+
+def _print_skill_storage(skill_storage: SkillStorageErasure) -> None:
+    if not skill_storage.configured:
+        return
+    if skill_storage.deleted_by_workspace:
+        parts = ", ".join(
+            f"{ws_id}: {count}"
+            for ws_id, count in sorted(skill_storage.deleted_by_workspace.items())
+        )
+        print(
+            f"  Skill storage (S3): deleted {skill_storage.total_deleted} object(s) ({parts})."
+        )
+    else:
+        print("  Skill storage (S3): no objects found.")
+    if skill_storage.total_deleted > 0:
+        print(
+            "    Note: on a bucket with versioning, earlier versions remain "
+            "until the bucket's lifecycle rule expires them."
+        )
+    for ws_id, error in skill_storage.failed:
+        print(f"  Skill storage (S3) FAILED for workspace {ws_id}: {error}")
 
 
 def _print_trust(plan: PurgePlan, trust: TrustErasure) -> None:
@@ -395,8 +444,14 @@ async def _print_dry_run_elsewhere(
     elif plan.workos_organization_id is None and not plan.workos_users:
         print("\nWorkOS: nothing there for this organization.")
     else:
+        reason = (
+            "--delete-workos was not passed (pass it only after confirming no "
+            "Switch Trust tenant depends on this WorkOS organization)"
+            if elsewhere.workos_skipped_by_operator
+            else "this server has no WORKOS_API_KEY"
+        )
         print(
-            "\nWorkOS: this server has no WORKOS_API_KEY, so nothing there will "
+            f"\nWorkOS: {reason}, so nothing there will "
             "change; the purge will list these to remove by hand and exit 4:"
         )
         if plan.workos_organization_id:
@@ -465,6 +520,23 @@ def _print_receipt(receipt: ExportReceipt) -> None:
         f"\nAttachments: {receipt.attachments} file(s), "
         f"{receipt.attachment_bytes} bytes."
     )
+    if (
+        receipt.skill_blob_files
+        or receipt.missing_skill_blobs
+        or receipt.corrupt_skill_blobs
+    ):
+        print(
+            f"Skill blobs (S3): {receipt.skill_blob_files} file(s), "
+            f"{receipt.skill_blob_bytes} bytes "
+            f"(missing: {receipt.missing_skill_blobs}, "
+            f"corrupt: {receipt.corrupt_skill_blobs})."
+        )
+        if receipt.missing_skill_blobs or receipt.corrupt_skill_blobs:
+            print(
+                "  WARNING: this export is incomplete — one or more S3 skill "
+                "blobs were missing or corrupt in storage. Inspect "
+                "tables/skill_blobs.jsonl before purging."
+            )
     print(
         "\nThe manifest lists what was left out and why, and what Switch does "
         "not hold (Switch Trust, WorkOS, hosted machine disks, messaging "
@@ -503,106 +575,125 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     if arguments.include_default_workspace and not arguments.export:
         print("--include-default-workspace goes with --export only", file=sys.stderr)
         return 2
-    engine = create_engine_from_config(config)
+    if arguments.delete_workos and arguments.export:
+        print("--delete-workos does not go with --export", file=sys.stderr)
+        return 2
+    if arguments.delete_workos and not config.workos_api_key:
+        print("--delete-workos needs WORKOS_API_KEY", file=sys.stderr)
+        return 2
+    process_id = f"organization-purge-{uuid.uuid4().hex[:8]}"
     try:
         # The service broker finds a workspace's sign-ins through the
         # tenant-isolation policies alone, so on a connection they don't
-        # bind it would revoke every workspace's.
-        await verify_restricted_role(engine)
+        # bind it would revoke every workspace's. `operator_database` also
+        # configures optional S3 skill storage for both export and purge.
+        async with operator_database(
+            config,
+            restricted=True,
+            application_name=connection_name(process_id, "pool"),
+        ) as session_factory:
+            if arguments.export:
+                return await export(
+                    session_factory, session_factory.kw["bind"], arguments
+                )
+            trust_client, _trust_inventory, trust_http = await build_trust_client(
+                session_factory, config
+            )
+            announcer = Announcer(session_factory)
+            signals = SignalBus(
+                session_factory,
+                lambda: create_unpooled_engine(
+                    config, connection_name(process_id, "signals")
+                ),
+                process_id=process_id,
+                announcer=announcer,
+            )
+            await announcer.start()
+            try:
+                async with guarded_async_client(
+                    config.outbound_policy, timeout=20
+                ) as http:
+                    registration = ClientRegistration(
+                        session_factory=session_factory,
+                        keyring=config.keyring,
+                        public_url=config.gateway_public_url,
+                        server_name=config.id_server_name,
+                    )
+                    connector_apps = build_connector_apps(
+                        config,
+                        session_factory=session_factory,
+                        http=http,
+                        registration=registration,
+                    )
+                    await connector_apps.load()
+                    organization_apps = OrganizationApps(
+                        apps=connector_apps,
+                        store=OrganizationAppCredentialStore(config.keyring),
+                    )
+                    purge = OrganizationPurge(
+                        session_factory=session_factory,
+                        broker=build_service_broker(
+                            config,
+                            connector_apps,
+                            organization_apps,
+                            session_factory=session_factory,
+                            http=http,
+                            registration=registration,
+                        ),
+                        installers=await messaging_installers(config),
+                        keyring=config.keyring,
+                        signals=signals,
+                        controller_removed=controller_removal_publisher(signals),
+                        admin_email=config.gateway_admin_email,
+                        sign_in_issuer=config.identity_issuer,
+                    )
+                    try:
+                        plan = await purge.plan(
+                            await purge.find(arguments.organization)
+                        )
+                        _print_plan(plan)
+                        # Read before the purge: the organization's Switch Trust
+                        # settings go with its rows, so Trust is erased before them.
+                        elsewhere = PurgeElsewhere(
+                            session_factory=session_factory,
+                            workos=WorkOSOffboarding(
+                                http, config.workos_api_key, config.workos_api_url
+                            )
+                            if config.workos_api_key and arguments.delete_workos
+                            else None,
+                            trust=await trust_client.session_eraser(
+                                plan.organization_id
+                            ),
+                            sign_in_issuer=config.identity_issuer,
+                            workos_skipped_by_operator=bool(
+                                config.workos_api_key and not arguments.delete_workos
+                            ),
+                        )
+                        if not arguments.execute:
+                            await _print_dry_run_elsewhere(
+                                plan, elsewhere, elsewhere.trust is not None
+                            )
+                            print(
+                                "\nNothing changed. Add --execute --request REFERENCE to purge."
+                            )
+                            return 1 if plan.refusals else 0
+                        return await execute(purge, elsewhere, plan, arguments.request)
+                    except PurgeRefused as refused:
+                        print(f"\nRefused: {refused}", file=sys.stderr)
+                        return 1
+                    except (WorkOSError, GuardrailsCheckError) as error:
+                        print(
+                            f"\nCould not read what to do outside Switch: {error}",
+                            file=sys.stderr,
+                        )
+                        return 1
+            finally:
+                # Sends the signals that tell the running servers what went.
+                await announcer.stop()
+                await trust_http.aclose()
     except RuntimeRoleError as error:
-        await engine.dispose()
         print(f"Refused: {error}", file=sys.stderr)
         return 1
-    session_factory = create_session_factory(engine)
-    if arguments.export:
-        try:
-            return await export(session_factory, engine, arguments)
-        finally:
-            await engine.dispose()
-    trust_client, trust_http = build_trust_client(session_factory, config)
-    announcer = Announcer(session_factory)
-    signals = SignalBus(
-        session_factory,
-        lambda: create_unpooled_engine(config),
-        process_id=f"organization-purge-{uuid.uuid4().hex[:8]}",
-        announcer=announcer,
-    )
-    await announcer.start()
-    try:
-        async with guarded_async_client(config.outbound_policy, timeout=20) as http:
-            registration = ClientRegistration(
-                session_factory=session_factory,
-                keyring=config.keyring,
-                public_url=config.gateway_public_url,
-                server_name=config.id_server_name,
-                redirects=config.service_sign_in_redirect,
-            )
-            connector_apps = build_connector_apps(
-                config,
-                session_factory=session_factory,
-                http=http,
-                registration=registration,
-            )
-            await connector_apps.load()
-            organization_apps = OrganizationApps(
-                apps=connector_apps,
-                store=OrganizationAppCredentialStore(config.keyring),
-            )
-            purge = OrganizationPurge(
-                session_factory=session_factory,
-                broker=build_service_broker(
-                    config,
-                    connector_apps,
-                    organization_apps,
-                    session_factory=session_factory,
-                    http=http,
-                    registration=registration,
-                ),
-                installers=await messaging_installers(config),
-                keyring=config.keyring,
-                signals=signals,
-                controller_removed=controller_removal_publisher(signals),
-                admin_email=config.gateway_admin_email,
-                sign_in_issuer=config.identity_issuer,
-            )
-            try:
-                plan = await purge.plan(await purge.find(arguments.organization))
-                _print_plan(plan)
-                # Read before the purge: the organization's Switch Trust
-                # settings go with its rows, so Trust is erased before them.
-                elsewhere = PurgeElsewhere(
-                    session_factory=session_factory,
-                    workos=WorkOSOffboarding(
-                        http, config.workos_api_key, config.workos_api_url
-                    )
-                    if config.workos_api_key
-                    else None,
-                    trust=await trust_client.session_eraser(plan.organization_id),
-                    sign_in_issuer=config.identity_issuer,
-                )
-                if not arguments.execute:
-                    await _print_dry_run_elsewhere(
-                        plan, elsewhere, elsewhere.trust is not None
-                    )
-                    print(
-                        "\nNothing changed. Add --execute --request REFERENCE to purge."
-                    )
-                    return 1 if plan.refusals else 0
-                return await execute(purge, elsewhere, plan, arguments.request)
-            except PurgeRefused as refused:
-                print(f"\nRefused: {refused}", file=sys.stderr)
-                return 1
-            except (WorkOSError, GuardrailsCheckError) as error:
-                print(
-                    f"\nCould not read what to do outside Switch: {error}",
-                    file=sys.stderr,
-                )
-                return 1
-    finally:
-        # Sends the signals that tell the running servers what went.
-        await announcer.stop()
-        await trust_http.aclose()
-        await engine.dispose()
 
 
 def main() -> None:
@@ -631,6 +722,13 @@ def main() -> None:
         "--request",
         help="Which request this answers (a ticket or similar reference), "
         "kept in the server's audit log.",
+    )
+    parser.add_argument(
+        "--delete-workos",
+        action="store_true",
+        help="Also remove the organization, its memberships and unused users "
+        "from WorkOS. Off by default: pass only after confirming no Switch "
+        "Trust tenant depends on this WorkOS organization.",
     )
     parser.add_argument(
         "--include-default-workspace",

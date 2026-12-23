@@ -45,23 +45,24 @@ function connectableHere(service: GrantableService): boolean {
  * The cards on an agent's Connectors tab, in catalog order: every service
  * the owner has connected that a grant can be made on, and every grant the
  * agent holds, whatever its connection's state, so a grant is never hidden.
- * `unconnected` names the grantable services the owner has not connected and
- * could connect to turn on here; one the server or the workspace stops is
- * left out, as connecting it would turn nothing on.
+ * `unconnected` lists the grantable services the owner has not connected and
+ * could connect to turn on here; one the server or the workspace stops, or
+ * one other services replace, is left out, as it is not offered to connect.
  */
 export function agentConnectionCards(
   services: readonly GrantableService[],
   grants: readonly ServiceGrant[]
-): { cards: AgentConnectionCard[]; unconnected: string[] } {
+): { cards: AgentConnectionCard[]; unconnected: UnconnectedService[] } {
   const grantOf = (slug: string) => grants.find((grant) => grant.service === slug) ?? null;
   const cards: AgentConnectionCard[] = [];
-  const unconnected: string[] = [];
+  const unconnected: UnconnectedService[] = [];
   for (const service of services) {
     const grant = grantOf(service.slug);
     const offered = grantable(service);
     if (grant === null && !offered) continue;
     if (grant === null && service.status === 'not_connected') {
-      if (connectableHere(service)) unconnected.push(service.name);
+      if (connectableHere(service) && service.replaced_by.length === 0)
+        unconnected.push({ slug: service.slug, name: service.name });
       continue;
     }
     cards.push({
@@ -83,10 +84,55 @@ export function agentConnectionCards(
   return { cards, unconnected };
 }
 
+/** A leveled on/off grant's level, as its badge and picker name it. */
+export function levelLabel(access: 'read' | 'write'): string {
+  return access === 'write' ? 'Read and write' : 'Read';
+}
+
+/**
+ * What is wrong with the card's grant, where something is: the badge's words,
+ * and for a GitHub grant short of its repositories, which the app fixes, a
+ * sentence for its drawer (`short`). A grant made as another account is
+ * changed or removed from its grant card, which says so: its `short` is null.
+ */
+export function connectionCardTrouble(
+  card: AgentConnectionCard
+): { label: string; short: string | null } | null {
+  if (card.service?.status === 'needs_reauthorization')
+    return { label: 'Reconnect needed', short: null };
+  const { grant } = card;
+  if (grant === null) return null;
+  if (!grantStands(grant)) return { label: 'No access', short: null };
+  if (card.kind !== 'github' || !grant.reach) return null;
+  const { state, repositories } = grant.reach;
+  const reached = repositories.filter((repository) => repository.state === 'ok').length;
+  if (state === 'partial')
+    return {
+      label: 'Partial access',
+      short: `It reaches ${reached} of its ${repositories.length} repositories.`,
+    };
+  if (state === 'no_access')
+    return { label: 'No access', short: "It can't reach any of its repositories now." };
+  return null;
+}
+
+/**
+ * What a standing on/off grant of `service` reaches. A leveled grant reaches
+ * its own level; any other hands the agent the connection's own token, at the
+ * level the owner connected at, or at no level Switch knows (a pasted key):
+ * On. Either is Read where the server lets agents read only, or the owner
+ * connected at Read. The card and its drawer both say it.
+ */
+export function onOffGrantLabel(service: GrantableService | null, grant: ServiceGrant): string {
+  const level = service?.grant_levels ? grant.access : (service?.consent ?? null);
+  if (level === null) return 'On';
+  return levelLabel(service?.read_only_reason || service?.consent === 'read' ? 'read' : level);
+}
+
 /** The card's badge: what the agent has of the service now. */
 export function connectionCardStatus(card: AgentConnectionCard): string {
   if (card.grant === null || !grantStands(card.grant)) return 'Off';
-  if (card.kind === 'on-off') return 'On';
+  if (card.kind === 'on-off') return onOffGrantLabel(card.service, card.grant);
   return card.grant.access === 'write' ? 'Read and push' : 'Read';
 }
 
@@ -116,6 +162,8 @@ export function connectionCardDetail(card: AgentConnectionCard): string {
       return card.kind === 'on-off'
         ? accountChangedNote(card.name)
         : grantCardNote(grant, card.kind === 'github');
+    if (service?.status === 'needs_reauthorization')
+      return `Your ${service.name} sign-in expired. Reconnect it to restore access.`;
     if (grant.access === 'write' && service?.read_only_reason) return service.read_only_reason;
     return grant.summary;
   }
@@ -132,11 +180,15 @@ export function noConnectorsSetUp(services: readonly GrantableService[]): boolea
   );
 }
 
-/** The note under the cards naming the services not connected yet; null when there are none. */
-export function unconnectedNote(names: readonly string[]): string | null {
-  if (names.length === 0) return null;
-  const them = names.length === 1 ? 'it' : 'them';
-  return `Not connected: ${names.join(', ')}. Connect ${them} from Connectors to turn ${them} on here.`;
+/** A service the owner could connect to turn on here, shown as a chip that opens it in Connectors. */
+export type UnconnectedService = { slug: string; name: string };
+
+/** The line over the chips of the services not connected yet; null when there are none. */
+export function unconnectedNote(services: readonly UnconnectedService[]): string | null {
+  if (services.length === 0) return null;
+  return services.length === 1
+    ? 'Not connected yet. Connect it in Connectors to turn it on here.'
+    : 'Not connected yet. Connect one in Connectors to turn it on here.';
 }
 
 /** Whether to warn that anyone who can address the agent can use its grants. */

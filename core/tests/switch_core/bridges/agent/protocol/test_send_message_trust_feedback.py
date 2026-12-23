@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import definitions
+from switch_core.bridges.agent.operations.context import PostingRoom
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, _trust_feedback
 from switch_core.bridges.agent.protocol.types import (
     SendTargetedResult,
@@ -30,6 +31,7 @@ from switch_core.trust.client import (
     TrustCheckResult,
     TrustFinding,
 )
+from switch_core.trust.identity import TrustAgent
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpecError, parse_ui_spec
 
 _FINDING = (TrustFinding(category="secrets", detector_name="s", severity="high"),)
@@ -45,7 +47,13 @@ def _bound_workspace() -> Iterator[None]:
 
 class _ContentTrustClient:
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         if "forbidden" in content:
             return TrustCheckResult("blocked", "p", "policy", _FINDING)
@@ -68,7 +76,7 @@ class _FakeClient:
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.extra: list[Any] = []
-        self.agent = SimpleNamespace(name="helper")
+        self.agent = SimpleNamespace(id="agent-1", name="helper", display_name=None)
         self.limits: SendLimits | None = None
 
     async def admit_media(self, sizes: list[int]) -> None:
@@ -121,11 +129,21 @@ class _CountingTrustClient(_ContentTrustClient):
         self.checked: list[str] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         self.checked.append(content)
         return await super().check(
-            tenant_id=tenant_id, role=role, content=content, room_id=room_id
+            tenant_id=tenant_id,
+            role=role,
+            content=content,
+            room_id=room_id,
+            agent=agent,
         )
 
 
@@ -372,11 +390,13 @@ class _Protocol:
 
 
 def _connected(monkeypatch: pytest.MonkeyPatch, protocol: _Protocol) -> None:
-    async def _room() -> str:
-        return "room-1"
+    async def _posting(room_id: str | None = None) -> PostingRoom:
+        return PostingRoom(
+            room_id=room_id or "room-1", origin_room_id=None, cross_room=False
+        )
 
     monkeypatch.setattr(definitions, "get_agent_id", lambda: "agent-1")
-    monkeypatch.setattr(definitions, "require_connected_room", _room)
+    monkeypatch.setattr(definitions, "posting_room", _posting)
     monkeypatch.setattr(definitions, "get_protocol", lambda: protocol)
 
 
@@ -402,6 +422,7 @@ async def test_post_message_result_carries_the_redaction(
 
     assert result == {
         "event_id": "$e",
+        "room_id": "room-1",
         "trust": {"outcome": "redacted", "delivered": "the key is [redacted]"},
     }
 
@@ -411,7 +432,10 @@ async def test_post_message_result_is_unchanged_when_trust_did_nothing(
 ) -> None:
     _connected(monkeypatch, _Protocol(SentMessage(event_id="$e", trust=None)))
 
-    assert await definitions.post_message("hello") == {"event_id": "$e"}
+    assert await definitions.post_message("hello") == {
+        "event_id": "$e",
+        "room_id": "room-1",
+    }
 
 
 async def test_send_targeted_message_result_carries_the_redaction(

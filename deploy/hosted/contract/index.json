@@ -1290,11 +1290,11 @@
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-post-configmap-box-rollout.json",
-      "sha256": "2e59212db6e7cc0023c3384993b1c15eb46c9fa4008d714c6d455a1a5847d066"
+      "sha256": "09a13fb9055d25ae6e4afc47723f9d56a3840ee689d2a81b4535a7777b8298ec"
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
-      "sha256": "5385665a80581910e6291d28dd28e41661060ba3c3e6a78f74372542d1a79ba8"
+      "sha256": "dcfcd68e359fa07addbf5a88270639762b42f85818711941c093a90e840f68ed"
     },
     {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
@@ -1334,11 +1334,11 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "62e2e985ed59018815c60290c0b58c8a39a619f33c527771928a25609b725e3f"
+      "sha256": "57b4c5f03f54a2864661f92df4b529f07cbbe728ba3f3eb87d51c6338e3189d3"
     },
     {
       "path": "rbac.json",
-      "sha256": "ffd27290d2509bb17cb1734ed9abe7fb6cf8983dc7cbcadaad2765470f80405b"
+      "sha256": "c0f971226435c5cb0fc0a8d421879d5a5f0e53a2fe3309d0ca839889296e05ce"
     },
     {
       "path": "tiers.json",

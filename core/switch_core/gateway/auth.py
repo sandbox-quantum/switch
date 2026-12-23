@@ -6,7 +6,9 @@ import functools
 import logging
 import math
 import secrets
+import time
 import weakref
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import HTTPConnection
 
 from switch_core import room_admins, room_policy
+from switch_core.accounts.service_account import sign_in_refusal
 from switch_core.accounts.suspension import (
     ACCOUNT_SUSPENDED_CODE,
     ACCOUNT_SUSPENDED_MESSAGE,
@@ -416,10 +419,10 @@ def set_session_cookie(
     workspace keeps the session's id and never extends it past
     `SESSION_MAX_AGE`.
 
-    A suspended account is refused here, which is every way a session
-    starts (`accounts/suspension.py`).
+    An account nobody may be signed in as is refused here, which is every way
+    a session starts (`refuse_sign_in`).
     """
-    refuse_suspended_account(user)
+    refuse_sign_in(user)
     now = datetime.datetime.now(datetime.UTC)
     expires_at = session_expires_at(now, signed_in.at)
     token = create_jwt(
@@ -444,10 +447,12 @@ def set_session_cookie(
     )
 
 
-def refuse_suspended_account(user: User) -> None:
-    """403 for a suspended account (`accounts/suspension.py`). Suspending one
-    also ends its sessions, so this is what keeps it from starting another,
-    and the check on every request is what stands if that were missed."""
+def refuse_sign_in(user: User) -> None:
+    """403 for an account nobody may be signed in as: a suspended one
+    (`accounts/suspension.py`), or the agent-registration service account
+    (`service_account.sign_in_refusal`). Suspending an account also ends its
+    sessions, so this is what keeps it from starting another, and the check
+    on every request is what stands if that were missed."""
     if user.suspended_at is not None:
         raise HTTPException(
             status_code=403,
@@ -456,6 +461,9 @@ def refuse_suspended_account(user: User) -> None:
                 "message": ACCOUNT_SUSPENDED_MESSAGE,
             },
         )
+    refusal = sign_in_refusal(user)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
 
 
 def _session_key(token: str, keyring: Keyring) -> bytes | str:
@@ -910,6 +918,9 @@ class AuthenticatedCaller:
     # None while it has not (`gateway/email_verification.py`).
     email_verified_at: datetime.datetime | None
     is_operator: bool
+    # The workspace the session selects, as minted and not checked against a
+    # membership, or None (`AuthenticatedSession.tenant_claim`).
+    tenant_claim: str | None
 
 
 async def get_authenticated_caller(
@@ -938,13 +949,14 @@ async def get_authenticated_caller(
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
         await _check_session(request, system_session, user.session_version, payload)
-        refuse_suspended_account(user)
+        refuse_sign_in(user)
     bind_person(user.id)
     return AuthenticatedCaller(
         id=user.id,
         email=user.email,
         email_verified_at=user.email_verified_at,
         is_operator=user.role == "admin",
+        tenant_claim=payload.get("tenant_id"),
     )
 
 
@@ -1495,9 +1507,20 @@ async def signed_in_tenant_claim(
     ask them to choose again."""
     if workos_organization_id is not None:
         bindable = set(await tenants_bindable_by(session_factory, user.id))
+        # The lookup also returns the organizations following WorkOS that the
+        # person is already in, so keep only the one this sign-in was for.
         for organization_id in await directory_organizations_of_user(
             session_factory, user.id, [workos_organization_id]
         ):
+            async with organization_session(
+                session_factory, organization_id
+            ) as session:
+                organization = await session.get(Organization, organization_id)
+            if (
+                organization is None
+                or organization.workos_organization_id != workos_organization_id
+            ):
+                continue
             for tenant_id in sorted(
                 await tenants_of_organization(session_factory, organization_id)
             ):
@@ -1519,7 +1542,32 @@ async def rebind_if_left(
     onto the one `initial_tenant_claim` picks, or none, as deleting a
     workspace does, rather than leave it naming one they left. A re-mint, so
     it keeps the session's sign-in time (`session_auth_time`)."""
-    if require_tenant_id() in await tenants_bindable_by(session_factory, user.id):
+    await rebind_unless_enters(
+        request,
+        response,
+        session_factory,
+        user_store,
+        user,
+        config,
+        require_tenant_id(),
+    )
+
+
+async def rebind_unless_enters(
+    request: Request,
+    response: Response,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    config: SwitchConfig,
+    tenant_claim: str | None,
+) -> None:
+    """`rebind_if_left` for the workspace the session selects,
+    `tenant_claim`, on a route that binds none: nothing when it selects
+    none, or one they may still enter."""
+    if tenant_claim is None or tenant_claim in await tenants_bindable_by(
+        session_factory, user.id
+    ):
         return
     set_session_cookie(
         response,
@@ -1888,11 +1936,7 @@ async def _resolve_tenant_id(
         session_factory, user_id, memberships
     ):
         raise _archived_refusal()
-    logger.error(
-        "Cannot resolve a tenant for user %s: %d memberships and no selection",
-        user_id,
-        len(memberships),
-    )
+    _log_unresolved_tenant(user_id, len(memberships))
     raise HTTPException(
         status_code=403,
         detail={
@@ -1902,6 +1946,30 @@ async def _resolve_tenant_id(
                 "ask an administrator to check its membership."
             ),
         },
+    )
+
+
+# Each request repeats it, so a user's unresolved-tenant line is logged once an hour.
+_UNRESOLVED_LOG_QUIET_SECONDS = 3600.0
+_UNRESOLVED_LOG_MAX_USERS = 4096
+_unresolved_logged_at: OrderedDict[str, float] = OrderedDict()
+
+
+def _log_unresolved_tenant(user_id: str, memberships: int) -> None:
+    """No membership: yet to join a workspace. Several: the client chose none."""
+    now = time.monotonic()
+    logged_at = _unresolved_logged_at.get(user_id)
+    if logged_at is not None and now - logged_at < _UNRESOLVED_LOG_QUIET_SECONDS:
+        return
+    _unresolved_logged_at[user_id] = now
+    _unresolved_logged_at.move_to_end(user_id)
+    while len(_unresolved_logged_at) > _UNRESOLVED_LOG_MAX_USERS:
+        _unresolved_logged_at.popitem(last=False)
+    logger.log(
+        logging.INFO if memberships == 0 else logging.WARNING,
+        "Cannot resolve a tenant for user %s: %d memberships and no selection",
+        user_id,
+        memberships,
     )
 
 
@@ -1963,7 +2031,7 @@ async def _bound_user(
             # Deleted between the two reads; rare, and still not a 500.
             raise HTTPException(status_code=401, detail="User not found")
         await _check_session(request, session, user.session_version, payload)
-        refuse_suspended_account(user)
+        refuse_sign_in(user)
         request.state.platform_access = (
             user.role == "admin"
             and not await user_store.administers_by_role(session, tenant_id, user_id)
@@ -2183,6 +2251,12 @@ async def require_deployment_manager(
     return manager
 
 
+def caller_principal(user: User, is_admin: bool) -> Principal:
+    """The `Principal` a gateway request decides as: `is_admin` from
+    `get_tenant_is_admin`, and the operator bit read from `user` itself."""
+    return Principal(user.id, is_admin=is_admin, is_operator=user.role == "admin")
+
+
 async def get_tenant_is_admin(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
@@ -2231,8 +2305,9 @@ async def require_room_access(
     *,
     owns_target: bool = False,
 ) -> Room:
-    """Load a room (404 if missing) and authorize `action` for `user` by the
-    room policy (`room_policy`), raising HTTP 403 with its reason if denied.
+    """Load a room (404 if missing, or if `user` may not see it) and
+    authorize `action` for `user` by the room policy (`room_policy`), raising
+    HTTP 403 with its reason if denied.
 
     Shared chokepoint for gateway routers that act on a room they receive by
     id (attaching references, linking rooms, …) so they cannot operate on a
@@ -2240,15 +2315,15 @@ async def require_room_access(
 
     `is_admin` comes from ``get_tenant_is_admin``; it is a parameter rather
     than a read of its own so that a route cannot end up authorizing against
-    a different admin bit than the one its own dependencies resolved. A
-    workspace admin is in the owner tier of every room in their workspace,
-    private ones included.
+    a different admin bit than the one its own dependencies resolved.
+    Administering the workspace puts nobody in a room's owner tier: only the
+    room's owner and the operator are in it (`room_policy`).
     """
     return await authorize_room(
         session,
         room_store,
         room_id,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         action,
         owns_target=owns_target,
     )
@@ -2284,15 +2359,21 @@ async def ensure_room_action(
     owns_target: bool = False,
 ) -> None:
     """Raise HTTP 403 with the policy's reason unless `principal` may do
-    `action` to `room`. A room they may not see is not found, so the answer
-    does not confirm that a private room exists."""
+    `action` to `room`. A room they may not see is not found, whatever the
+    action, so the answer does not confirm that a private room exists."""
     decision = await decide_room_action(
         session, room_store, room, principal, action, owns_target=owns_target
     )
-    if not decision.allowed:
-        if action == "read":
-            raise HTTPException(status_code=404, detail="Room not found")
-        raise HTTPException(status_code=403, detail=decision.reason)
+    if decision.allowed:
+        return
+    if (
+        action == "read"
+        or not (
+            await decide_room_action(session, room_store, room, principal, "read")
+        ).allowed
+    ):
+        raise HTTPException(status_code=404, detail="Room not found")
+    raise HTTPException(status_code=403, detail=decision.reason)
 
 
 async def decide_room_action(
@@ -2333,9 +2414,10 @@ async def require_room_unlink(
     owns_target: bool,
 ) -> Room:
     """Load a room and authorize unlinking a reference, document or package
-    from it: raise HTTP 403 unless `user` is its owner or a tenant admin, or
-    owns what is unlinked and is in the room. `owns_target` is whether `user`
-    owns it."""
+    from it: raise HTTP 404 if `user` may not see the room, else 403 unless
+    they are its owner, one of its room admins or the operator, or own what
+    is unlinked and are in the room. `owns_target` is whether `user` owns
+    it."""
     return await require_room_access(
         session, room_store, room_id, user, "unlink", is_admin, owns_target=owns_target
     )
@@ -2353,16 +2435,14 @@ async def takes_part_in_room(
 
 
 async def readable_room_ids(
-    session: AsyncSession, room_store: RoomStore, user: User, is_admin: bool
+    session: AsyncSession, room_store: RoomStore, reader: Principal
 ) -> set[str]:
-    """Ids of every room `user` may read, archived ones included.
+    """Ids of every room `reader` may read, archived ones included.
 
     For endpoints that list rooms reached through something else (a document,
     a package, a reference) so they do not name rooms the caller cannot see.
     """
-    rooms = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
-    )
+    rooms = await room_store.list_readable(session, reader, include_archived=True)
     return {r.id for r in rooms}
 
 

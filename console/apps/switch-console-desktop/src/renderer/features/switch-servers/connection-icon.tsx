@@ -63,30 +63,36 @@ export function hasConnectionIcon(slug: string): boolean {
 }
 
 const TILE_SIZE = {
+  sm: { tile: 'size-5 rounded text-[10px]', mark: 'size-3.5' },
   md: { tile: 'size-9 rounded-md text-sm', mark: 'size-6' },
   lg: { tile: 'size-11 rounded-lg text-base', mark: 'size-7' },
   xl: { tile: 'size-16 rounded-xl text-2xl', mark: 'size-10' },
 } as const;
 
-/** A connection's brand logo on a neutral tile, or its monogram for a slug this build has no logo for. */
+/** A connection's brand logo on a neutral tile (a custom connector's own), or its monogram for a slug this build has no logo for. */
 export function ConnectionIcon({
   slug,
   name,
   size = 'md',
+  iconUrl,
 }: {
   slug: string;
   name: string;
   /** The tile's size: the catalog's lists use `md`. */
   size?: keyof typeof TILE_SIZE;
+  /** Its own logo, a custom connector's `data:` URL, drawn in place of a bundled one. */
+  iconUrl?: string | null;
 }) {
   const svg = svgBySlug.get(slug);
   const { tile, mark } = TILE_SIZE[size];
   return (
     <span
       aria-hidden
-      className={`flex shrink-0 items-center justify-center bg-background-2 font-semibold text-foreground-muted ${tile}`}
+      className={`flex shrink-0 items-center justify-center bg-background-2 font-semibold tracking-tight text-foreground/85 ${tile}`}
     >
-      {svg ? (
+      {iconUrl ? (
+        <img src={iconUrl} alt="" className={mark} />
+      ) : svg ? (
         <span
           className={`${mark} ${MARK_COLOR[slug] ?? ''}`}
           // Bundled brand assets, not user input.

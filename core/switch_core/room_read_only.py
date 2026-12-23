@@ -68,7 +68,7 @@ def refusal_text(room_name: str, state: ReadOnlyState) -> str:
         )
     return (
         f"Room '{room_name}' is archived: it is read-only, and nothing new can "
-        "be posted in it. Do not retry. Its owner or a workspace admin can "
+        "be posted in it. Do not retry. Its owner or a room admin can "
         "unarchive it."
     )
 

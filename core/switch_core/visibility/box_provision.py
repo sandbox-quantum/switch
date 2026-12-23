@@ -33,7 +33,7 @@ import hashlib
 import hmac
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -56,6 +56,7 @@ from switch_core.db.stores.hosted_machine_store import (
     PoolPick,
     _advisory_lock,
     bump_revision,
+    capacity_used,
     ever_hosted,
     lock_claims,
     lock_machine,
@@ -896,6 +897,12 @@ def _claim_order(request: ServerAuditEvent) -> tuple[int, datetime, str]:
     return (CLAIM_ORDER.get(kind_of(request), 1), request.occurred_at, request.id)
 
 
+async def _lock_requests(session: AsyncSession, request_ids: Iterable[str]) -> None:
+    """Lock order: claims lock, then requests by ascending id, then machines."""
+    for request_id in sorted(set(request_ids)):
+        await _advisory_lock(session, f"box-provision:{request_id}")
+
+
 async def claim_provision(
     session: AsyncSession,
     now: datetime,
@@ -927,13 +934,15 @@ async def claim_provision(
         )
         .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
     )
-    for request in sorted(rows.scalars().all(), key=_claim_order):
+    # Only what this operator can carry out.
+    candidates = [
+        request
+        for request in sorted(rows.scalars().all(), key=_claim_order)
+        if kind_of(request) not in NEEDS or NEEDS[kind_of(request)] in capabilities
+    ]
+    await _lock_requests(session, (request.id for request in candidates))
+    for request in candidates:
         kind = kind_of(request)
-        if kind in NEEDS and NEEDS[kind] not in capabilities:
-            continue  # this operator can't carry it out
-        # The action's own lock, as a result takes it, so a claim and a result
-        # can't cross: the order is always claims, then action.
-        await _advisory_lock(session, f"box-provision:{request.id}")
         linked = await _linked(session, request.id)
         if _result_of(linked) is not None:
             continue
@@ -1141,8 +1150,9 @@ async def refill_pool(
     """Ask for pool boxes up to `hosted_pool_size`: `size − (waiting +
     requested + binds still open)` new `pool` requests, only with box provisioning on, a key to
     name them, and a box operator that said it can make pool boxes within
-    `OPERATOR_FRESH`. Under the claims lock, counted against the per-minute
-    limit and the ceiling like any request, and never taking the last free
+    `OPERATOR_FRESH`. Under the claims lock, never past the launch capacity
+    (`capacity_used`), counted against the per-minute limit and the ceiling
+    like any request, and never taking the last free
     slot of the per-minute window (a person's fallback comes first). Returns
     the new pool box ids."""
     from switch_core.db.stores import hosted_pool_store
@@ -1171,6 +1181,10 @@ async def refill_pool(
             binding = await _binds_open(session, now)
             wanted = size - counted["waiting"] - counted["requested"] - binding
             for _ in range(max(0, wanted)):
+                # A pool box counts towards the launch capacity as a person's
+                # box does, so the pool never takes it past what's left.
+                if await capacity_used(session) >= config.hosted_launch_capacity:
+                    break
                 waiting = await _cap_reached(
                     session,
                     now=now,
@@ -1514,9 +1528,10 @@ async def expire_binds(
         )
         .order_by(ServerAuditEvent.id)
     )
+    requests = rows.scalars().all()
+    await _lock_requests(session, (request.id for request in requests))
     failed = 0
-    for request in rows.scalars().all():
-        await _advisory_lock(session, f"box-provision:{request.id}")
+    for request in requests:
         linked = await _linked(session, request.id)
         if _result_of(linked) is not None:
             continue
@@ -1741,14 +1756,12 @@ async def expire_provisions(session: AsyncSession, now: datetime) -> int:
             ServerAuditEvent.occurred_at <= now - TTL,
             ServerAuditEvent.occurred_at > now - TTL - timedelta(days=1),
         )
-        # One order for every caller: Core's loop and the controller's poll
-        # can both run this at once, and each takes the requests' advisory
-        # locks, then their machines', in this order, so they can't deadlock.
         .order_by(ServerAuditEvent.id)
     )
+    requests = rows.scalars().all()
+    await _lock_requests(session, (request.id for request in requests))
     expired = 0
-    for request in rows.scalars().all():
-        await _advisory_lock(session, f"box-provision:{request.id}")
+    for request in requests:
         if _result_of(await _linked(session, request.id)) is not None:
             continue
         machine_id = (request.details or {}).get("machine_id")

@@ -1,10 +1,13 @@
 {
   "_generated": "by scripts/e2e_surface.py; do not edit. Run `just e2e-surface`.",
   "operations": [
+    "add_room_item",
     "add_users_to_room",
     "archive_room",
     "assume_role",
     "attach_reference_to_room",
+    "attach_skill",
+    "attach_skill_to_room",
     "connect_to_room",
     "create_agent",
     "create_reference",
@@ -18,10 +21,14 @@
     "delete_room_document",
     "delete_room_schedule",
     "delete_template",
+    "detach_skill",
+    "detach_skill_from_room",
     "edit_role",
     "get_advanced_config",
     "get_agent_detail",
+    "get_item_pass",
     "get_my_context",
+    "get_plugin_publish_pass",
     "get_role_detail",
     "get_room_detail",
     "get_room_group_detail",
@@ -29,6 +36,7 @@
     "get_template_guide",
     "get_template_status",
     "invite_agent_to_room",
+    "invite_to_workspace",
     "link_rooms",
     "list_agents",
     "list_all_references",
@@ -37,30 +45,48 @@
     "list_linked_rooms",
     "list_machines",
     "list_managed_agents",
+    "list_my_secrets",
     "list_participants",
+    "list_plugin_versions",
+    "list_plugins",
     "list_reference_types",
     "list_references",
     "list_roles",
     "list_room_groups",
+    "list_room_items",
     "list_room_schedules",
     "list_rooms",
     "list_service_resources",
+    "list_skills",
     "list_templates",
     "load_internal_documents",
     "pause_room_schedule",
     "post_message",
     "read_context",
+    "read_skill",
     "release_role",
     "remove_agent_from_room",
     "remove_agent_service",
     "remove_users_from_room",
     "request_agent_deletion",
+    "request_agent_rule",
+    "request_own_service",
+    "request_own_settings",
+    "request_plugin_version_live",
+    "request_room_settings",
+    "request_secret",
+    "run_plugin_action",
     "run_template",
+    "save_skill",
     "save_template",
     "send_targeted_message",
+    "set_agent_room_settings",
     "set_agent_service",
+    "share_skill",
+    "suggest_agent_rule",
     "unarchive_room",
     "unlink_rooms",
+    "unshare_skill",
     "update_agent_detail",
     "update_room",
     "update_room_document",
@@ -68,6 +94,20 @@
     "update_template"
   ],
   "gatewayRoutes": [
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
     {
       "route": "DELETE /gateway/agents/by-name/{agent_name}",
       "auth": "session",
@@ -82,6 +122,13 @@
       "route": "DELETE /gateway/agents/{agent_id}/service-grants/{service}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/agents/{agent_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/api-keys/{key_id}",
@@ -102,6 +149,13 @@
       "route": "DELETE /gateway/chats/{room_id}/hidden",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/chats/{room_id}/items/{item_id}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "DELETE /gateway/chats/{room_id}/members/{member_user_id}",
@@ -132,6 +186,14 @@
       "route": "DELETE /gateway/connector-apps/{service}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/custom-connectors/{slug}",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
     },
     {
       "route": "DELETE /gateway/decision-settings",
@@ -170,6 +232,11 @@
     },
     {
       "route": "DELETE /gateway/organizations/current/guardrails",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/organizations/current/invitation-links/{invitation_id}",
       "auth": "session",
       "flags": []
     },
@@ -217,6 +284,27 @@
       "route": "DELETE /gateway/packages/{package_id}/references/{reference_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "DELETE /gateway/provider-connections/github",
@@ -289,6 +377,13 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/rooms/{room_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "DELETE /gateway/service-connections/{service}",
       "auth": "session",
       "flags": []
@@ -302,6 +397,20 @@
       "route": "DELETE /gateway/service-connections/{service}/people/{user_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/skills/removal-notices/{notice_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/templates/{template_id}",
@@ -349,6 +458,27 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/agent-secrets",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
+      "route": "GET /gateway/agent-secrets/deliveries",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
+      "route": "GET /gateway/agent-secrets/requests",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
       "route": "GET /gateway/agent-sessions/approvals",
       "auth": "session",
       "flags": []
@@ -384,9 +514,23 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/agents/{agent_id}/room-skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/agents/{agent_id}/service-grants",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/agents/{agent_id}/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/api-keys",
@@ -489,6 +633,13 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/chats/{room_id}/items",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "GET /gateway/chats/{room_id}/media",
       "auth": "session",
       "flags": []
@@ -557,6 +708,14 @@
       "route": "GET /gateway/connector-apps/{service}/impact",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/custom-connectors/{slug}/tools",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
     },
     {
       "route": "GET /gateway/decision-settings",
@@ -689,6 +848,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/management/controller-release",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/management/controllers",
       "auth": "session",
       "flags": []
@@ -764,6 +928,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/organizations/current/invitation-links",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/organizations/current/invitations",
       "auth": "session",
       "flags": []
@@ -799,6 +968,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/organizations/{organization_id}/leave",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/packages",
       "auth": "session",
       "flags": []
@@ -822,6 +996,48 @@
       "route": "GET /gateway/packages/{package_id}/rooms",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/plugins",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/drafts",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/manifest",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/versions",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "GET /gateway/provider-connections/catalog",
@@ -954,6 +1170,13 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/rooms/{room_id}/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/rooms/{room_id}/yaml",
       "auth": "session",
       "flags": []
@@ -969,6 +1192,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/service-connections/{service}/client-metadata.json",
+      "auth": "none",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/service-connections/{service}/flows/authorize",
       "auth": "none",
       "flags": []
@@ -980,6 +1208,11 @@
     },
     {
       "route": "GET /gateway/service-connections/{service}/flows/{flow_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/service-connections/{service}/tool-levels",
       "auth": "session",
       "flags": []
     },
@@ -1007,6 +1240,55 @@
       "auth": "session",
       "flags": [
         "box_cluster"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/limits",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/removal-notices",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/sharing-setting",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}/removal-preview",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}/room-candidates",
+      "auth": "session",
+      "flags": [
+        "skills"
       ]
     },
     {
@@ -1145,6 +1427,14 @@
       "flags": []
     },
     {
+      "route": "PATCH /gateway/custom-connectors/{slug}",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
       "route": "PATCH /gateway/documents/{document_id}",
       "auth": "session",
       "flags": []
@@ -1161,6 +1451,11 @@
     },
     {
       "route": "PATCH /gateway/organizations/current",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PATCH /gateway/organizations/current/guardrails",
       "auth": "session",
       "flags": []
     },
@@ -1183,6 +1478,13 @@
       "route": "PATCH /gateway/packages/{package_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PATCH /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "PATCH /gateway/references/reference-types/{type}",
@@ -1215,6 +1517,13 @@
       "flags": []
     },
     {
+      "route": "PATCH /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "PATCH /gateway/templates/{template_id}",
       "auth": "session",
       "flags": []
@@ -1228,6 +1537,20 @@
       "route": "PATCH /gateway/tenants/{tenant_id}/members/{user_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/agent-secrets",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
+      "route": "POST /gateway/agent-secrets/requests/{request_id}/decline",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer",
@@ -1253,6 +1576,23 @@
       "route": "POST /gateway/agents/{agent_id}/key/rotate",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/drop",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "POST /gateway/agents/{agent_id}/suspend",
@@ -1355,9 +1695,28 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/chats/{room_id}/cards/{card_id}/press",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/chats/{room_id}/controls",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/chats/{room_id}/items",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/chats/{room_id}/items/{item_id}/pass",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/chats/{room_id}/members",
@@ -1390,6 +1749,21 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/collaborations/setup/zulip/account",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/setup/zulip/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/setup/zulip/server",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/collaborations/{bridge_id}/default",
       "auth": "session",
       "flags": []
@@ -1411,6 +1785,11 @@
     },
     {
       "route": "POST /gateway/collaborations/{bridge_id}/identities/{external_user_row_id}/verify-session",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/{bridge_id}/restart",
       "auth": "session",
       "flags": []
     },
@@ -1438,6 +1817,46 @@
       "route": "POST /gateway/connector-apps/{service}/manifest/conversion",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/custom-connectors",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/icon",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/inspect",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/test",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/{slug}/connect",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
     },
     {
       "route": "POST /gateway/decision-settings/test",
@@ -1479,9 +1898,21 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-machines/wake",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/hosted-machines/{machine_id}/lifecycle",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/hosted-machines/{machine_id}/update",
+      "auth": "session",
+      "flags": [
+        "box_cluster"
+      ]
     },
     {
       "route": "POST /gateway/hosted-network/report",
@@ -1541,6 +1972,13 @@
     },
     {
       "route": "POST /gateway/hosted-provisioner/removals/{machine_id}/gone",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
+      "route": "POST /gateway/hosted-provisioner/rollout/health",
       "auth": "none",
       "flags": [
         "box_cluster"
@@ -1644,6 +2082,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/organizations/current/invitation-links",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/organizations/current/invitations",
       "auth": "session",
       "flags": []
@@ -1702,6 +2145,41 @@
       "route": "POST /gateway/packages/{package_id}/references/{reference_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/plugins",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/packages",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/actions/{name}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/secret",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/versions/{version}/live",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "POST /gateway/provider-connections/github/flows",
@@ -1809,6 +2287,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/rooms/{room_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "POST /gateway/rooms/{room_id}/sync-name",
       "auth": "session",
       "flags": []
@@ -1839,6 +2324,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/service-connections/{service}/flows/paste",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/service-connections/{service}/flows/web",
       "auth": "session",
       "flags": []
@@ -1850,6 +2340,11 @@
     },
     {
       "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/fail",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/paste",
       "auth": "session",
       "flags": []
     },
@@ -1886,6 +2381,55 @@
       "auth": "session",
       "flags": [
         "box_cluster"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/import",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/duplicate",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/reimport",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/remove-from-workspace",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/share",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/unshare",
+      "auth": "session",
+      "flags": [
+        "skills"
       ]
     },
     {
@@ -1974,6 +2518,27 @@
       "route": "POST /gateway/users/{user_id}/unsuspend",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/expiry",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/note",
+      "auth": "session",
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "PUT /gateway/agents/{agent_id}/addressing-policy",
@@ -2091,12 +2656,38 @@
       "flags": []
     },
     {
+      "route": "PUT /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/setup",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "PUT /gateway/room-groups/{group_id}/rooms",
       "auth": "session",
       "flags": []
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/admins/{target_user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings",
       "auth": "session",
       "flags": []
     },
@@ -2139,6 +2730,13 @@
       "route": "PUT /gateway/service-connections/{service}/paste",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/skills/sharing-setting",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "PUT /gateway/tenants/{tenant_id}/budgets/{budget_id}",

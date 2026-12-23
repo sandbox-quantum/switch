@@ -10,29 +10,47 @@ cannot be added without saying here who may use it.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+import pytest_asyncio
 
+from switch_core import box_cluster
 from tests.switch_core.gateway.role_matrix.access import Expected, matches
 from tests.switch_core.gateway.role_matrix.harness import (
     REPO_ROOT,
     SURFACE,
+    MatrixEnv,
     Persona,
-    build_gateway,
     client,
-    seed_people,
+    open_matrix_env,
     socket_status,
     stream_status,
+    uses_persona_placeholder,
 )
 from tests.switch_core.gateway.role_matrix.routes import (
     ROUTES,
     STREAMS,
     UNAUTHENTICATED,
+    Ask,
 )
 from tests.switch_core.gateway.role_matrix.world import World
 
 SNAPSHOT = REPO_ROOT / "console" / "tooling-e2e" / "surface" / "server-surface.json"
+_MODULE_ASYNC = pytest.mark.asyncio(loop_scope="module")
+
+
+@pytest.fixture(autouse=True)
+def _no_box_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`build_gateway` runs once per module and sets box_cluster off; keep it
+    off after conftest's per-test `_box_cluster_on` runs."""
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def matrix_env(postgres_schema: str) -> AsyncIterator[MatrixEnv]:
+    async with open_matrix_env(postgres_schema) as env:
+        yield env
 
 
 def _shown(expected: Expected) -> str:
@@ -56,28 +74,47 @@ def test_the_table_says_who_may_use_every_route_the_server_mounts() -> None:
     }
 
 
+@_MODULE_ASYNC
 async def test_the_matrix_asks_the_app_the_server_mounts(
-    session_factory: async_sessionmaker[AsyncSession],
+    matrix_env: MatrixEnv,
 ) -> None:
     """Every route in the snapshot is mounted on the app the matrix asks, so
     an answer here is the answer a deployment gives."""
-    assert set(SURFACE._routes_by_key(build_gateway(session_factory))) == set(
-        _snapshot()
-    )
+    assert set(SURFACE._routes_by_key(matrix_env.gateway)) == set(_snapshot())
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("route", sorted(ROUTES))
 async def test_each_route_answers_each_persona_as_it_should(
-    session_factory: async_sessionmaker[AsyncSession], route: str
+    matrix_env: MatrixEnv, route: str
 ) -> None:
     case = ROUTES[route]
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    read_only = case.ask.method == "GET" and not uses_persona_placeholder(case.ask)
+    people = await matrix_env.ready_people(read_only=read_only)
     wrong: list[str] = []
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
+        shared_ask: Ask | None = None
+        if read_only:
+            shared_world = World(
+                matrix_env.session_factory,
+                people,
+                matrix_env.next_tag(),
+                http,
+                matrix_env.gateway,
+            )
+            shared_ask = await shared_world.fill(case.ask)
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
-            ask = await world.fill(case.ask)
+            if shared_ask is not None:
+                ask = shared_ask
+            else:
+                world = World(
+                    matrix_env.session_factory,
+                    people,
+                    persona.value,
+                    http,
+                    matrix_env.gateway,
+                )
+                ask = await world.fill(case.ask)
             response = await http.request(
                 ask.method,
                 ask.path,
@@ -94,13 +131,13 @@ async def test_each_route_answers_each_persona_as_it_should(
     assert not wrong, f"{route} ({case.why or 'plain rule'}):\n" + "\n".join(wrong)
 
 
+@_MODULE_ASYNC
 async def test_streams_answer_whom_they_should(
-    session_factory: async_sessionmaker[AsyncSession],
+    matrix_env: MatrixEnv,
 ) -> None:
     """The routes whose answer is a stream or a socket: each persona may open
     their own, and nobody may without a session."""
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    people = await matrix_env.ready_people(read_only=False)
     opened: dict[str, dict[str, int]] = {}
     for route, opens in (
         ("GET /gateway/chats/events", stream_status),
@@ -109,10 +146,12 @@ async def test_streams_answer_whom_they_should(
     ):
         path = STREAMS[route].ask.path
         opened[route] = {
-            persona.value: await opens(gateway, path, people.headers(persona))
+            persona.value: await opens(
+                matrix_env.gateway, path, people.headers(persona)
+            )
             for persona in Persona
         }
-        opened[route]["nobody"] = await opens(gateway, path, {})
+        opened[route]["nobody"] = await opens(matrix_env.gateway, path, {})
     everyone = [persona.value for persona in Persona]
     assert opened == {
         "GET /gateway/chats/events": {**dict.fromkeys(everyone, 200), "nobody": 401},
@@ -124,15 +163,21 @@ async def test_streams_answer_whom_they_should(
     }
 
 
+@_MODULE_ASYNC
 async def test_only_the_people_in_a_chat_may_upload_to_it(
-    session_factory: async_sessionmaker[AsyncSession],
+    matrix_env: MatrixEnv,
 ) -> None:
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    people = await matrix_env.ready_people(read_only=False)
     answers: dict[str, int] = {}
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
+            world = World(
+                matrix_env.session_factory,
+                people,
+                persona.value,
+                http,
+                matrix_env.gateway,
+            )
             ask = await world.fill(
                 STREAMS["POST /gateway/chats/{room_id}/attachments"].ask
             )
@@ -143,32 +188,29 @@ async def test_only_the_people_in_a_chat_may_upload_to_it(
                 headers=people.headers(persona),
             )
             answers[persona.value] = response.status_code
+    # The chat is private: not there for those who may not see it, and refused
+    # to the operator, who sees every room but is not in this one.
     assert answers == {
         **dict.fromkeys(
-            (
-                Persona.ORG_ADMIN,
-                Persona.WORKSPACE_ADMIN,
-                Persona.MEMBER,
-                Persona.OPERATOR,
-            ),
-            403,
+            (Persona.ORG_ADMIN, Persona.WORKSPACE_ADMIN, Persona.MEMBER), 404
         ),
+        Persona.OPERATOR: 403,
         Persona.OWNER: 200,
     }
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("route", sorted(UNAUTHENTICATED))
 async def test_a_route_without_a_session_answers_everyone_alike(
-    session_factory: async_sessionmaker[AsyncSession], route: str
+    matrix_env: MatrixEnv, route: str
 ) -> None:
     """It reads no session, so being signed in, and as whom, changes nothing."""
     method, path = route.split(" ", 1)
     path = path.replace("{service}", "github").replace(
         "{machine_id}", "no-such-machine"
     )
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
-    async with client(gateway) as http:
+    people = await matrix_env.ready_people(read_only=(method == "GET"))
+    async with client(matrix_env.gateway) as http:
         answers = {
             persona.value: (
                 await http.request(method, path, headers=people.headers(persona))
@@ -179,24 +221,37 @@ async def test_a_route_without_a_session_answers_everyone_alike(
     assert set(answers.values()) == {nobody}, answers
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("action", ["bulk-delete", "bulk-archive"])
 async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
-    session_factory: async_sessionmaker[AsyncSession], action: str
+    matrix_env: MatrixEnv, action: str
 ) -> None:
     """They answer everyone, skipping each room the caller may not delete or
     change, so what each persona was let do is in the count, and naming each
-    room they skipped with the reason the route for that room would give."""
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    room they skipped with the reason the route for that room would give: a
+    room they may not see is not found, as an unknown id is."""
+    people = await matrix_env.ready_people(read_only=False)
     counts: dict[str, int] = {}
     refused: dict[str, list[dict[str, str]]] = {}
     room_ids: dict[str, str] = {}
-    async with client(gateway) as http:
+    readable_ids: dict[str, str] = {}
+    async with client(matrix_env.gateway) as http:
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
+            world = World(
+                matrix_env.session_factory,
+                people,
+                persona.value,
+                http,
+                matrix_env.gateway,
+            )
             room_ids[persona.value] = await world.room()
+            readable_ids[persona.value] = await world.readable_room()
             body: dict[str, object] = {
-                "room_ids": [room_ids[persona.value], "no-such-room"]
+                "room_ids": [
+                    room_ids[persona.value],
+                    readable_ids[persona.value],
+                    "no-such-room",
+                ]
             }
             if action == "bulk-archive":
                 body["archived"] = True
@@ -209,19 +264,26 @@ async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
                 "deleted" if action == "bulk-delete" else "updated"
             ]
             refused[persona.value] = counted["refused"]
+    # Administering the workspace lets nobody delete or change someone
+    # else's room; the operator still may.
+    let_through = {Persona.OWNER, Persona.OPERATOR}
     assert counts == {
-        **dict.fromkeys(Persona, 1),
-        Persona.MEMBER: 0,
+        persona.value: 2 if persona in let_through else 0 for persona in Persona
     }
     gone = {"room_id": "no-such-room", "reason": "Room not found"}
     why = {
-        "bulk-delete": "Only the room's owner or a workspace admin can delete this room.",
+        "bulk-delete": "Only the room's owner can delete this room.",
         "bulk-archive": (
-            "Only the room's owner, a room admin or a workspace admin can "
-            "archive or unarchive this room."
+            "Only the room's owner or a room admin can archive or unarchive this room."
         ),
     }[action]
     assert refused == {
-        **{persona.value: [gone] for persona in Persona},
-        Persona.MEMBER: [{"room_id": room_ids[Persona.MEMBER], "reason": why}, gone],
+        persona.value: [gone]
+        if persona in let_through
+        else [
+            {"room_id": room_ids[persona.value], "reason": "Room not found"},
+            {"room_id": readable_ids[persona.value], "reason": why},
+            gone,
+        ]
+        for persona in Persona
     }

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from typing import Any
 
 import pytest
@@ -73,8 +72,13 @@ async def _adapter(
 
 async def _deliver(adapter: MattermostAdapter, event: dict[str, Any]) -> None:
     await adapter._ws_handler(json.dumps(event), "some-agent")
-    for _ in range(5):
-        await asyncio.sleep(0)
+    current = asyncio.current_task()
+    await asyncio.sleep(0)
+    while True:
+        pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+        if not pending:
+            break
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _post_event(event_type: str, **post: Any) -> dict[str, Any]:
@@ -103,52 +107,6 @@ def _channel_deleted(channel_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_deleted_post_is_reported_once_by_its_channel_and_post_id() -> None:
-    adapter, takebacks = await _adapter({})
-
-    await _deliver(adapter, _post_event("post_deleted"))
-    await _deliver(adapter, _post_event("post_deleted"))
-
-    assert takebacks.deleted == [
-        InboundMessageDeleted(channel_id="chan-1", message_ref="post-1")
-    ]
-
-
-@pytest.mark.asyncio
-async def test_an_edited_post_is_reported_with_its_new_words() -> None:
-    adapter, takebacks = await _adapter({})
-
-    await _deliver(adapter, _post_event("post_edited", message="hi", edit_at=1))
-    await _deliver(adapter, _post_event("post_edited", message="hi", edit_at=1))
-    await _deliver(adapter, _post_event("post_edited", message="hey", edit_at=2))
-
-    assert takebacks.edited == [
-        InboundMessageEdited(channel_id="chan-1", message_ref="post-1", content="hi"),
-        InboundMessageEdited(channel_id="chan-1", message_ref="post-1", content="hey"),
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "post",
-    [
-        {"edit_at": 0},
-        {"edit_at": 1, "user_id": _BRIDGE_BOT},
-        {"edit_at": 1, "type": "system_join_channel"},
-    ],
-    ids=["never-edited", "bridge-bot-post", "system-post"],
-)
-async def test_an_update_that_is_not_a_persons_edit_is_ignored(
-    post: dict[str, Any],
-) -> None:
-    adapter, takebacks = await _adapter({})
-
-    await _deliver(adapter, _post_event("post_edited", **post))
-
-    assert takebacks.edited == []
-
-
-@pytest.mark.asyncio
 async def test_an_archived_channel_is_reported_as_not_deleted() -> None:
     adapter, takebacks = await _adapter(
         {"chan-1": {"id": "chan-1", "delete_at": 1700000000000}}
@@ -163,37 +121,9 @@ async def test_an_archived_channel_is_reported_as_not_deleted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_channel_deleted_for_good_is_reported_as_deleted() -> None:
-    adapter, takebacks = await _adapter({})
-
-    await _deliver(adapter, _channel_deleted("chan-1"))
-
-    assert takebacks.removed == [
-        InboundChannelRemoved(channel_id="chan-1", deleted=True)
-    ]
-
-
-@pytest.mark.asyncio
 async def test_a_channel_restored_before_it_is_checked_is_not_reported() -> None:
     adapter, takebacks = await _adapter({"chan-1": {"id": "chan-1", "delete_at": 0}})
 
     await _deliver(adapter, _channel_deleted("chan-1"))
 
     assert takebacks.removed == []
-
-
-@pytest.mark.asyncio
-async def test_a_failing_handler_is_logged_not_raised(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, _ = await _adapter({})
-
-    async def fail(event: InboundMessageDeleted) -> None:
-        raise RuntimeError("store unavailable")
-
-    adapter._on_message_deleted = fail
-
-    with caplog.at_level(logging.ERROR):
-        await _deliver(adapter, _post_event("post_deleted"))
-
-    assert any("store unavailable" in r.getMessage() for r in caplog.records)

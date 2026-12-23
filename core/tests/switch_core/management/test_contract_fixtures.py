@@ -374,6 +374,7 @@ class TestStreamFrames:
                 ),
                 protocol=harness.protocol,
                 authenticator=harness.management.authenticator,
+                switch_url="http://testserver",
             )
             provoked.append((answer["event"], answer["data"]))
 

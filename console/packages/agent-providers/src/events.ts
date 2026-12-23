@@ -7,6 +7,10 @@
  * SSE events) into these; `raw` keeps the native payload for debugging only.
  */
 
+import type { BackgroundTask } from '@switch-console/shared/session-v1';
+
+export type { BackgroundTask };
+
 export type ProviderKind = 'opencode' | 'claude' | 'codex' | 'antigravity' | (string & {});
 
 export type SessionStatus = 'starting' | 'ready' | 'running' | 'stopped' | 'error';
@@ -67,6 +71,42 @@ export interface ProviderItem {
   nativeChildId?: string;
   /** Vendor-specific structured payload preserved verbatim. */
   payload?: Record<string, unknown>;
+  /**
+   * What a tool call is for, in the agent's own words, where the agent said
+   * ("Run the unit tests"). Never the command itself: this is what a person
+   * watching the turn is shown in place of it.
+   */
+  description?: string;
+  /**
+   * The raw name of the tool a call invoked, as the agent called it ("Bash",
+   * "Task", "mcp__switch__post_message"). Unlike `toolName`, never replaced by
+   * a subagent's or server's display name.
+   */
+  tool?: string;
+  /** For `context_compaction`: what the provider said about it, once it has. */
+  compaction?: Compaction;
+}
+
+/**
+ * One compaction of the conversation's context. `trigger` is `auto` when the
+ * provider decided on its own, `manual` when it was asked, and `early` when
+ * the session host compacted past the agent's threshold. The token counts
+ * are the context's size before and after, null where the provider does not
+ * say.
+ */
+export interface Compaction {
+  trigger: 'auto' | 'manual' | 'early';
+  tokensBefore: number | null;
+  tokensAfter: number | null;
+}
+
+/**
+ * How full the conversation's context window is, as the provider measures it.
+ * `windowTokens` is null when the provider does not say how large it is.
+ */
+export interface ContextFill {
+  usedTokens: number;
+  windowTokens: number | null;
 }
 
 /** Why a provider is blocked waiting for a decision. */
@@ -124,6 +164,13 @@ export type ProviderRuntimeEvent = EventBase &
     | { type: 'session.state.changed'; status: SessionStatus; message?: string }
     | { type: 'session.exited'; reason: string }
     | { type: 'turn.started'; turnId: string }
+    /** Tokens the agent has written so far in a running turn, as it streams. */
+    | { type: 'turn.progress'; turnId: string; outputTokens: number }
+    /**
+     * Every piece of work the agent has running in the background, whole, each
+     * time the set changes: subagents, shell commands. Empty once none is left.
+     */
+    | { type: 'session.background'; tasks: BackgroundTask[] }
     /**
      * `usage` is what the turn spent, one entry per model. Empty when the
      * provider reports nothing — not a claim that the turn was free.
@@ -141,6 +188,12 @@ export type ProviderRuntimeEvent = EventBase &
          */
         errorKind?: TurnErrorKind;
         usage: TokenUsage[];
+        /**
+         * Messages steered into the turn that the provider never read because
+         * the turn was stopped or failed first. Left out when there were none,
+         * or when the provider can't tell.
+         */
+        unreadSteered?: number;
       }
     | { type: 'item.started'; turnId: string; item: ProviderItem }
     | { type: 'item.updated'; turnId: string; item: ProviderItem }

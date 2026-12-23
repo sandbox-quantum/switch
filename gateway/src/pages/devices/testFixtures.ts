@@ -1,4 +1,9 @@
-import type { CloudMachine, Controller, WorkspaceDevice, WorkspaceManagedAgent } from "../../data/management";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { answer } from "../../test/signedIn";
 
 export function device(id: string, extra: Partial<WorkspaceDevice> = {}): WorkspaceDevice {
@@ -35,6 +40,7 @@ export function device(id: string, extra: Partial<WorkspaceDevice> = {}): Worksp
     can_edit: true,
     can_recheck: true,
     can_remove: true,
+    cloud_rest: null,
     ...extra,
   };
 }
@@ -139,7 +145,7 @@ export function serve(
   agents: WorkspaceManagedAgent[] = [],
   machines: CloudMachine[] = [],
   removed: Controller[] = [],
-  more: Record<string, [number, unknown]> = {},
+  more: Record<string, [number, unknown] | [number, unknown][]> = {},
 ) {
   return answer({
     "GET /management/workspace": [200, { devices, managed_agents: agents, operations: [] }],

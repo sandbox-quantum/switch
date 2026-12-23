@@ -13,11 +13,8 @@ import {
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import {
-  type PackageDetail,
-  loadPackage,
-  updatePackage,
-} from "../../data/api";
+import type { PackageDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { AccessChip, AccessSelect } from "../../components/AccessControls";
 import {
   LISTED_RESOURCE_HELPERS,
@@ -42,13 +39,15 @@ import {
   useResourceDetail,
 } from "./detailParts";
 
+const readPackage = (id: string) => resourcesClient.getPackage(id);
+
 const LIST_PATH = "/resources?tab=packages";
 
 export default function PackageDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { data: pkg, setData: setPkg, error, errorStatus, loading, reload } = useResourceDetail(id, loadPackage);
-  const { afterTransfer, refreshNotice } = useAfterTransfer(id, loadPackage, setPkg, LIST_PATH);
+  const { data: pkg, setData: setPkg, error, errorStatus, loading, reload } = useResourceDetail(id, readPackage);
+  const { afterTransfer, refreshNotice } = useAfterTransfer(id, readPackage, setPkg, LIST_PATH);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   if (pkg === null && loading) return <DetailLoading />;
@@ -59,7 +58,7 @@ export default function PackageDetailPage() {
   return (
     <Box>
       {refreshNotice}
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton
           onClick={() => navigate(LIST_PATH)}
           size="small"
@@ -72,7 +71,7 @@ export default function PackageDetailPage() {
         </Typography>
         <AccessChip pair={pkg} />
       </Stack>
-      {!pkg.can_edit && <ReadOnlyBanner whose={ownerCanChange("package", pkg.owner_id, pkg.owner_name)} />}
+      {!pkg.can_edit && <ReadOnlyBanner whose={ownerCanChange("package", pkg.owner_id, pkg.owner_name, pkg.owner_in_workspace)} />}
 
       <Stack spacing={4}>
         <InfoSection pkg={pkg} />
@@ -179,7 +178,7 @@ function EditFieldsSection({
     setSaving(true);
     setError(null);
     try {
-      const updated = await updatePackage(pkg.id, {
+      const updated = await resourcesClient.updatePackage(pkg.id, {
         name,
         description,
         instructions,

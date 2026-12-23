@@ -9,9 +9,12 @@
  * stood in for. Someone who already has a buddy lands on Home the same way.
  */
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
-import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { withChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { observable, runInAction } from 'mobx';
 import { observer } from 'mobx-react-lite';
@@ -65,7 +68,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
 }));
 vi.mock('@renderer/features/workspaces/workspaces-store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  workspacesStore: { idOnServerInScope: () => 'ws' },
+  workspacesStore: { idOnServerInScope: () => 'ws', onServer: () => [] },
 }));
 /** Where the window was sent: the buddy's chat unless the flow sent it Home. */
 const landing = vi.hoisted(() => ({ navigate: (_view: string): void => {} }));
@@ -151,6 +154,10 @@ function welcome(): ChatTimeline {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
   timeline.apply(message);
   return timeline;
@@ -180,6 +187,7 @@ const Window = observer(function Window() {
             activities={[]}
             onReply={() => {}}
             entrance={{ firstAgent: true, firstOwn: false, typed: true }}
+            direct={false}
           />
         )}
       </div>

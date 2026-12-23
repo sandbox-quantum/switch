@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import {
   type ComponentType,
   type ReactNode,
@@ -8,7 +9,19 @@ import {
 } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
 import { newAgentMessage } from '../model/ask-buddy-messages';
-import { failureText } from '../model/failures';
+import {
+  type BoxLoginReport,
+  boxLoginCardNote,
+  boxLoginInUse,
+  MODEL_LOGIN_CONFIG_KEY,
+  unlistedModelsNote,
+} from '../model/box-model-logins';
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+  machineRestSentence,
+} from '../model/cloud-machine-state';
+import type { ModelProvider } from '../model/model-key-login';
 import {
   type NewAgentFormDeps,
   type NewAgentFormState,
@@ -34,6 +47,7 @@ import {
   AdvancedConfigSection,
   MachineProviderPicker,
   ManagedDirectoryField,
+  ModelLoginPicker,
   NewAgentFooter,
   NewAgentHeader,
   NewAgentIdentityFields,
@@ -52,6 +66,8 @@ export type NewAgentDevice = {
   /** The person's Switch Cloud device: it runs every agent as a user of its own. */
   cloud: boolean;
   online: boolean;
+  /** Why the Switch Cloud device is not connected when that is no trouble (`deviceRest`); null otherwise. */
+  rest: MachineRest | null;
   /** What sort of device it is, said on the right of the list. */
   tag: string;
   icon: RunLocationIconKind;
@@ -61,10 +77,26 @@ export type NewAgentDevice = {
   workspacesDir: string | null;
   /** It keeps a key a provider login can be sealed to. */
   acceptsLogins: boolean;
-  /** Each provider it reported: ready (installed and signed in), or why not. Empty before it has. */
-  providers: { provider: string; ready: boolean; problem: string | null }[];
+  /**
+   * Each provider it reported: ready (installed and signed in), or why not,
+   * and the model provider whose box model login it runs on
+   * (`boxModelLogin`, the controller's `box_model_login`), where it does.
+   * Empty before it has.
+   */
+  providers: {
+    provider: string;
+    ready: boolean;
+    problem: string | null;
+    boxModelLogin?: string | null;
+  }[];
   /** It has reported every provider it runs (`providerReportSettled`): one missing is not available there. */
   providersSettled: boolean;
+  /**
+   * The box model logins a provider would sign in with here, in the order it
+   * picks them (`fittingBoxLogins`): none where the device takes none, or the
+   * provider has a login of its own. Absent where the app offers none.
+   */
+  modelLoginsFor?: (providerId: string) => readonly ModelProvider[];
 };
 
 /** A field of a provider's advanced configuration, as Switch describes it. */
@@ -124,6 +156,8 @@ export type NewAgentHost = {
   devicesError: unknown;
   providers: NewAgentProvider[] | undefined;
   providersError: unknown;
+  /** Whether no Switch Cloud machine runs the provider (`keptOffCloud`): left out on Switch Cloud. */
+  keptOffCloud?: (providerId: string) => boolean;
   /** Names already taken where the agent is made. */
   takenNames: ReadonlySet<string>;
   /** What the app calls a computer that runs agents. */
@@ -133,7 +167,8 @@ export type NewAgentHost = {
   /** Who a device reports to, after "last reported to". */
   reportedTo: string;
   formRules: Pick<NewAgentFormDeps, 'namePattern' | 'slugify'>;
-  permissionsFor: (providerId: string | null) => NewAgentFormDeps['permissions'];
+  /** A new agent's permissions on `providerId`, placed on a Switch Cloud machine when `cloud`. */
+  permissionsFor: (providerId: string | null, cloud: boolean) => NewAgentFormDeps['permissions'];
   initialPolicy: () => AddressingPolicy | null;
   thirdPartyAvatarsEnabled: boolean | null;
   iconPicker: (form: NewAgentFormState) => ReactNode;
@@ -299,21 +334,25 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   const [editedDir, setEditedDir] = useState<string | null>(null);
   const [canManageAgents, setCanManageAgents] = useState(false);
   const [advanced, setAdvanced] = useState<Record<string, FormValue>>({});
+  // The box model login picked for the agent, for the device and provider it was picked with.
+  const [pickedLogin, setPickedLogin] = useState<{ for: string; login: ModelProvider } | null>(
+    null
+  );
   const [submitState, setSubmitState] = useState<'idle' | 'creating'>('idle');
   const [failure, setFailure] = useState<string | null>(null);
   /** Created, but its settings could not all be set. */
   const [incomplete, setIncomplete] = useState<{ agentId: string; message: string } | null>(null);
 
+  const devices = host.devices;
+  const device = devices?.find((candidate) => candidate.id === deviceId) ?? null;
+
   const form = useNewAgentForm({
     ...host.formRules,
     providerId,
-    permissions: host.permissionsFor(providerId),
+    permissions: host.permissionsFor(providerId, device?.cloud ?? false),
     initialPolicy: host.initialPolicy,
     thirdPartyAvatarsEnabled: host.thirdPartyAvatarsEnabled,
   });
-
-  const devices = host.devices;
-  const device = devices?.find((candidate) => candidate.id === deviceId) ?? null;
   const word = host.machineWord;
 
   // The first device that can take an agent, once they are listed.
@@ -333,6 +372,26 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   };
 
   const provider = host.providers?.find((candidate) => candidate.id === providerId) ?? null;
+  // The box model logins the chosen provider would use, and the one it will.
+  const fitting = useMemo(
+    () => (device && providerId ? (device.modelLoginsFor?.(providerId) ?? []) : []),
+    [device, providerId]
+  );
+  // What the device reported of a provider: the box model login it runs on, past one refused.
+  const boxReport = (id: string): BoxLoginReport | null => {
+    const reported = device?.providers.find((entry) => entry.provider === id);
+    return reported
+      ? {
+          signedIn: reported.ready,
+          installed: reported.problem !== 'not installed',
+          boxModelLogin: reported.boxModelLogin,
+        }
+      : null;
+  };
+  // Picked for another provider or device, it isn't this one's: that uses its own default.
+  const pickedFor = `${deviceId ?? ''}/${providerId ?? ''}`;
+  const modelLogin = pickedLogin?.for === pickedFor ? pickedLogin.login : null;
+  const usedLogin = boxLoginInUse(fitting, modelLogin, providerId ? boxReport(providerId) : null);
   const fields = useMemo(() => (provider ? [MODEL_FIELD, ...provider.fields] : []), [provider]);
   useEffect(() => setAdvanced(emptyForm(fields)), [fields]);
 
@@ -371,7 +430,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             : `Choose a ${word}.`
           : device.online
             ? null
-            : `${device.name} is offline. Start its controller, or choose another ${word}.`;
+            : device.rest
+              ? machineRestSentence(device.name, device.rest)
+              : `${device.name} is offline. Start its controller, or choose another ${word}.`;
 
   const canSubmit =
     form.isValid &&
@@ -426,7 +487,11 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
           directory: dir || null,
           provider: providerId,
           model: String(advanced[MODEL_FIELD.key] ?? '').trim() || null,
-          advancedConfig: advancedConfigOf(provider?.fields ?? [], advanced),
+          advancedConfig: {
+            ...advancedConfigOf(provider?.fields ?? [], advanced),
+            // Named only where it was chosen among several.
+            ...(fitting.length > 1 && usedLogin ? { [MODEL_LOGIN_CONFIG_KEY]: usedLogin } : {}),
+          },
           instructions: form.instructions,
           autoMode: form.autoMode,
           autoApprove: form.autoApprove,
@@ -456,7 +521,9 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   const entries: RunLocationEntry[] = (devices ?? []).map((candidate) => ({
     value: candidate.id,
-    label: candidate.online ? candidate.name : `${candidate.name} (offline)`,
+    label: candidate.online
+      ? candidate.name
+      : `${candidate.name} (${candidate.rest ? MACHINE_REST_BADGE[candidate.rest].label.toLowerCase() : 'offline'})`,
     tag: candidate.tag,
     icon: candidate.icon,
     disabled: !candidate.online,
@@ -571,6 +638,24 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             loginOffered={host.loginOffered}
             loginInCard
             giveLogin={(id, onClose) => host.giveLogin(device, id, onClose)}
+            keptOffCloud={host.keptOffCloud}
+            note={(id) => {
+              const report = boxReport(id);
+              const used =
+                id === providerId
+                  ? usedLogin
+                  : boxLoginInUse(device.modelLoginsFor?.(id) ?? [], null, report);
+              return boxLoginCardNote(used, report);
+            }}
+          />
+        )}
+        {device && provider && fitting.length > 1 && usedLogin && (
+          <ModelLoginPicker
+            providerName={provider.name}
+            machineName={device.name}
+            fitting={fitting}
+            value={usedLogin}
+            onChange={(login) => setPickedLogin({ for: pickedFor, login })}
           />
         )}
         {host.providersError !== null && host.providersError !== undefined && (
@@ -585,7 +670,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             fields={fields}
             fieldNote={(field) =>
               field.key === MODEL_FIELD.key || field.catalogue
-                ? `Couldn't read ${device.name}'s models, so this isn't checked. You can enter a model alias or ID.`
+                ? unlistedModelsNote(device.name, usedLogin)
                 : undefined
             }
             renderInput={(field) => (

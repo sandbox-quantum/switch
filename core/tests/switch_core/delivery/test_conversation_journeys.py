@@ -56,7 +56,11 @@ from switch_core.decision.gate import DecisionGate
 from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery import router as router_module
-from switch_core.delivery.addressing import AddressingResolver
+from switch_core.delivery.addressing import (
+    ADDRESSING_OWNER_ONLY_MESSAGE,
+    AddressingResolver,
+    ask_owner_to_let_in,
+)
 from switch_core.delivery.conversation import ConversationSettings
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.transport import RoomRef
@@ -420,8 +424,7 @@ class TestJourneys:
         assert await room.reached(from_alice) == {"helper"}
         refusals = await room.auto_replies("helper")
         assert not any(
-            "can't give me instructions" in body or "only take" in body
-            for body in refusals
+            "can't talk to me" in body or "only talk" in body for body in refusals
         )
 
     async def test_11_after_assign_agent_every_message_reaches_it(
@@ -476,9 +479,7 @@ class TestJourneys:
         )
         assert await room.reached(question) == set()
         # Assigning is a room setting, and bob is not the room's owner.
-        assert refused.startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert refused.startswith("Only the room's owner or a room admin")
         assert await room.reached(after) == set()
 
 
@@ -593,6 +594,142 @@ class TestRoutingModes:
         assert "Auto-route needs a decision service." in refused
 
 
+async def _refusals(room: Journey, who: str) -> list[tuple[str, str | None]]:
+    """What Switch posted on `who`'s behalf, in order, each with the message
+    it threads off."""
+    async with room.world.session_factory() as session:
+        rows = (
+            await session.scalars(
+                select(Message)
+                .where(
+                    Message.room_id == room.room.id,
+                    Message.sender_id == room.world.mxid(who),
+                )
+                .order_by(Message.seq)
+            )
+        ).all()
+    return [
+        (row.body or "", row.thread_root_event_id)
+        for row in rows
+        if AUTO_REPLY_FLAG in row.content
+    ]
+
+
+class TestOneAgentRefusesAsAMentionDoes:
+    """In a One agent room every untagged message is for the one agent, so a
+    sender its policy refuses hears what a mention would have got. The other
+    modes stay quiet."""
+
+    async def test_an_untagged_message_gets_the_refusal_a_mention_gets(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await room.command("alice", "assign-agent", "@helper", at=0)
+
+        mentioned = await room.say("bob", "@helper can you look at the deploy?", at=10)
+        untagged = await room.say("bob", "can you look at the deploy?", at=20)
+
+        assert await room.reached(mentioned) == set()
+        assert await room.reached(untagged) == set()
+        [(to_mention, under_mention), (to_untagged, under_untagged)] = await _refusals(
+            room, "helper"
+        )
+        assert to_untagged == to_mention
+        assert to_untagged == ask_owner_to_let_in(
+            ADDRESSING_OWNER_ONLY_MESSAGE, "o", "bob"
+        )
+        assert (under_mention, under_untagged) == (mentioned, untagged)
+
+    async def test_each_message_is_refused_once_and_the_refusal_reaches_nobody(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await room.command("alice", "assign-agent", "@helper", at=0)
+
+        first = await room.say("bob", "anyone around?", at=10)
+        second = await room.say("bob", "hello?", at=20)
+
+        refusals = await _refusals(room, "helper")
+        # As for mentions: one refusal for every message, none for a refusal.
+        assert [under for _, under in refusals] == [first, second]
+        async with world.session_factory() as session:
+            posted = (
+                await session.scalars(
+                    select(Message.transport_event_id).where(
+                        Message.room_id == room.room.id,
+                        Message.sender_id == world.mxid("helper"),
+                    )
+                )
+            ).all()
+        for refusal in posted:
+            assert await room.reached(refusal) == set()
+
+    async def test_a_sender_it_answers_is_delivered_without_a_refusal(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await room.command("alice", "assign-agent", "@helper", at=0)
+
+        told = await room.say("alice", "can you look at the deploy?", at=10)
+
+        assert await room.reached(told) == {"helper"}
+        assert not any(
+            "talk to me" in body or "only talk" in body
+            for body, _ in await _refusals(room, "helper")
+        )
+
+    async def test_another_agent_in_the_room_says_nothing(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await _owner_only(world, "reviewer")
+        await room.command("alice", "assign-agent", "@helper", at=0)
+
+        told = await room.say("bob", "can you look at the deploy?", at=10)
+
+        assert [under for _, under in await _refusals(room, "helper")] == [told]
+        assert await _refusals(room, "reviewer") == []
+
+    async def test_a_follow_up_it_may_not_answer_stays_quiet(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await world.set_routing(RoutingMode.FOLLOW_UPS)
+        answer = await room.post("helper", "It starts the stack", at=0)
+
+        told = await room.say("bob", "why?", at=10, thread=answer)
+
+        assert await room.reached(told) == set()
+        assert await _refusals(room, "helper") == []
+
+    async def test_a_one_to_one_message_it_may_not_answer_stays_quiet(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await world.remove_agent("reviewer")
+        await world.leave("alice")
+
+        told = await room.say("bob", "can you look at the logs?", at=0)
+
+        assert await room.reached(told) == set()
+        assert await _refusals(room, "helper") == []
+
+    async def test_a_file_gets_the_refusal_a_mention_gets(
+        self, world: World, room: Journey
+    ) -> None:
+        await _owner_only(world, "helper")
+        await room.command("alice", "assign-agent", "@helper", at=0)
+
+        mentioned = await room.say("bob", "@helper can you read this?", at=10)
+        told = await room.send_file("bob", "deploy.log", at=20)
+
+        assert await room.reached(told) == set()
+        [(to_mention, _), (to_file, under_file)] = await _refusals(room, "helper")
+        assert to_file == to_mention
+        assert under_file == told
+        assert mentioned != told
+
+
 class TestWhyTheAgentWasGivenIt:
     """The event names the rule that delivered a follow-up, so the agent's
     session can tell a message it may leave alone from one that asked it."""
@@ -634,13 +771,6 @@ class TestWhyTheAgentWasGivenIt:
         told = await room.say("alice", "@helper are you there?", at=10)
 
         assert (await room.payloads(told))["helper"].follow_up is None
-
-    async def test_a_file_in_the_agents_thread(self, room: Journey) -> None:
-        answer = await room.post("helper", "Which log?", at=0)
-
-        told = await room.send_file("alice", "app.log", at=10, thread=answer)
-
-        assert (await room.payloads(told))["helper"].follow_up == "thread_follow_up"
 
 
 class TestAttachments:
@@ -684,6 +814,7 @@ class TestAttachments:
         assert await room.reached(told) == {"helper"}
         payload = (await room.payloads(told))["helper"]
         assert payload.thread_id == answer
+        assert payload.follow_up == "thread_follow_up"
 
     async def test_a_file_that_mentions_someone_else_follows_nothing(
         self, room: Journey
@@ -716,8 +847,7 @@ class TestAttachments:
         assert await room.reached(told) == set()
         refusals = await room.auto_replies("helper")
         assert not any(
-            "can't give me instructions" in body or "only take" in body
-            for body in refusals
+            "can't talk to me" in body or "only talk" in body for body in refusals
         )
 
     async def test_a_file_to_the_room_reaches_nobody(self, room: Journey) -> None:
@@ -917,18 +1047,19 @@ class TestAgentsDoNotSetEachOtherOff:
 
 
 class TestReviewFixesThroughTheClients:
-    async def test_no_unavailable_notice_for_a_follow_up(self, room: Journey) -> None:
-        # The agents here have no session. A mention gets the usual notice;
-        # a follow-up is delivered without one.
+    async def test_a_follow_up_gets_the_unavailable_notice_a_mention_gets(
+        self, room: Journey
+    ) -> None:
+        # The agents here have no session. A mention is told so, and so is a
+        # follow-up that reaches the agent.
         await room.say("alice", "@helper what does just up do?", at=0)
-        notices_after_mention = len(await room.auto_replies("helper"))
-        assert notices_after_mention == 1  # the mention did get a notice
+        [after_mention] = await room.auto_replies("helper")
         answer = await room.post("helper", "It starts the stack", at=5)
 
         told = await room.say("alice", "why two database roles?", at=30, thread=answer)
 
         assert await room.reached(told) == {"helper"}
-        assert len(await room.auto_replies("helper")) == notices_after_mention
+        assert await room.auto_replies("helper") == [after_mention, after_mention]
 
     async def test_a_follow_up_with_an_email_address_in_it(self, room: Journey) -> None:
         answer = await room.post("helper", "Who should I send it to?", at=0)

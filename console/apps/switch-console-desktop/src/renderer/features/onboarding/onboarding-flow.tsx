@@ -24,6 +24,7 @@ import type {
 } from '@shared/core/switch-servers/add-server-steps';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { RendererTelemetryEvents } from '@shared/core/telemetry/renderer-events';
+import { workspaceUnavailability } from '@shared/core/workspaces/workspaces';
 import { CreateWorkspacePage } from './create-workspace-page';
 import { type CloudChoiceState, HowToRunPage } from './how-to-run-page';
 import { LocalSetupProgress } from './local-setup-progress';
@@ -253,7 +254,7 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   const exit =
     onboardingStore.fromApp !== null
       ? { label: 'Back to the app', onExit: backToApp }
-      : server !== null
+      : server !== null && !nothingToOpenOn(server.id)
         ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
         : onboardingStore.rehearsal
           ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
@@ -308,6 +309,23 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     </WizardChromeProvider>
   );
 });
+
+/**
+ * Whether every workspace this install holds on `serverId` is one that can no
+ * longer be opened: what is left after leaving the only organization the
+ * account was in there. Finishing later would select one of them and open a
+ * Home refused on every read, with no way back out, so the flow offers no
+ * Finish later then; joining or setting up a workspace is the way on. A
+ * server's own first row, before it is matched to a workspace, can be opened,
+ * so a first sign-up there still may finish later.
+ */
+function nothingToOpenOn(serverId: string): boolean {
+  const held = workspacesStore.onServer(serverId);
+  return (
+    held.length > 0 &&
+    held.every((workspace) => workspaceUnavailability(workspace, held.length) !== null)
+  );
+}
 
 /**
  * The server the page on screen is the setup of, if it has one yet: the one a

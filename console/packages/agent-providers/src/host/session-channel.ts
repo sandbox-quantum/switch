@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverEventSchema, type ServerEvent } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
+import { agentSecretsAnswerSchema, deliveredSecretSchema } from './agent-secrets';
 import { killProcessTree } from './process-fence';
 import { hostReasoningListSchema, type HostReasoningList } from './reasoning-buffer';
 import { Redactions, tokenForms } from './redaction';
@@ -73,6 +74,13 @@ export const sessionRequestSchema = z.discriminatedUnion('type', [
       event: z.unknown(),
     }),
   }),
+  /**
+   * A room message nobody asked the agent, passed to it as context because it
+   * works in that room, a room whose people read its threads as one
+   * conversation: offered to the turn running now, and dropped otherwise.
+   * Answered `{ taken }`. A host that predates it does not take it.
+   */
+  z.object({ type: z.literal('context'), roomId: z.string().min(1), event: z.unknown() }),
   /** The session as the host holds it now. */
   z.object({ type: z.literal('snapshot') }),
   /** Switch has an answer to one of this session's approval requests. */
@@ -95,6 +103,13 @@ export const sessionRequestSchema = z.discriminatedUnion('type', [
    * outlasted this start's tries. Answered `{ owed }`, the lines tried.
    */
   z.object({ type: z.literal('restart-replies') }),
+  /** Show this in the session: its host is about to be stopped, and the session says why. */
+  z.object({ type: z.literal('notice'), message: z.string().min(1) }),
+  /**
+   * A secret the agent was given while this session runs: written into the
+   * session's secrets folder, and the session told. Its value travels only here.
+   */
+  z.object({ type: z.literal('agent-secret'), secret: deliveredSecretSchema }),
 ]);
 export type SessionRequest = z.infer<typeof sessionRequestSchema>;
 
@@ -127,8 +142,10 @@ export const hostAskSchema = z.discriminatedUnion('type', [
     restartTurnId: z.string().min(1).max(200).optional(),
   }),
   /**
-   * The room's own instructions, answered with `{ instructions }` ('' for a
-   * room with none). Refused unless the session still attends `roomId`.
+   * The room's own instructions and its skills for this agent, answered with
+   * `{ instructions, skills }` ('' for a room with no instructions; `skills`
+   * null where the server has skills off). Refused unless the session still
+   * attends `roomId`.
    */
   z.object({
     type: z.literal('room-instructions'),
@@ -138,12 +155,22 @@ export const hostAskSchema = z.discriminatedUnion('type', [
    * A token for one of the agent's granted services, answered with a
    * `ServiceTokenAnswer`. `rejected` is a token the service refused (Git
    * erasing it, or `gh` told 401): the parent stops handing it out.
+   * `insufficient` is one the service said cannot do what was asked (`gh`
+   * told "Resource not accessible by integration"): the parent asks for
+   * another if it was made without a permission its grant asks for.
    */
   z.object({
     type: z.literal('service-token'),
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     rejected: z.string().nullable(),
+    // Absent from a session host from before it.
+    insufficient: z.string().nullable().default(null),
   }),
+  /**
+   * The agent's secrets for this session, as it starts, answered with an
+   * `AgentSecretsAnswer`. Values travel only in that answer.
+   */
+  z.object({ type: z.literal('agent-secrets') }),
 ]);
 export type HostAsk = z.infer<typeof hostAskSchema>;
 
@@ -187,7 +214,7 @@ const toChildSchema = z.discriminatedUnion('kind', [
   answerSchema,
   /** Answer `busy` once every command queued before this has been taken or refused. */
   z.object({ kind: z.literal('busyBarrier'), id: z.number().int().nonnegative() }),
-  /** Service token values, in every form, that this agent's sessions were handed: scrub them too. */
+  /** Service token and secret values, in every form, that this agent's sessions were handed: scrub them too. */
   z.object({ kind: z.literal('redactions'), values: z.array(z.string()) }),
 ]);
 
@@ -209,6 +236,8 @@ const fromChildSchema = z.discriminatedUnion('kind', [
     reasons: z.array(busyReasonSchema),
     barrier: z.number().int().nonnegative().optional(),
   }),
+  /** A turn failed because the provider refused its sign-in. */
+  z.object({ kind: z.literal('signInRefused') }),
 ]);
 
 /** Raised when a session host is not running, or stopped before it answered. */
@@ -290,7 +319,7 @@ const REASONING_TIMEOUT_MS = 5000;
  */
 export class SessionLinks {
   /**
-   * Every service token answered to these hosts. Their supervisor scrubs it
+   * Every service token and secret answered to these hosts. Their supervisor scrubs it
    * from what they log, and their parent from what it sends to Switch.
    */
   readonly redactions = new Redactions();
@@ -308,6 +337,7 @@ export class SessionLinks {
   private readonly readyListeners = new Set<(root: string) => void>();
   private readonly failureListeners = new Set<(root: string, failure: string) => void>();
   private readonly busyListeners = new Set<(root: string) => void>();
+  private readonly refusedListeners = new Set<(root: string) => void>();
 
   private link(root: string): Link {
     let link = this.links.get(root);
@@ -369,6 +399,8 @@ export class SessionLinks {
             pending.resolve(link.busy);
           }
         }
+      } else if (message.kind === 'signInRefused') {
+        for (const listener of this.refusedListeners) listener(root);
       } else if (message.kind === 'ask') {
         const answer = (outcome: { ok: true; value: unknown } | { ok: false; error: string }) => {
           if (child.connected)
@@ -380,7 +412,18 @@ export class SessionLinks {
         this.answerAsk(root, asker, message.ask).then(
           (value) => {
             if (asker && message.ask.type === 'service-token' && isTokenAnswer(value))
-              this.shareToken(asker.agentId, value.token);
+              this.shareForms(
+                asker.agentId,
+                ServiceCredential.of(value.token).secrets.flatMap(tokenForms)
+              );
+            if (asker && message.ask.type === 'agent-secrets') {
+              const secrets = agentSecretsAnswerSchema.safeParse(value);
+              if (secrets.success)
+                this.shareForms(
+                  asker.agentId,
+                  secrets.data.secrets.flatMap((secret) => tokenForms(secret.value))
+                );
+            }
             answer({ ok: true, value: value ?? null });
           },
           (error: unknown) =>
@@ -461,13 +504,11 @@ export class SessionLinks {
     });
   }
 
-  /** Hand a token just answered to every host of the agent it was issued for. */
-  private shareToken(agentId: string, token: string): void {
+  /** Hand the forms of a token or secret just answered to every host of the agent it was issued for. */
+  shareForms(agentId: string, given: string[]): void {
     const held = this.agentTokens.get(agentId) ?? new Set<string>();
     this.agentTokens.set(agentId, held);
-    const forms = [...new Set(ServiceCredential.of(token).secrets.flatMap(tokenForms))].filter(
-      (form) => !held.has(form)
-    );
+    const forms = [...new Set(given)].filter((form) => !held.has(form));
     if (!forms.length) return;
     for (const form of forms) held.add(form);
     for (const [root, link] of this.links)
@@ -519,6 +560,12 @@ export class SessionLinks {
   onReady(listener: (root: string) => void): () => void {
     this.readyListeners.add(listener);
     return () => this.readyListeners.delete(listener);
+  }
+
+  /** Hear each turn a host's provider refused for its sign-in. */
+  onSignInRefused(listener: (root: string) => void): () => void {
+    this.refusedListeners.add(listener);
+    return () => this.refusedListeners.delete(listener);
   }
 
   /** Hear each host stop on a failure, with the failure it recorded. */
@@ -726,15 +773,21 @@ function killHostGroup(child: ChildProcess): void {
   }
 }
 
-/** Requests only a box's agent host sends (`park`, `restart-replies`); a host without a handler refuses them. */
-type BoxSessionRequest = 'park' | 'restart-replies';
+/**
+ * Requests a host may not take: those only a box's agent host sends (`park`,
+ * `restart-replies`), and room context, which a host that serves no rooms
+ * has no turn to offer to. A host without a handler refuses them.
+ */
+type OptionalSessionRequest = 'park' | 'restart-replies' | 'context';
 
 export type SessionRequestHandlers = {
-  [K in Exclude<SessionRequest['type'], BoxSessionRequest>]: (
+  [K in Exclude<SessionRequest['type'], OptionalSessionRequest>]: (
     request: Extract<SessionRequest, { type: K }>
   ) => Promise<unknown>;
 } & {
-  [K in BoxSessionRequest]?: (request: Extract<SessionRequest, { type: K }>) => Promise<unknown>;
+  [K in OptionalSessionRequest]?: (
+    request: Extract<SessionRequest, { type: K }>
+  ) => Promise<unknown>;
 };
 
 /** What the host needs of its own process to talk to its parent: `process` itself. */
@@ -760,9 +813,13 @@ export type ParentChannel = {
    * Hear each Switch tool call the parent answered, with its result, before
    * the caller does. Returns the unsubscribe.
    */
-  onToolAnswered: (listener: (name: string, result: unknown) => void) => () => void;
+  onToolAnswered: (
+    listener: (name: string, result: unknown, args?: Record<string, unknown>) => void
+  ) => () => void;
   /** Say whether the session is busy, and why; `barrier` answers a `busyBarrier`. */
   busy: (state: BusyState, barrier: number | null) => void;
+  /** Say a turn failed because the provider refused its sign-in. */
+  signInRefused: () => void;
   /** Answer each `busyBarrier` with this, once it resolves. */
   onBarrier: (handler: () => Promise<BusyState>) => void;
   /** Take the token values the parent shares, including any sent before this was called. */
@@ -809,7 +866,9 @@ export function connectParent(port: ParentPort): ParentChannel {
   const sharedEarly: string[] = [];
   let serving = true;
   let nextAsk = 0;
-  const toolListeners = new Set<(name: string, result: unknown) => void>();
+  const toolListeners = new Set<
+    (name: string, result: unknown, args?: Record<string, unknown>) => void
+  >();
   const asks = new Map<
     number,
     {
@@ -895,6 +954,7 @@ export function connectParent(port: ParentPort): ParentChannel {
     push: (event) => send({ kind: 'event', event }),
     identify: (identity) => send({ kind: 'identity', identity }),
     busy: (state, id) => send({ kind: 'busy', ...state, ...(id === null ? {} : { barrier: id }) }),
+    signInRefused: () => send({ kind: 'signInRefused' }),
     onBarrier: (handler) => {
       barrier = handler;
     },
@@ -915,7 +975,7 @@ export function connectParent(port: ParentPort): ParentChannel {
           if (ask.type === 'tool')
             for (const listener of toolListeners) {
               try {
-                listener(ask.name, value);
+                listener(ask.name, value, ask.arguments);
               } catch (error) {
                 console.error(`A tool-call listener failed: ${String(error)}`);
               }

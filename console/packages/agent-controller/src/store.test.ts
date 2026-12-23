@@ -46,18 +46,39 @@ describe('ControllerStore', () => {
   it('keeps the last update attempt across reopening, and forgets it', () => {
     const store = ControllerStore.open(path);
     expect(store.updateAttempt()).toBeNull();
-    store.saveUpdateAttempt({ target: '0.31.0', at: 42, problem: null });
+    const attempt = {
+      target: '0.31.0',
+      sha256: 'a'.repeat(64),
+      at: 42,
+      problem: 'did not start',
+      hold: 'day' as const,
+    };
+    store.saveUpdateAttempt(attempt);
     store.close();
     const again = ControllerStore.open(path);
-    expect(again.updateAttempt()).toEqual({ target: '0.31.0', at: 42, problem: null });
-    again.saveUpdateAttempt({ target: '0.31.0', at: 43, problem: 'npm install failed' });
-    expect(again.updateAttempt()).toEqual({
-      target: '0.31.0',
-      at: 43,
-      problem: 'npm install failed',
-    });
+    expect(again.updateAttempt()).toEqual(attempt);
     again.saveUpdateAttempt(null);
     expect(again.updateAttempt()).toBeNull();
+    again.close();
+  });
+
+  it('reads an attempt an older controller saved as holding its version for an hour, whatever its hash', () => {
+    const store = ControllerStore.open(path);
+    store.close();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof Sqlite;
+    const db = new DatabaseSync(path);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('update_attempt', ?)").run(
+      JSON.stringify({ target: '0.31.0', at: 42, problem: null })
+    );
+    db.close();
+    const again = ControllerStore.open(path);
+    expect(again.updateAttempt()).toEqual({
+      target: '0.31.0',
+      sha256: null,
+      at: 42,
+      problem: null,
+      hold: 'hour',
+    });
     again.close();
   });
 
@@ -205,6 +226,29 @@ describe('ControllerStore', () => {
       ])
     );
     expect(reopened.relayPort()).toBe(43210);
+    reopened.close();
+  });
+
+  it('keeps whether the server offered its additional providers across a reopen, until another identity', () => {
+    const identity = {
+      controllerId: 'controller-1',
+      server: 'https://switch.example.org',
+      name: 'laptop',
+      enrolledAt: '2026-01-01T00:00:00Z',
+    };
+    const store = ControllerStore.open(path);
+    store.saveIdentity(identity);
+    expect(store.additionalProvidersOffered()).toBeNull();
+    store.saveAdditionalProvidersOffered(true);
+    store.close();
+    const reopened = ControllerStore.open(path);
+    expect(reopened.additionalProvidersOffered()).toBe(true);
+    reopened.saveAdditionalProvidersOffered(false);
+    expect(reopened.additionalProvidersOffered()).toBe(false);
+    reopened.saveAdditionalProvidersOffered(true);
+    // Enrolled again as another controller: what the old one's server said is not this one's.
+    reopened.saveIdentity({ ...identity, controllerId: 'controller-2' });
+    expect(reopened.additionalProvidersOffered()).toBeNull();
     reopened.close();
   });
 

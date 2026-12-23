@@ -23,6 +23,7 @@ import {
   type ConnectorViewer,
   connectorAppSetUp,
   connectorCardState,
+  connectorCardView,
 } from '@renderer/features/connectors/connector-card-state';
 import {
   disconnectCopy,
@@ -37,7 +38,6 @@ import {
   keyAccessText,
   moreOnDiscover,
   profileConnectAction,
-  reconnectNote,
   signInLabel,
   tokenLifetimeLabel,
   workspaceOffNotice,
@@ -50,6 +50,7 @@ import {
 } from '@renderer/features/connectors/github-grant';
 import {
   OPEN_AGENT_NOTE,
+  addAgentIntro,
   addableAgents,
   agentsSummary,
   agentsUnlistedText,
@@ -90,6 +91,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -103,8 +106,13 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -249,6 +257,27 @@ describe('what each person is told about a connector that cannot be used', () =>
     unavailable_code: 'needs_https',
   });
 
+  it("says a key that never expires is disabled by policy, in the server's words", () => {
+    const marketo = entry({
+      slug: 'marketo',
+      name: 'Marketo',
+      auth_type: 'api_key',
+      connectable: false,
+      unavailable_reason:
+        "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+      unavailable_code: 'key_never_expires',
+    });
+    for (const viewer of [OPERATOR, ADMIN, MEMBER])
+      expect(connectorCardState(marketo, viewer)).toEqual({
+        kind: 'unavailable',
+        label: 'Disabled by policy',
+        detail:
+          "Marketo only issues keys that never expire, and this Switch server doesn't allow those.",
+        tone: 'muted',
+        fix: null,
+      });
+  });
+
   it('tells the operator to set the public address, and everyone else whom to ask', () => {
     const airtable = entry({
       slug: 'airtable',
@@ -290,6 +319,20 @@ describe('what each person is told about a connector that cannot be used', () =>
         tone: 'muted',
         fix: null,
       });
+  });
+
+  it('names the app a connector shares, for whoever sets it up and everyone else', () => {
+    const docs = {
+      ...notSetUp,
+      name: 'Google Docs',
+      app: { slug: 'google-workspace', name: 'Google' },
+    };
+    expect(connectorCardState(docs, OPERATOR).detail).toBe(
+      'Set up the Google app once, and everyone on this server can connect Google Docs.'
+    );
+    expect(connectorCardState(docs, MEMBER).detail).toBe(
+      'Ask whoever runs your Switch server to set up the Google app.'
+    );
   });
 
   it('offers Set up to whoever the server says may, operator or not', () => {
@@ -445,6 +488,10 @@ describe('what each person is told about a connector that cannot be used', () =>
       unavailable_reason: 'Datadog keys do not expire.',
       unavailable_code: 'key_never_expires',
     });
+    expect(profileConnectAction(entry({ replaced_by: ['docs'] }))).toBeNull();
+    expect(
+      profileConnectAction(entry({ replaced_by: ['docs'], status: 'needs_reauthorization' }))
+    ).toBeNull();
     expect(profileConnectAction(key)).toBeNull();
     expect(profileConnectAction({ ...key, status: 'connected' })).toBeNull();
   });
@@ -544,12 +591,16 @@ describe('the Yours and Discover tabs', () => {
     ]);
   });
 
-  it('searches within the tab by name, category or description', () => {
+  it('searches within the tab by name, publisher, category or description', () => {
     expect(names(connectorsInTab(catalog, 'discover', 'project'))).toEqual(['Atlassian', 'Linear']);
     expect(names(connectorsInTab(catalog, 'yours', 'project'))).toEqual(['Linear']);
     expect(names(connectorsInTab(catalog, 'yours', 'atlas'))).toEqual([]);
     expect(names(connectorsInTab(catalog, 'discover', ' NOTION '))).toEqual(['Notion']);
     expect(names(connectorsInTab(catalog, 'discover', 'incidents'))).toEqual(['Datadog']);
+    const bigquery = entry({ slug: 'bigquery', name: 'BigQuery', publisher: 'Google' });
+    expect(names(connectorsInTab([...catalog, bigquery], 'discover', 'google'))).toEqual([
+      'BigQuery',
+    ]);
   });
 
   it('knows whether Discover has more than Yours for a search, coming soon included', () => {
@@ -558,6 +609,16 @@ describe('the Yours and Discover tabs', () => {
     expect(moreOnDiscover(catalog, 'datadog')).toBe(false);
     expect(moreOnDiscover(catalog, 'zzz')).toBe(false);
     expect(moreOnDiscover([entry({ status: 'connected' })], '')).toBe(false);
+  });
+
+  it('lists a connector others replace only while the person still has it connected', () => {
+    const replaced = entry({ slug: 'suite', name: 'Suite', replaced_by: ['docs'] });
+    const docs = entry({ slug: 'docs', name: 'Docs' });
+    expect(names(connectorsInTab([replaced, docs], 'discover', ''))).toEqual(['Docs']);
+    const kept = { ...replaced, status: 'connected' as const };
+    expect(names(connectorsInTab([kept, docs], 'discover', ''))).toEqual(['Suite', 'Docs']);
+    expect(names(connectorsInTab([kept, docs], 'yours', ''))).toEqual(['Suite']);
+    expect(moreOnDiscover([replaced], '')).toBe(false);
   });
 
   it('words the way to Discover with and without a search', () => {
@@ -601,6 +662,46 @@ describe("a card's own control", () => {
   });
 });
 
+describe('a custom connector', () => {
+  const custom = {
+    audience: 'personal' as const,
+    added_by: { id: 'u2', name: 'Grace' },
+    added_at: '2026-12-01T10:00:00Z',
+    url: 'https://mcp.acme.example/mcp',
+    header_name: null,
+    header_prefix: null,
+    icon_data_url: 'data:image/png;base64,AAAA',
+    can_edit: true,
+    can_change_audience: false,
+  };
+
+  it('shows its own icon, whose it is and who added it on its card', () => {
+    expect(connectorCardView(entry({ custom }), MEMBER, false)).toMatchObject({
+      iconUrl: custom.icon_data_url,
+      badge: null,
+      tags: [
+        { label: 'Custom', tone: 'muted' },
+        { label: 'Only you', tone: 'good' },
+      ],
+      detail: 'Added by Grace',
+      quick: 'connect',
+    });
+  });
+
+  it('shows its host for a missing description, and no category beside whose it is', () => {
+    expect(
+      connectorCardView(entry({ custom, description: '', category: null }), MEMBER, false)
+    ).toMatchObject({ description: 'mcp.acme.example', meta: '' });
+  });
+
+  it('offers to connect one that takes no credentials, and nothing to redo once connected', () => {
+    expect(profileConnectAction(entry({ auth_type: 'none', custom }))).toBe('connect');
+    expect(
+      profileConnectAction(entry({ auth_type: 'none', custom, status: 'connected' }))
+    ).toBeNull();
+  });
+});
+
 describe('the profile', () => {
   it('says who the connection is as, and what was allowed', () => {
     expect(connectedAsLine(entry())).toBeNull();
@@ -613,6 +714,16 @@ describe('the profile', () => {
     expect(connectedAsLine(entry({ status: 'needs_reauthorization', consent: null }))).toBe(
       'Connected'
     );
+    expect(
+      connectedAsLine(
+        entry({
+          auth_type: 'none',
+          status: 'connected',
+          external_identity: 'Deepwiki',
+          consent: 'write',
+        })
+      )
+    ).toBe('Connected · Read and write');
     expect(
       connectedAsLine(
         entry({
@@ -673,7 +784,13 @@ describe('the profile', () => {
       'Sign in at Atlassian'
     );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
-    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'server' }))).toBe(
+      "Sign in at Google, through Switch's app"
+    );
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
+      "Sign in at Google, through your organization's app"
+    );
+    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('Sign in with GitHub');
     expect(
       signInLabel(
         entry({
@@ -683,9 +800,9 @@ describe('the profile', () => {
           github_app_slug: 'acme-switch',
         })
       )
-    ).toBe('Your organization’s GitHub App (acme-switch)');
+    ).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
     expect(signInLabel(entry({ slug: 'github', pass_through: false, app_source: 'server' }))).toBe(
-      'Switch’s GitHub App'
+      "Sign in with GitHub, through Switch's app"
     );
     const pat: ServicePasteMethod = {
       method: 'token',
@@ -699,7 +816,7 @@ describe('the profile', () => {
     };
     const github = entry({ slug: 'github', name: 'GitHub', pass_through: false, paste: [pat] });
     expect(signInLabel(github)).toBe('Switch GitHub App, or a personal access token');
-    expect(signInLabel({ ...github, status: 'connected' })).toBe('GitHub App');
+    expect(signInLabel({ ...github, status: 'connected' })).toBe('Sign in with GitHub');
     expect(signInLabel({ ...github, sign_in_unavailable_reason: 'Not set up.' })).toBe(
       'A personal access token (the Switch GitHub App isn’t set up here)'
     );
@@ -718,6 +835,17 @@ describe('the profile', () => {
     expect(tokenLifetimeLabel(entry({ token_lifetime: null }))).toBe('Not stated');
     expect(tokenLifetimeLabel(entry({ auth_type: 'api_key' }))).toBe(
       "The key itself, which doesn't expire"
+    );
+  });
+
+  it('says agents added to keys handed to their machines share an integration identity', () => {
+    expect(addAgentIntro(entry({ name: 'Linear' }))).toBe(
+      'An agent you add acts as you at Linear, with what your connection allows.'
+    );
+    expect(
+      addAgentIntro(entry({ name: 'Marketo', auth_type: 'api_key', token_lifetime: 3600 }))
+    ).toBe(
+      'Agents share an integration identity in Marketo. Individual requests are not attributed to your personal account.'
     );
   });
 
@@ -749,15 +877,6 @@ describe('the profile', () => {
     expect(
       profileConnectAction(entry({ workspace_enabled: false, status: 'needs_reauthorization' }))
     ).toBeNull();
-  });
-
-  it('says what signing in again to another account does', () => {
-    expect(reconnectNote(entry())).toBe(
-      'Signing in to another Example account replaces this one. Each agent then needs Example turned on again.'
-    );
-    expect(reconnectNote(entry({ slug: 'notion', name: 'Notion' }))).toBe(
-      'Choosing another Notion workspace replaces this connection. Each agent then needs Notion turned on again.'
-    );
   });
 
   it('says what a pasted connection reaches and how long it lasts, in place of a level', () => {
@@ -889,6 +1008,20 @@ describe('the agents on a connector page', () => {
     expect(offersAddAgent(entry({ pass_through: true }))).toBe(true);
     expect(offersAddAgent(entry({ pass_through: false }))).toBe(false);
     expect(offersAddAgent(entry({ slug: 'github', pass_through: false }))).toBe(true);
+  });
+
+  it('says an agent added to a service with levels starts at Read', () => {
+    expect(addAgentIntro(entry({ pass_through: true }))).toContain(
+      'with what your connection allows'
+    );
+    expect(addAgentIntro(entry({ pass_through: true, grant_levels: true }))).toContain(
+      'with Read: only the tools that look things up'
+    );
+    const labelled = addAgentIntro(
+      entry({ pass_through: true, grant_levels: true, levels_from_vendor: true })
+    );
+    expect(labelled).toContain('with Read: only the tools Example marks as read-only');
+    expect(labelled).toContain('based on Example-provided tool classifications');
   });
 
   it('starts a GitHub choice at the first account with nothing chosen, read only', () => {
@@ -1108,7 +1241,8 @@ describe('the sign-in flow', () => {
       { type: 'started', flowId: 'flow-1', callbackUrl: callback }
     );
     const hint = {
-      text: 'If Atlassian shows an error, an admin must allow-list this URL at Atlassian.',
+      summary: 'Atlassian showed an error?',
+      text: 'An admin at Atlassian may need to allow this address first:',
       url: callback,
     };
     expect(allowListHint(started, 'Atlassian')).toEqual(hint);
@@ -1319,6 +1453,21 @@ describe('what a sign-in asks the person to pick first', () => {
     const picked = initialSignInChoices(datadog);
     expect(picked).toEqual({ site: 'datadoghq.eu' });
     expect(signInChoicesReady(datadog.sign_in_choices, picked)).toEqual({ site: 'datadoghq.eu' });
+  });
+
+  it('takes the one account an app pins without asking', () => {
+    const account = {
+      name: 'account',
+      label: 'Account',
+      secret: false,
+      help: null,
+      choices: ['acme-xy123'],
+      pinned: true,
+    };
+    expect(signInChoicesReady([account], {})).toEqual({ account: 'acme-xy123' });
+    expect(signInChoicesReady([account, site], {})).toBeNull();
+    // A list that happens to hold one value is still the person's to pick.
+    expect(signInChoicesReady([{ ...account, pinned: false }], {})).toBeNull();
   });
 
   it('forgets a site the service no longer offers', () => {

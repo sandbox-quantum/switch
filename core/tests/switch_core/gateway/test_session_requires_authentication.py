@@ -121,6 +121,8 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # The same handoff for every other service's sign-in (`connections/flows.py`).
     ("GET", "/service-connections/{service}/flows/authorize"),
     ("GET", "/service-connections/{service}/flows/callback"),
+    # Public OAuth Client ID Metadata Document (MCP CIMD), static config-only JSON.
+    ("GET", "/service-connections/{service}/client-metadata.json"),
     # No caller yet: the sign-in surface and what it hands back.
     ("GET", "/auth/config"),
     # The dashboard's product events, which the sign-in page sends too.
@@ -174,9 +176,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/organizations"),
     ("POST", "/organizations"),
     # The organizations the caller is left in with none of their workspaces,
-    # and leaving one: there is no workspace of theirs to bind. Each opens an
-    # `organization_session` of its own — see `leave_organization`.
+    # and leaving one, or seeing what leaving would do: there may be no
+    # workspace of theirs to bind. Each opens an `organization_session` of
+    # its own — see `leave_organization`.
     ("GET", "/organizations/without-workspace"),
+    ("GET", "/organizations/{organization_id}/leave"),
     ("POST", "/organizations/{organization_id}/leave"),
     # Accepting an invitation binds the tenant the *token* names, which is
     # neither the one on the caller's session nor one they belong to yet. It
@@ -232,6 +236,9 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("POST", "/hosted-provisioner/removals/{machine_id}/gone"),
     ("GET", "/hosted-provisioner/removals/{machine_id}"),
     ("POST", "/hosted-provisioner/removals/listed"),
+    # The box operator's health question about its image update, on the
+    # provisioner's bearer: box namespaces and a short digest, on global tables.
+    ("POST", "/hosted-provisioner/rollout/health"),
     # The box cluster's egress reporter, on its own bearer (`network_session`):
     # per-box connection counts, logged and never stored.
     ("POST", "/hosted-network/report"),

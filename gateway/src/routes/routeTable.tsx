@@ -1,4 +1,15 @@
-import { Bot, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
+import {
+  Bot,
+  DoorOpen,
+  FileText,
+  House,
+  LayoutGrid,
+  Library,
+  type LucideIcon,
+  MessageCircle,
+  Plug,
+  Settings,
+} from "lucide-react";
 import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
@@ -8,11 +19,13 @@ import {
   agentManagement,
   allOf,
   anyOf,
+  buddySetup,
   connectorAppManagers,
   everyone,
-  gatewayOnboarding,
   organizationAdmins,
   organizationAdminsOnly,
+  plugins,
+  skills,
   workspaceAdmins,
 } from "../data/capabilities";
 import type { SettingsArea } from "../data/settingsLanding";
@@ -20,6 +33,9 @@ import AccountPage from "../pages/account/AccountPage";
 import AgentDetailPage from "../pages/agents/AgentDetailPage";
 import AgentListPage from "../pages/agents/AgentListPage";
 import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
+import AppPage from "../pages/apps/AppPage";
+import AppsPage from "../pages/apps/AppsPage";
+import NewAppPage from "../pages/apps/NewAppPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
 import EcosystemGraphPage from "../pages/ecosystem/EcosystemGraphPage";
 import MessagingAppsPage from "../pages/messaging-apps/MessagingAppsPage";
@@ -37,6 +53,7 @@ import {
 } from "../pages/organization/OrganizationPage";
 import OverviewPage from "../pages/overview/OverviewPage";
 import DocumentDetailPage from "../pages/resources/DocumentDetailPage";
+import SkillDetailPage from "../pages/resources/SkillDetailPage";
 import PackageDetailPage from "../pages/resources/PackageDetailPage";
 import ReferenceDetailPage from "../pages/resources/ReferenceDetailPage";
 import ResourcesPage from "../pages/resources/ResourcesPage";
@@ -45,7 +62,7 @@ import DevicePage from "../pages/devices/DevicePage";
 import DevicesPage from "../pages/devices/DevicesPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import GroupsPage from "../pages/rooms/GroupsPage";
-import RoomDetailPage from "../pages/rooms/RoomDetailPage";
+import RoomsPage from "../pages/rooms/RoomsPage";
 import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
 import TemplatesPage from "../pages/templates/TemplatesPage";
 import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage";
@@ -182,24 +199,23 @@ export const ROUTES: readonly AppRoute[] = [
   page("/overview", everyone, <OverviewPage />),
 
   page("/ecosystem", everyone, <EcosystemGraphPage />),
-  page("/get-started", allOf(gatewayOnboarding, agentManagement), getStarted),
+  page("/get-started", buddySetup, getStarted),
   page("/chats", everyone, chats),
   page("/chats/agents/:agentId", everyone, chats),
   page("/chats/rooms/:roomId", everyone, chats),
   page("/chats/:roomId", everyone, chats),
-  // Rooms are listed and opened in Chats and a new one is made in its New
-  // room dialog, and an agent is opened there too.
-  redirect("/rooms", "/chats?tab=rooms"),
-  redirect("/rooms/new", "/chats?tab=rooms&new=room"),
+  page("/rooms", everyone, <RoomsPage />),
+  redirect("/rooms/new", "/rooms?new=room"),
   redirect("/rooms/groups", "/settings/room-groups"),
   redirect("/rooms/graph", "/settings"),
-  page("/rooms/:roomId/manage", everyone, <RoomDetailPage />),
+  redirect("/rooms/:roomId/manage", "/chats/rooms/:roomId?tab=configuration"),
   redirect("/rooms/:roomId", "/chats/rooms/:roomId"),
   page("/rooms/:roomId/documents/:documentId", everyone, <RoomScopedDocumentView />),
 
   page("/resources", everyone, <ResourcesPage />),
   page("/resources/references/:id", everyone, <ReferenceDetailPage />),
   page("/resources/documents/:id", everyone, <DocumentDetailPage />),
+  page("/resources/skills/:id", skills, <SkillDetailPage />),
   page("/resources/packages/:id", everyone, <PackageDetailPage />),
   redirect("/resources/templates/:id", "/templates/:id"),
   page("/templates", everyone, <TemplatesPage />),
@@ -264,6 +280,10 @@ export const ROUTES: readonly AppRoute[] = [
   settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
+  page("/apps", plugins, <AppsPage />),
+  page("/apps/new", plugins, <NewAppPage />),
+  page("/apps/:slug", plugins, <AppPage />),
+  redirect("/settings/plugins", "/apps"),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
@@ -430,19 +450,20 @@ function railItem(
 
 /** The rail, in order. An item shows only to someone who may open the page
  * it leads to (`accessTo`). The ecosystem graph is opened from Home, which
- * shows as current there; rooms are listed and opened in Chats, which shows
- * as current on their pages; Get started opens on a first visit, and from Home. Each
+ * shows as current there; Get started opens on a first visit, and from Home. Each
  * glyph is the outline of the thing the page holds. The Settings cog needs no
  * label, like the account button below it. */
 export const RAIL: readonly RailItem[] = [
   railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Chats", "/chats", MessageCircle, { activeFor: ["/chats", "/rooms"] }),
+  railItem("Chats", "/chats", MessageCircle),
   railItem("Agents", "/agents", Bot),
+  railItem("Rooms", "/rooms", DoorOpen),
   railItem("Templates", "/templates", FileText),
   railItem("Connectors", "/connectors", Plug),
   railItem("Resources", "/resources", Library),
+  railItem("Apps", "/apps", LayoutGrid),
   railItem("Settings", "/settings", Settings, {
     activeFor: ["/settings", "/usage"],
     bottom: true,

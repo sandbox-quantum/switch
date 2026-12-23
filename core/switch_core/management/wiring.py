@@ -72,6 +72,7 @@ from switch_core.process_lease import ProcessLease
 from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
 from switch_core.quotas import UNLIMITED, CreationQuotas
 from switch_core.signals import SignalBus
+from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import UserChangePublisher
 
@@ -109,6 +110,7 @@ class Management:
         mount_gateway_routes(gateway_app)
         protocol.set_agent_removal_listener(self.agent_removed)
         protocol.set_agent_rename_listener(self.agent_renamed)
+        set_skills_change_notifier(self.service)
         enable_agent_management(
             self.agent_operations,
             self.authenticator.workspace_allowed,
@@ -221,6 +223,7 @@ def build_management(
         operations=operations,
         api_keys=ApiKeyStore(),
         agents=AgentStore(),
+        rooms=RoomStore(),
         processes=processes,
         presence=presence,
         clock=clock,

@@ -8,9 +8,11 @@ import {
   clearTakenOver,
   ENVIRONMENT_CREDENTIAL,
   isSafeId,
+  FileTooLargeError,
   parseUntrustedJson,
   PROVIDER_ENV_VARS,
   readUntrusted,
+  SKILL_PIECES_DIR,
   type ProviderReadiness,
   safeId,
   type SharedHostConfig,
@@ -19,6 +21,8 @@ import {
   WATCH_FLAGS_FILE,
   type WatchFlags,
   watchFlagsSchema,
+  splitSkillIndex,
+  stageSkillIndexFile,
 } from '@switch-console/agent-providers';
 import { warmOverControlPort } from './control-port';
 import { ReasonedError } from './errors';
@@ -38,10 +42,12 @@ import {
   readOptional,
   readHealth,
   readRoot,
+  readWrittenConfig,
   type RelayCredentials,
   relayCredentialsBody,
   removeOptional,
   writeAtomic,
+  type ProbeOptions,
 } from './runtime';
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
@@ -57,6 +63,7 @@ import {
   unitCredentialsPath,
   unitFilesDir,
 } from './separate-users';
+import { localPieceStore, type PieceStore } from './skill-delivery';
 import type { ControllerStore } from './store';
 
 /** `systemctl` with `args`, answering its standard output; a non-zero exit throws. */
@@ -88,6 +95,12 @@ const AGENT_MARKER = '.switch-agent-id';
 const MAX_MARKER_BYTES = 1024;
 /** The agent host saves its session identity in its configuration, so it is the agent's to write. */
 const MAX_CONFIG_BYTES = 1024 * 1024;
+/**
+ * The largest saved configuration read once to keep its identity: one from
+ * before skills moved out of it (16 skills of 256 KiB, escaped), not one
+ * written since.
+ */
+const LEGACY_CONFIG_MAX_BYTES = 32 * 1024 * 1024;
 /** Under the agents' directory: the directories of agents this controller no longer runs. */
 const RELEASED = 'released';
 /** Provider settings naming a path in the controller user's home, which an agent could not reach. */
@@ -95,6 +108,7 @@ const PATH_VARIABLES = new Set([
   'CLAUDE_CONFIG_DIR',
   'CODEX_HOME',
   'COPILOT_HOME',
+  'JUNIE_HOME',
   'CLOUDSDK_CONFIG',
   'GOOGLE_APPLICATION_CREDENTIALS',
   'AWS_PROFILE',
@@ -119,6 +133,8 @@ type UnitState = { activeState: string; result: string; mainPid: number };
  * against its schema, and never run.
  */
 export class SystemdRuntime implements AgentRuntime {
+  /** Each agent's unit ends its sessions with it, so the controller opens their secrets over the hub. */
+  readonly hubSecrets = true;
   private readonly names: ReturnType<typeof separateUserNames>;
   private readonly bundle: LaunchedBundle;
 
@@ -285,8 +301,10 @@ export class SystemdRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
+    const verify = options.verify === true;
     const home = homeRootOf(binaryPath, []);
     if (home)
       return {
@@ -305,21 +323,28 @@ export class SystemdRuntime implements AgentRuntime {
     if (!login) {
       const probeHome = join(this.deps.config.dataDir, 'probe-home-local');
       await mkdir(probeHome, { recursive: true, mode: 0o700 });
-      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
-        ...env,
-        HOME: probeHome,
-      });
+      return probeProvider(
+        this.deps.config.bundle,
+        provider,
+        binaryPath,
+        cwd,
+        { ...env, HOME: probeHome },
+        { box: false, verify }
+      );
     }
     const dir = join(this.deps.config.dataDir, 'login-check', provider);
     return probeWithLogin(dir, this.deps.log, provider, async () => {
       const given = await loginProbeEnvironment(dir, login, binaryPath);
       const probeHome = join(dir, 'home');
       await mkdir(probeHome, { recursive: true, mode: 0o700 });
-      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
-        ...env,
-        HOME: probeHome,
-        ...given,
-      });
+      return probeProvider(
+        this.deps.config.bundle,
+        provider,
+        binaryPath,
+        cwd,
+        { ...env, HOME: probeHome, ...given },
+        { box: false, verify }
+      );
     });
   }
 
@@ -334,6 +359,21 @@ export class SystemdRuntime implements AgentRuntime {
 
   agentStateRoot(_agentId: string): string {
     return join(unitAgentRoot(this.deps.config), 'watcher');
+  }
+
+  /**
+   * Beside its config, in its directory: written by this controller, read by
+   * its unit through the agent users' group, which never writes them.
+   */
+  skillStore(agentId: string): PieceStore {
+    return localPieceStore(
+      join(agentRoot(this.deps.config, this.claim(agentId)), 'watcher', SKILL_PIECES_DIR),
+      this.deps.config.gid
+    );
+  }
+
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return readWrittenConfig(join(agentRoot(this.deps.config, this.claim(agentId)), 'watcher'));
   }
 
   async observe(agentId: string): Promise<AgentObservation> {
@@ -569,7 +609,15 @@ export class SystemdRuntime implements AgentRuntime {
    */
   private async writeConfig(watcher: string, template: SharedHostConfig): Promise<void> {
     const path = join(watcher, 'config.json');
-    const text = await readUntrusted(path, { maxBytes: MAX_CONFIG_BYTES, within: watcher });
+    let text: string | null;
+    try {
+      text = await readUntrusted(path, { maxBytes: MAX_CONFIG_BYTES, within: watcher });
+    } catch (error) {
+      // Written before skills moved out of it: read once more, larger, only
+      // to keep the session identity it holds, then replaced by a small one.
+      if (!(error instanceof FileTooLargeError)) throw error;
+      text = await readUntrusted(path, { maxBytes: LEGACY_CONFIG_MAX_BYTES, within: watcher });
+    }
     let config: SharedHostConfig = template;
     if (text !== null) {
       const saved = parseUntrustedJson(text, sharedConfigSchema, path);
@@ -583,7 +631,18 @@ export class SystemdRuntime implements AgentRuntime {
         );
       config = { ...template, session: saved.session, resumeOperationId: saved.resumeOperationId };
     }
-    await this.writeShared(path, JSON.stringify(config));
+    // Its skills by digest go beside it, never in it (`skill-index-file.ts`).
+    const { config: onDisk, skills } = splitSkillIndex(config);
+    // Written aside, put in place only once the config is: the two change together.
+    const index = await stageSkillIndexFile(watcher, skills, (file, text) =>
+      this.writeShared(file, text)
+    );
+    try {
+      await this.writeShared(path, JSON.stringify(onDisk));
+      await index.commit();
+    } finally {
+      await index.abandon();
+    }
   }
 
   private writeFlags(watcher: string, flags: WatchFlags): Promise<void> {

@@ -8,6 +8,7 @@ import { REPOSITORY } from './service-github';
 import {
   serviceFallbackNotice,
   type ServiceNotices,
+  missingRepositoryNotice,
   ungrantedRepositoryNotice,
 } from './service-notices';
 import type { HostAsk } from './session-channel';
@@ -85,6 +86,7 @@ export async function startServiceEndpoint(input: {
   const token = async (
     service: string,
     rejected: string | null,
+    insufficient: string | null,
     repository: string | null
   ): Promise<{ status: number; body: Record<string, unknown>; notice?: string }> => {
     if (input.unavailable !== null)
@@ -115,7 +117,7 @@ export async function startServiceEndpoint(input: {
     let raw: unknown;
     try {
       raw = await Promise.race([
-        input.ask({ type: 'service-token', service, rejected }),
+        input.ask({ type: 'service-token', service, rejected, insufficient }),
         new Promise((_, reject) => {
           timer = setTimeout(
             () =>
@@ -136,12 +138,24 @@ export async function startServiceEndpoint(input: {
     if (answer.kind === 'token') {
       ended.delete(service);
       redactServiceToken(input.redactions, answer.token);
-      if (repository !== null && !(await reaches(answer.token, repository)))
+      if (repository !== null && !(await reaches(answer.token, repository))) {
+        const missing = answer.missing?.find(
+          (entry) => entry.name !== null && entry.name.toLowerCase() === repository.toLowerCase()
+        );
+        if (missing)
+          return {
+            status: 403,
+            body: {
+              error: `${repository} is in this agent's ${service} grant, but Switch can't reach it now.`,
+            },
+            notice: missingRepositoryNotice(service, repository.toLowerCase(), missing.reason),
+          };
         return {
           status: 403,
           body: { error: `${repository} is not in this agent's ${service} grant.` },
           notice: ungrantedRepositoryNotice(service, repository.toLowerCase(), input.fallback),
         };
+      }
       return { status: 200, body: { token: answer.token, expires_at: answer.expiresAt } };
     }
     if (answer.final) {
@@ -194,6 +208,8 @@ export async function startServiceEndpoint(input: {
       const parsed = z
         .object({
           rejected: z.string().nullable(),
+          // Absent from a helper from before it.
+          insufficient: z.string().nullable().default(null),
           // `gh api` and the like name none; nor does the cloud's Git.
           repository: z.string().regex(REPOSITORY).nullable().default(null),
         })
@@ -203,7 +219,7 @@ export async function startServiceEndpoint(input: {
         return;
       }
       const service = match[1]!;
-      token(service, parsed.data.rejected, parsed.data.repository).then(
+      token(service, parsed.data.rejected, parsed.data.insufficient, parsed.data.repository).then(
         ({ status, body, notice }) => {
           // The helper falls back to the machine's own sign-in; say so.
           if (status !== 200)

@@ -2,6 +2,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { SKILL_INDEX_FILE } from './skill-index-file';
 
 /**
  * The two things Console can change about a controller without rebuilding its
@@ -105,8 +106,8 @@ export function awaitWatchChange(
 const CONFIG_FILE = 'config.json';
 
 /**
- * Calls `listener` each time the agent host's `config.json` under `root` is
- * replaced, until `signal` fires or the returned function is called. It is
+ * Calls `listener` each time the agent host's `config.json` under `root`, or
+ * the `skill-index.json` beside it, is replaced or removed, until `signal` fires or the returned function is called. It is
  * how whoever runs the agent host (the agent controller, Console) hands it a
  * new definition: they rewrite the file, and the running host hears it.
  *
@@ -128,14 +129,22 @@ export function onConfigReplaced(
   // not trusted to say whether this file was the one replaced.
   let seen: string | null = null;
   let checking: Promise<void> = Promise.resolve();
-  const identity = async (): Promise<string | null> => {
+  const fileIdentity = async (name: string): Promise<string | null> => {
     try {
-      const stats = await stat(join(root, CONFIG_FILE));
+      const stats = await stat(join(root, name));
       return `${stats.ino}:${stats.mtimeMs}:${stats.size}`;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
+  };
+  // The config and the skill index beside it: the index is put in place
+  // just after the config commits, so a look between the two must not be
+  // the last one. No config, no identity.
+  const identity = async (): Promise<string | null> => {
+    const config = await fileIdentity(CONFIG_FILE);
+    if (config === null) return null;
+    return `${config}|${(await fileIdentity(SKILL_INDEX_FILE)) ?? 'missing'}`;
   };
   const check = () => {
     checking = checking

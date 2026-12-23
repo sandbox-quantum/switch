@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from switch_core.authz import Principal
 from switch_core.db.models import Document, Room, package_documents, room_documents
 from switch_core.db.stores.room_store import AttachedRooms, readable_by
 
@@ -218,8 +219,7 @@ class DocumentStore:
         session: AsyncSession,
         document_ids: list[str],
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> dict[str, AttachedRooms]:
         """How many rooms each is attached to: every one, and those the reader
         may read."""
@@ -229,9 +229,7 @@ class DocumentStore:
             select(
                 room_documents.c.document_id,
                 func.count(room_documents.c.room_id),
-                func.count(room_documents.c.room_id).filter(
-                    readable_by(reader_id, is_admin=reader_is_admin)
-                ),
+                func.count(room_documents.c.room_id).filter(readable_by(reader)),
             )
             .join(Room, Room.id == room_documents.c.room_id)
             .where(room_documents.c.document_id.in_(document_ids))
@@ -248,14 +246,13 @@ class DocumentStore:
         session: AsyncSession,
         document_id: str,
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> list[tuple[str, str]]:
         """The rooms it is attached to, of those the reader may read."""
         result = await session.execute(
             select(Room.id, Room.name)
             .join(room_documents, Room.id == room_documents.c.room_id)
             .where(room_documents.c.document_id == document_id)
-            .where(readable_by(reader_id, is_admin=reader_is_admin))
+            .where(readable_by(reader))
         )
         return [(rid, name) for rid, name in result.all()]

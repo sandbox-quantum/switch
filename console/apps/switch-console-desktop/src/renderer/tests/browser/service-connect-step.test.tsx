@@ -51,6 +51,8 @@ const EXAMPLE: ConnectionCatalogEntry = {
   server_setup_needed: false,
   read_only_reason: null,
   pass_through: false,
+  grant_levels: false,
+  levels_from_vendor: false,
   token_lifetime: null,
   agent_access_note: null,
   loopback_ports: null,
@@ -64,8 +66,13 @@ const EXAMPLE: ConnectionCatalogEntry = {
   external_identity: null,
   choices: null,
   consent: null,
+  connect_levels: [],
+  replaced_by: [],
+  access_limit: null,
+  app: null,
   workspace_enabled: null,
   organization_locked: false,
+  custom: null,
 };
 
 let container: HTMLDivElement | null = null;
@@ -128,9 +135,11 @@ function connectStep(
 ) {
   return (
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={connection}
       reconnecting={false}
+      agentsOn={[]}
       startOn={startOn}
       onBack={() => {}}
       onConnected={onConnected}
@@ -168,25 +177,48 @@ async function pick(label: string, choice: string) {
 const CALLBACK = 'https://switch.example.test/gateway/service-connections/example/flows/callback';
 
 /**
- * Starts a sign-in, returning to the server's `callbackUrl` where one is given;
- * the flow then reads whatever `getServiceFlow` answers.
+ * Opens a step with nothing to ask first, which starts the sign-in at once,
+ * returning to the server's `callbackUrl` where one is given; the flow then
+ * reads whatever `getServiceFlow` answers.
  */
-async function signIn(callbackUrl: string | null = null): Promise<void> {
+async function signIn(step: ReactNode, callbackUrl: string | null = null): Promise<void> {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl });
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
-  await act(async () => button(/^connect example/i, dialog())!.click());
-  expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'example', {});
+  await render(step);
+  await vi.waitFor(() =>
+    expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
+      'server',
+      'example',
+      {},
+      null
+    )
+  );
+}
+
+function reconnectStep() {
+  return (
+    <ServiceConnectStep
+      levels={[]}
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, status: 'connected' }}
+      reconnecting
+      agentsOn={[]}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
 }
 
 it('says what limits agent access before the sign-in starts', async () => {
   await render(
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={{
         ...EXAMPLE,
         agent_access_note: 'Agents have Example for the hour after each sign-in.',
       }}
       reconnecting={false}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
       onConnected={() => {}}
@@ -196,18 +228,46 @@ it('says what limits agent access before the sign-in starts', async () => {
   expect(dialog().textContent).toContain('Agents have Example for the hour after each sign-in.');
 });
 
-it('says nothing more for a service without such a limit', async () => {
-  await render(connectStep());
+it('says before the sign-in that the vendor will warn of an app it is still verifying', async () => {
+  await render(
+    <ServiceConnectStep
+      levels={[]}
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, publisher: 'Google', sign_in_app: 'server', app_in_review: true }}
+      reconnecting={false}
+      agentsOn={[]}
+      startOn={null}
+      onBack={() => {}}
+      onConnected={() => {}}
+    />
+  );
 
-  expect([...dialog().querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-    'Example access',
-    'You sign in at Example, and allow what Switch asks for. Agents you then turn Example on for act as you there.',
-  ]);
+  expect(dialog().textContent).toContain("Google will warn that this app isn't verified");
+});
+
+it('says nothing of a review for an app the vendor has verified', async () => {
+  await render(reconnectStep());
+
+  expect(dialog().textContent).not.toContain("isn't verified");
+});
+
+it('goes straight to the sign-in for a service with nothing to ask first', async () => {
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  await signIn(connectStep());
+
+  await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
+  expect(button(/^(connect|continue to) example/i, dialog())).toBeUndefined();
 });
 
 it('still says what limits agent access once the service is connected', async () => {
   await render(
     <ServiceConnectStep
+      levels={[]}
       calls={serverServiceCalls('server')}
       connection={{
         ...EXAMPLE,
@@ -215,6 +275,7 @@ it('still says what limits agent access once the service is connected', async ()
         agent_access_note: 'Agents have Example for up to an hour after each sign-in.',
       }}
       reconnecting={false}
+      agentsOn={[]}
       startOn={null}
       onBack={() => {}}
       onConnected={() => {}}
@@ -237,29 +298,68 @@ it('asks for the site first, and signs in at the one picked', async () => {
   switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
   await render(connectStep(() => {}, DATADOG));
 
-  await vi.waitFor(() => expect(button(/^connect datadog/i, dialog())).toBeDefined());
+  await vi.waitFor(() => expect(button(/^continue to datadog/i, dialog())).toBeDefined());
   expect(dialog().textContent).toContain('The address you open Datadog at, without app.');
   // Nothing is picked yet, so the sign-in cannot start.
-  expect(button(/^connect datadog/i, dialog())!.disabled).toBe(true);
+  expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(true);
   // The picker sits above the button that starts the sign-in.
   const picker = dialog().querySelector<HTMLElement>('[aria-label="Datadog site"]')!;
-  const connect = button(/^connect datadog/i, dialog())!;
+  const connect = button(/^continue to datadog/i, dialog())!;
   expect(picker.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   await pick('Datadog site', 'datadoghq.eu');
   expect(dialog().querySelector('[aria-label="Datadog site"]')?.textContent).toContain(
     'datadoghq.eu'
   );
-  expect(button(/^connect datadog/i, dialog())!.disabled).toBe(false);
-  await act(async () => button(/^connect datadog/i, dialog())!.click());
+  expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(false);
+  await act(async () => button(/^continue to datadog/i, dialog())!.click());
 
   expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
     'server',
     'datadog',
-    { site: 'datadoghq.eu' }
+    { site: 'datadoghq.eu' },
+    null
   );
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
   expect(dialog().querySelector('[aria-label="Datadog site"]')).toBeNull();
+});
+
+it('shows the account an app pins as fixed, and signs in there', async () => {
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  await render(
+    connectStep(() => {}, {
+      ...EXAMPLE,
+      sign_in_choices: [
+        {
+          name: 'account',
+          label: 'Account',
+          secret: false,
+          help: null,
+          choices: ['myorg-myaccount'],
+          pinned: true,
+        },
+      ],
+    })
+  );
+
+  await vi.waitFor(() =>
+    expect(button(/^(connect|continue to) example/i, dialog())!.disabled).toBe(false)
+  );
+  expect(dialog().querySelector('[aria-label="Account"]')).toBeNull();
+  expect(dialog().textContent).toContain('myorg-myaccount');
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledExactlyOnceWith(
+    'server',
+    'example',
+    { account: 'myorg-myaccount' },
+    null
+  );
 });
 
 it('starts on the site the person connected at when they connect again', async () => {
@@ -278,21 +378,126 @@ it('starts on the site the person connected at when they connect again', async (
     })
   );
 
-  await vi.waitFor(() => expect(button(/^connect datadog/i, dialog())!.disabled).toBe(false));
+  await vi.waitFor(() => expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(false));
   expect(dialog().querySelector('[aria-label="Datadog site"]')?.textContent).toContain(
     'us5.datadoghq.com'
   );
-  await act(async () => button(/^connect datadog/i, dialog())!.click());
-  expect(switchServers.startServiceConnection).toHaveBeenCalledWith('server', 'datadog', {
-    site: 'us5.datadoghq.com',
+  await act(async () => button(/^continue to datadog/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
+    'server',
+    'datadog',
+    { site: 'us5.datadoghq.com' },
+    null
+  );
+});
+
+it('asks which level to sign in at, and signs in at the one picked', async () => {
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
   });
+  await render(
+    <ServiceConnectStep
+      levels={['read', 'write']}
+      calls={serverServiceCalls('server')}
+      connection={EXAMPLE}
+      reconnecting={false}
+      agentsOn={[]}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
+
+  const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
+  const readBtn = choice.querySelector<HTMLButtonElement>('button[aria-label="Read only"]')!;
+  const writeBtn = choice.querySelector<HTMLButtonElement>('button[aria-label="Read and write"]')!;
+  expect(readBtn.getAttribute('aria-pressed')).toBe('true');
+  expect(writeBtn.getAttribute('aria-pressed')).toBe('false');
+  await act(async () => writeBtn.click());
+  expect(writeBtn.getAttribute('aria-pressed')).toBe('true');
+  await act(async () => readBtn.click());
+  expect(choice.textContent).toContain('View what you can in Example, without changing it.');
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
+    'server',
+    'example',
+    {},
+    'read'
+  );
+  expect(switchServers.startServiceConnection).toHaveBeenCalledOnce();
+});
+
+it('signs in again at the level connected at before', async () => {
+  switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
+  switchServers.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  await render(
+    <ServiceConnectStep
+      levels={['read', 'write']}
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, status: 'needs_reauthorization', consent: 'read' }}
+      reconnecting={false}
+      agentsOn={[]}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
+
+  const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
+  expect(choice.querySelector('button[aria-label="Read only"]')!.getAttribute('aria-pressed')).toBe(
+    'true'
+  );
+  await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
+  expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
+    'server',
+    'example',
+    {},
+    'read'
+  );
+});
+
+it('names the agents that moving a Read connection to Read and write lets write', async () => {
+  await render(
+    <ServiceConnectStep
+      levels={['read', 'write']}
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, status: 'connected', consent: 'read' }}
+      reconnecting
+      agentsOn={['helper', 'builder']}
+      startOn={null}
+      onBack={() => {}}
+    />
+  );
+
+  const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
+  expect(choice.querySelector('button[aria-label="Read only"]')!.getAttribute('aria-pressed')).toBe(
+    'true'
+  );
+  expect(choice.querySelector('[data-testid="connect-level-raises"]')).toBeNull();
+  await act(async () =>
+    choice.querySelector<HTMLButtonElement>('button[aria-label="Read and write"]')!.click()
+  );
+  expect(choice.querySelector('[data-testid="connect-level-raises"]')?.textContent).toBe(
+    'helper and builder will be able to write as you. Turn it off for an agent first if it should only read.'
+  );
+});
+
+it('asks no level where there is one to sign in at', async () => {
+  await render(reconnectStep());
+  expect(dialog().querySelector('[data-testid="connect-level-choice"]')).toBeNull();
 });
 
 it('asks nothing first of a service whose sign-in takes no choice', async () => {
-  await render(connectStep());
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
+  await render(reconnectStep());
   expect(dialog().querySelector('[data-slot="select-trigger"]')).toBeNull();
-  expect(button(/^connect example/i, dialog())!.disabled).toBe(false);
+  expect(button(/^(connect|continue to) example/i, dialog())!.disabled).toBe(false);
 });
 
 it('connects through the sign-in as soon as the server has kept the account', async () => {
@@ -303,8 +508,7 @@ it('connects through the sign-in as soon as the server has kept the account', as
     warning: 'Access stays a while.',
   });
   const onConnected = vi.fn();
-  await render(connectStep(onConnected));
-  await signIn();
+  await signIn(connectStep(onConnected));
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Example connected/));
   expect(onConnected).toHaveBeenCalledWith('Access stays a while.');
@@ -320,8 +524,7 @@ it('waits on the browser, and cannot be closed meanwhile', async () => {
     error: null,
     warning: null,
   });
-  await render(connectStep());
-  await signIn();
+  await signIn(connectStep());
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
   expect(closable()).toBe(false);
@@ -336,16 +539,15 @@ it('names the server’s callback to allow-list while a sign-in returns through 
     error: null,
     warning: null,
   });
-  await render(connectStep());
-  await signIn(CALLBACK);
+  await signIn(connectStep(), CALLBACK);
 
   await vi.waitFor(() => expect(dialog().textContent).toMatch(/Finish signing in in your browser/));
-  const hint = [...dialog().querySelectorAll('p')].find((p) =>
-    p.textContent?.startsWith('If Example shows an error')
-  );
-  expect(hint?.textContent).toBe(
-    `If Example shows an error, an admin must allow-list this URL at Example. ${CALLBACK}`
-  );
+  const help = dialog().querySelector('details');
+  expect(help?.open).toBe(false);
+  expect(help?.querySelector('summary')?.textContent).toBe('Example showed an error?');
+  expect(help?.textContent).toContain('An admin at Example may need to allow this address first:');
+  expect(help?.textContent).toContain(CALLBACK);
+  expect(help?.querySelector(`button[aria-label="Copy ${CALLBACK}"]`)).not.toBeNull();
 });
 
 it('suggests what to check once the browser has been away a minute', async () => {
@@ -357,8 +559,7 @@ it('suggests what to check once the browser has been away a minute', async () =>
       error: null,
       warning: null,
     });
-    await render(connectStep());
-    await signIn();
+    await signIn(connectStep());
 
     await act(async () => vi.advanceTimersByTimeAsync(59_000));
     expect(dialog().textContent).toMatch(/Finish signing in in your browser/);
@@ -382,14 +583,13 @@ it('waits a new minute for a sign-in started again after Cancel', async () => {
       error: null,
       warning: null,
     });
-    await render(connectStep());
-    await signIn();
+    await signIn(connectStep());
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(dialog().textContent).toContain('showed an error');
 
     await act(async () => button(/^cancel$/i, dialog())!.click());
     switchServers.startServiceConnection.mockResolvedValue({ id: 'flow-2', callbackUrl: null });
-    await act(async () => button(/^connect example/i, dialog())!.click());
+    await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
     await act(async () => vi.advanceTimersByTimeAsync(59_000));
     expect(dialog().textContent).toMatch(/Finish signing in in your browser/);
     expect(dialog().textContent).not.toContain('showed an error');
@@ -407,8 +607,7 @@ it('suggests nothing for a sign-in that came back before the minute', async () =
       error: null,
       warning: null,
     });
-    await render(connectStep());
-    await signIn();
+    await signIn(connectStep());
 
     await act(async () => vi.advanceTimersByTimeAsync(61_000));
     expect(dialog().textContent).toMatch(/Connecting Example/);
@@ -427,8 +626,7 @@ it("shows the server's reason when it refuses the account, and lets the dialog c
     warning: null,
   });
   const onConnected = vi.fn();
-  await render(connectStep(onConnected));
-  await signIn();
+  await signIn(connectStep(onConnected));
 
   await vi.waitFor(() =>
     expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
@@ -443,19 +641,13 @@ it("shows the server's reason when it refuses the account, and lets the dialog c
 });
 
 it('offers a new sign-in on a connected service when it is opened to reconnect', async () => {
-  await render(
-    <ServiceConnectStep
-      calls={serverServiceCalls('server')}
-      connection={{ ...EXAMPLE, status: 'connected' }}
-      reconnecting
-      startOn={null}
-      onBack={() => {}}
-    />
-  );
+  await render(reconnectStep());
 
-  expect(button(/^connect example/i, dialog())).toBeDefined();
+  expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined();
+  expect(switchServers.startServiceConnection).not.toHaveBeenCalled();
+  expect(dialog().textContent).not.toContain('replaces this one');
   expect(dialog().textContent).toContain(
-    'Signing in to another Example account replaces this one. Each agent then needs Example turned on again.'
+    'Switching Example accounts disables all agent access until re-enabled.'
   );
 });
 
@@ -466,8 +658,7 @@ it('stops waiting on the browser once the vendor refused the sign-in', async () 
     error: 'Example refused the sign-in: Your identity provider refused this app.',
     warning: null,
   });
-  await render(connectStep());
-  await signIn();
+  await signIn(connectStep());
 
   await vi.waitFor(() =>
     expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
@@ -487,12 +678,11 @@ it('counts a cancel of a sign-in the server already dropped as cancelled', async
     warning: null,
   });
   switchServers.cancelServiceConnection.mockRejectedValue(refusal(410, 'Sign-in not found.'));
-  await render(connectStep());
-  await signIn();
+  await signIn(connectStep());
 
   await vi.waitFor(() => expect(button(/^cancel$/i, dialog())).toBeDefined());
   await act(async () => button(/^cancel$/i, dialog())!.click());
-  await vi.waitFor(() => expect(button(/^connect example/i, dialog())).toBeDefined());
+  await vi.waitFor(() => expect(button(/^(connect|continue to) example/i, dialog())).toBeDefined());
   expect(dialog().querySelector('[role="alert"]')).toBeNull();
   expect(closable()).toBe(true);
 });
@@ -649,7 +839,7 @@ it('goes back to the sign-in from the paste step, with the site still picked', a
     'us5.datadoghq.com'
   );
   await act(async () => way('Sign in with Datadog')!.click());
-  expect(button(/^connect datadog/i, dialog())!.disabled).toBe(false);
+  expect(button(/^continue to datadog/i, dialog())!.disabled).toBe(false);
 });
 
 it('forgets a typed token once the person goes back from the paste step', async () => {

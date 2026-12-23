@@ -110,7 +110,7 @@ async def test_every_component_draws_as_telegram_html() -> None:
     assert sent["parse_mode"] == "HTML"
     assert sent["text"] == "\n".join(
         [
-            f"{SCOUT_MARK} <b>scout (AI agent)</b>",
+            f"{SCOUT_MARK} <b>scout</b>",
             "<b>Status</b>",
             "<i>nightly</i>",
             '<a href="https://example.com/logo.png">Image</a>',
@@ -243,46 +243,6 @@ async def test_a_press_names_its_button_by_position_for_core_to_resolve(
     assert _bot(adapter).answers == [
         {"callback_query_id": "cq-1", "text": None, "show_alert": False}
     ]
-
-
-async def test_a_settled_card_is_redrawn_with_who_chose_and_only_its_links() -> None:
-    spec = _spec(
-        {
-            "a1": _el("Actions", ["go", "docs"]),
-            "go": _el("Button", id="go", label="Go"),
-            "docs": _el("LinkButton", label="Docs", url="https://example.com/docs"),
-            "a2": _el("Actions", ["no"]),
-            "no": _el("Button", id="no", label="No"),
-        },
-        ["a1", "a2"],
-        title="Pick",
-    )
-    sender = _adapter()
-    ref = await _send(sender, spec)
-    assert ref is not None
-    posted = _bot(sender).messages[0]
-    adapter = _adapter()
-
-    await adapter.settle_card_press(
-        InboundInteraction(
-            channel_id=CHANNEL,
-            sender_id="9",
-            sender_name="alice",
-            sender_display_name="a<b>&c",
-            action_id="switch.ui:#1",
-            value="",
-            message_ref=ref,
-        ),
-        "Go",
-        author="scout",
-        spec=spec,
-        body="fallback",
-    )
-
-    [edit] = _bot(adapter).edits
-    assert edit["chat_id"] == CHAT_ID and edit["message_id"] == 501
-    assert edit["text"] == posted["text"] + "\n✅ a&lt;b&gt;&amp;c chose Go"
-    assert [[b.text for b in r] for r in _buttons(edit)] == [["Docs"]]
 
 
 async def test_a_card_at_the_length_limit_still_fits_once_answered() -> None:

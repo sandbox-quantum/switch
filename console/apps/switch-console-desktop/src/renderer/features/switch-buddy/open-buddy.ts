@@ -1,8 +1,8 @@
 import { focusComposerWhenOpened } from '@switch-console/chat-ui/components/chat-composer';
 import { introduceChat } from '@switch-console/chat-ui/components/chat-entrance';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
 import {
   buddyHandoffRequestId,
+  buddyHandoffSpace,
   buddyRestartedHandoffRequestId,
 } from '@switch-console/chat-ui/model/buddy-setup-step';
 import {
@@ -14,6 +14,7 @@ import {
   buddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from '@switch-console/chat-ui/model/buddy-welcome-message';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { chatsStore, chatTitler } from '@renderer/features/chats/stores/chats';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -243,12 +244,13 @@ function buddyHandoff(serverId: string, agentId: string, bridge: HandoffBridge, 
     requestId,
     greeting: buddyChannelOpener(
       firstNameOf(buddyPerson(serverId).name),
-      bridgePlatformLabel(bridge.type)
+      bridgePlatformLabel(bridge.type),
+      buddyHandoffSpace(bridge.type)
     ),
   };
 }
 
-/** Makes the person's private Slack or Discord channel with their buddy, the buddy opening it. */
+/** Makes the person's private Slack or Discord channel with their buddy, or opens their Teams chat with the Switch app, the buddy opening it. */
 export function continueBuddyInChannel(
   serverId: string,
   agent: { agentId: string },

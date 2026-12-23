@@ -89,6 +89,8 @@ export interface AcpToolCall {
   content?: AcpToolCallContent[];
   rawInput?: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
+  /** The files the call reads or changes, where the agent says. */
+  locations?: Array<{ path: string; line?: number }>;
   _meta?: Record<string, unknown>;
 }
 
@@ -99,6 +101,9 @@ export interface AcpSessionUpdate extends Omit<AcpToolCall, 'content' | 'toolCal
   configOptions?: AcpConfigOption[];
   /** The message a chunk belongs to, where the agent says. */
   messageId?: string;
+  /** On a `usage_update`: the tokens in the context now, and the window's size. */
+  used?: number;
+  size?: number;
   _meta?: Record<string, unknown>;
 }
 

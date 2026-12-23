@@ -7,6 +7,7 @@ import {
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import { ProviderSessionError, ProviderUnavailableError } from '../adapter';
 import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
+import { managedSkillsPermissionRules } from './home';
 import { type OpencodeSkill, startOpencodeServer, stopOpencodeServer } from './server';
 
 export type OpencodeEvent = Event;
@@ -27,6 +28,8 @@ export interface OpencodeSessionTransport {
   readonly events: AsyncIterable<OpencodeEvent>;
   compact?(model: { providerID: string; modelID: string } | undefined): Promise<void>;
   listModels?(): Promise<ModelChoice[]>;
+  /** The model's context window in tokens, or null when OpenCode's catalog does not say. */
+  contextWindow?(model: { providerID: string; modelID: string }): Promise<number | null>;
   prompt(input: OpencodePromptInput): Promise<void>;
   abort(): Promise<void>;
   sessionStatus(): Promise<'busy' | 'idle' | 'unknown'>;
@@ -108,7 +111,13 @@ export function createHttpTransport(options: HttpTransportOptions): OpencodeTran
           console.warn(
             'No connected OpenCode backends were reported. Configure a backend; local models may need no sign-in.'
           );
-        nativeSessionId = await resolveSession(client, input);
+        const sessionPermission = options.skills.length
+          ? [...input.permission, ...managedSkillsPermissionRules(server.configHome)]
+          : input.permission;
+        nativeSessionId = await resolveSession(client, {
+          ...input,
+          permission: sessionPermission,
+        });
       } catch (error) {
         abortController.abort();
         await stopOpencodeServer(server);
@@ -163,6 +172,13 @@ export function createHttpTransport(options: HttpTransportOptions): OpencodeTran
                   : {},
               }))
             );
+        },
+        async contextWindow(model) {
+          const { data } = await client.provider.list<true>({ directory: input.cwd });
+          const limit = data.all.find((provider) => provider.id === model.providerID)?.models[
+            model.modelID
+          ]?.limit.context;
+          return typeof limit === 'number' && limit > 0 ? limit : null;
         },
         async prompt(promptInput) {
           await client.session.promptAsync<true>({

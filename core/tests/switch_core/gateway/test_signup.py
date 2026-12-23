@@ -39,6 +39,7 @@ from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
 from switch_core.gateway.invite_mail import EmailConfirmationEmail
 from switch_core.keys import Keyring
+from switch_core.plugins.urls import installed_app_urls
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import tenant_scope
@@ -96,6 +97,7 @@ async def signup_app(session_factory):
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
         **LOGIN_LIMIT_DEFAULTS,
+        gateway_allow_account_deletion=False,
         gateway_allow_test_account_reset=False,
         dashboard_base_url="https://switch.example.com",
         gateway_email_confirmations_per_day=500,
@@ -118,6 +120,9 @@ async def signup_app(session_factory):
     app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.dependency_overrides[get_user_store] = UserStore
     app.dependency_overrides[get_config] = lambda: config
+    app.dependency_overrides[gw_deps.get_app_urls] = lambda: installed_app_urls(
+        session_factory, enabled=True, apps_url=None
+    )
     app.dependency_overrides[get_current_user] = lambda: identity["user"]
     app.dependency_overrides[gw_deps.get_email_confirmation_mailer] = lambda: mail[
         "mailer"

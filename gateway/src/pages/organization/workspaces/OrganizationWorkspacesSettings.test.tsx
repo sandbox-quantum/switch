@@ -4,7 +4,7 @@ import type {
   CurrentOrganization,
   OrganizationMemberEntry,
   OrganizationWorkspace,
-} from "../../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
 import { answerFetch } from "../../../test/answerFetch";
 import OrganizationWorkspacesSettings from "./OrganizationWorkspacesSettings";
 
@@ -157,7 +157,7 @@ describe("OrganizationWorkspacesSettings", () => {
     // Stats: icon + number pairs, with a singular/plural aria label.
     expect(screen.getByRole("img", { name: "3 users" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "1 agent" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "2 rooms" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "2 rooms in this workspace" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "0 agents" })).toBeTruthy();
 
     // Admins: two names, then a muted "+N" listing the rest.
@@ -320,24 +320,24 @@ describe("OrganizationWorkspacesSettings", () => {
       member({
         user_id: "alice",
         name: "Alice",
-        workspaces: [{ id: "w1", name: "Acme", role: "admin", archived: false }],
+        workspaces: [{ id: "w1", name: "Acme", role: "admin", archived: false, remove_blocked_reason: null }],
       }),
       member({
         user_id: "bob",
         name: "Bob",
-        workspaces: [{ id: "w1", name: "Acme", role: "member", archived: false }],
+        workspaces: [{ id: "w1", name: "Acme", role: "member", archived: false, remove_blocked_reason: null }],
       }),
       member({
         user_id: "olga",
         name: "Olga",
         role: "org_admin",
-        workspaces: [{ id: "w1", name: "Acme", role: "admin", archived: false }],
+        workspaces: [{ id: "w1", name: "Acme", role: "admin", archived: false, remove_blocked_reason: null }],
       }),
       member({
         user_id: "svc",
         name: "Registration",
         service_account: true,
-        workspaces: [{ id: "w1", name: "Acme", role: "member", archived: false }],
+        workspaces: [{ id: "w1", name: "Acme", role: "member", archived: false, remove_blocked_reason: null }],
       }),
     ];
     const calls = answerFetch({
@@ -384,7 +384,7 @@ describe("OrganizationWorkspacesSettings", () => {
         200,
         [
           member({ user_id: "olga", name: "Olga", role: "org_admin", workspaces: [] }),
-          member({ user_id: "alice", name: "Alice", workspaces: [{ id: "w1", name: "Acme", role: "admin", archived: false }] }),
+          member({ user_id: "alice", name: "Alice", workspaces: [{ id: "w1", name: "Acme", role: "admin", archived: false, remove_blocked_reason: null }] }),
         ],
       ],
     });

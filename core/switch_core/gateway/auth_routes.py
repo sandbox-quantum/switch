@@ -94,6 +94,7 @@ from switch_core.gateway.dependencies import (
     current_telemetry,
     get_agent_store,
     get_api_key_store,
+    get_app_urls,
     get_bridge_store,
     get_client_lifecycle,
     get_collab_lifecycle,
@@ -161,6 +162,7 @@ from switch_core.observability.catalogue import AUTH_SIGN_IN_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.plugins.urls import InstalledAppUrls
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.room_service import RoomService
 from switch_core.telemetry import emit_safely
@@ -529,7 +531,10 @@ async def signup(
             machine = await _prewarm(
                 session, session_factory, user.id, config, settings
             )
-    if mailer is None:
+    if config.deployment_kind != "switch_cloud":
+        # Only Switch Cloud asks for a confirmed address (`require_verified_email`).
+        pass
+    elif mailer is None:
         logger.warning(
             "Signed-up user %s can't be sent a link to confirm their address: "
             "no mail relay is configured (GATEWAY_SMTP_HOST)",
@@ -750,6 +755,7 @@ async def _end_identity_sessions_before_deleting(
 @router.get("/auth/config")
 async def auth_config(
     config: Annotated[SwitchConfig, Depends(get_config)],
+    app_urls: Annotated[InstalledAppUrls, Depends(get_app_urls)],
 ) -> AuthConfigResponse:
     # Unauthenticated on purpose: the login page reads this before any session
     # exists to decide which login methods to offer.
@@ -757,6 +763,7 @@ async def auth_config(
         password_login_enabled=config.gateway_password_login_enabled,
         signup_enabled=config.gateway_signup_joins_tenant_zero,
         web_signup_enabled=config.gateway_signup_open and config.hosted_agents_enabled,
+        account_deletion_enabled=config.gateway_allow_account_deletion,
         test_account_reset_enabled=config.gateway_allow_test_account_reset,
         oidc_enabled=config.gateway_sso_enabled,
         oidc_provider_label=config.gateway_oidc_provider_label,
@@ -772,6 +779,7 @@ async def auth_config(
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
+        client_app_urls=list(await app_urls.urls()),
     )
 
 
@@ -991,6 +999,10 @@ async def check_my_account_deletion(
     with instead (404 where resets are off). The reset tears down the
     account's cloud machine and disconnects the messaging apps of the
     workspaces it purges, so neither stops it, as both stop a deletion."""
+    if mode == "delete" and not config.gateway_allow_account_deletion:
+        raise HTTPException(
+            status_code=404, detail="Account deletion is not enabled on this server."
+        )
     if mode == "reset" and not config.gateway_allow_test_account_reset:
         raise HTTPException(
             status_code=404, detail="Test-account reset is not enabled on this server."
@@ -1101,6 +1113,10 @@ async def delete_my_account(
     after the response, once the deletion has committed and nothing here
     holds a connection.
     """
+    if not config.gateway_allow_account_deletion:
+        raise HTTPException(
+            status_code=404, detail="Account deletion is not enabled on this server."
+        )
     user = await _confirmed_user(session, user_store, caller, req)
     deletion = _account_deletion(
         request,
@@ -1157,6 +1173,7 @@ async def delete_my_account(
             workspaces,
             with_organizations=with_organizations,
             actor_id=user.id,
+            delete_messages=req.delete_messages,
         )
     except AccountDeletionWaiting as waiting:
         # Still removing the cloud machine, or a purge waiting on what lives

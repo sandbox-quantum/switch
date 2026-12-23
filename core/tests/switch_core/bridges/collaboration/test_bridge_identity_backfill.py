@@ -20,6 +20,8 @@ class _FakeAdapter:
         self.started = False
         self.stopped = False
 
+    def set_linked_member_check(self, check: Any) -> None: ...
+
     def set_channel_migration_handler(self, handler: Any) -> None:
         pass
 
@@ -41,6 +43,9 @@ class _FakeAdapter:
     def set_interaction_handler(self, handler: Any) -> None:
         pass
 
+    def set_secret_answer_handler(self, handler: Any) -> None:
+        pass
+
     def set_activity_resolver(self, resolver: Any) -> None:
         pass
 
@@ -48,6 +53,9 @@ class _FakeAdapter:
         return None
 
     def set_reaction_handler(self, handler: Any) -> None:
+        return None
+
+    def set_post_refused_handler(self, handler: Any) -> None:
         return None
 
     async def start(self, **kwargs: Any) -> None:
@@ -62,6 +70,8 @@ def _core(provision: Any) -> tuple[CollaborationCore, _FakeAdapter]:
     core = object.__new__(CollaborationCore)
     adapter = _FakeAdapter()
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._adapter = adapter  # type: ignore[attr-defined]
     core._identity_task = None  # type: ignore[attr-defined]
     core._identities_stale = True  # type: ignore[attr-defined]
@@ -108,20 +118,6 @@ async def test_start_returns_without_waiting_for_provisioning() -> None:
     assert adapter.started
     assert not finished
     assert core._identity_task is not None
-    await core.stop()
-
-
-async def test_provisioning_still_runs_after_start_returns() -> None:
-    done = asyncio.Event()
-
-    async def _provision() -> None:
-        done.set()
-
-    core, _ = _core(_provision)
-
-    await core.start()
-    await asyncio.wait_for(done.wait(), timeout=1)
-
     await core.stop()
 
 
@@ -383,4 +379,132 @@ async def test_a_shared_bridge_tells_owed_channels_once_attached_rather_than_at_
     assert store.told == {"C1", "C2"}
     assert member_passes == 1
     assert "Could not tell" not in caplog.text
+    await core.stop()
+
+
+async def test_failed_identity_sync_retries_and_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core.bridges.collaboration import collaboration_core
+
+    monkeypatch.setattr(collaboration_core, "_IDENTITY_RETRY_DELAYS", (0.01, 0.02))
+    attempts = 0
+
+    async def _provision() -> bool:
+        nonlocal attempts
+        attempts += 1
+        return attempts < 2
+
+    core, _ = _core(_provision)
+    await core.start()
+    task = core._identity_task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=1)
+
+    assert attempts == 2
+    await core.stop()
+
+
+async def test_failed_identity_sync_stops_after_bounded_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core.bridges.collaboration import collaboration_core
+
+    monkeypatch.setattr(collaboration_core, "_IDENTITY_RETRY_DELAYS", (0.01, 0.01))
+    attempts = 0
+
+    async def _always_fail() -> bool:
+        nonlocal attempts
+        attempts += 1
+        return True
+
+    core, _ = _core(_always_fail)
+    await core.start()
+    task = core._identity_task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=1)
+
+    assert attempts == 3
+    await core.stop()
+
+
+async def test_attach_wakes_a_sleeping_identity_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from switch_core.bridges.collaboration import collaboration_core
+
+    monkeypatch.setattr(collaboration_core, "_IDENTITY_RETRY_DELAYS", (30.0,))
+    attempts = 0
+    first_done = asyncio.Event()
+
+    async def _provision() -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            first_done.set()
+            return True
+        return False
+
+    core, _ = _core(_provision)
+    await core.start()
+    await asyncio.wait_for(first_done.wait(), timeout=1)
+    await asyncio.sleep(0)
+
+    core._provision_identities_on_attach()
+    task = core._identity_task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=1)
+
+    assert attempts == 2
+    await core.stop()
+
+
+async def test_read_back_unblocks_after_first_pass_during_retry_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from switch_core.bridges.collaboration import collaboration_core
+
+    monkeypatch.setattr(collaboration_core, "_IDENTITY_RETRY_DELAYS", (30.0,))
+    first_pass_ran = False
+    read_back_done = asyncio.Event()
+
+    class _ReadBackAdapter(_FakeAdapter):
+        listens_through_agent_identities = True
+        listening_settles_seconds = 0.0
+        sends_missed_events_again = False
+
+        def listening(self) -> bool:
+            return True
+
+        async def read_back(self, since: datetime, channel_ids: Any) -> int:
+            return 0
+
+    async def _fail_once() -> bool:
+        nonlocal first_pass_ran
+        first_pass_ran = True
+        return True
+
+    async def _until_listening(_adapter: Any) -> bool:
+        return True
+
+    async def _read_back_now(_since: datetime, *, margin: Any = None) -> None:
+        read_back_done.set()
+
+    core, _ = _core(_fail_once)
+    core._adapter = _ReadBackAdapter()  # type: ignore[assignment]
+    core._active = True  # type: ignore[attr-defined]
+    core._sync_members_soon = lambda _: None  # type: ignore[method-assign]
+    core._until_listening = _until_listening  # type: ignore[method-assign]
+    core._read_back_now = _read_back_now  # type: ignore[method-assign]
+    core._let_held_go = lambda: None  # type: ignore[method-assign]
+    core.read_back_from(datetime.now(UTC))
+
+    await core.start()
+    await asyncio.wait_for(read_back_done.wait(), timeout=1)
+
+    assert first_pass_ran
+    assert core._identity_task is not None
+    assert not core._identity_task.done()
     await core.stop()

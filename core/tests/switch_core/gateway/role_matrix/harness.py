@@ -21,18 +21,24 @@ import json
 import secrets
 import tempfile
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.accounts.own_organizations import OutsideSwitch
@@ -41,12 +47,18 @@ from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
+from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps
+from switch_core.connections.custom import CustomConnectors
 from switch_core.connections.organization_apps import OrganizationApps
+from switch_core.connections.registry import ClientRegistration
+from switch_core.db.engine import create_session_factory
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Organization,
     OrganizationMember,
     Tenant,
@@ -90,13 +102,19 @@ from switch_core.management.wiring import (
     mount_gateway_routes,
 )
 from switch_core.organization_directory import LocalDirectory
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
+from switch_core.plugins.items import RoomItems
+from switch_core.plugins.packages import PluginPackages
+from switch_core.plugins.service import Plugins
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
 from switch_core.signals import SignalBus
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.observer import IgnoreParticipantMessages
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
+from tests.conftest import empty_the_database
+from tests.route_cache import cached_routes
+from tests.routing import router_on
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
 from tests.switch_core.gateway.conftest import (
@@ -112,6 +130,9 @@ from tests.switch_core.management.harness import (
     TOKEN_SECRET,
     Clock,
 )
+
+if TYPE_CHECKING:
+    from tests.switch_core.gateway.role_matrix.routes import Ask
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
@@ -271,6 +292,23 @@ class _Bridges:
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
+    def adapter_class(self, bridge_type: str) -> type[PlatformAdapter] | None:
+        return ZulipAdapter if bridge_type == "zulip" else None
+
     def __getattr__(self, attr: str) -> Any:
         return getattr(self._fake, attr)
 
@@ -373,47 +411,78 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     )
     protocol.room_service = room_service  # type: ignore[assignment]
     protocol.resource_service = resource_service  # type: ignore[assignment]
-    gateway = create_gateway_app(
-        agent_store=AgentStore(),
-        room_store=RoomStore(),
-        room_group_store=RoomGroupStore(),
-        room_service=room_service,
-        bridge_store=CollaborationBridgeStore(),
-        client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
-        collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
-        event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
+    with cached_routes():
+        gateway = create_gateway_app(
+            agent_store=AgentStore(),
+            room_store=RoomStore(),
+            room_group_store=RoomGroupStore(),
+            room_service=room_service,
+            bridge_store=CollaborationBridgeStore(),
+            client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
+            collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
+            event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
+            session_factory=session_factory,
+            user_store=UserStore(),
+            external_user_store=ExternalUserStore(),
+            api_key_store=ApiKeyStore(),
+            invitation_store=InvitationStore(),
+            join_domain_store=JoinDomainStore(),
+            organization_store=OrganizationStore(),
+            organization_directory=LocalDirectory(),
+            template_store=TemplateStore(),
+            usage_store=UsageStore(),
+            budget_store=BudgetStore(),
+            resource_service=resource_service,
+            protocol=protocol,
+            install_service=installs(),
+            invite_mailer=None,
+            user_changes=LocalUserChanges(),
+            chat_service=chat_service,
+            connector_apps=stand_in(
+                ConnectorApps, "connector_apps", github_app=lambda: None
+            ),
+            config=settings,
+            trust_connection_check=_trust_connection_check,  # type: ignore[arg-type]
+        )
+        management = _management(session_factory, protocol, settings)
+        init_management_dependencies(
+            service=management.service,
+            authenticator=management.authenticator,
+            session_factory=session_factory,
+        )
+        mount_gateway_routes(gateway)
+    gateway.state.room_items = RoomItems(
         session_factory=session_factory,
-        user_store=UserStore(),
-        external_user_store=ExternalUserStore(),
-        api_key_store=ApiKeyStore(),
-        invitation_store=InvitationStore(),
-        join_domain_store=JoinDomainStore(),
-        organization_store=OrganizationStore(),
-        organization_directory=LocalDirectory(),
-        template_store=TemplateStore(),
-        usage_store=UsageStore(),
-        budget_store=BudgetStore(),
-        resource_service=resource_service,
-        protocol=protocol,
-        install_service=installs(),
-        invite_mailer=None,
-        user_changes=LocalUserChanges(),
-        chat_service=chat_service,
-        connector_apps=stand_in(
-            ConnectorApps, "connector_apps", github_app=lambda: None
-        ),
-        config=settings,
-        trust_connection_check=_trust_connection_check,  # type: ignore[arg-type]
+        router=router_on(session_factory),
+        keyring=settings.keyring,
+        apps_url=None,
     )
-    management = _management(session_factory, protocol, settings)
-    init_management_dependencies(
-        service=management.service,
-        authenticator=management.authenticator,
+    gateway.state.plugins = Plugins(
         session_factory=session_factory,
+        keyring=settings.keyring,
+        urls=gateway.state.app_urls,
+        apps_url=None,
     )
-    mount_gateway_routes(gateway)
+    gateway.state.plugin_packages = PluginPackages(
+        plugins=gateway.state.plugins,
+        keyring=settings.keyring,
+        apps_url=None,
+        max_bytes=1024 * 1024,
+    )
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()
+    )
+    gateway.state.service_broker.use_custom_connectors(
+        CustomConnectors(
+            session_factory=session_factory,
+            http=GuardedAsyncClient(OutboundPolicy.parse(""), verify=True),
+            registration=ClientRegistration(
+                session_factory=session_factory,
+                keyring=settings.keyring,
+                public_url=None,
+                server_name="Switch",
+            ),
+        )
     )
     gateway.state.organization_apps = stand_in(
         OrganizationApps,
@@ -710,3 +779,59 @@ async def socket_status(gateway: FastAPI, path: str, headers: dict[str, str]) ->
     if answer["type"] == "websocket.accept":
         return 101
     return int(answer.get("status", 403))
+
+
+_PERSONA_PLACEHOLDERS = ("{self_id}", "{email_domain}")
+
+
+def uses_persona_placeholder(ask: Ask) -> bool:
+    parts: list[str] = [ask.path, *ask.params.values()]
+    if ask.json is not None:
+        parts.append(json.dumps(ask.json))
+    return any(p in text for p in _PERSONA_PLACEHOLDERS for text in parts)
+
+
+class MatrixEnv:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        session_factory: async_sessionmaker[AsyncSession],
+        gateway: FastAPI,
+    ) -> None:
+        self.engine = engine
+        self.session_factory = session_factory
+        self.gateway = gateway
+        self.people: People | None = None
+        self.dirty = True
+        self._counter = 0
+
+    def next_tag(self) -> str:
+        self._counter += 1
+        return f"r{self._counter}"
+
+    async def reset(self) -> People:
+        await empty_the_database(self.engine)
+        self.gateway.state.matrix_lifecycle.agents.clear()
+        self.people = await seed_people(self.session_factory)
+        self.dirty = False
+        return self.people
+
+    async def ready_people(self, *, read_only: bool) -> People:
+        if read_only and not self.dirty and self.people is not None:
+            return self.people
+        people = await self.reset()
+        if not read_only:
+            self.dirty = True
+        return people
+
+
+@contextlib.asynccontextmanager
+async def open_matrix_env(postgres_schema: str) -> AsyncIterator[MatrixEnv]:
+    engine = create_async_engine(postgres_schema)
+    session_factory = create_session_factory(engine)
+    gateway = build_gateway(session_factory)
+    try:
+        with tenant_scope(TENANT_ZERO_ID):
+            yield MatrixEnv(engine, session_factory, gateway)
+    finally:
+        await engine.dispose()

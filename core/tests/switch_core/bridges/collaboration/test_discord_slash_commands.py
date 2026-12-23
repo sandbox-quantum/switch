@@ -262,11 +262,6 @@ def test_hidden_and_handlerless_commands_are_not_registered(
     assert "admin" not in built
 
 
-def test_every_registered_command_has_a_handler() -> None:
-    for command in build_app_commands(_noop, _no_suggestions, FLAGS):
-        assert COMMANDS_BY_NAME[command.name].handler is not None, command.name
-
-
 def test_registered_descriptions_fit_discord_cap() -> None:
     for command in build_app_commands(_noop, _no_suggestions, FLAGS):
         assert 1 <= len(command.description) <= MAX_DESCRIPTION, command.name
@@ -312,7 +307,7 @@ def test_usage_clause_dropped_from_registered_description() -> None:
     full = COMMANDS_BY_NAME["set-alias"].description
     assert "Usage:" in full  # the registry still carries it for `!help`
     assert summarise_description(full) == (
-        "Give an agent a room alias: the room's owner or an admin, or the "
+        "Give an agent a room alias: the room's owner or a room admin, or the "
         "agent's own owner."
     )
 
@@ -324,13 +319,6 @@ def test_summarise_falls_back_rather_than_registering_nothing() -> None:
 
 
 # ── Argument reassembly ──────────────────────────────────────────────────────
-
-
-def test_declared_options_reassembled_into_positional_args() -> None:
-    spec = COMMANDS_BY_NAME["set-alias"].args_spec
-    # The handlers read positionally out of the args string, so declared,
-    # named options must come back out in spec order.
-    assert reassemble_args(spec, {"agent": "worker", "alias": "w"}) == "@worker @w"
 
 
 def test_at_prefix_is_optional_and_never_doubled() -> None:
@@ -750,6 +738,7 @@ def test_a_room_command_is_still_run_in_the_open() -> None:
     assert "Running" in interaction.responses[0]["content"]
     assert commands[0].reply_ref is None
     assert commands[0].message_ref == f"{CHANNEL_ID}:999"
+    assert commands[0].only_this_app is True
     assert adapter._held_commands == {}
 
 

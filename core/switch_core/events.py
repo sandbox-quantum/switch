@@ -23,6 +23,16 @@ class SwitchEvent(BaseModel):
 COMMAND_EVENT_TYPE = "com.switch.command"
 
 
+def typed_command(command: str, args: str) -> str:
+    """A command as the person typed it: `!invite-agent @helper`.
+
+    A command row stores no body, because routing reads every row's body and
+    `!invite-agent @helper` would read as addressing helper. Whoever shows the
+    row composes its text with this.
+    """
+    return f"!{command} {args}".strip()
+
+
 class CommandEvent(SwitchEvent):
     command: str
     # Raw text after the `!command` token. Agents check `@{their-name}` against
@@ -65,6 +75,19 @@ class LlmCallReport(SwitchEvent):
     usage: dict[str, object] | None = None
     duration_ms: int | None = None
     cost: float | None = None
+
+
+# ── Room items ────────────────────────────────────────────────────────────────
+
+
+class ItemChange(SwitchEvent):
+    """One of the room's items was placed, changed by its plugin, or removed
+    (`plugins/items.py`). Shown only to the room's clients, as an `item`
+    frame on their chat stream; no consumer acts on it."""
+
+    item_id: str
+    removed: bool
+    revision: int | None = None
 
 
 # ── Agent runtime state ───────────────────────────────────────────────────────

@@ -51,6 +51,8 @@ export function OrganizationsWithoutWorkspace({ server }: { server: SwitchServer
       await rpc.switchServers.leaveOrganization({
         serverId: server.id,
         organizationId: organization.id,
+        // In none of its workspaces, the account owns nothing there to delete.
+        deleteOwned: false,
       });
     } catch (cause) {
       setLeaveError(failureText(cause, `Couldn’t leave ${organization.name}.`));

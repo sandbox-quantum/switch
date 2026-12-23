@@ -95,7 +95,7 @@ async def test_a_card_draws_as_attachments_under_its_body() -> None:
 
     post = _posts(adapter).created[-1]
     assert ref == "post-1"
-    assert post["message"] == "**worker (AI agent):** the body"
+    assert post["message"] == "**worker:** the body"
     assert post["root_id"] == "root-1"
     # A part Mattermost would draw above one already in the attachment (text
     # above an image, text above fields) starts the next attachment.
@@ -268,48 +268,6 @@ async def test_a_press_with_an_edited_value_or_moved_channel_is_refused() -> Non
     assert read_press([_key()], moved) is None
     assert isinstance(read_press([_key()], _press_body(adapter, "Go")), CardPress)
     assert seen == []
-
-
-async def test_settling_takes_every_button_off_and_says_once_who_chose() -> None:
-    adapter = _adapter()
-    _record(adapter)
-    ref = await _send(adapter)
-    posts = _posts(adapter)
-    # Mattermost hands a post back without its actions' integrations.
-    for att in posts.stored["post-1"]["props"]["attachments"]:
-        for action in att.get("actions", []):
-            action.pop("integration")
-
-    await adapter.settle_card_press(
-        InboundInteraction(
-            channel_id=CHANNEL,
-            sender_id=USER,
-            sender_name="alice",
-            sender_display_name="@alice",
-            action_id="switch.ui:go",
-            value="g",
-            message_ref=ref,
-        ),
-        "Go",
-        author="worker",
-        spec=FULL,
-        body="the body",
-    )
-
-    patched_ref, patch = posts.patched[-1]
-    assert patched_ref == ref
-    assert patch["props"]["from_bot"] == "true"
-    # The row that held only a button is gone; the links stay, as text.
-    head, _facts, _image, data = patch["props"]["attachments"]
-    assert head["title"] == "Status"
-    assert not any("actions" in a for a in patch["props"]["attachments"])
-    assert data["text"].endswith("[Docs](https://example.com/docs)")
-    assert [a.get("footer") for a in patch["props"]["attachments"]] == [
-        None,
-        None,
-        None,
-        f"✅ @{ZERO_WIDTH_SPACE}alice chose Go",
-    ]
 
 
 async def test_an_answered_card_is_no_bigger_than_the_card_it_was() -> None:

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 
+from switch_core.bridges.collaboration.inbound_files import read_capped
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.collaboration.teams.auth import GRAPH_SCOPE
 from switch_core.bridges.collaboration.teams.identity import TeamsTokens
@@ -25,6 +27,13 @@ _TOKEN_RETRY_AGE = 30.0
 # attempts this will sit through rather than fail the call.
 _THROTTLE_RETRIES = 2
 _THROTTLE_MAX_WAIT_SECONDS = 30.0
+# The address Graph gives an image pasted into a Teams message, in the
+# message's `<img src>`: the bytes of one hosted content of one channel
+# message, reply or chat message.
+_HOSTED_CONTENT_PATH = re.compile(
+    r"/v1\.0/(?:teams/[^/]+/channels/[^/]+/messages/[^/]+(?:/replies/[^/]+)?"
+    r"|chats/[^/]+/messages/[^/]+)/hostedContents/[^/]+/\$value"
+)
 
 
 class GraphError(BridgeOperationError):
@@ -95,6 +104,30 @@ def _search_term(value: str) -> str:
 def odata_string(value: str) -> str:
     """`value` as an OData string literal, single-quoted with `'` doubled."""
     return "'" + value.replace("'", "''") + "'"
+
+
+def is_hosted_content_url(url: str) -> bool:
+    """Whether `url` is Graph's address for the bytes of an image pasted into a
+    Teams message, and nothing else: the token goes to whatever this lets
+    through, and the address is read out of a message rather than built."""
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.hostname == _GRAPH_HOST
+        and port in (None, 443)
+        and not parts.username
+        and not parts.password
+        and not parts.query
+        and not parts.fragment
+        and all(step not in (".", "..") for step in parts.path.split("/"))
+        and _HOSTED_CONTENT_PATH.fullmatch(parts.path) is not None
+    )
 
 
 @dataclass(frozen=True)
@@ -334,6 +367,45 @@ class GraphClient:
         result: dict[str, Any] = resp.json()
         return result
 
+    async def get_channel_message(
+        self, *, team_id: str, channel_id: str, message_id: str, root_id: str | None
+    ) -> dict[str, Any]:
+        """One channel message, or with `root_id` one reply in that post."""
+        url = f"{GRAPH_BASE}/teams/{_segment(team_id)}/channels/{_segment(channel_id)}/messages/"
+        url += (
+            _segment(message_id)
+            if root_id is None
+            else f"{_segment(root_id)}/replies/{_segment(message_id)}"
+        )
+        resp = await self._send("GET", url)
+        if resp.status_code >= 300:
+            raise _graph_error(
+                f"get message {message_id} in channel {channel_id}", resp
+            )
+        result: dict[str, Any] = resp.json()
+        return result
+
+    async def read_hosted_content(
+        self, url: str, *, limit: int
+    ) -> tuple[bytes, str | None]:
+        """The bytes of an image pasted into a Teams message, and the content
+        type Graph gave them, reading no more than `limit` of it
+        (`FileTooLarge` past that, as soon as it is passed).
+
+        Refuses anything but a hosted-content address (`is_hosted_content_url`)
+        before the token is attached."""
+        if not is_hosted_content_url(url):
+            raise BridgeOperationError(
+                f"{url!r} is not the address of an image in a Teams message, so "
+                "Switch did not send its token there"
+            )
+        async with self._http.stream("GET", url, headers=await self._headers()) as resp:
+            if resp.status_code >= 300:
+                await resp.aread()
+                raise _graph_error("read an image pasted into Teams", resp)
+            data = await read_capped(resp.aiter_bytes(), limit)
+            return data, resp.headers.get("content-type")
+
     async def search_users(self, *, query: str, top: int = 25) -> list[dict[str, Any]]:
         """Search the directory for people whose name, handle or mail matches.
 
@@ -450,6 +522,33 @@ class GraphClient:
             params={"$select": "id,displayName"},
             what="list the organisation's teams",
         )
+
+    async def list_joined_teams(self, *, user_id: str) -> list[dict[str, Any]]:
+        """The teams a directory user is a direct member of, by id and name."""
+        return await self._all_pages(
+            f"{GRAPH_BASE}/users/{_segment(user_id)}/joinedTeams",
+            params=None,
+            what=f"list the teams of user {user_id}",
+        )
+
+    async def get_team_thread_id(self, *, team_id: str) -> str:
+        """A team's own id in Teams (`internalId`, `19:…@thread…`), which is its
+        General channel's id and the conversation the Bot Connector knows the
+        team by. `team_id` is the team's Entra group id."""
+        resp = await self._send(
+            "GET",
+            f"{GRAPH_BASE}/teams/{_segment(team_id)}",
+            params={"$select": "id,internalId"},
+        )
+        if resp.status_code >= 300:
+            raise _graph_error(f"get team {team_id}", resp)
+        thread_id = resp.json().get("internalId")
+        if not isinstance(thread_id, str) or not thread_id:
+            raise GraphError(
+                f"Graph gave team {team_id} no internalId ({thread_id!r})",
+                status=resp.status_code,
+            )
+        return thread_id
 
     async def install_app(self, *, team_id: str, catalog_app_id: str) -> None:
         """Add the app, by its id in the organisation's catalogue, to a team."""

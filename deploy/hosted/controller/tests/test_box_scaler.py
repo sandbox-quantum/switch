@@ -96,14 +96,6 @@ def test_retained_and_deleted_boxes_are_scaled_down_and_never_deleted():
         assert core.seen[-1] == (M, "stopped", 3)
 
 
-def test_retained_and_deleted_boxes_already_down_are_left_alone():
-    for desired in ("retained", "deleted"):
-        kube, core = FakeKube(0, 0), FakeCore([m(desired)])
-        reconcile_once(core, kube, BOXES)
-        assert kube.calls == []
-        assert core.seen == [(M, "stopped", 3)]
-
-
 def test_a_late_built_box_for_a_machine_core_gave_up_on_is_never_started():
     """A box finished after Core gave up on its request is mapped and at zero.
     Core holds that machine in error, wanted stopped, so the box is never scaled
@@ -449,14 +441,6 @@ def test_five_minutes_waiting_for_room_then_ready_two_after_placing_is_never_an_
     assert core.fields[-1] == {}  # and not once it was placed
 
 
-def test_placed_but_not_ready_after_three_minutes_is_an_error_as_before():
-    clock = {"now": 0.0}
-    kube, core = PodKube([_pending()]), RoomCore([m("running")])
-    steps = [(0, None), (60, None), (1, [SCHEDULED]), (START_LIMIT_S + 1, None)]
-    _passes(kube, core, clock, steps)
-    assert core.seen[-1] == (M, "error", 3, START_TIMEOUT_ERROR)
-
-
 def test_waiting_for_room_past_the_room_cap_is_an_error_with_its_own_text():
     clock = {"now": 0.0}
     kube, core = PodKube([_pending()]), RoomCore([m("running")])
@@ -613,3 +597,60 @@ def test_the_local_tunnel_is_called_over_plain_http_and_nothing_else_is():
 
     with pytest.raises(URLError):
         _open(Request("http://core.example.invalid/hosted-controller/machines"), None)
+
+
+def test_scale_and_set_replicas_name_a_user_box_namespace_only():
+    from switch_hosted_controller.box_scaler import KubeApi
+
+    api = KubeApi.__new__(KubeApi)
+    api._template_images = {}
+    seen = []
+
+    def call(method, path, body=None, timeout=20):
+        seen.append((method, path, body))
+        return {"spec": {"replicas": 1}, "status": {"readyReplicas": 1}}
+
+    api._call = call  # type: ignore[method-assign]
+    assert api.scale("agents-user-b") == (1, 1)
+    api.set_replicas("agents-user-b", 0)
+    for namespace in (
+        "kube-system",
+        "../../api/v1/namespaces/kube-system/pods",
+        "agents-user-b/../kube-system",
+        "agents-user-B",
+        "",
+    ):
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.scale(namespace)
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.set_replicas(namespace, 1)
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.last_template_image(namespace)
+    assert seen == [
+        ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale", None),
+        ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box", None),
+        (
+            "PATCH",
+            "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale",
+            {"spec": {"replicas": 0}},
+        ),
+    ]
+
+
+def test_core_api_observe_validates_machine_id_as_uuid():
+    from switch_hosted_controller.box_scaler import CoreApi
+
+    paths = []
+    api = CoreApi("https://core.example.invalid", "t")
+    api._call = lambda path, body=None: paths.append(path)  # type: ignore[method-assign,assignment,misc,return-value]
+    api.observe(M, "running", 3)
+    assert paths == [f"/machines/{M}/observation"]
+    for bad_id in (
+        "../custom_endpoint",
+        "11111111-1111-1111-1111-111111111111/../../custom",
+        "not-a-uuid",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            api.observe(bad_id, "running", 3)
+    assert paths == [f"/machines/{M}/observation"]

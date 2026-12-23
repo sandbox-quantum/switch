@@ -44,7 +44,8 @@ records, for the accounts still to delete.
 **Accounts.** One is deleted when everything it belonged to was this
 organization: no membership of another workspace or organization, and no
 row left in another workspace from one it was in. Anyone else keeps their
-account and loses only what was here. The server's administrator account is
+account and loses only what was here. The server's administrator account and
+the agent-registration service account (`registration_bootstrap.py`) are
 always kept.
 
 **Outside.** The plan names, and the start record keeps for a resumed
@@ -77,6 +78,7 @@ from switch_core.accounts.deletion import (
     is_server_administrator,
     workspaces_naming,
 )
+from switch_core.accounts.service_account import deletion_refusal
 from switch_core.accounts.workspace_deletion import (
     WORKSPACE_TABLES,
     live_service_tokens,
@@ -133,6 +135,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_organization,
     tenants_of_user,
 )
+from switch_core.skill_storage import best_effort_delete_workspace_skill_objects
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.hosted_migration import moving_refusals
@@ -219,6 +222,10 @@ class PurgePlan:
     trust_sessions: list[str]
     # Why the purge can't go ahead; empty when it can.
     refusals: list[str]
+    # Every workspace id the purge covers, including those already deleted by
+    # earlier runs (from ORGANIZATION_PURGE_STARTED records), so S3 skill
+    # object erasure runs on resumed runs too.
+    purged_workspace_ids: list[str] = field(default_factory=list)
 
     @property
     def deleted_accounts(self) -> list[Account]:
@@ -297,8 +304,10 @@ class OrganizationPurge:
         workspaces = []
         machine_ids: set[str] = set()
         trust_sessions: set[str] = set()
+        purged_workspace_ids: set[str] = set(tenant_ids)
         for record in records:
             trust_sessions.update(record.get("trust_sessions", []))
+            purged_workspace_ids.update(record.get("workspaces", []))
         for tenant_id in tenant_ids:
             async with tenant_session(self.session_factory, tenant_id) as session:
                 workspaces.append(await _contents(session, tenant_id))
@@ -366,6 +375,7 @@ class OrganizationPurge:
             workos_users=workos_users,
             trust_sessions=sorted(trust_sessions),
             refusals=refusals + machine_refusals,
+            purged_workspace_ids=sorted(purged_workspace_ids),
         )
 
     async def run(self, plan: PurgePlan, request: str) -> PurgeOutcome:
@@ -463,6 +473,7 @@ class OrganizationPurge:
             with tenant_scope(workspace.id):
                 await self._end_installs(workspace, outcome)
             await self._purge_workspace(workspace, members[workspace.id], request)
+            await best_effort_delete_workspace_skill_objects(workspace.id)
         outcome.finished = True
         return outcome
 
@@ -513,6 +524,26 @@ class OrganizationPurge:
         Reads only."""
         _, _, outside = await self._machines(set(), {user_id}, tenant_ids, account=True)
         return outside
+
+    async def tear_down_boxes_in(self, user_id: str, tenant_ids: set[str]) -> list[str]:
+        """Set the account's live boxes serving `tenant_ids` to be deleted,
+        disk included, as `run` does for a workspace it purges: for an
+        organization admin removing them from those workspaces with
+        everything of theirs. Does not wait: the box side takes each down
+        from its row, which stays. Returns the boxes, by id."""
+        async with self.session_factory() as session:
+            boxes = sorted(
+                await session.scalars(
+                    select(CloudMachine.id).where(
+                        CloudMachine.owner_id == user_id,
+                        CloudMachine.backend == "box",
+                        CloudMachine.state != "deleted",
+                        CloudMachine.tenant_id.in_(tenant_ids),
+                    )
+                )
+            )
+        await self._tear_down_machines(boxes, PurgeOutcome(finished=False))
+        return boxes
 
     async def _boxes_being_removed(self, user_id: str, outcome: PurgeOutcome) -> None:
         """A wait for each of the account's deleted boxes whose disk the
@@ -601,6 +632,8 @@ class OrganizationPurge:
             return "the server's administrator account"
         if user.role == "admin":
             return "a platform operator account"
+        if deletion_refusal(user) is not None:
+            return "the agent-registration service account"
         elsewhere = set(await tenants_of_user(self.session_factory, user.id))
         if elsewhere - tenant_ids:
             return "a member of another workspace"
@@ -761,8 +794,10 @@ class OrganizationPurge:
                 state = machine.state
                 await session.commit()
             if newly and self.revoke_box_controller is not None:
-                # Never allowed to stop a purge: the workspace's rows, the
-                # credential among them, are deleted later anyway.
+                # Never allowed to stop a purge: the box's controllers are
+                # revoked again before it counts deleted (`observe`), and the
+                # workspace's rows, the credential among them, are deleted
+                # later anyway.
                 try:
                     revoked = await revoke_box_controllers(
                         self.session_factory,
@@ -848,7 +883,10 @@ class OrganizationPurge:
                     "name": plan.name,
                     "workos_organization_id": plan.workos_organization_id,
                     "customer_id": plan.customer_id,
-                    "workspaces": [workspace.id for workspace in plan.workspaces],
+                    "workspaces": (
+                        plan.purged_workspace_ids
+                        or [workspace.id for workspace in plan.workspaces]
+                    ),
                     "accounts_to_delete": [
                         account.id for account in plan.deleted_accounts
                     ],
@@ -1003,7 +1041,10 @@ class OrganizationPurge:
                     "slug": plan.slug,
                     "workos_organization_id": plan.workos_organization_id,
                     "customer_id": plan.customer_id,
-                    "workspaces": [workspace.id for workspace in plan.workspaces],
+                    "workspaces": (
+                        plan.purged_workspace_ids
+                        or [workspace.id for workspace in plan.workspaces]
+                    ),
                     "request": request,
                     "boxes_awaiting_removal": boxes_awaiting_removal,
                 },

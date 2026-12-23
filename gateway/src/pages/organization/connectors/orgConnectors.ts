@@ -5,10 +5,10 @@
  * be used at all before the organization sets up an app for it.
  */
 import type {
-  ConnectorApp,
   OrganizationService,
   OrganizationServiceSetting,
-} from "../../../data/api";
+} from "@switch-console/switch-client/contracts/workspace";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 import { formatDate } from "../../../theme/format";
 
 /** An organization's say in a connector. The server keeps it as on or off,
@@ -162,24 +162,6 @@ export const SETUP_LABEL: Record<"set_up" | "fix", string> = {
   set_up: "Set up org account",
   fix: "Fix org account",
 };
-
-/** The status an app's row wears, beside its name. */
-export function appRowStatus(
-  app: ConnectorApp,
-  state: "ready" | "not_set_up" | "configured" | "attention",
-): string {
-  if (state === "not_set_up" && app.server_app === true) return "Using Switch's app";
-  switch (state) {
-    case "ready":
-      return "Set up";
-    case "not_set_up":
-      return "Not set up";
-    case "configured":
-      return "Set in configuration";
-    case "attention":
-      return "Needs attention";
-  }
-}
 
 /** "On in 2 of 3 workspaces · 1 sets its own · 4 people connected · set by Ada, 1 Oct 2026". */
 export function reachText(service: OrganizationService, workspaces: number): string {

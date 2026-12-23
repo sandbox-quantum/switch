@@ -18,9 +18,11 @@ from sqlalchemy import (
     CursorResult,
     Result,
     Text,
+    and_,
     delete,
     func,
     literal_column,
+    or_,
     select,
     text,
     update,
@@ -36,15 +38,21 @@ from switch_core.db.models import (
     ApiKey,
     ApprovalRequest,
     BridgeMessageMap,
+    Document,
     Invitation,
     Message,
     MessagingInstallState,
     PendingAttachmentGroup,
     PendingDecision,
+    Room,
+    Task,
     TenantRetentionPolicy,
+    package_documents,
     require_tenant_id,
+    room_documents,
 )
 from switch_core.db.stores.agent_controller_operation_store import OPEN_STATES
+from switch_core.db.stores.message_store import DeletedMessages
 
 #: A stored file no attachment names and no staged chat upload is still
 #: waiting to send, for a `media_blobs` row aliased `b`. Shared with erasing a
@@ -175,6 +183,58 @@ class RetentionStore:
         )
         return int(result.scalar_one())
 
+    async def delete_tasks_before(self, session: AsyncSession, cutoff: datetime) -> int:
+        """Delete finalized tasks of the bound tenant finalised before `cutoff`.
+        Open/in-progress tasks are never deleted by the message retention window."""
+        result = await session.execute(
+            delete(Task).where(
+                Task.tenant_id == require_tenant_id(),
+                Task.finalised_at.is_not(None),
+                Task.finalised_at < cutoff,
+            )
+        )
+        return _rowcount(result)
+
+    async def delete_documents_before(
+        self, session: AsyncSession, cutoff: datetime
+    ) -> int:
+        """Delete room-scoped documents of the bound tenant created before
+        `cutoff`, detaching their room and package join rows first. Workspace
+        library documents (`room_id IS NULL`) are left untouched."""
+        tenant_id = require_tenant_id()
+        doc_ids = list(
+            (
+                await session.execute(
+                    select(Document.id).where(
+                        Document.tenant_id == tenant_id,
+                        Document.room_id.is_not(None),
+                        Document.created_at < cutoff,
+                    )
+                )
+            ).scalars()
+        )
+        if not doc_ids:
+            return 0
+        await session.execute(
+            delete(room_documents).where(
+                room_documents.c.tenant_id == tenant_id,
+                room_documents.c.document_id.in_(doc_ids),
+            )
+        )
+        await session.execute(
+            delete(package_documents).where(
+                package_documents.c.tenant_id == tenant_id,
+                package_documents.c.document_id.in_(doc_ids),
+            )
+        )
+        result = await session.execute(
+            delete(Document).where(
+                Document.tenant_id == tenant_id,
+                Document.id.in_(doc_ids),
+            )
+        )
+        return _rowcount(result)
+
     async def delete_bridge_mappings(
         self, session: AsyncSession, transport_event_ids: Collection[str]
     ) -> int:
@@ -190,17 +250,29 @@ class RetentionStore:
         return _rowcount(result)
 
     async def delete_agent_copies(
-        self, session: AsyncSession, message_keys: Collection[str]
+        self, session: AsyncSession, deleted: DeletedMessages
     ) -> None:
         """Delete the copies of these (deleted) messages stored as events for
-        agents (`agent_events`), keyed as `DeletedMessages.message_keys`, which
-        would otherwise outlive them until the event retention sweep."""
-        if not message_keys:
+        agents (`agent_events`), which would otherwise outlive them until the
+        event retention sweep: those keyed as `DeletedMessages.message_keys`,
+        and those passed to an agent as context while it worked, which store
+        no key and name their message by its event id."""
+        if not deleted.event_ids:
             return
         await session.execute(
             delete(AgentEventRow).where(
                 AgentEventRow.tenant_id == require_tenant_id(),
-                AgentEventRow.message_key.in_(list(message_keys)),
+                or_(
+                    AgentEventRow.message_key.in_(list(deleted.message_keys)),
+                    and_(
+                        AgentEventRow.message_key.is_(None),
+                        AgentEventRow.type == "message",
+                        AgentEventRow.room_id.in_(list(deleted.room_ids)),
+                        AgentEventRow.payload["payload"]["message_id"].astext.in_(
+                            deleted.event_ids
+                        ),
+                    ),
+                ),
             )
         )
 
@@ -239,17 +311,27 @@ class RetentionStore:
         )
 
     async def replace_agent_copy_bodies(
-        self, session: AsyncSession, message_key: str, body: str
+        self, session: AsyncSession, message: Message, message_key: str, body: str
     ) -> None:
         """Make the copies of an edited message stored as events for agents
-        (`agent_events`), keyed as `DeletedMessages.message_keys`, say `body`,
-        so an agent reading one from now on is not handed the old words."""
+        (`agent_events`) say `body`, so an agent reading one from now on is not
+        handed the old words: those keyed as `DeletedMessages.message_keys`,
+        and those passed to an agent as context while it worked, which store
+        no key and name the message by its event id."""
         await session.execute(
             update(AgentEventRow)
             .where(
                 AgentEventRow.tenant_id == require_tenant_id(),
-                AgentEventRow.message_key == message_key,
                 AgentEventRow.type == "message",
+                or_(
+                    AgentEventRow.message_key == message_key,
+                    and_(
+                        AgentEventRow.message_key.is_(None),
+                        AgentEventRow.room_id == message.room_id,
+                        AgentEventRow.payload["payload"]["message_id"].astext
+                        == message.transport_event_id,
+                    ),
+                ),
             )
             .values(
                 payload=func.jsonb_set(
@@ -458,3 +540,74 @@ class RetentionStore:
             )
         )
         return _rowcount(result)
+
+    async def rooms_due_for_disconnect_purge(
+        self, session: AsyncSession, now: datetime
+    ) -> list[tuple[str, datetime | None]]:
+        """Rooms whose messaging app was uninstalled/disconnected and whose
+        grace period (`messages_purge_after`) has elapsed, with each room's
+        `bridge_disconnected_at` timestamp."""
+        result = await session.execute(
+            select(Room.id, Room.bridge_disconnected_at).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.messages_purge_after.is_not(None),
+                Room.messages_purge_after <= now,
+            )
+        )
+        return [(row[0], row[1]) for row in result.all()]
+
+    async def clear_room_disconnect_purge(
+        self, session: AsyncSession, room_id: str
+    ) -> None:
+        """Mark a flagged disconnected room's scheduled purge as complete."""
+        await session.execute(
+            update(Room)
+            .where(Room.tenant_id == require_tenant_id(), Room.id == room_id)
+            .values(messages_purge_after=None)
+        )
+
+    async def delete_room_artifacts(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        created_before: datetime | None = None,
+    ) -> tuple[int, int]:
+        """Delete room-scoped tasks and documents belonging to `room_id`.
+        When `created_before` is given, only artifacts created before that
+        timestamp are deleted (preserving work created after disconnect)."""
+        tenant_id = require_tenant_id()
+        task_cond = (Task.tenant_id == tenant_id) & (Task.room_id == room_id)
+        if created_before is not None:
+            task_cond = task_cond & (Task.created_at < created_before)
+        tasks = _rowcount(await session.execute(delete(Task).where(task_cond)))
+
+        doc_cond = (Document.tenant_id == tenant_id) & (Document.room_id == room_id)
+        if created_before is not None:
+            doc_cond = doc_cond & (Document.created_at < created_before)
+        doc_ids = list(
+            (await session.execute(select(Document.id).where(doc_cond))).scalars()
+        )
+        docs = 0
+        if doc_ids:
+            await session.execute(
+                delete(room_documents).where(
+                    room_documents.c.tenant_id == tenant_id,
+                    room_documents.c.document_id.in_(doc_ids),
+                )
+            )
+            await session.execute(
+                delete(package_documents).where(
+                    package_documents.c.tenant_id == tenant_id,
+                    package_documents.c.document_id.in_(doc_ids),
+                )
+            )
+            docs = _rowcount(
+                await session.execute(
+                    delete(Document).where(
+                        Document.tenant_id == tenant_id,
+                        Document.id.in_(doc_ids),
+                    )
+                )
+            )
+        return tasks, docs

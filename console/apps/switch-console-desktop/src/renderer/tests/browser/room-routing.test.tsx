@@ -1,4 +1,4 @@
-import type { RoomRouting } from '@switch-console/chat-ui/contracts/room-settings';
+import type { RoomRouting } from '@switch-console/switch-client/contracts/room-settings';
 /**
  * A room's routing on its settings page, beside `!routing` and writing the
  * same setting: the workspace default (and what it currently comes to) or one
@@ -106,6 +106,9 @@ function room(routing: RoomRouting | undefined, access: Access) {
     ownerName: 'Ada',
     bridgeId: null,
     agentStatuses: {},
+    agentRoomSettings: {},
+    agentSettingsEditable: [],
+    agentSettingsFields: {},
     roles: [],
     joinEventListeners: [],
     externalChannelId: null,
@@ -367,7 +370,7 @@ it('shows the routing held to someone who may not change it, with who may', asyn
 
   expect(held(el, 'Mentions only')).toBe(true);
   expect(section(el).textContent).toContain(
-    'Only the room’s owner, a room admin or a workspace admin can change this.'
+    'Only the room’s owner or a room admin can change this.'
   );
   await shot(el, '10-read-only');
 });

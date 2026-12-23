@@ -128,6 +128,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/hosted-controller")
 
 QUEUED_TIMEOUT = timedelta(minutes=10)
+# A box in error that never hosted an agent is released this long after it
+# failed, however long idle boxes are kept awake: nobody is waiting on it.
+ERRORED_UNCLAIMED_AFTER = timedelta(minutes=30)
 
 
 def _now() -> datetime:
@@ -374,12 +377,26 @@ def _start_timed_out(machine: CloudMachine, now: datetime) -> bool:
 
 
 def _errored_unclaimed(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
+    """Whether a box in error is past `ERRORED_UNCLAIMED_AFTER`. Never with
+    idle stops off (`idle_minutes` 0), when Switch releases nothing idle."""
     return (
         idle_minutes > 0
         and machine.state == "error"
         and machine.desired_state not in {"retained", "deleted"}
-        and now - machine.updated_at > timedelta(minutes=idle_minutes)
+        and now - machine.updated_at > ERRORED_UNCLAIMED_AFTER
     )
+
+
+def _retention_lapsed(machine: CloudMachine, now: datetime) -> bool:
+    """Whether a retained machine is down and past its retention, so its disk
+    goes. A v1 machine reports `retained`; a box never does: the box scaler
+    reports any box it holds at 0 as `stopped` (`box_scaler.decide`), so a
+    retained box is down once it is `stopped`. Either may be in `error`."""
+    if not retention_expired(machine, now):
+        return False
+    if machine.state in {"retained", "error"}:
+        return True
+    return machine.backend == "box" and machine.state == "stopped"
 
 
 def _needs_sweep(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
@@ -390,7 +407,7 @@ def _needs_sweep(machine: CloudMachine, now: datetime, idle_minutes: int) -> boo
         or _connect_timed_out(machine, now)
         or _start_timed_out(machine, now)
         or (given_up(machine) and now - machine.updated_at > LATE_GRACE)
-        or (machine.state in {"retained", "error"} and retention_expired(machine, now))
+        or _retention_lapsed(machine, now)
         or _errored_unclaimed(machine, now, idle_minutes)
         or idle_sleeping(machine)
         or (
@@ -493,7 +510,7 @@ async def _sweep(
             machine.id,
             machine.error_code,
         )
-    elif machine.state in {"retained", "error"} and retention_expired(machine, now):
+    elif _retention_lapsed(machine, now):
         machine.desired_state = "deleted"
         bump_revision(machine, now)
         await _revoke_box_controllers(factory, machine, workspaces)
@@ -530,7 +547,7 @@ async def _sweep(
             record_machine_event(session, "stopped", "retained", machine.backend)
         else:
             store.stop(machine, "idle", now)
-            with as_person(machine.owner_id):
+            with as_person(machine.owner_id, on_behalf=True):
                 emit_after_commit(
                     session, current_telemetry(), "cloud_machine_idle_stopped", {}
                 )
@@ -594,7 +611,7 @@ def _report_failure(
     """A machine has failed: product telemetry with `reason`, and the hosted
     metric and log line with `finer` where the operator can tell more
     (`wake_failed`, `stop_failed`) than product telemetry's fixed set says."""
-    with as_person(machine.owner_id):
+    with as_person(machine.owner_id, on_behalf=True):
         emit_after_commit(
             session,
             current_telemetry(),
@@ -726,7 +743,8 @@ async def sweep_hosted_machines(
     await _ask_for_waiting_boxes(factory, candidates, being_made, config, settings, now)
     # The warm pool: retire what no claim should take, then refill.
     await sweep_pool(factory, config, now)
-    # Boxes named for removal over a day ago and still not gone.
+    # Boxes named for removal and still not gone: over an hour, or sooner
+    # when an account deletion waits on one.
     await _stuck_removal_alerts(session, factory, now)
     # Deleted accounts' v1 copies the operator hasn't recorded destroyed.
     key = process_keyed_id_key()
@@ -738,9 +756,9 @@ async def sweep_hosted_machines(
 async def _stuck_removal_alerts(
     session: AsyncSession, factory: async_sessionmaker[AsyncSession], now: datetime
 ) -> None:
-    """Raise A13 for each box named for removal over a day ago and still not
-    confirmed gone, and clear it for any no longer stuck. An alert that fails
-    is logged and the sweep carries on."""
+    """Raise A13 for each box whose removal is stuck (`stuck_removals`), and
+    clear it for any no longer stuck. An alert that fails is logged and the
+    sweep carries on."""
     key = process_keyed_id_key()
     if key is None:
         return
@@ -1250,7 +1268,14 @@ async def observe(
         # The box scaler never deletes a box: at 0 it reports `stopped`, so
         # that's when a box machine wanted deleted counts as deleted, whatever
         # state (an error included) it was in. Its disk is still there, and
-        # `box_deleted` records that it needs removing.
+        # `box_deleted` records that it needs removing. Its controllers are
+        # revoked first, whatever wanted it deleted and whether or not that
+        # path's own revoke was made: a revoke that fails fails the report,
+        # which the scaler makes again, so no box counts deleted with a live
+        # credential on its disk.
+        await _revoke_box_controllers(
+            factory, machine, await workspaces_on(factory, machine.id, every_row=True)
+        )
         await box_deleted(session, machine, now)
         await session.commit()
         return machine_item(machine)

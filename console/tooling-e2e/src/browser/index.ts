@@ -47,15 +47,15 @@ const everyPage: BrowserScenario = {
   },
 };
 
-/** A room made over the API opens on its own page, where it is managed. */
+/** A room made over the API opens in Chats, under its name, where it is managed. */
 const roomFromList: BrowserScenario = {
   header: browserHeader('gateway-room-from-list', ['GET /gateway/rooms/{room_id}']),
   async run({ ui, fixtures }) {
     const agent = await fixtures.agent('member');
     const room = await fixtures.internalRoom('room', [agent]);
     await ui.signIn();
-    await ui.open(`/rooms/${room.id}/manage`);
-    await expect.poll(() => ui.path()).toBe(`/rooms/${room.id}/manage`);
+    await ui.open(`/chats/rooms/${room.id}`);
+    await expect.poll(() => ui.path()).toBe(`/chats/rooms/${room.id}`);
     await expect
       .poll(() => ui.page.getByRole('heading', { name: room.name }).isVisible())
       .toBe(true);
@@ -84,7 +84,8 @@ const createRoom: BrowserScenario = {
     await dialog.getByPlaceholder('Name this room').fill(name);
     await dialog.getByPlaceholder('What this room is for').fill(description);
     await dialog.getByRole('combobox', { name: 'Add agents or people' }).fill(agent.name);
-    await dialog.getByRole('option').filter({ hasText: agent.name }).click();
+    // The suggestions float in a layer of their own, outside the dialog.
+    await ui.page.getByRole('option').filter({ hasText: agent.name }).click();
     // The room is known from the create call's answer, not from where the page
     // goes next, so it is removed even if the page never gets there.
     const created = ui.page.waitForResponse(

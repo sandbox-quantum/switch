@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from switch_core.agent_icon import InvalidIconUrl, validate_icon_url
 from switch_core.providers.registry import (
     agent_provider,
+    new_agent_auto_approve,
     new_agent_auto_mode,
     provider_ids,
 )
@@ -833,7 +834,6 @@ class _Planner:
             if provider is not None and provider in provider_ids()
             else None
         )
-        supports_auto_mode = provider_entry is None or provider_entry.supports_auto_mode
         auto_mode = interpolate(
             entry.get(
                 "auto_mode",
@@ -843,10 +843,19 @@ class _Planner:
         )
         if not isinstance(auto_mode, bool):
             self.problem(slot, "invalid_auto_mode", "auto_mode is not true or false.")
+        # A Switch Cloud machine, where a provider with no review of its own
+        # (Pi) starts new agents with bypass on.
+        placed = (
+            _find_machine(self.machines, machine)
+            if machine is not None and self.machines is not None
+            else None
+        )
+        on_cloud = placed is not None and placed.get("kind") == "ec2"
         auto_approve = interpolate(
             entry.get(
                 "auto_approve",
-                not supports_auto_mode
+                provider_entry is not None
+                and new_agent_auto_approve(provider_entry.id, cloud=on_cloud)
                 and not ("auto_mode" in entry and auto_mode is False),
             ),
             values,

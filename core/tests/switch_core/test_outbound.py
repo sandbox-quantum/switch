@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import ssl
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -122,12 +123,39 @@ class TestWhatMayBeReached:
             await _NOTHING_ALLOWED.resolve("mixed.example.com", 443)
 
     @pytest.mark.parametrize(
-        "address", ["169.254.169.254", "fd00:ec2::254", "100.100.100.200"]
+        "address",
+        [
+            "169.254.169.254",
+            "fd00:ec2::254",
+            "100.100.100.200",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::10.0.0.1",
+            "::ffff:0:169.254.169.254",
+        ],
     )
     async def test_metadata_is_refused_even_when_listed(self, address: str) -> None:
         policy = OutboundPolicy.parse("169.254.0.0/16,fd00::/8,100.64.0.0/10")
         with pytest.raises(OutboundURLRefused, match="metadata"):
             await policy.resolve(address, 80)
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "192.88.99.1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "2002:c0a8:101::1",
+        ],
+    )
+    async def test_special_purpose_non_public_addresses_are_refused(
+        self, address: str
+    ) -> None:
+        with pytest.raises(OutboundURLRefused):
+            await _NOTHING_ALLOWED.resolve(address, 443)
 
     async def test_a_name_that_does_not_resolve(
         self, monkeypatch: pytest.MonkeyPatch
@@ -245,6 +273,38 @@ class TestTheGuardedClient:
     async def test_it_verifies_tls_unless_told_not_to(self) -> None:
         async with guarded_async_client(_NOTHING_ALLOWED) as client:
             assert client.verify is True
+
+    async def test_clients_share_one_tls_context_per_setting(self) -> None:
+        """Building a context reads the CA bundle, so a client per agent must
+        not build one each."""
+        async with (
+            guarded_async_client(_NOTHING_ALLOWED) as first,
+            guarded_async_client(OutboundPolicy.parse("10.0.0.0/8")) as second,
+            guarded_async_client(_NOTHING_ALLOWED, verify=False) as unverified,
+        ):
+            contexts = [
+                client._transport._pool._ssl_context  # type: ignore[attr-defined]
+                for client in (first, second, unverified)
+            ]
+        assert contexts[0] is contexts[1]
+        assert contexts[0].verify_mode is ssl.CERT_REQUIRED
+        assert contexts[0].check_hostname is True
+        assert contexts[2] is not contexts[0]
+        assert contexts[2].verify_mode is ssl.CERT_NONE
+
+    async def test_making_many_clients_builds_no_tls_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with guarded_async_client(_NOTHING_ALLOWED):
+            pass
+
+        def refuse(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+            raise AssertionError("a TLS context was built for a client")
+
+        monkeypatch.setattr(ssl, "create_default_context", refuse)
+        for _ in range(50):
+            client = guarded_async_client(_NOTHING_ALLOWED)
+            await client.aclose()
 
     @pytest.mark.parametrize(
         "option",

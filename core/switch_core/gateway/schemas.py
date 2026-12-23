@@ -11,6 +11,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SecretStr,
     StringConstraints,
     TypeAdapter,
     ValidationError,
@@ -111,11 +112,11 @@ class RoomSummary(BaseModel):
     archived: bool = False
     # Frozen by a workspace admin: read-only until they unfreeze it.
     frozen: bool = False
-    # The caller owns the room, is in it (in Switch Console or through a
-    # platform account they claimed), or owns an agent in it.
+    # The caller owns the room or is in it (in Switch Console or through a
+    # platform account they claimed). An agent of theirs in it doesn't count.
     viewer_is_member: bool = False
-    # The caller is one of the room's room admins: the room's owner, or a
-    # workspace admin, made them one, and they change it as its owner does.
+    # The caller is one of the room's room admins: the room's owner made them
+    # one, and they change it as its owner does.
     viewer_is_room_admin: bool = False
     # A Switch Console chat (made through the chats API): only its members can open it.
     is_console_chat: bool = False
@@ -126,21 +127,22 @@ class RoomSummary(BaseModel):
     # What the caller may do with it, so a client offers a change only where
     # the server would allow it. Each flag is the room policy's answer
     # (`room_policy`), asked the same way its route asks it.
-    # `can_write` (owner, room admin or tenant admin) covers its settings,
-    # instructions, roles, group and linked rooms; `can_manage` (owner or
-    # tenant admin) covers its access and deleting it and taking the platform
-    # channel's name; `can_archive` (owner, room admin or tenant admin) covers
+    # The operator counts as every room's owner; administering the
+    # workspace counts for nothing here. `can_write` (owner or room admin)
+    # covers its settings, instructions, roles, group and linked rooms;
+    # `can_manage` (owner) covers its access and deleting it and taking the
+    # platform channel's name; `can_archive` (owner or room admin) covers
     # archiving it, which older clients read from `can_manage`;
-    # `can_manage_admins` (owner or tenant admin) covers choosing its room
-    # admins. `can_attach` (anyone in the room) covers attaching a reference,
-    # document or package; `can_invite_agents` and `can_add_people`
-    # (anyone in the room) cover adding agents and people, though each agent's
-    # own addressing policy can still refuse a particular one
-    # (`room_invites`); `can_remove_members` (owner, room admin or tenant
-    # admin) covers taking them out. No membership flag is ever set on a direct
-    # or group conversation, whose platform fixes who is in it. `can_unlink`
-    # (owner, room admin or tenant admin) covers unlinking any resource; a resource's own
-    # owner may also unlink theirs, which its listing reports. `can_transfer`
+    # `can_manage_admins` (owner) covers choosing its room admins.
+    # `can_attach` (anyone in the room) covers attaching a reference,
+    # document or package; `can_invite_agents` and `can_add_people` (anyone
+    # in the room) cover adding agents and people, though each agent's own
+    # addressing policy can still refuse a particular one (`room_invites`);
+    # `can_remove_members` (owner or room admin) covers taking them out. No
+    # membership flag is ever set on a direct or group conversation, whose
+    # platform fixes who is in it. `can_unlink` (owner or room admin) covers
+    # unlinking any resource; a resource's own owner may also unlink theirs,
+    # which its listing reports. `can_transfer`
     # is `can_manage` for anything but a chat, which stays with its people.
     # `can_change_members` is `can_remove_members`, for Switch Console
     # releases that read one flag for adding and removing members: they offer
@@ -291,6 +293,22 @@ class RoomDetail(RoomSummary):
     observe_config: dict[str, Any] | None
     agent_ids: list[str]
     agent_statuses: dict[str, str]
+    # What each agent runs with in this room in place of its own settings
+    # (`model`, `advanced_config`, `instructions`, each only when set), by
+    # agent id; an agent that runs here as it does everywhere is left out.
+    agent_room_settings: dict[str, dict[str, Any]] = {}
+    # Whether the caller may put skills on the room or take them off (its
+    # owner and room admins). Absent where the server has skills turned off,
+    # so a client shows the room's skills only where it is set.
+    can_attach_skills: bool | None = None
+    # The agents whose settings for this room the caller may change
+    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
+    # room's owner or a room admin, or the agent's own owner.
+    agent_settings_editable: list[str] = []
+    # For each of those agents, its provider's advanced settings a room may
+    # set, as `GET /management/advanced-config` describes a field: what the
+    # form offers, with a select's choices.
+    agent_settings_fields: dict[str, list[dict[str, Any]]] = {}
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []
@@ -365,6 +383,16 @@ class RoomAgentsRequest(BaseModel):
 class RoomAgentUpdateRequest(BaseModel):
     # Whether this agent receives `room_join` and `room_leave` events in the room.
     receives_join_events: bool
+
+
+class RoomAgentSettingsRequest(BaseModel):
+    """What an agent runs with in one room in place of its own settings, whole:
+    a field left out is the agent's own again, and none at all has it run in
+    the room as it does everywhere."""
+
+    model: str | None = None
+    advanced_config: dict[str, Any] = {}
+    instructions: str | None = None
 
 
 # The most rooms one bulk request may name. The request is answered once
@@ -544,6 +572,10 @@ class AgentSummary(BaseModel):
     # exactly that, and per-agent reads would make it a request storm.
     addressing_policy: AddressingPolicy | None = None
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
+    # Whether the agent's CLI can take a message into a running turn at all:
+    # false where `mid_turn_delivery` changes nothing (every such message
+    # waits for the turn to end), null for an agent of no known provider.
+    steers_mid_turn: bool | None = None
 
 
 class AgentToolSummary(BaseModel):
@@ -630,10 +662,12 @@ class AgentCapabilities(BaseModel):
     route enforces, so no client repeats it.
     """
 
-    # Edit its icon, display name, description and who may address it, and
-    # delete it: its owner or a workspace admin. Only its owner lets more
-    # people or agents address it (`can_widen_addressing`).
+    # Edit its icon, display name, description and who may address it: its
+    # owner or the operator. Only its owner lets more people or agents
+    # address it (`can_widen_addressing`).
     can_manage: bool
+    # Delete it: its owner or a workspace admin (`authz.can_oversee`).
+    can_delete: bool
     # Edit its options: `can_manage`, for an agent Switch Console runs from a
     # spec it knows. Any other agent has no options to edit.
     can_edit_options: bool
@@ -1008,6 +1042,10 @@ class BridgeDetail(BaseModel):
     # plain words for a banner on the connection. None while nothing is known
     # to be wrong, or the bridge is not running.
     attention: str | None = None
+    # The email of the account the connection makes a bot per agent with
+    # (Zulip's agent bots owner), for an admin; None when it makes none, or to
+    # anyone else.
+    agent_bots_owner: str | None = None
     # Whether the workspace chooses, here, which of the platform's teams the
     # connection's app is in (the distributed Teams app); see
     # `/collaborations/{id}/teams`. False while the bridge is not running.
@@ -1098,6 +1136,11 @@ class BridgeTypeInfo(BaseModel):
     # address of their own (`/messaging/bridges/<id>/events`), which the operator has to
     # give the platform.
     receives_webhooks: bool
+    # For a type that receives webhooks, whether this server has a public
+    # address for the platform to send them to (`MESSAGING_PUBLIC_URL`):
+    # without one its connections show no address and refuse to start. None
+    # for a type that receives none.
+    public_address: bool | None
     config_schema: dict[str, Any]
     # Whether this platform can create channels at all. Read from the adapter
     # class, so it is answerable before any connection of this type exists —
@@ -1441,6 +1484,9 @@ class DeleteAccountRequest(BaseModel):
     # (`accounts/own_organizations.py`). Older clients don't send it, and
     # keep those organizations as before.
     delete_organizations: bool = False
+    # Also erase all messages and attachments the person sent across their
+    # workspaces instead of keeping them under "Former member".
+    delete_messages: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
@@ -1643,6 +1689,79 @@ class OrganizationWithoutWorkspace(BaseModel):
     name: str
 
 
+class LeavingOrganization(BaseModel):
+    """The organization a leave preview is for."""
+
+    id: str
+    name: str
+
+
+class LeavingHeir(BaseModel):
+    """Who receives what the person leaving owns in a workspace."""
+
+    id: str
+    name: str
+    email: str
+
+
+class LeavingWorkspace(BaseModel):
+    """A workspace leaving the organization takes the person out of, and who
+    receives what they own there: None when nobody does, and it stays
+    theirs."""
+
+    id: str
+    name: str
+    handed_over_to: LeavingHeir | None
+
+
+class LeavingBelongings(BaseModel):
+    """What the person owns in those workspaces (`member_belongings.Belongings`):
+    `agents` (by name), `machines` (devices) and `cloud_boxes` are deleted
+    only when they confirm it (`delete_owned`); `service_connections` go
+    with any leave; `handed_over` counts, by kind, what passes to the heirs;
+    `rooms_kept` counts the chats they started, which stay as they are, with
+    the people in them, for the organization's admins to manage."""
+
+    agents: list[str]
+    machines: int
+    cloud_boxes: int
+    service_connections: int
+    handed_over: dict[str, int]
+    rooms_kept: int
+
+
+class LeavePreviewResponse(BaseModel):
+    """What leaving an organization would do now, changing nothing.
+    `linked`: its members are kept in WorkOS, so leaving it also takes the
+    person out of the organization there, and in every product that shares
+    it (Switch Trust). `refusal`: why leaving would be refused now, as
+    `POST /organizations/{id}/leave` would say it, or None."""
+
+    organization: LeavingOrganization
+    linked: bool
+    workspaces: list[LeavingWorkspace]
+    belongings: LeavingBelongings
+    refusal: str | None
+
+
+class LeftDeleted(BaseModel):
+    """What leaving deleted at the person's confirmation (`delete_owned`)."""
+
+    agents: int
+    machines: int
+    cloud_boxes: int
+
+
+class LeaveOrganizationResponse(BaseModel):
+    """The organization was left. `warning`: what could not be finished
+    everywhere, for the person to see; `deleted`: what went at their
+    confirmation, None without one."""
+
+    ok: bool
+    warning: str | None
+    deleted: LeftDeleted | None
+
+
 class CurrentOrganizationResponse(BaseModel):
     """The bound workspace's organization, and the caller's role in it: None
     for the platform operator there on the operator flag alone.
@@ -1825,7 +1944,8 @@ class OrganizationInvitationCreateRequest(BaseModel):
 class OrganizationInvitationResponse(BaseModel):
     """An invitation to the organization, as the directory has it: `role` in
     Switch's terms, `state` the directory's (pending, accepted, revoked,
-    expired)."""
+    expired). `accept_url` is the link the directory's e-mail carries, while
+    the invitation is pending, for the admin to share themselves."""
 
     id: str
     email: str
@@ -1833,6 +1953,46 @@ class OrganizationInvitationResponse(BaseModel):
     state: str
     created_at: datetime
     expires_at: datetime
+    accept_url: str | None = None
+
+
+# An organization invite link (`gateway/organization_invite_links.py`): fewer
+# uses and a shorter life than a workspace link, since redeeming one adds the
+# person to the organization's directory, and Switch Trust with it.
+MAX_ORGANIZATION_LINK_USES = 50
+MAX_ORGANIZATION_LINK_HOURS = 24 * 30
+MAX_ORGANIZATION_LINK_DOMAINS = 10
+
+
+class OrganizationInviteLinkCreateRequest(BaseModel):
+    """A link that adds whoever redeems it to an organization whose members
+    its directory keeps, as a Member. `allowed_domains`, when given, are the
+    email domains it is good for."""
+
+    expires_in_hours: int = Field(default=168, gt=0, le=MAX_ORGANIZATION_LINK_HOURS)
+    uses_remaining: int = Field(default=10, ge=1, le=MAX_ORGANIZATION_LINK_USES)
+    allowed_domains: list[str] | None = Field(
+        default=None, max_length=MAX_ORGANIZATION_LINK_DOMAINS
+    )
+
+
+class OrganizationInviteLinkResponse(BaseModel):
+    """An organization invite link as its admins see it: never its token."""
+
+    id: str
+    uses_remaining: int
+    allowed_domains: list[str] | None
+    created_by: str
+    # The maker's name, or None for an account since deleted.
+    created_by_name: str | None
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+
+
+class OrganizationInviteLinkCreateResponse(OrganizationInviteLinkResponse):
+    # The plaintext token, here only (`InvitationStore.create`).
+    token: str
 
 
 class InvitationCreateRequest(BaseModel):
@@ -1886,12 +2046,15 @@ class InvitationAcceptResponse(TenantMembershipResponse):
 
 class InvitationPreviewResponse(BaseModel):
     """What an invitation is to, for the person about to accept it: nothing
-    beyond these three."""
+    beyond these."""
 
     workspace_name: str
     # None only for a workspace from before organizations.
     organization_name: str | None
     role: str
+    # An organization invite link: what they join is the organization, and
+    # the workspace is only where they land in it.
+    joins_organization: bool
 
 
 class AddressedInvitation(BaseModel):
@@ -2014,8 +2177,9 @@ class MemberDetail(BaseModel):
     # What the caller may do with this member (`authz.can_change_workspace_member`):
     # an admin of the workspace, their own row included, never on an
     # organization admin's; and not the workspace's last admin, nor making the
-    # registration service account an admin. That someone still owning agents
-    # can't be removed is checked when it is asked.
+    # registration service account an admin, nor removing it from the
+    # default workspace. That someone still owning agents can't be removed is
+    # checked when it is asked.
     can_change_role: bool
     # Why not, set only when the caller administers the workspace and the
     # flag beside it is false for one of the reasons above.
@@ -2054,6 +2218,9 @@ class OrganizationMemberWorkspace(BaseModel):
     name: str
     role: str
     archived: bool
+    # Why they can't be removed from it, whoever asks: set only for the
+    # agent-registration service account in the default workspace.
+    remove_blocked_reason: str | None
 
 
 class OrganizationMemberAddRequest(BaseModel):
@@ -2121,6 +2288,7 @@ class AuthConfigResponse(BaseModel):
     # `hosted_agents`: also under "open" sign-up, where the account
     # starts in no workspace and the dashboard has it create one.
     web_signup_enabled: bool
+    account_deletion_enabled: bool
     test_account_reset_enabled: bool
     oidc_enabled: bool
     oidc_provider_label: str | None
@@ -2148,6 +2316,12 @@ class AuthConfigResponse(BaseModel):
     # can tell Switch Cloud from a server someone runs.
     telemetry_enabled: bool
     deployment_kind: DeploymentKind
+    # The web apps besides the dashboard that a single sign-on started with
+    # `next` set to an address under one of them lands back in: every URL an
+    # plug-in installed in any workspace is served at (`plugins/urls.py`), so an app
+    # not listed can say signing in that way lands on the dashboard. Where
+    # each app is served, not secret.
+    client_app_urls: list[str]
 
 
 class ContractRangeResponse(BaseModel):
@@ -2207,6 +2381,10 @@ class ReferenceDetail(BaseModel):
     id: str
     owner_id: str
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     type: str
@@ -2429,6 +2607,10 @@ class DocumentDetail(BaseModel):
     id: str
     owner_id: str | None = None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2473,6 +2655,10 @@ class DocumentSummary(BaseModel):
     id: str
     owner_id: str | None = None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2535,6 +2721,10 @@ class PackageDetail(BaseModel):
     id: str
     owner_id: str
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2604,6 +2794,10 @@ class TemplateSummary(BaseModel):
     # None for an official template, which comes with Switch.
     owner_id: str | None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     name: str
     description: str
     kind: str
@@ -2913,7 +3107,9 @@ class OrganizationGuardrailsResponse(BaseModel):
     """The Switch Trust policy the organization connected, as its admins see
     it: never the API key, only its last four characters, None when it can't
     be read. `policy_name` is Switch Trust's name for the policy when it gave
-    one; `policy_url` where Switch Trust shows it, when Switch knows."""
+    one; `policy_url` where Switch Trust shows it, when Switch knows.
+    `share_agent_instructions` is whether the agent inventory sent to Switch
+    Trust carries managed agents' instructions; false when not connected."""
 
     connected: bool
     policy_id: str | None
@@ -2922,6 +3118,7 @@ class OrganizationGuardrailsResponse(BaseModel):
     api_key_last4: str | None
     connected_by_name: str | None
     connected_at: str | None
+    share_agent_instructions: bool
 
 
 class WorkspaceGuardrails(BaseModel):
@@ -2948,6 +3145,13 @@ class OrganizationGuardrailsConnectRequest(BaseModel):
     api_key: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ]
+
+
+class OrganizationGuardrailsUpdateRequest(BaseModel):
+    """What can change about a connected policy without connecting it again:
+    whether the agent inventory carries managed agents' instructions."""
+
+    share_agent_instructions: bool
 
 
 # ── Feature flags ────────────────────────────────────────────────────────────
@@ -2979,6 +3183,54 @@ class SlackTokensChecked(BaseModel):
     workspace_id: str
     workspace_name: str
     bot_name: str
+
+
+class ZulipServerCheck(BaseModel):
+    server_url: str
+
+
+class ZulipServerChecked(BaseModel):
+    # The organization's own address, from its server settings: what the
+    # connection is saved with, whatever address was typed.
+    realm_url: str
+    realm_name: str
+    zulip_version: str
+    feature_level: int
+    # Whether Switch can run on this version of Zulip.
+    supported: bool
+
+
+class ZulipBotCheck(BaseModel):
+    server_url: str
+    bot_email: str
+    api_key: SecretStr
+    # The account that makes one bot per agent, where the person gives one;
+    # both or neither.
+    owner_email: str | None = None
+    owner_api_key: SecretStr | None = None
+
+
+class ZulipBotChecked(ZulipServerChecked):
+    bot_full_name: str
+    bot_email: str
+    owner_name: str | None
+    # The agent bots owner, as Zulip names them; None where none was given.
+    agent_bots_owner_name: str | None
+    # How a turn shows: by editing Switch's message ("live"), where the
+    # organization lets messages be edited any time, else by reactions.
+    turn_mode: Literal["live", "reactions"]
+
+
+class ZulipAccountCheckRequest(BaseModel):
+    server_url: str
+    email: str
+    api_key: SecretStr
+
+
+class ZulipAccountChecked(ZulipServerChecked):
+    # The account as Zulip names it: whoever Switch makes the bot with.
+    full_name: str
+    turn_mode: Literal["live", "reactions"]
 
 
 # ── Data retention ──────────────────────────────────────────────────────────
@@ -3138,7 +3390,9 @@ class ErasureDetail(BaseModel):
 
 
 class RoomFreezeResult(BaseModel):
-    room: RoomDetail
+    # The room as the caller may see it; null when it is one they may not
+    # see, which administering the workspace does not change.
+    room: RoomDetail | None
     # Why the room could not be told it was frozen or unfrozen, or null when
     # it was. The change holds either way.
     notice_error: str | None

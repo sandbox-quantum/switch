@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import DataTable, { type TableColumn } from "./DataTable";
 
 type Row = { id: number; name: string; status: string };
@@ -83,11 +83,20 @@ describe("DataTable toolbar", () => {
   });
 
   it("gives the header an opaque fill, so rows scrolling under it are hidden", () => {
+    // The palette comes from tokens.css, which a test doesn't load.
+    const root = document.documentElement.style;
+    root.setProperty("--sw-card", "rgb(1, 2, 3)");
+    root.setProperty("--sw-cream", "rgb(4, 5, 6)");
+    onTestFinished(() => {
+      root.removeProperty("--sw-card");
+      root.removeProperty("--sw-cream");
+    });
     const { container } = render(table());
     const header = getComputedStyle(container.querySelector(".MuiDataGrid-columnHeaders") as HTMLElement);
 
-    expect(header.backgroundColor).toBe("var(--sw-card)");
-    expect(header.backgroundImage).toContain("var(--table-band)");
+    expect(header.backgroundColor).toBe("rgb(1, 2, 3)");
+    // The band, laid over the card's fill.
+    expect(header.backgroundImage).toContain("rgb(4, 5, 6)");
   });
 
   it("is no taller than its rows while they fit on one page", () => {

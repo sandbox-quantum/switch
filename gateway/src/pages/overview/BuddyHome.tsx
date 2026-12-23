@@ -10,13 +10,20 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { fetchBridges, loadAgents, loadRooms } from "../../data/api";
-import { fetchManagedAgents } from "../../data/management";
-import { GET_STARTED } from "../get-started/paths";
+import { messagingClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
+import { useBuddyPending, useOwnManagedAgents } from "../get-started/buddyPresence";
+import { pendingBuddyPath } from "../get-started/paths";
+import { useReadyProvider } from "../get-started/readyProvider";
 import { askBuddy, buddyChatPath } from "../chats/askBuddy";
 import { warn } from "../chats/webChatClient";
 import type { WebChats } from "../chats/webChats";
 import { report } from "../../telemetry/report";
+
+const fetchBridges = (...args: Parameters<typeof messagingClient.bridges>) => messagingClient.bridges(...args);
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
@@ -29,8 +36,8 @@ function failureText(cause: unknown, fallback: string): string {
  */
 function useHomeChips(web: WebChats, buddyId: string | null, userId: string, isAdmin: boolean): HomeChipId[] | null {
   const bridges = useQuery({ queryKey: ["home-bridges"], queryFn: fetchBridges, enabled: buddyId !== null });
-  const agents = useQuery({ queryKey: ["home-agents"], queryFn: loadAgents, enabled: buddyId !== null });
-  const rooms = useQuery({ queryKey: ["home-rooms"], queryFn: loadRooms, enabled: buddyId !== null });
+  const agents = useQuery({ queryKey: ["home-agents"], queryFn: listAgentEntries, enabled: buddyId !== null });
+  const rooms = useQuery({ queryKey: ["home-rooms"], queryFn: () => roomsClient.list({ includeArchived: false }), enabled: buddyId !== null });
 
   useEffect(() => {
     if (agents.isError) warn("Home suggestions: could not read the agents", { error: String(agents.error) });
@@ -85,13 +92,15 @@ export const BuddyHome = observer(function BuddyHome({
   }, [web]);
 
   // shortcut: an existing switch-buddy counts as ready, without Console's check that its device and AI login are up; add it when the web reads device reports.
-  const managed = useQuery({
-    queryKey: ["home-managed-agents"],
-    queryFn: fetchManagedAgents,
-    enabled: managementOffered,
-  });
+  const managed = useOwnManagedAgents(managementOffered);
   const buddy = findBuddy(managed.data);
   const chips = useHomeChips(web, buddy?.agent_id ?? null, userId, capabilities.administersWorkspace);
+  // With no buddy yet and a provider already signed in on their device, one
+  // click starts it with that provider; otherwise (none, or the device could
+  // not be read or is still being read) Get started has them choose one.
+  const pending = useBuddyPending().state === "pending";
+  const ready = useReadyProvider();
+  const startWith = pending && ready.state === "ready" ? ready.provider : null;
 
   const state =
     managementOffered && managed.isPending ? "loading" : !buddy ? "connectAi" : chips === null ? "loading" : "askBuddy";
@@ -117,17 +126,29 @@ export const BuddyHome = observer(function BuddyHome({
       <Spinner className="size-6 text-foreground-muted" />
     ) : state === "connectAi" ? (
       <>
-        <ConnectAiPanel
-          onConnect={
-            setupOffered
-              ? () => {
-                  report("home_action", { action: "connect_ai", chip: "none" });
-                  navigate(GET_STARTED);
-                }
-              : null
-          }
-          unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
-        />
+        {startWith !== null ? (
+          <ConnectAiPanel
+            label={`Start switch-buddy with ${startWith.label}`}
+            actionLabel="Start"
+            onConnect={() => {
+              report("home_action", { action: "start_buddy", chip: "none" });
+              navigate(pendingBuddyPath(startWith.id));
+            }}
+            unavailableReason={null}
+          />
+        ) : (
+          <ConnectAiPanel
+            onConnect={
+              setupOffered
+                ? () => {
+                    report("home_action", { action: "connect_ai", chip: "none" });
+                    navigate(pendingBuddyPath(null));
+                  }
+                : null
+            }
+            unavailableReason={setupOffered ? null : "Switch does not offer switch-buddy here."}
+          />
+        )}
         {managed.isError && (
           <p className="mt-4 text-sm text-destructive">
             Couldn't look for your switch-buddy: {failureText(managed.error, "Switch did not answer.")}

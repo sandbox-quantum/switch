@@ -1,20 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
-import {
-  type CurrentTenant,
-  type Session,
-  type SessionUser,
-  type SignedOut,
-  fetchFeatureFlags,
-  fetchSession,
-  loadCurrentTenant,
-  login as apiLogin,
-  logout as apiLogout,
-  signUp as apiSignUp,
-  signOutEverywhere,
-  switchTenant,
-} from "./api";
+import { signUp as apiSignUp } from "./signIn";
+import type { CurrentTenant, Session, SessionUser } from "@switch-console/switch-client/contracts/workspace";
+import type { SignedOut } from "@switch-console/switch-client/contracts/account";
+import { fetchFeatureFlags } from "./featureFlags";
+import { accountClient, workspaceClient } from "./clients";
 import { type Capabilities, capabilitiesOf } from "./capabilities";
 import { ALL_OFF, type FeatureFlags } from "./featureFlags";
 import { onSessionSignal, setShownWorkspace } from "./gatewayFetch";
@@ -68,7 +59,6 @@ interface AuthState {
   login: (email: string, password: string) => Promise<void>;
   signUp: (input: { email: string; password: string; name: string | null }) => Promise<void>;
   logout: () => Promise<void>;
-  logoutEverywhere: () => Promise<void>;
   // Finishes a sign-out the server already made, such as deleting the
   // account: leaves for WorkOS when it says to, else shows sign-in.
   finishSignOut: (signedOut: SignedOut) => void;
@@ -86,7 +76,7 @@ interface Loaded {
  * the server sees the caller in it. All three or an error, never a partial
  * answer that would hide pages for the wrong reason. */
 async function loadAll(): Promise<Loaded> {
-  return loadFor(await fetchSession());
+  return loadFor(await accountClient.session());
 }
 
 /** `loadAll` for a session already read. */
@@ -95,7 +85,7 @@ async function loadFor(session: Session | null): Promise<Loaded> {
   clearSignInMarks();
   const [flags, tenant] = await Promise.all([
     fetchFeatureFlags(),
-    session.state === "ready" ? loadCurrentTenant() : Promise.resolve(null),
+    session.state === "ready" ? workspaceClient.currentTenant() : Promise.resolve(null),
   ]);
   return { session, tenant, flags };
 }
@@ -188,7 +178,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     started.current = true;
     void (async () => {
       try {
-        const session = await fetchSession();
+        const session = await accountClient.session();
         if (await followLink(session)) return;
         setLoaded(await loadFor(session));
         setLoadError(null);
@@ -303,7 +293,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      await apiLogin(email, password);
+      await accountClient.login(email, password);
       const kept = takeLinkAfterSignIn();
       if (kept !== null) {
         window.location.replace(linkAddress(kept));
@@ -362,13 +352,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [finishSignOut],
   );
-  const logout = useCallback(() => signOutWith(apiLogout), [signOutWith]);
-  const logoutEverywhere = useCallback(() => signOutWith(signOutEverywhere), [signOutWith]);
+  const logout = useCallback(() => signOutWith(() => accountClient.logout()), [signOutWith]);
 
   // A full reload rather than a state update: every page holds data fetched
   // for the workspace it was opened in, and none of it is valid in the next.
   const switchTo = useCallback(async (tenantId: string) => {
-    await switchTenant(tenantId);
+    await accountClient.switchTenant(tenantId);
     window.location.assign(landingAfterSwitch(window.location.pathname));
   }, []);
 
@@ -390,7 +379,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     signUp,
     logout,
-    logoutEverywhere,
     finishSignOut,
     switchTo,
   };

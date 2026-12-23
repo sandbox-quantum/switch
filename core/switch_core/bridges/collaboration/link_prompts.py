@@ -16,12 +16,15 @@ or an account that has had its allowance of prompts for the hour.
 """
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import new_prompt_choices, new_prompt_token
+from switch_core.account_links import (
+    new_prompt_choices,
+    new_prompt_token,
+    prompt_offer_in,
+)
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import (
     DirectMessageUnavailable,
@@ -98,47 +101,32 @@ NOT_AN_OPTION = "That button isn't one this message offered, so nothing changed.
 
 def compose_prompt(
     *,
-    requester_name: str,
-    requester_email: str,
     platform: str,
     choices: list[int],
     token: str,
-    escape: Callable[[str], str],
     way_back: str | None,
 ) -> DirectPrompt:
     """The message an account is sent to confirm a link.
 
-    Names who started it, by name and address, because that is what tells a
-    person who did not start it that they should tap `Not me`. An address a
-    local server made up (`admin@switch.local`) is left out: it is nobody's,
-    and tells the person nothing. Both are the requester's own to set, so
-    they go through the platform's `escape` for untrusted text: the bot's own
-    message must not carry a link or a mention someone wrote into their name.
-    `way_back` ends it, pointing back to where the link was started.
+    Says nothing about who started it. The account may not be theirs (a
+    person picks the wrong one from a list of look-alikes), and a stranger
+    must not be handed their name and email. Naming them would not make the
+    request safer either: a display name is the requester's own to set, so it
+    can claim to be anyone, and what stops a person being talked into
+    confirming someone else's request is the number, which only the Switch
+    app that started it shows. `way_back` ends it, pointing back to where the
+    link was started.
     """
-    who = f"**{escape(requester_name)}**"
-    if shown_email(requester_email) is not None:
-        who += f" ({escape(requester_email)})"
     text = (
-        f"{who} is linking this {platform} "
-        "account to their Switch account.\n\n"
-        "Tap the number Switch is showing you to finish. If you didn't "
-        f"start this, tap **{NOT_ME_LABEL}** and nothing is linked."
+        f"Someone is linking this {platform} account to a Switch account.\n\n"
+        "If that's you, tap the number Switch is showing you to finish. If "
+        f"you didn't start this, tap **{NOT_ME_LABEL}** and nothing is linked."
     )
     return DirectPrompt(
         text=with_way_back(text, way_back),
         token=token,
         labels=(*(str(choice) for choice in choices), NOT_ME_LABEL),
     )
-
-
-def shown_email(email: str) -> str | None:
-    """`email`, or None for one not worth showing a person: empty, or on a
-    `.local` domain, which a local server makes up for its first user."""
-    domain = email.rpartition("@")[2].strip().casefold().rstrip(".")
-    if not email.strip() or domain == "local" or domain.endswith(".local"):
-        return None
-    return email
 
 
 @dataclass(frozen=True)
@@ -172,8 +160,6 @@ async def prepare_prompt(
     external_user_store: ExternalUserStore,
     request: ExternalUserLinkRequest,
     account: ExternalUser,
-    requester_name: str,
-    requester_email: str,
     platform: str,
     adapter: PlatformAdapter | None,
 ) -> PendingPrompt:
@@ -199,12 +185,9 @@ async def prepare_prompt(
     return PendingPrompt(
         number=number,
         message=compose_prompt(
-            requester_name=requester_name,
-            requester_email=requester_email,
             platform=platform,
             choices=choices,
             token=token,
-            escape=adapter.escape_label_for_body,
             way_back=way_back_to_switch(adapter.dashboard_base_url, None),
         ),
         withheld=None,
@@ -281,6 +264,10 @@ async def answer_prompt(
     locked while it is decided, so a tap and a code posted at the same moment
     cannot both confirm it, and a tap racing a newer code finds the newer code
     has retired its token.
+
+    A press whose platform carried no token names the prompt by the numbers
+    it offered (`prompt_offer_value`), which find the request among the
+    presser's own: the same request, since a newer code offers new numbers.
     """
     position = parse_answer_position(interaction.action_id)
     # What to tell the presser alone, or what to replace the prompt with once
@@ -288,9 +275,19 @@ async def answer_prompt(
     # connection is held while the platform is asked.
     notice: str | None = None
     outcome: str | None = None
+    offered = prompt_offer_in(interaction.value)
     async with tenant_session(session_factory, tenant_id) as session:
-        found = await external_user_store.lock_link_request_by_prompt(
-            session, interaction.value
+        found = (
+            await external_user_store.lock_link_request_by_prompt(
+                session, interaction.value
+            )
+            if offered is None
+            else await external_user_store.lock_link_request_by_offer(
+                session,
+                bridge_id=bridge_id,
+                external_user_id=interaction.sender_id,
+                choices=offered,
+            )
         )
         if found is None:
             # Told rather than written over the message: a second tap racing

@@ -9,14 +9,6 @@ import {
 } from '../model/openai-key';
 import { Button } from '../primitives/button';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '../primitives/dialog';
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -24,6 +16,7 @@ import {
 } from '../primitives/dropdown-menu';
 import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
+import { RemoveProviderLoginDialog } from './remove-provider-login';
 
 /**
  * Codex on Switch Cloud takes an OpenAI API key, or a ChatGPT sign-in made in
@@ -222,60 +215,13 @@ export function RemoveOpenAiKeyDialog({
   remove: () => Promise<void>;
   onClose: () => void;
 }) {
-  const [removing, setRemoving] = useState(false);
-  const [failed, setFailed] = useState(false);
   return (
-    <Dialog
+    <RemoveProviderLoginDialog
       open={open}
-      onOpenChange={(next) => {
-        if (!next && !removing) onClose();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader showCloseButton={!removing}>
-          <DialogTitle>Remove Codex’s login?</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-2 px-6 pb-6">
-          <DialogDescription>
-            Codex agents on your cloud box stop working until you sign in or add a key again. This
-            doesn’t delete an API key at OpenAI; revoke it there if it may have leaked.
-          </DialogDescription>
-          <div aria-live="polite">
-            {failed && (
-              <p className="flex items-start gap-1.5 text-xs text-destructive">
-                <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                <span>We couldn’t remove the login just now. Try again in a moment.</span>
-              </p>
-            )}
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" disabled={removing} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={removing}
-            onClick={() => {
-              setRemoving(true);
-              setFailed(false);
-              remove().then(
-                () => {
-                  setRemoving(false);
-                  onClose();
-                },
-                () => {
-                  setRemoving(false);
-                  setFailed(true);
-                }
-              );
-            }}
-          >
-            {removing && <Spinner className="size-3.5" />}
-            Remove login
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      title="Remove Codex’s login?"
+      description="Codex agents on your cloud box stop working until you sign in or add a key again. This doesn’t delete an API key at OpenAI; revoke it there if it may have leaked."
+      remove={remove}
+      onClose={onClose}
+    />
   );
 }

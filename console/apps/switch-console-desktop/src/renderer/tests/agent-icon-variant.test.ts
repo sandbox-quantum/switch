@@ -94,10 +94,20 @@ describe('AgentIcon SVG sanitization', () => {
 
   it('preserves benign SVG filter and mask definitions while rejecting external url() references', () => {
     const withLocalRef =
-      '<svg viewBox="0 0 24 24"><defs><filter id="f1"><feGaussianBlur stdDeviation="2"/></filter></defs><g filter="url(#f1)"><path d="M0 0" fill="url(https://evil.example/x#p)"/></g></svg>';
+      '<svg viewBox="0 0 24 24"><defs><filter id="f1"><feGaussianBlur stdDeviation="2"/></filter></defs><g filter="url(#f1)"><path d="M0 0" fill="url(https://evil.example/x#p)"/><path d="M1 1" style="fill: \\75rl(\'https://evil.example/escaped\')"/><path d="M2 2" style="fill: url(\'https://evil.example/unclosed\'"/></g></svg>';
     const sanitized = sanitizeAgentIconSvg(withLocalRef);
     expect(sanitized).toContain('filter="url(#f1)"');
     expect(sanitized).toContain('<feGaussianBlur stdDeviation="2"/>');
     expect(sanitized).not.toContain('evil.example');
+  });
+
+  it('blocks CSS-escaped url() and @import values in SVG attributes', () => {
+    const escapedUrlSvg =
+      '<svg viewBox="0 0 24 24"><path d="M0 0" style="background: \\75\\72\\6c(\'https://evil.example/leak\')" filter="\\u\\r\\l(https://evil.example/f)"/></svg>';
+    const sanitized = sanitizeAgentIconSvg(escapedUrlSvg);
+    expect(sanitized).toContain('<path d="M0 0"/>');
+    expect(sanitized).not.toContain('evil.example');
+    expect(sanitized).not.toContain('style=');
+    expect(sanitized).not.toContain('filter=');
   });
 });

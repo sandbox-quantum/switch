@@ -7,6 +7,7 @@ export interface DevRequest {
 export interface DevResponse {
   statusCode: number;
   setHeader(name: string, value: string): void;
+  removeHeader(name: string): void;
   end(body: string): void;
 }
 

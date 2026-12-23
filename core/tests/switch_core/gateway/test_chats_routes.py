@@ -32,6 +32,8 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
 )
 from switch_core.clients.consumer import Consumer
 from switch_core.db.models import (
@@ -126,17 +128,20 @@ async def test_a_member_who_does_not_manage_cannot_join_or_invite(
     agent = await chats.agent("helper", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, agent, "c1")
 
+    # A private chat they are not in is not there for them, whatever they
+    # ask of it: it answers as an unknown id does.
     self_join = await chats.invite(chats.bob, room_id, chats.bob)
-    assert self_join.status_code == 403
-    assert _code(self_join) == "NOT_A_MANAGER"
+    assert self_join.status_code == 404
+    assert _code(self_join) == "ROOM_NOT_FOUND"
 
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
+    assert _code(read) == "ROOM_NOT_FOUND"
 
 
-async def test_a_manager_invites_tenant_members_and_may_join_themselves(
+async def test_a_manager_invites_tenant_members(
     chats: _Harness,
 ) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
@@ -157,15 +162,16 @@ async def test_a_manager_invites_tenant_members_and_may_join_themselves(
     assert outsider.status_code == 422
     assert _code(outsider) == "NOT_A_TENANT_MEMBER"
 
-    # A tenant admin manages every room, so may add themselves to this one.
+    # A chat is its people's: administering the workspace manages nobody
+    # else's, so an admin may not add themselves to it, or read it, and is
+    # not told it is there.
     joined = await chats.invite(chats.admin, room_id, chats.admin)
-    assert joined.status_code == 200
-    members = await chats.client.get(
-        f"/chats/{room_id}/members", headers=chats.as_user(chats.admin)
+    assert joined.status_code == 404
+    assert _code(joined) == "ROOM_NOT_FOUND"
+    unread = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.admin)
     )
-    assert [m for m in members.json()["members"] if m["isOwner"]] == [
-        {"userId": chats.alice.id, "name": "alice", "isOwner": True}
-    ]
+    assert unread.status_code == 404
 
 
 async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
@@ -182,7 +188,7 @@ async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
     listed = await chats.client.get("/chats", headers=chats.as_user(chats.bob))
     assert listed.json() == {"chats": [], "nextCursor": None}
 
@@ -205,7 +211,7 @@ async def test_removing_a_member_and_leaving(chats: _Harness) -> None:
     read = await chats.client.get(
         f"/chats/{room_id}/messages", headers=chats.as_user(chats.bob)
     )
-    assert read.status_code == 403
+    assert read.status_code == 404
 
     left = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.admin.id}", headers=chats.as_user(chats.admin)
@@ -722,7 +728,7 @@ async def test_uploads_are_idempotent_and_media_is_scoped_to_the_room(
     stranger = await chats.client.get(
         f"/chats/{room_id}/media", params={"uri": uri}, headers=chats.as_user(chats.bob)
     )
-    assert stranger.status_code == 403
+    assert stranger.status_code == 404
 
 
 async def test_an_upload_at_the_size_limit_is_staged_and_one_byte_more_is_not(
@@ -899,7 +905,7 @@ async def test_a_member_removed_after_a_failed_send_cannot_retry_it(
     )
     assert removed.status_code == 204
     retried = await chats.send(chats.bob, room_id, "s1", "hi")
-    assert retried.status_code == 403
+    assert retried.status_code == 404
     assert await chats.message_rows(room_id) == []
 
 
@@ -996,7 +1002,7 @@ async def test_archived_chats_are_listed_only_to_their_members(
     )
     assert page.status_code == 200
     assert [m["body"] for m in page.json()["messages"]][-1] == "kept"
-    assert await _reads(chats, chats.alice, private) == 403
+    assert await _reads(chats, chats.alice, private) == 404
 
 
 async def test_only_a_manager_unarchives_a_chat(chats: _Harness) -> None:
@@ -1143,6 +1149,7 @@ async def test_the_stream_ends_at_its_next_re_read_once_the_sessions_are_ended(
             TENANT,
             chats.alice,
             {},
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=0.05,
             reread_seconds=0.05,
@@ -1165,6 +1172,7 @@ async def test_the_activity_stream_ends_once_the_sessions_are_ended(
             chats.service,
             TENANT,
             chats.alice,
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=0.05,
             reread_seconds=0.05,
@@ -1189,6 +1197,7 @@ def _stream(
             "00000000-0000-0000-0000-000000000000",
             user,
             after,
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=recheck,
             reread_seconds=recheck,
@@ -1523,6 +1532,7 @@ def _stream_on(process: _Process, user: User) -> _Events:
             TENANT,
             user,
             {},
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=3600.0,
             reread_seconds=3600.0,
@@ -1892,6 +1902,12 @@ async def test_an_agent_owner_cannot_leave_or_be_removed(chats: _Harness) -> Non
     room_id = await chats.new_chat(chats.alice, agent, "c1")
     assert (await _listed(chats, chats.alice))[room_id]["ownsAgent"] is True
 
+    # Someone who may manage the chat besides its owner: the operator.
+    async with chats.factory() as session:
+        await session.execute(
+            update(User).where(User.id == chats.admin.id).values(role="admin")
+        )
+        await session.commit()
     removed = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.alice.id}",
         headers=chats.as_user(chats.admin),
@@ -2074,6 +2090,7 @@ def _activity_stream(
             chats.service,
             "00000000-0000-0000-0000-000000000000",
             user,
+            room_kind=None,
             ping_seconds=ping_seconds,
             recheck_seconds=recheck_seconds,
             reread_seconds=recheck_seconds,
@@ -2130,7 +2147,7 @@ async def test_room_activity_is_the_rooms_steps_and_requests_in_every_state(
     refused = await chats.client.get(
         f"/chats/{mine}/activity", headers=chats.as_user(chats.bob)
     )
-    assert refused.status_code == 403
+    assert refused.status_code == 404
 
 
 async def test_room_activity_keeps_open_requests_past_retention(
@@ -2271,7 +2288,7 @@ async def test_the_activity_stream_wakes_only_for_the_readers_rooms(
     turn_items = chats.service.turn_items
 
     async def counted_frames(*args: Any) -> Any:
-        wakes.append(args[3].key)
+        wakes.append(args[4].key)
         return await frames_of(*args)
 
     async def counted_turn_items(*args: Any) -> Any:
@@ -2457,6 +2474,7 @@ def _activity_stream_on(process: _Process, user: User) -> _Events:
             process.service,
             TENANT,
             user,
+            room_kind=None,
             ping_seconds=60.0,
             recheck_seconds=3600.0,
             reread_seconds=3600.0,
@@ -2637,6 +2655,80 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
     }
     assert shown_look_alike["sender"]["kind"] == "human"
     assert shown_look_alike["agentChange"] is None
+
+
+async def test_a_secret_request_and_its_answer_read_back_for_the_form(
+    chats: _Harness,
+) -> None:
+    """Switch Console draws the owner's form under the notice that an agent
+    asked for a secret, and its outcome once Switch's answer names it. A
+    notice from before Switch said which agent asked still names the request."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    sent_ids = []
+    for txn in ("s1", "s2", "s3", "s4"):
+        sent = await chats.send(chats.alice, room_id, txn, txn)
+        assert sent.status_code == 200, sent.text
+        sent_ids.append(sent.json()["messages"][0]["messageId"])
+    asked = {
+        "request_id": "r-1",
+        "agent_id": agent.id,
+        "state": "asked",
+        "expires_at": "2030-01-01T00:00:00+00:00",
+    }
+    async with chats.factory() as session:
+        rows = {
+            row.transport_event_id: row
+            for row in (
+                await session.execute(
+                    select(Message).where(Message.transport_event_id.in_(sent_ids))
+                )
+            ).scalars()
+        }
+        notice, answer, older, look_alike = (rows[i] for i in sent_ids)
+        admin = {ADMIN_MARKER: {"type": "agent_secret_request"}}
+        notice.sender_client_id = None
+        notice.content = {
+            **admin,
+            SECRET_REQUEST_KEY: "r-1",
+            SECRET_REQUEST_STATE_KEY: asked,
+        }
+        answer.sender_client_id = None
+        answer.content = {
+            **admin,
+            SECRET_REQUEST_STATE_KEY: {
+                "request_id": "r-1",
+                "agent_id": agent.id,
+                "state": "granted",
+            },
+        }
+        older.sender_client_id = None
+        older.content = {**admin, SECRET_REQUEST_KEY: "r-0"}
+        # The person's own message, whatever it carries, draws no form.
+        look_alike.content = {**admin, SECRET_REQUEST_STATE_KEY: asked}
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    by_id = {m["messageId"]: m for m in page.json()["messages"]}
+    shown = [by_id[i]["secretRequest"] for i in sent_ids]
+    assert shown == [
+        {
+            "requestId": "r-1",
+            "agentId": agent.id,
+            "state": "asked",
+            "expiresAt": "2030-01-01T00:00:00+00:00",
+        },
+        {
+            "requestId": "r-1",
+            "agentId": agent.id,
+            "state": "granted",
+            "expiresAt": None,
+        },
+        {"requestId": "r-0", "agentId": None, "state": "asked", "expiresAt": None},
+        None,
+    ]
 
 
 async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:

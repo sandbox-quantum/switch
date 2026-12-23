@@ -3,9 +3,13 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import { agentPath } from "../../data/agentPaths";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { type Member, loadAgents, previewMemberRemoval } from "../../data/api";
+import type { Member } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
 import { removalDescription } from "./memberRemoval";
 import { useLoad } from "./useLoad";
+
+const listAgentEntries = () => agentDirectory.listEntries();
 
 interface Props {
   tenantId: string;
@@ -31,9 +35,9 @@ export default function RemoveMemberDialog({
   onClose,
 }: Props) {
   const leaving = member.user_id === selfId;
-  const agents = useLoad(loadAgents);
+  const agents = useLoad(listAgentEntries);
   const loadPreview = useCallback(
-    () => previewMemberRemoval(tenantId, member.user_id),
+    () => workspaceClient.previewMemberRemoval(tenantId, member.user_id),
     [tenantId, member.user_id],
   );
   const preview = useLoad(loadPreview);
@@ -57,7 +61,7 @@ export default function RemoveMemberDialog({
                 {agent.display_name ?? agent.name}
               </Link>
               {!agent.can_transfer && agent.transfer_blocked_reason !== null && (
-                <Typography variant="caption" color="text.secondary" component="div">
+                <Typography variant="caption" component="div" sx={{ color: "text.secondary" }}>
                   {agent.transfer_blocked_reason}
                 </Typography>
               )}

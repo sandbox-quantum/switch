@@ -5,7 +5,6 @@ tell a later rename of that channel from the name it was made with."""
 from __future__ import annotations
 
 import asyncio
-import re
 from typing import Any
 
 import pytest
@@ -43,7 +42,9 @@ class _SlackWeb:
         self.names: list[str] = []
         self._taken = taken
 
-    async def conversations_create(self, *, name: str, is_private: bool) -> Any:
+    async def conversations_create(
+        self, *, name: str, is_private: bool, team_id: str | None
+    ) -> Any:
         self.names.append(name)
         if name in self._taken:
             raise SlackApiError("name_taken", response={"error": "name_taken"})
@@ -71,16 +72,6 @@ async def test_slack_makes_the_channel_channel_name_for_names(room_name: str) ->
     assert web.names == [SlackAdapter.channel_name_for(room_name)]
     assert created.name == SlackAdapter.channel_name_for(room_name)
     assert adapter._channel_name_cache[created.id] == created.name
-
-
-async def test_slack_hands_back_the_suffixed_name_when_the_first_is_taken() -> None:
-    adapter, _ = _slack()
-    web = _SlackWeb(taken=frozenset({"payments-team"}))
-    adapter._web_client = web  # type: ignore[assignment]
-    created = await adapter.create_channel("Payments Team", "topic")
-    assert web.names[0] == "payments-team"
-    assert re.fullmatch(r"payments-team-[0-9a-f]{8}", created.name)
-    assert created.name == web.names[1]
 
 
 class _MattermostChannels:

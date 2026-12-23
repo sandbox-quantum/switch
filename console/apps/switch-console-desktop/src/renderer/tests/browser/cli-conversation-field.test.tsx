@@ -165,6 +165,7 @@ it('lists again when the picker reopens after a listing failed, and keeps one th
   await mount();
   await page.getByText('New conversation').click();
   await expect.element(page.getByText('build-box does not answer.')).toBeVisible();
+  await expect.element(page.getByPlaceholder('Search conversations…')).toHaveFocus();
   await userEvent.keyboard('{Escape}');
   await expect.element(page.getByText('Could not list the conversations.')).not.toBeInTheDocument();
 
@@ -172,6 +173,7 @@ it('lists again when the picker reopens after a listing failed, and keeps one th
   await expect.element(page.getByRole('option', { name: /Fix the flaky build/ })).toBeVisible();
   expect(listCliConversations).toHaveBeenCalledTimes(2);
   await expect.element(page.getByText('build-box does not answer.')).not.toBeInTheDocument();
+  await expect.element(page.getByPlaceholder('Search conversations…')).toHaveFocus();
   await userEvent.keyboard('{Escape}');
   await expect
     .element(page.getByRole('option', { name: /Fix the flaky build/ }))

@@ -16,6 +16,7 @@ from switch_core.bridges.collaboration.session.form import (
     Unanswerable,
     posted_form,
     resolve_picked_positions,
+    resolve_plain_reply,
     resolve_pressed_option,
     resolve_text_answer,
 )
@@ -26,7 +27,7 @@ from switch_core.sessions.contract import (
 )
 
 from .session_fixtures import QUESTIONS_PATH, _approval_form, _questions_form
-from .test_session_questions_cards import _form
+from .test_session_questions_cards import _form, _one_question
 from .test_session_text_grammar import _ALPHABET
 
 CARD = "C1:111.0"
@@ -138,11 +139,6 @@ def test_a_form_with_a_question_left_out_is_refused_and_says_which() -> None:
 
 def test_a_question_the_form_does_not_have_is_refused() -> None:
     assert "there is no q4" in _refusal('R43 q1=1; q2=1; q3="x"; q4=1')
-
-
-def test_answering_one_question_twice_is_answering_it_at_all() -> None:
-    """Refused by the grammar, before anything is looked up."""
-    assert parse_text_answer("R43 q1=1; q1=2") is None
 
 
 # ── An answer that does not fit the question ─────────────────────────────────
@@ -367,3 +363,11 @@ def test_ticked_options_answer_only_a_card_asking_one_question() -> None:
         resolve_picked_positions(_approval_form(("allow-once", "accept")), [1]),
         Unanswerable,
     )
+
+
+def test_a_non_decimal_digit_in_a_plain_reply_is_chat_and_never_raises() -> None:
+    request = _one_question()
+    form = posted_form(request)
+
+    assert resolve_plain_reply(request, form, "፩") is None
+    assert isinstance(resolve_plain_reply(request, form, "1"), QuestionsResult)

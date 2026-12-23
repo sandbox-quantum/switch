@@ -3,12 +3,15 @@ import {
   actionLabel,
   appDetails,
   attention,
-  audienceText,
+  assessedData,
+  audienceStep,
+  readsAllOfDrive,
   cardOrder,
   cardState,
   changeBlocked,
   configuredSentence,
   confirmBeforeCheck,
+  fitsChoice,
   menuActions,
   menuLabel,
   missingPublicUrl,
@@ -45,6 +48,8 @@ function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {
     client_id: 'example-client-id',
     saved_client_id: 'example-client-id',
     fields: {},
+    choice_fields: [],
+    choices: {},
     secrets: { client_secret: { set: true, last4: 'ab12' } },
     saved_ignored: false,
     unreadable: false,
@@ -56,6 +61,7 @@ function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {
     ],
     needs_public_url: true,
     scopes: [],
+    serves: [],
     setup_blocked: null,
     read_only: false,
     lacks_write: [],
@@ -291,34 +297,80 @@ describe('wording', () => {
     expect(secretSummary(NONE)).toBeNull();
   });
 
-  it('changes only the instructions with who will connect', () => {
+  it('changes the project and audience steps with who can connect', () => {
     const internal = setupInstructions(NONE, 'internal', PUBLIC_URL);
     const external = setupInstructions(NONE, 'external', PUBLIC_URL);
-    expect(internal[2]!.text).toBe(audienceText('internal'));
-    expect(external[2]!.text).toBe(audienceText('external'));
-    expect(internal.filter((_, i) => i !== 2)).toEqual(external.filter((_, i) => i !== 2));
-    expect(audienceText('external')).toMatch(/add the people who will try it as test users/);
-    expect(audienceText('external')).toMatch(/reconnect every 7 days/);
-    expect(audienceText('external')).toMatch(/security assessment renewed every year/);
+    expect(internal[0]!.text).toBe('Create or select a project under your organization.');
+    expect(external[0]!.text).toBe('Create or select a project.');
+    expect(internal[2]).toEqual(audienceStep('internal', assessedData(NONE)));
+    expect(external[2]).toEqual(audienceStep('external', assessedData(NONE)));
+    const rest = (steps: typeof internal) => steps.filter((_, i) => i !== 0 && i !== 2);
+    expect(rest(internal)).toEqual(rest(external));
+  });
+
+  it('says Internal needs no review, and is only for a project in a Google organization', () => {
+    const step = audienceStep('internal', null);
+    expect(step.title).toBe('Set the audience');
+    expect(step.text).toBe(
+      'Select Internal. Google verification is not required for internal apps.'
+    );
+    expect(step.after).toBe(
+      'Internal is only available for projects within a Google organization. Greyed out? Use a project in your organization, or choose Anyone with a Google account above.'
+    );
+  });
+
+  it('says External needs test users, and a security assessment only where Switch reads all of Drive', () => {
+    const driveFile = { scopes: ['https://www.googleapis.com/auth/drive.file'] };
+    const allOfDrive = { scopes: ['https://www.googleapis.com/auth/drive.readonly'] };
+    expect(readsAllOfDrive(driveFile)).toBe(false);
+    expect(readsAllOfDrive(allOfDrive)).toBe(true);
+    expect(audienceStep('external', 'all of Drive').text).toMatch(
+      /add the people who will try it as test users/
+    );
+    expect(audienceStep('external', 'all of Drive').after).toMatch(/reconnect every 7 days/);
+    expect(audienceStep('external', 'all of Drive').after).toMatch(
+      /security assessment renewed every year/
+    );
+    expect(audienceStep('external', null).after).not.toMatch(/security assessment/);
+    expect(audienceStep('external', null).after).toMatch(/submit it for Google.s verification/);
   });
 
   it("walks Google's set-up page by page, each with its link", () => {
     const steps = setupInstructions(NONE, 'internal', PUBLIC_URL);
     expect(steps.map((s) => s.link?.href ?? null)).toEqual([
-      'https://console.cloud.google.com/projectcreate',
+      'https://console.cloud.google.com/home/dashboard',
       'https://console.cloud.google.com/auth/branding',
       'https://console.cloud.google.com/auth/audience',
       'https://console.cloud.google.com/auth/clients',
       null,
       'https://console.cloud.google.com/apis/library',
+      'https://console.cloud.google.com/auth/scopes',
     ]);
     expect(steps[1]!.text).toMatch(/app name .* support email/);
     expect(steps[4]!.copy).toEqual([NONE.redirect_uri]);
     expect(steps[5]!.text).toBe(
       'Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.'
     );
+    const scopes = ['openid', 'https://www.googleapis.com/auth/documents'];
+    expect(setupInstructions({ ...NONE, scopes }, 'internal', PUBLIC_URL)[6]!.copy).toEqual(scopes);
   });
 
+  it('sets Gmail up as a Google app of its own, with a security assessment unless it is Internal', () => {
+    const gmail = {
+      ...NONE,
+      slug: 'gmail',
+      name: 'Gmail',
+      scopes: ['openid', 'https://www.googleapis.com/auth/gmail.readonly'],
+    };
+    expect(assessedData(gmail)).toBe('Gmail');
+    const internal = setupInstructions(gmail, 'internal', PUBLIC_URL);
+    expect(internal[2]).toEqual(audienceStep('internal', 'Gmail'));
+    expect(internal[5]!.text).toBe('Enable the Gmail API for the project.');
+    expect(internal[6]!.copy).toEqual(gmail.scopes);
+    expect(setupInstructions(gmail, 'external', PUBLIC_URL)[2]!.after).toMatch(
+      /Because Switch reads Gmail, Google.s review includes a security assessment/
+    );
+  });
   it("walks GitHub's form from top to bottom, with what to paste", () => {
     const steps = setupInstructions(GITHUB, 'internal', PUBLIC_URL);
     expect(steps[0]!.link).toEqual({
@@ -334,7 +386,11 @@ describe('wording', () => {
       { label: 'Webhook', values: ['Untick Active'], copy: false },
       {
         label: 'Repository permissions',
-        values: ['Contents: Read and write', 'Pull requests: Read and write'],
+        values: [
+          'Contents: Read and write',
+          'Pull requests: Read and write',
+          'Issues: Read and write',
+        ],
         copy: false,
       },
       { label: 'Where can it be installed', values: ['Any account'], copy: false },
@@ -627,16 +683,28 @@ const BIGQUERY = app({
 describe('BigQuery', () => {
   it('walks Google Cloud and Google Auth Platform, with every redirect URI', () => {
     const steps = setupInstructions(BIGQUERY, 'internal', PUBLIC_URL);
+    expect(steps.map((s) => s.title)).toEqual([
+      'Select a Google Cloud project',
+      'Configure branding',
+      'Set the audience',
+      'Create an OAuth client',
+      'Add the redirect URIs',
+      'Give people BigQuery roles',
+    ]);
     expect(steps.map((s) => s.link?.href ?? null)).toEqual([
-      'https://console.cloud.google.com/projectcreate',
+      'https://console.cloud.google.com/home/dashboard',
       'https://console.cloud.google.com/auth/branding',
+      'https://console.cloud.google.com/auth/audience',
       'https://console.cloud.google.com/auth/clients',
       null,
       null,
     ]);
     expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
-    expect(steps.map((s) => s.text).join(' ')).toMatch(/type Web application/);
-    expect(steps[1]!.text).toMatch(/ends each sign-in after 7 days/);
+    expect(steps[3]!.text).toMatch(/Web application/);
+    expect(steps[2]!.after).toMatch(/Greyed out\?/);
+    expect(setupInstructions(BIGQUERY, 'external', PUBLIC_URL)[2]!.after).toMatch(
+      /reconnect every 7 days/
+    );
     expect(steps.at(-1)!.text).toMatch(
       /BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/
     );
@@ -659,25 +727,23 @@ const SALESFORCE = app({
   redirect_uri: SALESFORCE_CALLBACK,
   redirect_uris: [SALESFORCE_CALLBACK],
   needs_public_url: true,
-  scopes: ['mcp_api', 'refresh_token', 'openid'],
+  scopes: ['api', 'refresh_token', 'openid'],
 });
 
 describe('Salesforce', () => {
-  it('walks Setup: the MCP server, the External Client App, its callback, scopes and security', () => {
+  it('walks Setup: the External Client App, its callback, scopes and security', () => {
     const steps = setupInstructions(SALESFORCE, 'internal', null);
-    expect(steps[0]!.text).toMatch(
-      /activate SObject Mutations\. Leave SObject All and SObject Deletes off/
-    );
+    expect(steps[0]!.text).toMatch(/choose New External Client App\.$/);
     expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
     expect(steps.find((s) => s.text === 'Under OAuth Scopes, add exactly these:')?.items).toEqual([
-      'mcp_api',
+      'api',
       'refresh_token',
       'openid',
     ]);
-    expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
-    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(
-      true
-    );
+    expect(
+      steps.some((s) => /JWT\)-based access tokens for named users unticked/.test(s.text))
+    ).toBe(true);
+    expect(steps.some((s) => /MCP|token timeout/.test(s.text))).toBe(false);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
   });
 
@@ -692,7 +758,6 @@ describe('Salesforce', () => {
       .map((s) => s.link?.href)
       .filter(Boolean);
     expect(links).toEqual([
-      `${base}/McpServer/home`,
       `${base}/ManageExternalClientApplication/create`,
       `${base}/ManageExternalClientApplication/home`,
     ]);
@@ -751,6 +816,7 @@ const ASANA = app({
   redirect_uri: ASANA_REDIRECTS[0]!,
   redirect_uris: ASANA_REDIRECTS,
   scopes: [],
+  serves: [],
 });
 
 describe('Asana', () => {
@@ -776,5 +842,62 @@ describe('Asana', () => {
     expect(moveChecklist(app({ ...ASANA, source: 'configuration' }))[1]!.text).toBe(
       "Remove ASANA_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.asanaClientSecret."
     );
+  });
+});
+
+describe('an app that pins the account it was made in', () => {
+  const field = {
+    name: 'account',
+    label: 'Account',
+    help: null,
+    pattern: '[a-z0-9]+(-[a-z0-9]+)+',
+  };
+
+  it('takes only a value its pattern matches in full', () => {
+    expect(fitsChoice(field, 'acme-xy123')).toBe(true);
+    expect(fitsChoice(field, 'evil.example.test')).toBe(false);
+    expect(fitsChoice(field, 'x acme-xy123')).toBe(false);
+    expect(fitsChoice(field, '')).toBe(false);
+  });
+
+  it('leaves a pattern it cannot read to Core', () => {
+    expect(fitsChoice({ ...field, pattern: '(?<' }, 'anything')).toBe(true);
+  });
+
+  it('shows the pinned account beside the client', () => {
+    const [credentials] = appDetails(
+      app({ choice_fields: [field], choices: { account: 'acme-xy123' } }),
+      PUBLIC_URL,
+      (iso) => iso
+    );
+    expect(credentials!.rows.map((detail) => [detail.label, detail.value])).toContainEqual([
+      'Account',
+      'acme-xy123',
+    ]);
+  });
+
+  it('reads an older server, which sends no pinned fields, as pinning none', () => {
+    const { choice_fields: _fields, choices: _choices, ...older } = app();
+    const parsed = connectorAppSchema.parse(older);
+    expect([parsed.choice_fields, parsed.choices]).toEqual([[], {}]);
+  });
+});
+
+describe("Snowflake's app", () => {
+  it("is a security integration with Switch's callback, and then its client's values", () => {
+    const steps = setupInstructions(
+      app({
+        slug: 'snowflake',
+        name: 'Snowflake',
+        redirect_uri: 'https://switch.example.test/snowflake/callback',
+      }),
+      'internal',
+      PUBLIC_URL
+    );
+    expect(steps).toHaveLength(4);
+    expect(steps[1]!.copy[0]).toContain(
+      "OAUTH_REDIRECT_URI = 'https://switch.example.test/snowflake/callback'"
+    );
+    expect(steps[2]!.copy).toEqual(["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"]);
   });
 });

@@ -3,6 +3,7 @@ import {
   BUDDY_PRESET_CHATS,
   BUDDY_WELCOME_CHAT_NAME,
   LEGACY_BUDDY_WELCOME_CHAT_NAME,
+  buddyChannelOpener,
   buddyPresetChatForName,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
@@ -29,6 +30,20 @@ describe('buddyWelcomeMessage', () => {
       '\n'
     )[0];
     expect(first).toBe('Hey 👋');
+  });
+});
+
+describe('buddyChannelOpener', () => {
+  it('opens a Slack or Discord private channel as ours, and a Teams chat as ours through the Switch app', () => {
+    expect(buddyChannelOpener('Max', 'Slack', 'channel').split('\n\n')[0]).toBe(
+      'Hi Max, setup is done: Slack is connected and this is our private channel. 🎉'
+    );
+    const teams = buddyChannelOpener(null, 'Microsoft Teams', 'chat');
+    expect(teams.split('\n\n')[0]).toBe(
+      'Hi, setup is done: Microsoft Teams is connected and this is our chat, through the Switch app. 🎉'
+    );
+    // The question the buddy's onboarding waits on, on every platform.
+    expect(teams).toContain('What do you mostly work on?');
   });
 });
 

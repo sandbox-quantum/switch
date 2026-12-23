@@ -6,6 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from switch_core.accounts.transfer import (
     AgentTransferFacts,
@@ -25,7 +26,7 @@ from switch_core.agent_icon import (
     normalise_icon_url,
     refuse_third_party_avatar,
 )
-from switch_core.authz import Principal, can_manage, owns, require_manage
+from switch_core.authz import Principal, can_manage, can_oversee, owns, require_manage
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentCore,
     AgentExistsError,
@@ -56,7 +57,11 @@ from switch_core.db.stores.agent_definition_store import (
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.chats import get_chat_service
 from switch_core.gateway.dependencies import (
     get_agent_store,
@@ -142,6 +147,7 @@ def _capabilities(
     )
     return AgentCapabilities(
         can_manage=manage,
+        can_delete=can_oversee(principal, summary.owner_id),
         can_edit_options=manage and _has_known_spec(summary),
         can_rename=manage and not facts.in_family,
         can_transfer=manage and refusal is None,
@@ -169,7 +175,7 @@ async def _summaries_for_caller(
     what that depends on for every agent at once. That is a read of its own,
     so an agent deleted since `summaries` were read has no facts, and is left
     out: it is gone."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     facts = await agent_transfer_facts(
         session, require_tenant_id(), [summary.id for summary in summaries]
     )
@@ -193,13 +199,13 @@ async def _may_widen_addressing(
     session: AsyncSession, principal: Principal, owner_id: str | None
 ) -> bool:
     """Whether `principal` may let more people or agents address an agent:
-    its owner, whose service access it acts with; or a workspace admin when
-    the agent acts for no person, being owned by nobody or by the
-    registration service account, which signs in to nothing and holds no
-    one's service access. Without that, nobody could ever open such an agent."""
+    its owner, whose service access it acts with; or the operator when the
+    agent acts for no person, being owned by nobody or by the registration
+    service account, which signs in to nothing and holds no one's service
+    access. Without that, nobody could ever open such an agent."""
     if owns(principal, owner_id):
         return True
-    if not principal.is_admin:
+    if not principal.is_operator:
         return False
     if owner_id is None:
         return True
@@ -216,7 +222,7 @@ async def _detail_for_caller(
     """`detail` with what `user` may do with the agent, and with each of its
     children, filled in; as `_summaries_for_caller`, without whatever has been
     deleted since `detail` was read."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     facts = await agent_transfer_facts(
         session,
         require_tenant_id(),
@@ -342,7 +348,7 @@ async def list_agent_rooms(
     memberships = await agent_room_memberships(
         session,
         agents=agents,
-        visible=readable_by(user.id, is_admin=is_admin),
+        visible=readable_by(caller_principal(user, is_admin)),
         room_store=room_store,
         agent_session_store=protocol.agent_session_store,
         room_role_store=protocol.room_role_store,
@@ -367,12 +373,7 @@ async def delete_agent_by_name(
     agent = await agent_store.get_by_name(session, agent_name)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_name}")
-    try:
-        require_manage(
-            Principal(user.id, is_admin),
-            agent.owner_id,
-        )
-    except PermissionError:
+    if not can_oversee(caller_principal(user, is_admin), agent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the agent's owner or an admin can delete it.",
@@ -402,12 +403,7 @@ async def delete_agent(
     agent = await agent_store.get(session, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
-    try:
-        require_manage(
-            Principal(user.id, is_admin),
-            agent.owner_id,
-        )
-    except PermissionError:
+    if not can_oversee(caller_principal(user, is_admin), agent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the agent's owner or an admin can delete it.",
@@ -561,7 +557,7 @@ async def register_known_subagents(
         )
     # Not an admin: the subagents would sit under someone else's agent, in
     # its working directory, as the caller's own with keys of their own.
-    if not owns(Principal(user.id, is_admin), parent.owner_id):
+    if not owns(caller_principal(user, is_admin), parent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the parent agent's owner can register its subagents.",
@@ -661,7 +657,7 @@ async def update_agent_options(
     `KnownAgent.build_profile` and persisted alongside the options — keeping
     the two in sync the same way `/agents/register` does.
 
-    Only the agent's owner (or an admin) can update its options. Agents that
+    Only the agent's owner (or the operator) can update its options. Agents that
     were not registered via a known-agent type (e.g. `register-other`) have
     no editable options and return 400.
     """
@@ -671,13 +667,13 @@ async def update_agent_options(
 
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can update its options.",
+            detail="Only the agent's owner can update its options.",
         )
 
     try:
@@ -713,18 +709,18 @@ async def update_mid_turn_delivery(
     """Choose what a message sent while the agent is working does: steer into
     the running turn where its sender may, or always queue behind it.
 
-    Only the agent's owner (or an admin) can change it. It is sent with every
+    Only the agent's owner (or the operator) can change it. It is sent with every
     message, so the next one follows it without restarting the agent.
     """
     agent = await agent_store.get(session, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     try:
-        require_manage(Principal(user.id, is_admin), agent.owner_id)
+        require_manage(caller_principal(user, is_admin), agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can change how it takes messages sent while it works.",
+            detail="Only the agent's owner can change how it takes messages sent while it works.",
         )
     await agent_store.update(session, agent_id, mid_turn_delivery=req.mid_turn_delivery)
     await session.commit()
@@ -748,7 +744,7 @@ async def update_agent_icon(
     """Set, change, or clear an agent's icon (CHOO-2171).
 
     ``icon_url: null`` clears it, leaving the agent with no icon so the caller
-    renders its own fallback. Only the agent's owner (or an admin) may change
+    renders its own fallback. Only the agent's owner (or the operator) may change
     it. Unlike options, this applies to every agent regardless of how it was
     registered.
 
@@ -766,13 +762,13 @@ async def update_agent_icon(
 
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can change its icon.",
+            detail="Only the agent's owner can change its icon.",
         )
 
     try:
@@ -813,7 +809,7 @@ async def rename_agent(
     """Rename an agent: change the identifier people type and mention, and
     its display name with it.
 
-    Only its owner (or an admin) may. Refused with 400 for a malformed or
+    Only its owner (or the operator) may. Refused with 400 for a malformed or
     reserved name, or a clash with an alias, a role, or a handle on a chat
     platform; 409 when another agent has the name. A chat platform that could
     not be updated afterwards is listed in `bridge_failures`; the rename
@@ -823,11 +819,11 @@ async def rename_agent(
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     try:
-        require_manage(Principal(user.id, is_admin), agent.owner_id)
+        require_manage(caller_principal(user, is_admin), agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can rename it.",
+            detail="Only the agent's owner can rename it.",
         )
     # Not held across the rename, which opens its own sessions and calls every bridge.
     await session.commit()
@@ -878,7 +874,7 @@ async def update_agent_display_name(
     """Set, change, or clear an agent's human display name.
 
     ``display_name: null`` (or a blank string) clears it, leaving the agent
-    with only its identifier. Only the agent's owner (or an admin) may change
+    with only its identifier. Only the agent's owner (or the operator) may change
     it. Like the icon, this applies to every agent regardless of how it was
     registered.
 
@@ -891,21 +887,31 @@ async def update_agent_display_name(
 
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can change its display name.",
+            detail="Only the agent's owner can change its display name.",
         )
 
     try:
         display_name = normalise_display_name(req.display_name)
     except InvalidDisplayName as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    await agent_store.update(session, agent_id, display_name=display_name)
+    # Not held across the check, which asks every bridge.
+    await session.commit()
+    try:
+        await protocol.check_display_name(agent_id, display_name)
+        await agent_store.update(session, agent_id, display_name=display_name)
+    except AgentRenameRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ValueError, StaleDataError) as exc:
+        # Deleted while the platforms were asked: found gone, or gone under the update.
+        raise HTTPException(
+            status_code=404, detail=f"Agent not found: {agent_id}"
+        ) from exc
     await session.commit()
     await session.refresh(agent)
     await protocol.update_bridge_identities(agent_id)
@@ -933,18 +939,18 @@ async def update_agent_description(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> GatewayAgentSummary:
-    """Change an agent's description. Only its owner (or an admin) may; a
+    """Change an agent's description. Only its owner (or the operator) may; a
     blank description is refused with 400."""
     agent = await agent_store.get(session, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
 
     try:
-        require_manage(Principal(user.id, is_admin), agent.owner_id)
+        require_manage(caller_principal(user, is_admin), agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can change its description.",
+            detail="Only the agent's owner can change its description.",
         )
 
     description = req.description.strip()
@@ -1019,25 +1025,26 @@ async def update_addressing_policy(
     """Set or clear an agent's scoped addressing policy (CHOO-1585).
 
     ``policy: null`` clears it (the agent becomes open to anyone). Its owner
-    may set any policy. A workspace admin may only narrow it, to stop an
-    agent misbehaving, never let in anyone it did not already admit
-    (`lets_in_more`): the agent acts with the service access its owner
-    granted it, often on its owner's machine, so whoever may address it acts
-    for its owner. An agent that acts for no person (`_may_widen_addressing`)
-    an admin may open too. A change by anyone but the owner is recorded in
-    the audit log.
+    may set any policy. The operator may only narrow it, never let in anyone
+    it did not already admit (`lets_in_more`): the agent acts with the
+    service access its owner granted it, often on its owner's machine, so
+    whoever may address it acts for its owner. An agent that acts for no
+    person (`_may_widen_addressing`) the operator may open too. A workspace
+    admin changes nobody else's agent; stopping one that misbehaves is
+    deleting it. A change by anyone but the owner is recorded in the audit
+    log.
     """
     agent = await agent_store.get(session, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
 
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     try:
         require_manage(principal, agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner or an admin can change its addressing policy.",
+            detail="Only the agent's owner can change its addressing policy.",
         )
     before = agent.addressing_policy
     owner = owns(principal, agent.owner_id)
@@ -1094,7 +1101,7 @@ async def update_addressing_policy(
     detail = await assemble_agent_detail(
         session,
         agent=agent,
-        visible=readable_by(user.id, is_admin=is_admin),
+        visible=readable_by(caller_principal(user, is_admin)),
         agent_store=agent_store,
         room_store=room_store,
         user_store=user_store,
@@ -1128,7 +1135,7 @@ async def update_can_manage_agents(
     agent = await agent_store.get(session, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
-    if not owns(Principal(user.id, is_admin), agent.owner_id):
+    if not owns(caller_principal(user, is_admin), agent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the agent's owner can change whether it can manage agents.",
@@ -1170,7 +1177,7 @@ async def update_can_manage_agents(
     detail = await assemble_agent_detail(
         session,
         agent=agent,
-        visible=readable_by(user.id, is_admin=is_admin),
+        visible=readable_by(caller_principal(user, is_admin)),
         agent_store=agent_store,
         room_store=room_store,
         user_store=user_store,
@@ -1201,7 +1208,7 @@ async def get_agent_detail(
     detail = await assemble_agent_detail(
         session,
         agent=agent,
-        visible=readable_by(user.id, is_admin=is_admin),
+        visible=readable_by(caller_principal(user, is_admin)),
         agent_store=agent_store,
         room_store=room_store,
         user_store=user_store,

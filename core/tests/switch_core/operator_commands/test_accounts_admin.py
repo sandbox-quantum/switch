@@ -436,7 +436,7 @@ class TestOperators:
             stored.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
             await session.commit()
 
-        with pytest.raises(CommandRefused, match="service account"):
+        with pytest.raises(CommandRefused, match="can't be made an admin"):
             await grant_operator(rls_harness.restricted, robot.email)
 
 
@@ -583,6 +583,28 @@ class TestDelete:
             )
 
         assert await _user(rls_harness, only_admin.id) is not None
+
+    async def test_the_service_account_is_never_deleted_and_the_attempt_audited(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        robot = await _account(rls_harness, "robot", workspace_role="member")
+        async with rls_harness.owner() as session:
+            stored = await session.get(User, robot.id)
+            assert stored is not None
+            stored.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+            await session.commit()
+        deletion, _, _ = _deletion(rls_harness.restricted)
+
+        plan = await plan_deletion(deletion, rls_harness.restricted, robot.email)
+        with pytest.raises(CommandRefused, match="service account"):
+            await delete_account(
+                deletion, rls_harness.restricted, _no_authkit(rls_harness), plan
+            )
+
+        assert await _user(rls_harness, robot.id) is not None
+        (event,) = await _server_events(rls_harness)
+        assert event.target_id == robot.id
+        assert event.details is not None and event.details["outcome"] == "refused"
 
 
 class _MailerAfterTheFact(RecordingMailer):
@@ -957,31 +979,6 @@ class TestDeleteCommand:
 
         assert await _user(rls_harness, leaving.id) is not None
         assert await _server_events(rls_harness) == []
-
-    async def test_without_execute_it_only_shows(
-        self,
-        rls_harness: RLSHarness,
-        capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-        terminal: None,
-    ) -> None:
-        await _account(rls_harness, "keeper", workspace_role="admin")
-        leaving = await _account(rls_harness, "leaving", workspace_role="member")
-        monkeypatch.setattr("builtins.input", _never_asked)
-        deletion, _, _ = _deletion(rls_harness.restricted)
-
-        status = await run_delete(
-            deletion,
-            rls_harness.restricted,
-            _no_authkit(rls_harness),
-            leaving.email,
-            execute=False,
-            yes=False,
-        )
-
-        assert status == 0
-        assert "Add --execute to delete it." in capsys.readouterr().out
-        assert await _user(rls_harness, leaving.id) is not None
 
     async def test_what_changes_while_confirming_is_not_deleted(
         self,

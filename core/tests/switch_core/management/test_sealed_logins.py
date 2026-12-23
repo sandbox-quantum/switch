@@ -26,7 +26,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.session_scope import tenant_session
-from switch_core.management.sealed_logins import key_id
+from switch_core.sealed_envelope import key_id
 from tests.conftest import RLSHarness
 from tests.switch_core.management.harness import (
     EnrolledController,
@@ -290,6 +290,120 @@ class TestSealedLogins:
             "provider.login",
             "provider.recheck",
         ]
+
+    async def test_removing_a_sign_in_a_box_keeps_itself_signs_it_out_there(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            laptop = await enroll_console(harness, client, owner)
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            on_laptop = await client.delete(
+                _logins_path(laptop, "cursor"), cookies=cookies_for(owner)
+            )
+            not_kept = await client.delete(
+                _logins_path(box, "claude"), cookies=cookies_for(owner)
+            )
+            cursor = await client.delete(
+                _logins_path(box, "cursor"), cookies=cookies_for(owner)
+            )
+            antigravity = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        # Only a box keeps Cursor's or Antigravity's sign-in itself.
+        assert on_laptop.status_code == 404, on_laptop.text
+        # Any other provider's login on a box is one Switch gave, and none was.
+        assert not_kept.status_code == 404, not_kept.text
+        assert cursor.status_code == 200, cursor.text
+        assert antigravity.status_code == 200, antigravity.text
+        assert [
+            (operation["kind"], operation["params"])
+            for operation in pending.json()["operations"]
+        ] == [
+            ("provider.sign_out", {"provider": "cursor"}),
+            ("provider.sign_out", {"provider": "antigravity"}),
+        ]
+
+    async def test_removing_a_login_given_to_a_provider_a_box_keeps_signed_in_leaves_that_sign_in(
+        self, harness: Harness
+    ) -> None:
+        # Antigravity's Google sign-in is kept on a box, but a Vertex AI login
+        # Switch gave it is taken back alone: the first Remove withdraws it and
+        # leaves the sign-in, and only the next signs that out.
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            await _register_key(client, box, key)
+            given = await client.put(
+                _logins_path(box, "antigravity"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            withdrawn = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            signed_out = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        assert given.status_code == 200, given.text
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert signed_out.status_code == 200, signed_out.text
+        assert [
+            (operation["kind"], operation["params"].get("provider"))
+            for operation in pending.json()["operations"]
+        ] == [
+            ("provider.login", "antigravity"),
+            ("provider.recheck", "antigravity"),
+            ("provider.sign_out", "antigravity"),
+        ]
+
+    async def test_removing_a_key_a_box_keeps_for_its_agents_withdraws_it(
+        self, harness: Harness
+    ) -> None:
+        # Copilot's key is kept on a box, in its agents' environment, but it is
+        # a login Switch gave: removing it withdraws it, and signs nothing out.
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            await _register_key(client, box, key)
+            given = await client.put(
+                _logins_path(box, "copilot"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            withdrawn = await client.delete(
+                _logins_path(box, "copilot"), cookies=cookies_for(owner)
+            )
+            twice = await client.delete(
+                _logins_path(box, "copilot"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        assert given.status_code == 200, given.text
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert twice.status_code == 404, twice.text
+        assert [
+            (operation["kind"], operation["params"].get("provider"))
+            for operation in pending.json()["operations"]
+        ] == [("provider.login", "copilot"), ("provider.recheck", "copilot")]
 
     async def test_revoking_the_machine_drops_its_logins(
         self, harness: Harness

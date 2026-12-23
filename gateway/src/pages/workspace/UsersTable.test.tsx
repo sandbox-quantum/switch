@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Member } from "../../data/api";
+import type { Member } from "@switch-console/switch-client/contracts/workspace";
 import { applyFilters, filterOptions } from "../../components/tableFilters";
 import { initialsOf } from "./UserAvatar";
 import UsersTable, { USER_SEARCH, compareRoles, roleFilter } from "./UsersTable";
+import { agentListEntry } from "../../test/agentFixtures";
 
 vi.mock("../../components/DataTable", () => import("../../test/FakeDataTable"));
 
@@ -323,9 +324,14 @@ describe("UsersTable", () => {
       url.endsWith("/agents")
         ? new Response(
             JSON.stringify([
-              { id: "a1", name: "helper", display_name: "Helper", owner_id: "bob", can_transfer: true, transfer_blocked_reason: null },
-              { id: "a2", name: "laptop", display_name: null, owner_id: "bob", can_transfer: false, transfer_blocked_reason: "This agent is managed on its owner's device, with their sign-ins, and can't be transferred." },
-              { id: "a3", name: "mine", display_name: null, owner_id: "me", can_transfer: true, transfer_blocked_reason: null },
+              agentListEntry({ id: "a1", name: "helper", display_name: "Helper", owner_id: "bob", can_transfer: true }),
+              agentListEntry({
+                id: "a2",
+                name: "laptop",
+                owner_id: "bob",
+                transfer_blocked_reason: "This agent is managed on its owner's device, with their sign-ins, and can't be transferred.",
+              }),
+              agentListEntry({ id: "a3", name: "mine", owner_id: "me", can_transfer: true }),
             ]),
           )
         : new Response("{}"),
@@ -373,7 +379,8 @@ describe("UsersTable", () => {
 
     fireEvent.click(within(openMenu("Bob")).getByText("Remove from workspace"));
     const dialog = screen.getByRole("dialog");
-    expect(await within(dialog).findByText(/passes to you\. Chats stay as they are/)).toBeTruthy();
+    expect(await within(dialog).findByText(/passes to you;/)).toBeTruthy();
+    expect(within(dialog).getByText(/chats stay as they are/)).toBeTruthy();
     expect(calls(fetchMock, "GET").some(([url]) => url.includes("/tenants/t1/members/bob/removal"))).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
 
@@ -382,7 +389,7 @@ describe("UsersTable", () => {
     expect(url).toContain("/tenants/t1/members/bob");
     expect(onLeft).not.toHaveBeenCalled();
     expect(onRemoved).toHaveBeenCalledWith(
-      "Removed Bob. What they owned there passed to you: 2 rooms, 1 template.",
+      "Removed Bob. What the workspace could see of theirs passed to you: 2 rooms, 1 template.",
       null,
     );
   });
@@ -405,7 +412,7 @@ describe("UsersTable", () => {
     fireEvent.click(within(openMenu("Bob")).getByText("Remove from workspace"));
 
     expect(
-      await within(screen.getByRole("dialog")).findByText(/no other admin, so what they own here stays theirs/),
+      await within(screen.getByRole("dialog")).findByText(/no other admin, so what they own here stays theirs, except that a private room/),
     ).toBeTruthy();
   });
 

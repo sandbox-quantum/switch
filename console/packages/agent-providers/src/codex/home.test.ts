@@ -1,4 +1,14 @@
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'smol-toml';
@@ -16,12 +26,12 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-it('isolates config, preserves rollouts and refreshed auth on resume, and protects credentials', async () => {
+it('isolates config, preserves rollouts on resume, and signs in with the source home’s login', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codex-home-test-'));
   roots.push(root);
   const sourceHome = join(root, 'source');
   await mkdir(sourceHome);
-  await writeFile(join(sourceHome, 'auth.json'), 'fixture-login');
+  await writeFile(join(sourceHome, 'auth.json'), 'fixture-login', { mode: 0o600 });
   await writeFile(join(sourceHome, 'config.toml'), 'model_reasoning_effort = "high"');
   const input = {
     root: join(root, 'sessions'),
@@ -29,6 +39,7 @@ it('isolates config, preserves rollouts and refreshed auth on resume, and protec
     sourceHome,
     config: 'model = "test-model"',
     defaultSandbox: null,
+    sandboxNetwork: false,
   };
   const { home, keyringLogin } = await prepareCodexSessionHome(input);
   expect(keyringLogin).toBe(false);
@@ -40,9 +51,11 @@ it('isolates config, preserves rollouts and refreshed auth on resume, and protec
     'auth.json',
     'config.toml',
   ]);
+  expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe('fixture-login');
+  await writeThrough(join(home, 'auth.json'), 'refreshed-fixture');
+  expect(await readFile(join(sourceHome, 'auth.json'), 'utf8')).toBe('refreshed-fixture');
   if (process.platform !== 'win32')
-    expect((await stat(join(home, 'auth.json'))).mode & 0o777).toBe(0o600);
-  await writeFile(join(home, 'auth.json'), 'refreshed-fixture');
+    expect((await stat(join(sourceHome, 'auth.json'))).mode & 0o777).toBe(0o600);
   await mkdir(join(home, 'sessions'));
   expect(await prepareCodexSessionHome(input)).toEqual({ home, keyringLogin: false });
   expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe('refreshed-fixture');
@@ -51,6 +64,60 @@ it('isolates config, preserves rollouts and refreshed auth on resume, and protec
   );
   const other = await prepareCodexSessionHome({ ...input, sessionId: 'other' });
   expect(other.home).not.toBe(home);
+  expect(await readFile(join(other.home, 'auth.json'), 'utf8')).toBe('refreshed-fixture');
+});
+
+it.skipIf(process.platform === 'win32')(
+  'replaces a login copy an earlier build left with a link to the source home’s',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-home-test-'));
+    roots.push(root);
+    const sourceHome = join(root, 'source');
+    await mkdir(sourceHome);
+    await writeFile(join(sourceHome, 'auth.json'), 'fixture-login');
+    const input = {
+      root: join(root, 'sessions'),
+      sessionId: 'session',
+      sourceHome,
+      config: '',
+      defaultSandbox: null,
+      sandboxNetwork: false,
+    };
+    const { home } = await prepareCodexSessionHome(input);
+    await rm(join(home, 'auth.json'));
+    await writeFile(join(home, 'auth.json'), 'stale-copy');
+    await prepareCodexSessionHome(input);
+    expect(await readlink(join(home, 'auth.json'))).toBe(join(sourceHome, 'auth.json'));
+    expect(await readFile(join(sourceHome, 'auth.json'), 'utf8')).toBe('fixture-login');
+  }
+);
+
+it('keeps every session and the person’s own Codex signed in across a token refresh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-home-test-'));
+  roots.push(root);
+  const sourceHome = join(root, 'source');
+  await mkdir(sourceHome);
+  await writeFile(join(sourceHome, 'auth.json'), login('RT0'));
+  const prepare = (sessionId: string) =>
+    prepareCodexSessionHome({
+      root: join(root, 'sessions'),
+      sessionId,
+      sourceHome,
+      config: '',
+      defaultSandbox: null,
+      sandboxNetwork: false,
+    });
+  const tokens = singleUseRefreshTokens('RT0');
+  const first = (await prepare('first')).home;
+  const second = (await prepare('second')).home;
+  await refreshLikeCodex(first, tokens);
+  await refreshLikeCodex(second, tokens);
+  await refreshLikeCodex(sourceHome, tokens);
+  await refreshLikeCodex(first, tokens);
+  expect(tokens.refused).toEqual([]);
+  expect(JSON.parse(await readFile(join(sourceHome, 'auth.json'), 'utf8'))).toEqual(
+    JSON.parse(login('RT4'))
+  );
 });
 
 it('hands the session a keyring login when the source home has no auth.json', async () => {
@@ -62,6 +129,7 @@ it('hands the session a keyring login when the source home has no auth.json', as
     sourceHome: join(root, 'missing'),
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(keyringLogin).toBe(true);
   expect(await readdir(home)).not.toContain('auth.json');
@@ -79,8 +147,12 @@ it('leaves a copied login alone when the machine moves its own to the keyring', 
     sourceHome,
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   };
   const { home } = await prepareCodexSessionHome(input);
+  // A copy an earlier build made.
+  await rm(join(home, 'auth.json'));
+  await writeFile(join(home, 'auth.json'), 'fixture-login');
   await rm(join(sourceHome, 'auth.json'));
   // Codex may still read the copy; the adapter decides once it has asked.
   expect(await prepareCodexSessionHome(input)).toEqual({ home, keyringLogin: true });
@@ -96,6 +168,7 @@ it('removes a Switch skill file an earlier build left in the session home', asyn
     sourceHome: join(root, 'missing'),
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   };
   const { home } = await prepareCodexSessionHome(input);
   await mkdir(join(home, 'skills/switch'), { recursive: true });
@@ -116,6 +189,7 @@ it('links the user’s own Codex skills into a session home that has no skills f
     sourceHome,
     config: '',
     defaultSandbox: null,
+    sandboxNetwork: false,
   });
   expect(await readFile(join(home, 'skills', '.system', 'SKILL.md'), 'utf8')).toBe('system skill');
 });
@@ -143,6 +217,53 @@ describe('managedCodexSandbox', () => {
   });
 });
 
+describe('the sandbox network', () => {
+  async function workspaceWrite(input: {
+    host: string | null;
+    agent: string;
+    sandboxNetwork: boolean;
+  }): Promise<unknown> {
+    const root = await mkdtemp(join(tmpdir(), 'codex-home-test-'));
+    roots.push(root);
+    const sourceHome = join(root, 'source');
+    await mkdir(sourceHome);
+    if (input.host !== null) await writeFile(join(sourceHome, 'config.toml'), input.host);
+    const { home } = await prepareCodexSessionHome({
+      root: join(root, 'sessions'),
+      sessionId: 'session',
+      sourceHome,
+      config: input.agent,
+      defaultSandbox: 'workspace-write',
+      sandboxNetwork: input.sandboxNetwork,
+    });
+    return parse(await readFile(join(home, 'config.toml'), 'utf8')).sandbox_workspace_write;
+  }
+
+  it('is left to Codex where the session does not ask for it', async () => {
+    expect(await workspaceWrite({ host: null, agent: '', sandboxNetwork: false })).toBeUndefined();
+    expect(
+      await workspaceWrite({
+        host: '[sandbox_workspace_write]\nnetwork_access = false\n',
+        agent: '',
+        sandboxNetwork: false,
+      })
+    ).toEqual({ network_access: false });
+  });
+
+  it('is allowed where the session asks for it, keeping the other settings', async () => {
+    expect(await workspaceWrite({ host: null, agent: '', sandboxNetwork: true })).toEqual({
+      network_access: true,
+    });
+    expect(
+      await workspaceWrite({
+        host: '[sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = ["/srv"]\n',
+        agent: '',
+        sandboxNetwork: true,
+      })
+    ).toEqual({ network_access: true, writable_roots: ['/srv'] });
+  });
+});
+
 describe('the session sandbox', () => {
   async function sessionSandbox(input: {
     host: string | null;
@@ -160,6 +281,7 @@ describe('the session sandbox', () => {
       sourceHome,
       config: input.agent,
       defaultSandbox: input.defaultSandbox,
+      sandboxNetwork: false,
     });
     return parse(await readFile(join(home, 'config.toml'), 'utf8')).sandbox_mode;
   }
@@ -225,3 +347,53 @@ describe('the session sandbox', () => {
     expect(await sessionSandbox({ host: null, agent: '', defaultSandbox: null })).toBeUndefined();
   });
 });
+
+/** A ChatGPT login as Codex keeps it in auth.json, with refresh token `refresh`. */
+function login(refresh: string): string {
+  return JSON.stringify({ tokens: { access_token: `access-${refresh}`, refresh_token: refresh } });
+}
+
+/** A token endpoint whose refresh tokens work once, as OpenAI's do. */
+function singleUseRefreshTokens(first: string) {
+  let issued = 0;
+  const live = new Set([first]);
+  const refused: string[] = [];
+  return {
+    refused,
+    refresh(token: string): string | null {
+      if (!live.delete(token)) {
+        refused.push(token);
+        return null;
+      }
+      const next = `RT${++issued}`;
+      live.add(next);
+      return next;
+    },
+  };
+}
+
+/**
+ * Renews the login in `home` as Codex does: reads auth.json, spends its
+ * refresh token, and writes the result back into the same file, in place.
+ */
+async function refreshLikeCodex(
+  home: string,
+  tokens: ReturnType<typeof singleUseRefreshTokens>
+): Promise<void> {
+  const path = join(home, 'auth.json');
+  const current = JSON.parse(await readFile(path, 'utf8')) as {
+    tokens: { refresh_token: string };
+  };
+  const next = tokens.refresh(current.tokens.refresh_token);
+  if (next) await writeThrough(path, login(next));
+}
+
+/** Writes `path` in place, following a link at it, as Codex writes auth.json. */
+async function writeThrough(path: string, content: string): Promise<void> {
+  const file = await open(path, 'w');
+  try {
+    await file.writeFile(content);
+  } finally {
+    await file.close();
+  }
+}

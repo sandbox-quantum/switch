@@ -7,6 +7,12 @@ import type {
   DevicesHost,
   DeviceWords,
 } from "@switch-console/chat-ui/contracts/devices";
+import {
+  type MachineRest,
+  cloudMachineRest,
+  deviceRest,
+} from "@switch-console/chat-ui/model/cloud-machine-state";
+import { machinesPollMs } from "@switch-console/chat-ui/model/cloud-update";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertTitle } from "@mui/material";
@@ -14,27 +20,39 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import AgentPicture from "../../components/AgentPicture";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { agentPath } from "../../data/agentPaths";
-import { fetchAvatarSettings } from "../../data/api";
+import { agentDirectory } from "../../data/clients";
 import {
-  type CloudMachine,
-  type Controller,
-  type ManagedAgent,
-  type ProviderStatus,
-  type WorkspaceDevice,
-  type WorkspaceManagedAgent,
-  createOperation,
-  fetchCloudMachines,
-  fetchControllers,
-  fetchManagedAgents,
-  fetchProviders,
-  fetchWorkspaceDevices,
+  type OperationOutcome,
+  operationOutcome,
   providerLabel,
-  revokeController,
+  updateCloudMachine,
 } from "../../data/management";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type {
+  Controller,
+  ManagedAgent,
+  ProviderStatus,
+} from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
+import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
+
+const listCloudMachines = async () => (await managementClient.cloudMachines()).machines;
+const listWorkspaceDevices = () => managementClient.workspaceDevices();
+
+const listControllers = () => managementClient.controllers();
+const listManagedAgents = () => managementClient.managedAgents();
+const listProviders = () => managementClient.providers();
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 /** Where a device's own page is. */
 export function devicePath(deviceId: string): string {
@@ -67,8 +85,8 @@ function deviceProvider(report: ProviderStatus): DeviceProvider {
   };
 }
 
-/** One of the person's own devices, with all it last reported. */
-export function controllerDetail(controller: Controller): DeviceDetail {
+/** One of the person's own devices, with all it last reported; `rest` as `deviceRest` says. */
+export function controllerDetail(controller: Controller, rest: MachineRest | null): DeviceDetail {
   const status = controller.status;
   const cloud = controller.kind === "ec2";
   return {
@@ -79,6 +97,7 @@ export function controllerDetail(controller: Controller): DeviceDetail {
     kind: controller.kind,
     state: controller.state,
     cloud,
+    rest,
     local: null,
     acceptsLogins: Boolean(controller.public_key),
     workspacesDir: controller.workspaces_dir ?? null,
@@ -95,6 +114,7 @@ export function controllerDetail(controller: Controller): DeviceDetail {
         }
       : null,
     release: controller.release,
+    releaseWithheld: controller.release_withheld ?? null,
     updatedBy: status?.controller.updated_by ?? null,
     update: status?.update
       ? { target: status.update.target, state: status.update.state, problem: status.update.problem ?? null }
@@ -121,8 +141,12 @@ export function controllerDetail(controller: Controller): DeviceDetail {
   };
 }
 
-/** Someone else's device in the workspace, as much of it as an admin is shown. */
-export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
+/**
+ * A device in the workspace's list, as much of it as an admin is shown.
+ * `rest` as `deviceRest` says, from the machine the list says a cloud device
+ * runs on, whoever's it is (`withListedRests`).
+ */
+export function workspaceDeviceDetail(device: WorkspaceDevice, rest: MachineRest | null): DeviceDetail {
   const cloud = device.type === "cloud";
   return {
     id: device.id,
@@ -131,6 +155,7 @@ export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
     kind: device.kind,
     state: device.state,
     cloud,
+    rest,
     local: null,
     acceptsLogins: false,
     workspacesDir: null,
@@ -147,7 +172,15 @@ export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
         }
       : null,
     release: device.release,
-    updatedBy: device.updated_by_console ? "console" : null,
+    releaseWithheld: device.release_withheld ?? null,
+    // The workspace list says only whether Console updates it. One Switch
+    // names a release to (or withholds one from) follows the release itself:
+    // Switch names none to a controller Console updates.
+    updatedBy: device.updated_by_console
+      ? "console"
+      : device.release || device.release_withheld
+        ? "self"
+        : null,
     update: device.update
       ? { target: device.update.target, state: device.update.state, problem: device.update.problem ?? null }
       : null,
@@ -160,7 +193,7 @@ export function workspaceDeviceDetail(device: WorkspaceDevice): DeviceDetail {
 }
 
 /** The person's cloud device before it has enrolled here: Switch is still setting it up. */
-function unenrolledCloud(machine: CloudMachine): DeviceDetail {
+function unenrolledCloud(machine: CloudMachine, now: number): DeviceDetail {
   return {
     id: `cloud:${machine.machine_id}`,
     name: "Switch Cloud",
@@ -168,6 +201,7 @@ function unenrolledCloud(machine: CloudMachine): DeviceDetail {
     kind: "ec2",
     state: "unknown",
     cloud: true,
+    rest: cloudMachineRest(machine, now),
     local: null,
     acceptsLogins: false,
     workspacesDir: null,
@@ -176,6 +210,7 @@ function unenrolledCloud(machine: CloudMachine): DeviceDetail {
     version: null,
     connection: null,
     release: null,
+    releaseWithheld: null,
     updatedBy: null,
     update: null,
     resources: null,
@@ -188,9 +223,17 @@ function unenrolledCloud(machine: CloudMachine): DeviceDetail {
 
 const AGENT_TONE: Record<string, Tone> = { success: "ok", warning: "warning", error: "problem", default: "idle" };
 
-/** A managed agent as a device's page lists it, with its folder and picture when it is the person's own. */
-function deviceAgent(agent: WorkspaceManagedAgent, own: ManagedAgent | undefined, label: (id: string) => string): DeviceAgent {
-  const state = actualState(agent);
+/**
+ * A managed agent as a device's page lists it, with its folder and picture
+ * when it is the person's own. `rest` is why its device rests (`deviceRest`).
+ */
+function deviceAgent(
+  agent: WorkspaceManagedAgent,
+  own: ManagedAgent | undefined,
+  label: (id: string) => string,
+  rest: MachineRest | null,
+): DeviceAgent {
+  const state = actualState(agent, rest);
   return {
     agentId: agent.agent_id,
     name: agent.display_name ?? agent.name,
@@ -201,6 +244,7 @@ function deviceAgent(agent: WorkspaceManagedAgent, own: ManagedAgent | undefined
       : { tone: "idle", label: "Not on a device", detail: null },
     folder: own?.definition.directory ?? null,
     provider: label(agent.provider),
+    providerId: agent.provider,
   };
 }
 
@@ -225,25 +269,25 @@ export interface WebDevice {
 export function useDevicesData(user: { id: string; name: string }) {
   const workspace = useQuery({
     queryKey: [...PROVIDERS_KEY, "workspace"],
-    queryFn: fetchWorkspaceDevices,
+    queryFn: listWorkspaceDevices,
     refetchInterval: REFRESH_MS,
   });
   const controllers = useQuery({
     queryKey: [...PROVIDERS_KEY, "controllers"],
-    queryFn: fetchControllers,
+    queryFn: listControllers,
     refetchInterval: REFRESH_MS,
   });
   const clouds = useQuery({
     queryKey: [...PROVIDERS_KEY, "cloud"],
-    queryFn: fetchCloudMachines,
-    refetchInterval: REFRESH_MS,
+    queryFn: listCloudMachines,
+    refetchInterval: (query) => machinesPollMs(query.state.data, REFRESH_MS),
   });
   const ownAgents = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],
-    queryFn: fetchManagedAgents,
+    queryFn: listManagedAgents,
     refetchInterval: REFRESH_MS,
   });
-  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "catalogue"], queryFn: fetchProviders });
+  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "catalogue"], queryFn: listProviders });
   const catalogue = providers.data;
   const label = useMemo(() => (provider: string) => providerLabel(catalogue ?? [], provider), [catalogue]);
 
@@ -255,15 +299,20 @@ export function useDevicesData(user: { id: string; name: string }) {
     await Promise.all([refetchWorkspace(), refetchControllers(), refetchClouds(), refetchOwnAgents()]);
   }, [refetchWorkspace, refetchControllers, refetchClouds, refetchOwnAgents]);
 
+  const ownRestOf: RestOf = useCallback((device) => deviceRest(device, clouds.data, Date.now()), [clouds.data]);
+  const restOf = useMemo(() => withListedRests(workspace.data?.devices, ownRestOf), [workspace.data, ownRestOf]);
+
   const devices = useMemo((): WebDevice[] | undefined => {
     if (workspace.data === undefined) return undefined;
     const mine = controllers.data ?? [];
     const machines = clouds.data ?? [];
+    const now = Date.now();
     const listed: WebDevice[] = workspace.data.devices.map((row) => {
       const controller = row.owner_id === user.id ? (mine.find((each) => each.id === row.id) ?? null) : null;
       const cloud = row.owner_id === user.id ? (machines.find((each) => each.controller_id === row.id) ?? null) : null;
+      const rest = restOf(row);
       return {
-        detail: controller ? controllerDetail(controller) : workspaceDeviceDetail(row),
+        detail: controller ? controllerDetail(controller, rest) : workspaceDeviceDetail(row, rest),
         row,
         controller,
         cloud,
@@ -272,12 +321,12 @@ export function useDevicesData(user: { id: string; name: string }) {
     });
     const removed: WebDevice[] = mine
       .filter((controller) => controller.state === "revoked")
-      .map((controller) => ({ detail: controllerDetail(controller), row: null, controller, cloud: null, owner: user.name }));
+      .map((controller) => ({ detail: controllerDetail(controller, null), row: null, controller, cloud: null, owner: user.name }));
     const settingUp: WebDevice[] = machines
       .filter((machine) => !listed.some((each) => each.row?.id === machine.controller_id))
-      .map((machine) => ({ detail: unenrolledCloud(machine), row: null, controller: null, cloud: machine, owner: user.name }));
+      .map((machine) => ({ detail: unenrolledCloud(machine, now), row: null, controller: null, cloud: machine, owner: user.name }));
     return [...listed, ...removed, ...settingUp];
-  }, [workspace.data, controllers.data, clouds.data, user.id, user.name]);
+  }, [workspace.data, controllers.data, clouds.data, restOf, user.id, user.name]);
 
   const agents = useMemo((): DeviceAgent[] | undefined => {
     if (workspace.data === undefined) return undefined;
@@ -286,14 +335,16 @@ export function useDevicesData(user: { id: string; name: string }) {
         agent,
         ownAgents.data?.find((own) => own.agent_id === agent.agent_id),
         label,
+        agentDeviceRest(agent, restOf),
       ),
     );
-  }, [workspace.data, ownAgents.data, label]);
+  }, [workspace.data, ownAgents.data, label, restOf]);
 
   return {
     workspace,
     devices,
     agents,
+    restOf,
     label,
     providers: catalogue ?? null,
     errors: {
@@ -322,6 +373,31 @@ function DeviceNoticeBanner({ notice }: { notice: DeviceNotice }) {
       {notice.body}
     </Alert>
   );
+}
+
+const RESTART_POLL_MS = 1_500;
+/** How long a restart is waited on before the page stops asking how it went. */
+const RESTART_WAIT_MS = 60_000;
+
+/**
+ * How the device took up the restart it was asked for: read until it says,
+ * as a recheck is. A device run by hand refuses, saying why.
+ */
+async function restartOutcome(
+  controllerId: string,
+  name: string,
+  operationId: string,
+): Promise<Exclude<OperationOutcome, { state: "pending" }>> {
+  const deadline = Date.now() + RESTART_WAIT_MS;
+  for (;;) {
+    const outcome = await operationOutcome(controllerId, operationId, {
+      expired: `${name} did not restart in time. Is it online?`,
+      failed: `${name} could not restart.`,
+    });
+    if (outcome.state !== "pending") return outcome;
+    if (Date.now() >= deadline) return { state: "failed", message: `${name} has not taken up the restart yet. Is it online?` };
+    await new Promise((resolve) => setTimeout(resolve, RESTART_POLL_MS));
+  }
 }
 
 /** A page's word to the person on what it did: done, or why not. */
@@ -358,6 +434,7 @@ export function useWebDevicesHost({
   const [removing, setRemoving] = useState<WebDevice | null>(null);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const find = (machine: DeviceDetail) => devices?.find((each) => each.detail.id === machine.id);
 
   const words: DeviceWords = useMemo(
@@ -374,7 +451,9 @@ export function useWebDevicesHost({
       return {
         renamable: live && device?.controller != null && (row?.can_edit ?? device.controller.can_edit) && !machine.cloud,
         removable: live && row !== null && row.can_remove,
-        restartable: live && row !== null && row.can_recheck && !machine.cloud,
+        // Hidden only where the device says it runs by hand; one too old to say either way keeps the button.
+        restartable:
+          live && row !== null && row.can_recheck && !machine.cloud && device?.controller?.can_restart !== false,
         restarting: restarting === machine.id,
         restartRefusal: unreachable(machine.name, machine.state),
         rename: () => {
@@ -388,8 +467,18 @@ export function useWebDevicesHost({
         restart: async () => {
           setRestarting(machine.id);
           try {
-            await createOperation({ controller_id: machine.id, agent_id: null, kind: "controller.restart", params: {} });
-            setNotice({ severity: "success", text: `Asked ${machine.name} to restart. Its agents come back with it.` });
+            const operation = await managementClient.createOperation({
+              controller_id: machine.id,
+              agent_id: null,
+              kind: "controller.restart",
+              params: {},
+            });
+            const outcome = await restartOutcome(machine.id, machine.name, operation.id);
+            setNotice(
+              outcome.state === "succeeded"
+                ? { severity: "success", text: `${machine.name} is restarting. Its agents come back with it.` }
+                : { severity: "error", text: outcome.message },
+            );
           } catch (err) {
             setNotice({ severity: "error", text: errorMessage(err) });
           } finally {
@@ -406,6 +495,17 @@ export function useWebDevicesHost({
     newAgent: null,
     AgentAvatar: DeviceAgentPicture,
     Notice: DeviceNoticeBanner,
+    cloudUpdate: (machine) => {
+      const cloud = find(machine)?.cloud;
+      if (!cloud?.version) return null;
+      return {
+        version: cloud.version,
+        sleeping: cloud.sleeping,
+        start: (request) => updateCloudMachine(cloud.machine_id, request),
+        onChanged: () => void refresh(),
+        notify: setToast,
+      };
+    },
   };
 
   const removingRow = removing?.row ?? null;
@@ -415,6 +515,7 @@ export function useWebDevicesHost({
 
   const dialogs = (
     <>
+      <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
       <EditMachineDialog
         machine={editing}
         onClose={() => setEditing(null)}
@@ -447,7 +548,7 @@ export function useWebDevicesHost({
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await revokeController(removing.detail.id);
+            await managementClient.revokeController(removing.detail.id);
           } finally {
             void refresh();
           }
@@ -462,7 +563,7 @@ export function useWebDevicesHost({
 }
 
 function DeviceAgentPicture({ agent, size }: { agent: DeviceAgent; size: number }) {
-  const settings = useQuery({ queryKey: ["avatar-settings"], queryFn: fetchAvatarSettings, staleTime: Infinity });
+  const settings = useQuery({ queryKey: ["avatar-settings"], queryFn: loadAvatarSettings, staleTime: Infinity });
   return (
     <AgentPicture
       name={agent.name}

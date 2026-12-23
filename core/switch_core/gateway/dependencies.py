@@ -2,19 +2,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Callable
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.bridges.collaboration.install_service import (
-    MessagingInstallService,
-)
-from switch_core.bridges.collaboration.lifecycle_service import (
-    CollaborationBridgeLifecycleService,
-)
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
@@ -45,12 +39,23 @@ from switch_core.gateway.invite_mail import (
 )
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.organization_invite_link_notices import InviteLinkJoinNotices
 from switch_core.room_service import RoomService
 from switch_core.rooms_yaml import RoomYamlService
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.pseudonyms import PersonIds
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
+
+if TYPE_CHECKING:
+    # The bridges import the gateway's routes, which import this module.
+    from switch_core.bridges.collaboration.install_service import (
+        MessagingInstallService,
+    )
+    from switch_core.bridges.collaboration.lifecycle_service import (
+        CollaborationBridgeLifecycleService,
+    )
+    from switch_core.plugins.urls import InstalledAppUrls
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +178,15 @@ async def get_system_session() -> AsyncIterator[AsyncSession]:
 
 def get_session_factory() -> Any:
     return _state["session_factory"]
+
+
+def set_app_urls(urls: InstalledAppUrls) -> None:
+    _state["app_urls"] = urls
+
+
+def get_app_urls() -> InstalledAppUrls:
+    """Every URL an installed app is served at, in any workspace."""
+    return _state["app_urls"]  # type: ignore[no-any-return]
 
 
 def get_room_yaml_service() -> RoomYamlService:
@@ -374,6 +388,23 @@ def get_organization_admin_notices(
         session_factory=session_factory,
         mailer=mailer,
         dashboard_base_url=config.dashboard_base_url,
+    )
+
+
+def get_invite_link_join_notices(
+    session_factory: Annotated[Any, Depends(get_session_factory)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+) -> InviteLinkJoinNotices:
+    """E-mails to an organization's admins when someone joins it with one of
+    its invite links, through the relay invitations go through; none where
+    there is none."""
+    mailer = _state.get("invite_mailer")
+    return InviteLinkJoinNotices(
+        session_factory=session_factory,
+        mailer=mailer if hasattr(mailer, "send_link_join") else None,
+        # Read loosely: accepting any invitation asks for this, and a join
+        # that can't be e-mailed is logged, never refused.
+        dashboard_base_url=getattr(config, "dashboard_base_url", None),
     )
 
 

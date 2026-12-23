@@ -42,8 +42,8 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import admin_refusal, removal_refusal
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.db.audit import (
     AuditAction,
     OrganizationAuditAction,
@@ -69,6 +69,7 @@ from switch_core.gateway.auth import (
     workspaces_reached_through_organization,
 )
 from switch_core.gateway.dependencies import current_telemetry
+from switch_core.invitation_revocation import revoke_organization_links_made_by
 from switch_core.organization_access import (
     AccessRevocation,
     end_organization_admin_access,
@@ -264,6 +265,19 @@ async def apply_from_directory(
         return
     assert current is not None
     details = {"source": source}
+    if wanted is None and await _stays(session_factory, organization_id, user_id):
+        # Never removed from where it stays, whatever the directory says
+        # (`service_account.removal_refusal`): the refusal is recorded for an
+        # admin to see, and nothing changes.
+        async with organization_session(session_factory, organization_id) as session:
+            await _conflict(
+                session,
+                organization_id,
+                user_id,
+                {**details, "kind": "service_account_stays"},
+            )
+            await session.commit()
+        return
     warnings: list[str] = []
     if wanted is not None:
         warnings = await _take_away_workspace_access(
@@ -362,11 +376,21 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details={"reason": reason, **details},
                     keep_agent_keys=True,
+                    organization_heir=None,
                 )
                 await session.commit()
                 warning = await revocation.finish(session, user_id, revoked)
             if warning:
                 warnings.append(f"{tenant.name}: {warning}")
+        # The loop above reaches only workspaces they are in as `org_admin`
+        # alone; their organization invite links go wherever they sit.
+        await revoke_organization_links_made_by(
+            session_factory,
+            organization_id=organization_id,
+            user_id=user_id,
+            actor_id=None,
+            reason="organization_admin_access_ended",
+        )
 
     if wanted is None:
         for tenant in await workspaces_in_organization(
@@ -400,6 +424,7 @@ async def _take_away_workspace_access(
                     actor_id=None,
                     details=details,
                     keep_agent_keys=True,
+                    organization_heir=None,
                 )
                 report_workspace_leave(
                     session, current_telemetry(), removed_by="directory", person=user_id
@@ -409,6 +434,25 @@ async def _take_away_workspace_access(
             if warning:
                 warnings.append(f"{tenant.name}: {warning}")
     return warnings
+
+
+async def _stays(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_id: str,
+    user_id: str,
+) -> bool:
+    """Whether `user_id` can't be removed from one of the organization's
+    workspaces they are in (`service_account.removal_refusal`)."""
+    async with organization_session(session_factory, organization_id) as session:
+        user = await session.get(User, user_id)
+    if user is None:
+        raise RuntimeError(f"Directory member {user_id} has no user")
+    return any(
+        removal_refusal(user, tenant.id) is not None
+        for tenant in await workspaces_in_organization(
+            session_factory, user_id, organization_id
+        )
+    )
 
 
 def _grants(current: str | None, wanted: str | None) -> bool:
@@ -431,9 +475,9 @@ async def _grant(
         user = await session.get(User, user_id)
         if user is None:
             raise RuntimeError(f"Directory member {user_id} has no user")
-        if is_bootstrap_owner(user):
+        if admin_refusal(user) is not None:
             # Never Org Admin, whatever the directory says
-            # (`SERVICE_ACCOUNT_ADMIN_REFUSAL`): it joins as a member, if
+            # (`service_account.admin_refusal`): it joins as a member, if
             # joining, and the refusal is recorded for an admin to see.
             await _conflict(
                 session,

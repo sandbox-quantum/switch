@@ -1,6 +1,7 @@
 import {
   makeObservable,
   observable,
+  observableRef,
   onBecomeObserved,
   onBecomeUnobserved,
   runInAction,
@@ -78,7 +79,7 @@ export class Resource<T, TEventData = void> {
     this.data = options?.init ?? null;
 
     makeObservable(this, {
-      data: options?.refData ? observable.ref : observable,
+      data: options?.refData ? observableRef : observable,
       loading: observable,
       error: observable,
       lastUpdatedAt: observable,

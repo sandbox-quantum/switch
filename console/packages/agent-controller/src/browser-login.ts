@@ -1,6 +1,12 @@
-import { type SealingKeyPair, sealProviderLogin } from '@switch-console/agent-providers';
 import {
+  PROVIDER_RUNTIMES,
+  type SealingKeyPair,
+  sealProviderLogin,
+} from '@switch-console/agent-providers';
+import {
+  browserSignInCli,
   type BrowserSignInProvider,
+  type KiroSignIn,
   type SignInPage,
   startBrowserSignIn,
 } from '@switch-console/plugins/browser-sign-in';
@@ -47,6 +53,8 @@ export type BrowserLoginDeps = {
   timeoutMs: number;
   progressEveryMs: number;
   log: Logger;
+  /** Kiro: which account the person chose to sign in with (`params.kiro`); its default without. */
+  kiro?: KiroSignIn;
   /**
    * A box (`BoxController.browserSignIn`): the CLI's own variables, and where
    * Cursor's and Antigravity's login files go, as the box's agents read them
@@ -59,8 +67,9 @@ export type BrowserLoginDeps = {
     /**
      * The egress proxy the CLI goes out through: `answer` is its status for a
      * tunnel to the provider's sign-in host with the CLI's login (null with no
-     * proxy to ask). A new box's proxy refuses that login (407) for a while
-     * after start, so the sign-in waits for it rather than fail in the CLI.
+     * proxy to ask). A new box's proxy refuses that login (407), then the
+     * host (403), for a while after start, so the sign-in waits for it rather
+     * than fail in the CLI.
      */
     proxy: {
       answer: (provider: BrowserSignInProvider) => Promise<number | null>;
@@ -105,9 +114,12 @@ function lost(error: unknown): boolean {
 
 /**
  * Waits, on a box, for its egress proxy to let the sign-in's login out:
- * null once it does, else why the sign-in can't start. Only a refused login
- * (407) is waited out, reported as the operation's progress; any other
- * answer fails at once. Proxy credentials never reach a message here.
+ * null once it does, else why the sign-in can't start. Two answers are waited
+ * out, reported as the operation's progress: a refused login (407), and a
+ * refused host (403), which a new box also gets for a few seconds, as the
+ * proxy takes its login before its list of hosts. A host still refused when
+ * the wait ends is not on the list. Any other answer fails at once. Proxy
+ * credentials never reach a message here.
  */
 async function proxyProblem(
   operationId: string,
@@ -127,24 +139,27 @@ async function proxyProblem(
       );
     }
     if (status === null || status === 200) return null;
-    if (status !== 407)
-      return failed(
-        'internal',
-        `Switch Cloud's network proxy refused the way to ${provider}'s sign-in (${status}).`
-      );
+    const refusedHost = failed(
+      'internal',
+      `Switch Cloud's network proxy refused the way to ${provider}'s sign-in (${status}).`
+    );
+    if (status !== 407 && status !== 403) return refusedHost;
     if (Date.now() >= giveUpAt) {
-      deps.log.warn('The box’s proxy still refuses its login; giving up the browser sign-in', {
+      deps.log.warn('The box’s proxy still refuses the sign-in; giving up the browser sign-in', {
         operationId,
         provider,
+        status,
       });
+      if (status === 403) return refusedHost;
       return failed(
         'machine_starting',
         `The box's network didn't accept its login after ${Math.round(proxy.waitAtMostMs / 60_000)} minutes. Try again shortly.`
       );
     }
-    deps.log.info('The box’s proxy refuses its login for now; waiting to sign in', {
+    deps.log.info('The box’s proxy refuses the sign-in for now; waiting to sign in', {
       operationId,
       provider,
+      status,
     });
     try {
       await deps.client.operationProgress(operationId, { message: PROXY_WAIT_MESSAGE });
@@ -182,9 +197,18 @@ export async function signInWithBrowser(
       'operation_unsupported',
       'This controller keeps no key across starts (its credential is handed over), so a login made here could not be kept. Sign in on the machine itself.'
     );
-  const binaryPath = await deps.binaryPath(provider);
+  // Pi's and Cline's ChatGPT sign-in is fronted by a box's provider gateway alone.
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === provider);
+  if (!deps.box && runtime?.browserSignIn?.cloudOnly)
+    return failed(
+      'operation_unsupported',
+      `This machine doesn't sign ${provider} in through a browser: only Switch Cloud does. Give it a key instead.`
+    );
+  // The CLI whose sign-in it runs: Codex's, for Pi's and Cline's ChatGPT sign-in.
+  const cli = browserSignInCli(provider);
+  const binaryPath = await deps.binaryPath(cli);
   if (!binaryPath)
-    return failed('provider_not_installed', `${provider} is not installed on this machine.`);
+    return failed('provider_not_installed', `${cli} is not installed on this machine.`);
   if (deps.box) {
     const problem = await proxyProblem(operationId, provider, deps.box.proxy, deps);
     if (problem) return problem;
@@ -197,6 +221,7 @@ export async function signInWithBrowser(
     signal: deps.signal,
     onPage: () => {},
     ...(deps.box ? { keepLoginFiles: true, env: deps.box.env } : {}),
+    ...(deps.kiro ? { kiro: deps.kiro } : {}),
   });
   let ended = false;
   const settled = signIn.done.then(

@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Tenant, TenantMember, User
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt, get_tenant_is_admin, require_admin
@@ -62,6 +63,7 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: UserStore()
     app.dependency_overrides[gw_deps.get_install_service] = lambda: None
+    app.dependency_overrides[gw_deps.get_room_store] = lambda: RoomStore()
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
         keyring=_KEYRING, gateway_tenant_choice_enabled=False
     )
@@ -113,13 +115,6 @@ class TestWhoMayManageInstalls:
         response = await _list_installs(session_factory, user_id, "ws-admin")
         assert response.status_code == 200, response.text
         assert response.json() == {"installs": []}
-
-    async def test_a_workspace_admin_may(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        user_id = await _member(session_factory, name="wsadmin", role="admin")
-        response = await _list_installs(session_factory, user_id, "wsadmin")
-        assert response.status_code == 200, response.text
 
     async def test_a_plain_member_sees_the_list_without_any_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]

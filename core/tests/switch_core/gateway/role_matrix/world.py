@@ -2,7 +2,8 @@
 
 Each is made the first time a case asks for it, so a case pays only for what
 its route reads. Everything is private where it has a visibility, so reading,
-changing and deleting it is its owner's and an admin's, and nobody else's.
+changing and deleting it is its owner's and the operator's, and nobody
+else's: administering the workspace does not reach it.
 
 Each persona asks about a world of its own, `tag` keeping its names apart, so
 what one is let do never changes what the next is asked about.
@@ -27,6 +28,8 @@ from switch_core.connections.flows import KIND as SERVICE_FLOW
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
+    AgentSecret,
+    AgentSecretGrant,
     ApiKey,
     Client,
     CollaborationBridge,
@@ -53,6 +56,7 @@ from switch_core.db.models import (
     room_documents,
     room_packages,
     room_references,
+    room_user_skills,
 )
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.invitation_store import InvitationStore
@@ -548,6 +552,12 @@ class World:
             "room_reference", self.room, self.reference, room_references, "reference_id"
         )
 
+    async def room_skill(self) -> str:
+        """The room, with the owner's skill on it."""
+        return await self._linked(
+            "room_skill", self.room, self.skill, room_user_skills, "skill_id"
+        )
+
     async def room_document(self) -> str:
         return await self._linked(
             "room_document", self.room, self.document, room_documents, "document_id"
@@ -990,6 +1000,47 @@ class World:
 
         return str(await self._once("managed_agent", make))
 
+    async def agent_secret(self) -> str:
+        """A secret of the owner's, given to no agent."""
+
+        async def make(session: AsyncSession) -> str:
+            secret = AgentSecret(
+                owner_user_id=self.owner_id,
+                name=self.name("secret"),
+                note="",
+                expires_at=None,
+            )
+            session.add(secret)
+            await session.flush()
+            return secret.id
+
+        return str(await self._once("agent_secret", make))
+
+    async def granted_secret(self) -> str:
+        """The owner's secret, given to their managed agent on its machine.
+        The sealed value is a stand-in: Core never opens one."""
+        secret_id = await self.agent_secret()
+        agent_id = await self.managed_agent()
+        controller_id = await self.controller()
+
+        async def make(session: AsyncSession) -> str:
+            session.add(
+                AgentSecretGrant(
+                    secret_id=secret_id,
+                    agent_id=agent_id,
+                    controller_id=controller_id,
+                    name=self.name("secret"),
+                    delivery="env",
+                    scope={},
+                    sealed={},
+                    granted_by=self.owner_id,
+                )
+            )
+            await session.flush()
+            return secret_id
+
+        return str(await self._once("granted_secret", make))
+
     async def connection(self) -> str:
         """The owner's GitHub connection, the one every world shares: a person
         holds one connection to each service."""
@@ -1082,3 +1133,42 @@ class World:
     async def oauth_install(self) -> str:
         """The workspace's Slack install (`harness.Installs`)."""
         return "s1"
+
+    # ── Skills ───────────────────────────────────────────────────────────
+
+    async def skill_slug(self) -> str:
+        return f"matrix-skill-{self.tag.lower().replace('_', '-')}"
+
+    async def skill(self) -> str:
+        """A skill in the owner's library."""
+        if "skill" not in self._made:
+            created = await self._as_owner(
+                "POST",
+                "/gateway/skills",
+                {
+                    "slug": f"owner-skill-{self.tag.lower().replace('_', '-')}",
+                    "description": "Matrix skill.",
+                    "content": "# Matrix skill",
+                },
+            )
+            self._made["skill"] = created["id"]
+        return str(self._made["skill"])
+
+    async def shared_skill(self) -> str:
+        """A skill of the owner's, shared with the workspace."""
+        if "shared_skill" not in self._made:
+            skill_id = await self.skill()
+            await self._as_owner("POST", f"/gateway/skills/{skill_id}/share")
+            self._made["shared_skill"] = skill_id
+        return str(self._made["shared_skill"])
+
+    async def attached_skill(self) -> str:
+        """A skill in the owner's library attached to the owner's agent."""
+        if "attached_skill" not in self._made:
+            agent_id = await self.agent()
+            skill_id = await self.skill()
+            await self._as_owner(
+                "POST", f"/gateway/agents/{agent_id}/skills/{skill_id}"
+            )
+            self._made["attached_skill"] = skill_id
+        return str(self._made["attached_skill"])

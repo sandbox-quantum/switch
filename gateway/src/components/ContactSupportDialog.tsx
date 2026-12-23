@@ -14,7 +14,8 @@ import {
 } from "@mui/material";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { ApiError, sendSupportRequest } from "../data/api";
+import { accountClient } from "../data/clients";
+import { ApiError } from "../data/gatewayCall";
 import { useAuth } from "../data/AuthContext";
 
 /** Where to write when the dialog can't send, when the session does not say
@@ -143,7 +144,7 @@ export default function ContactSupportDialog({
     if (!ready) return;
     setPhase({ kind: "sending" });
     try {
-      await sendSupportRequest({
+      await accountClient.sendSupportRequest({
         subject: subject.trim(),
         message: message.trim(),
         // The path alone: a query or fragment may carry what is not ours to send.
@@ -201,7 +202,7 @@ export default function ContactSupportDialog({
         <>
           <DialogContent>
             <Stack spacing={2}>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Tell us what's going on and the Switch team will reply by
                 e-mail.
               </Typography>
@@ -258,7 +259,7 @@ export default function ContactSupportDialog({
                 }}
                 slotProps={{ htmlInput: { maxLength: MESSAGE_MAX } }}
               />
-              <Typography variant="caption" color="text.secondary">
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
                 We'll include{" "}
                 {workspace ? `your workspace (${workspace})` : "your workspace"}{" "}
                 and the page you're on, to help us look into it.

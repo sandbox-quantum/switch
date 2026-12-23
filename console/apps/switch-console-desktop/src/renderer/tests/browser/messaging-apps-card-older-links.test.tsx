@@ -50,7 +50,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1', serverIdFor: () => 'srv-1' },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope: () => isAdmin.value,
+  mayConnectMessagingApp: () => isAdmin.value,
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { servers: [], statusFor: () => null },
@@ -77,9 +77,11 @@ function bridge(id: string, displayName: string): RemoteBridge {
     homeUrl: null,
     channelCreationSupported: true,
     canCreateChannels: true,
+    channelCreationBlocker: null,
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,
+    agentBotsOwner: null,
     teamPlacementSupported: false,
     channelIdsRefused: null,
     privateChannels: null,

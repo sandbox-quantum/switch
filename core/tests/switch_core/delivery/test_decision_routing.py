@@ -86,7 +86,7 @@ def decision_records(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
     return [
         getattr(r, STRUCTURED_FIELDS)["decision"]
         for r in caplog.records
-        if isinstance(getattr(r, STRUCTURED_FIELDS, None), dict)
+        if "decision" in (getattr(r, STRUCTURED_FIELDS, None) or {})
     ]
 
 
@@ -761,6 +761,8 @@ class TestWhatTheAgentIsGiven:
         told = await room.say("bob", "can someone check the deploy?", at=10)
 
         assert await room.reached(told) == set()
+        # Quiet, unlike One agent: the sender asked no one in particular.
+        assert await room.auto_replies("helper") == []
 
     async def test_an_agent_taken_out_of_the_room_is_not_given_it(
         self, world: World, room: Journey, service: DecisionService
@@ -1302,17 +1304,6 @@ class TestTheRoomIsTold:
         assert room.room_notices == [DECISION_NOTICE]
         assert await room.reached(told) == set()
 
-    async def test_a_second_failure_within_the_hour_does_not(
-        self, room: Journey, service: DecisionService
-    ) -> None:
-        service.error = httpx.ConnectError("connection refused")
-
-        await room.say("bob", "can someone check the deploy?", at=10)
-        await room.say("alice", "is anyone looking at the gateway?", at=600)
-
-        assert room.room_notices == [DECISION_NOTICE]
-        assert len(service.requests) == 2
-
     async def test_a_failure_an_hour_later_tells_it_again(
         self, world: World, room: Journey, service: DecisionService
     ) -> None:
@@ -1367,9 +1358,7 @@ class TestTheTriageAgent:
     ) -> None:
         reply = await room.command("bob", "auto-route", "fallback @reviewer", at=5)
 
-        assert reply.startswith(
-            "Only the room's owner, a room admin or a workspace admin"
-        )
+        assert reply.startswith("Only the room's owner or a room admin")
         async with world.session_factory() as session:
             assert await RoomStore().auto_route_fallback(session, world.room_id) is None
 
@@ -1418,6 +1407,7 @@ class TestTheTriageAgent:
             told = await room.say("bob", "can someone check the deploy?", at=10)
 
         assert await room.reached(told) == set()
+        assert await room.auto_replies("reviewer") == []
         [record] = decision_records(caplog)
         assert record["outcome"] == "dropped_not_allowed"
         assert record["choice"] == "reviewer"

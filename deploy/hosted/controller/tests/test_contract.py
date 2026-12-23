@@ -194,3 +194,13 @@ def test_each_bad_sample_has_its_own_name():
     """Two bad samples of one name would write one file, and the earlier would silently go."""
     slugs = [bad.slug for bad in contract.BAD]
     assert len(slugs) == len(set(slugs)), sorted({s for s in slugs if slugs.count(s) > 1})
+
+
+def test_an_entry_matching_only_some_lines_never_hides_the_others(monkeypatch):
+    """The catch-all `Box operator ALERT` entry matches only lines that carry `removal` or `retired`
+    (`only_with_any_of`): a rollback alert line left out of the catalogue must still be caught."""
+    gone = "Box operator ALERT: boxes moved back from the target didn't come ready on their old image either"
+    monkeypatch.setattr(
+        contract, "LOG_LINES", [line for line in contract.LOG_LINES if line["words"] != gone]
+    )
+    assert any(gone[:40] in p for p in contract.log_lines_problems(SRC))

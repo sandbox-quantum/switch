@@ -4,7 +4,7 @@ import type {
   DecisionSettingsInput,
   DecisionTestInput,
 } from '@switch-console/chat-ui/contracts/decision-routing';
-import type { DefaultRoutingMode } from '@switch-console/chat-ui/contracts/room-settings';
+import type { DefaultRoutingMode } from '@switch-console/switch-client/contracts/room-settings';
 import {
   fetchDecisionSettings,
   fetchDefaultRouting,

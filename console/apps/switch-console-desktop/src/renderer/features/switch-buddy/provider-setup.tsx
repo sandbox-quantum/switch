@@ -4,6 +4,10 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TermInfo } from '@switch-console/chat-ui/primitives/term-info';
 import { CircleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
+import { offersKeyForm } from '@renderer/features/machines/this-computer-key-form';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
+import { requireProvider } from '@shared/core/providers/agent-provider-registry';
+import { BuddyKeyForm } from './buddy-key-form';
 import { ComputerNote, ProviderCard, SelectedPanel } from './provider-cards';
 import { type SetupBusy, useProviderSetup } from './use-provider-setup';
 import type { ThisComputerFollowed } from './use-this-computer';
@@ -16,7 +20,8 @@ import type { ThisComputerFollowed } from './use-this-computer';
  * follows this computer does not check it a second time, and the providers
  * it already found are not checked again. `handOff`, where set, takes the
  * provider picked to the page that sets buddy up, rather than creating buddy
- * here.
+ * here. `startWith`, where set, is a provider the person already chose to
+ * start with: it is started as soon as it is ready here.
  */
 export const ProviderSetup = observer(function ProviderSetup({
   serverId,
@@ -24,14 +29,18 @@ export const ProviderSetup = observer(function ProviderSetup({
   onCreated,
   handOff,
   thisComputer,
+  startWith,
 }: {
   serverId: string;
   workspaceId: string;
   onCreated: (agent: { agentId: string; name: string }) => void;
   handOff: ((providerId: string) => void) | null;
   thisComputer: ThisComputerFollowed;
+  startWith: string | null;
 }) {
   const computer = thisComputer.state;
+  // The key form comes with the server's `additional_agent_providers` flag (`offersKeyForm`).
+  const flags = useFeatureFlags(serverId);
   const setup = useProviderSetup({
     serverId,
     workspaceId,
@@ -41,6 +50,7 @@ export const ProviderSetup = observer(function ProviderSetup({
     known: thisComputer.providers,
     recheck: thisComputer.recheck,
     turnOn: thisComputer.turnOn,
+    startWith,
   });
   // What the selected provider needs, unless this computer cannot be read at all.
   const selected = computer.kind === 'failed' ? null : setup.selected;
@@ -86,6 +96,20 @@ export const ProviderSetup = observer(function ProviderSetup({
             onInstall={() => void setup.install(selected)}
             installFailed={setup.installFailed === selected.id}
             onCheckAgain={() => void setup.checkAgain()}
+            keyForm={
+              offersKeyForm(selected.id, flags) ? (
+                <BuddyKeyForm
+                  key={selected.id}
+                  serverId={serverId}
+                  provider={selected.id}
+                  providerName={selected.name}
+                  computer={computer}
+                  turnOn={thisComputer.turnOn}
+                  open={!requireProvider(selected.id).consoleSignIn}
+                  onSignedIn={() => void setup.checkAgain()}
+                />
+              ) : null
+            }
           />
           {setup.error && <SetupError message={setup.error} />}
         </ProviderActionPanel>

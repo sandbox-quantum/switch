@@ -21,6 +21,8 @@ const PROVIDERS: readonly TelemetryProvider[] = [
   'droid',
   'cline',
   'junie',
+  'hermes',
+  'muse',
 ];
 
 /** A provider id as telemetry may carry it: one of these, else `none`. */

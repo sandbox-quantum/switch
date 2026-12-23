@@ -25,6 +25,8 @@ from switch_core.config import (
     deprecated_env_names,
 )
 from switch_core.keys import Keyring
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
 
@@ -117,6 +119,75 @@ async def test_the_upload_route_takes_the_upload_cap() -> None:
     assert elsewhere.status_code == 413
 
 
+async def test_the_plugin_relay_takes_its_own_cap() -> None:
+    app = _echo_app()
+
+    @app.post("/plugins/v1/stores/p1/items/d/versions")
+    async def relayed(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    guarded = BodyLimit(
+        app,
+        request_max_bytes=REQUEST_CAP,
+        upload_max_bytes=UPLOAD_CAP,
+        plugin_relay_max_bytes=16 * 1024,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url="http://test"
+    ) as client:
+        within = await client.post(
+            "/plugins/v1/stores/p1/items/d/versions", content=b"x" * 12 * 1024
+        )
+        over = await client.post(
+            "/plugins/v1/stores/p1/items/d/versions", content=b"x" * (16 * 1024 + 1)
+        )
+    assert within.json() == {"size": 12 * 1024}
+    assert over.status_code == 413
+
+
+async def test_a_kept_store_and_a_package_upload_take_the_relays_cap() -> None:
+    app = _echo_app()
+    gateway = FastAPI()
+
+    @app.post("/plugins/v1/kept/p1/items/d/versions")
+    async def kept(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    @app.post("/plugins/v1/packages")
+    async def published(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    @gateway.post("/plugins/packages")
+    @gateway.post("/plugins/other")
+    async def package(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    app.mount("/gateway", gateway)
+    guarded = BodyLimit(
+        app,
+        request_max_bytes=REQUEST_CAP,
+        upload_max_bytes=UPLOAD_CAP,
+        plugin_relay_max_bytes=16 * 1024,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url="http://test"
+    ) as client:
+        for path in (
+            "/plugins/v1/kept/p1/items/d/versions",
+            "/plugins/v1/packages",
+            "/gateway/plugins/packages",
+        ):
+            within = await client.post(path, content=b"x" * 12 * 1024)
+            over = await client.post(path, content=b"x" * (128 * 1024))
+            assert within.json() == {"size": 12 * 1024}, path
+            assert over.status_code == 413, path
+        # No other gateway route is given the room.
+        elsewhere = await client.post(
+            "/gateway/plugins/other", content=b"x" * 12 * 1024
+        )
+    assert elsewhere.status_code == 413
+
+
 async def test_a_body_streamed_to_a_mounted_app_is_cut_off_at_the_cap() -> None:
     app = FastAPI()
     gateway = FastAPI()
@@ -178,6 +249,11 @@ class _Config:
     agent_open_limit = 8
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
+    plugin_relay_max_bytes = 50 * 1024 * 1024
+    skill_limits = DEFAULT_SKILL_LIMITS
+    skill_piece_digest_cache_entries = 20_000
+    skill_storage_settings = SkillStorageSettings()
+    feature_flags: dict[str, bool] = {}
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None
@@ -252,6 +328,14 @@ class _Protocol:
             agent_media_max_bytes=max_bytes,
             media_max_bytes_per_post=max_post_bytes,
         )
+
+        async def _refresh(_agent_id: str) -> None:
+            return None
+
+        self.connections = SimpleNamespace(
+            live_in_room=lambda _a, _r: True,
+            refresh=_refresh,
+        )
         self.sent: list[list[tuple[bytes, str, str]]] = []
 
     async def send_media(
@@ -262,6 +346,7 @@ class _Protocol:
         *,
         caption: str | None,
         thread_id: str | None,
+        extra_content: dict[str, object] | None = None,
     ) -> dict[str, object]:
         self.sent.append(files)
         return {"event_id": "$e1"}
@@ -326,3 +411,92 @@ async def test_an_oversize_part_is_not_read_whole() -> None:
     assert refused.value.filename == "big.bin"
     # One chunk at most went past the limit.
     assert source.tell() <= limit + 64 * 1024
+
+
+def test_helm_skill_limits_render_as_decimal_integers() -> None:
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import yaml
+
+    from switch_core.config import SwitchConfig
+
+    repo_root = Path(__file__).resolve().parents[3]
+    helpers = (
+        repo_root / "deploy/remote/helm/switch/templates/_helpers.tpl"
+    ).read_text(encoding="utf-8")
+
+    expected_vars = (
+        "SKILL_UPLOAD_MAX_BYTES",
+        "SKILL_MAX_BYTES",
+        "SKILL_MAX_FILE_BYTES",
+        "SKILL_MAX_TOTAL_BYTES",
+        "SKILL_MAX_EXTRA_FILES",
+        "SKILL_MAX_PER_AGENT",
+    )
+    for var in expected_vars:
+        match = re.search(rf"- name: {var}\n\s+value:\s*(.+)", helpers)
+        assert match is not None, f"{var} missing from _helpers.tpl"
+        expr = match.group(1)
+        assert (
+            'include "switch.skillLimitInt"' in expr
+            or "| int64 | quote" in expr
+            or 'printf "%d"' in expr
+        ), (
+            f"{var} must format as integer to avoid Helm float64 scientific notation: {expr}"
+        )
+
+    # Confirm SwitchConfig rejects Helm's float64 scientific notation while accepting integer strings.
+    base_kwargs = {
+        "db_host": "localhost",
+        "db_port": "5432",
+        "db_user": "switch",
+        "db_password": "pw",
+        "db_name": "switch",
+        "id_server_name": "example.com",
+        "agent_registration_token": "tok",
+        "secret_keys": "k1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "gateway_admin_email": "admin@example.com",
+        "gateway_admin_password": "password123456",
+        "controller_token_secret": "b" * 32,
+    }
+    valid = SwitchConfig.model_validate(
+        {**base_kwargs, "skill_upload_max_bytes": "26214400"}
+    )
+    assert valid.skill_upload_max_bytes == 26214400
+    with pytest.raises(Exception, match="skill_upload_max_bytes"):
+        SwitchConfig.model_validate(
+            {**base_kwargs, "skill_upload_max_bytes": "2.62144e+07"}
+        )
+
+    if shutil.which("helm") is not None:
+        rendered = subprocess.run(
+            [
+                "helm",
+                "template",
+                "test-rel",
+                str(repo_root / "deploy/remote/helm/switch"),
+                "-f",
+                str(repo_root / "deploy/remote/helm/render-check-values.yaml"),
+                "-s",
+                "templates/switch-core/deployment.yaml",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        doc = yaml.safe_load(rendered)
+        envs = {
+            e["name"]: e["value"]
+            for e in doc["spec"]["template"]["spec"]["containers"][0]["env"]
+            if e["name"].startswith("SKILL_")
+        }
+        assert "SKILL_UPLOAD_MAX_BYTES" in envs
+        for k, v in envs.items():
+            assert isinstance(v, str) and v.isdigit(), f"{k}={v!r} is not a decimal int"
+        parsed = SwitchConfig.model_validate(
+            {**base_kwargs, **{k.lower(): v for k, v in envs.items()}}
+        )
+        assert parsed.skill_upload_max_bytes == int(envs["SKILL_UPLOAD_MAX_BYTES"])

@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.config import UPLOAD_FORM_OVERHEAD_BYTES, SwitchConfig
 from switch_core.gateway.ui import (
     PAGE_PATHS,
     GatewayUi,
@@ -28,6 +29,8 @@ from switch_core.keys import Keyring
 from switch_core.observability.catalogue import HTTP_REQUESTS
 from switch_core.observability.http import GATEWAY_UI_ROUTE, MetricsMiddleware
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
 
@@ -149,6 +152,9 @@ def test_the_page_list_is_exactly_the_dashboards_routes() -> None:
         "/agents",
         "/agents/4b1d",
         "/workspace",
+        "/open/rooms",
+        "/open/agent/a-1",
+        "/open/messaging-apps/connect",
     ],
 )
 def test_a_dashboard_path_is_a_page(path: str) -> None:
@@ -167,6 +173,8 @@ def test_a_dashboard_path_is_a_page(path: str) -> None:
         "/v1/management/controllers",
         "/version",
         "",
+        "/open",
+        "/opened/rooms",
     ],
 )
 def test_any_other_path_is_not_a_page(path: str) -> None:
@@ -180,6 +188,11 @@ def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
         agent_open_limit = 8
         request_max_bytes = 4 * 1024 * 1024
         upload_max_bytes = 64 * 1024 * 1024
+        plugin_relay_max_bytes = 50 * 1024 * 1024
+        skill_limits = DEFAULT_SKILL_LIMITS
+        skill_piece_digest_cache_entries = 20_000
+        skill_storage_settings = SkillStorageSettings()
+        feature_flags: dict[str, bool] = {}
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None
@@ -469,3 +482,28 @@ def test_the_gateway_containers_nginx_caches_like_switch_core(config: Path) -> N
         text,
     )
     assert "add_header Cache-Control $gateway_cache_control always;" in text
+
+
+@pytest.mark.parametrize("config", _NGINX_CONFIGS, ids=lambda p: p.name)
+def test_the_gateway_containers_nginx_lets_a_chat_attachment_through(
+    config: Path,
+) -> None:
+    """nginx refuses a body over 1 MiB unless a location says otherwise, and
+    answers 413 itself. The chat attachment route must take what switch-core
+    takes by default, so the refusal a person sees is switch-core's."""
+    match = re.search(
+        r"location ~ \^/gateway/chats/\[\^/\]\+/attachments\$ \{\s*"
+        r"client_max_body_size (\d+)m;",
+        config.read_text(),
+    )
+    assert match, f"{config.name} sets no body size for chat attachments"
+    fields = SwitchConfig.model_fields
+    switch_core_takes = (
+        min(
+            fields["media_max_bytes_per_post"].default,
+            fields["agent_media_max_files"].default
+            * fields["agent_media_max_bytes"].default,
+        )
+        + UPLOAD_FORM_OVERHEAD_BYTES
+    )
+    assert int(match.group(1)) * 1024 * 1024 >= switch_core_takes

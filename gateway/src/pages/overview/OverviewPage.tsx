@@ -12,8 +12,11 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import { fetchMembers, loadAgents, loadRooms } from "../../data/api";
-import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
+import { workspaceClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { roomsClient } from "../../data/clients";
+import { buddySetupOffered } from "../../data/capabilities";
+import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf, roomsInScope } from "../../data/listScope";
 import { GET_STARTED } from "../get-started/paths";
 import { EM_DASH } from "../../theme/format";
@@ -22,6 +25,11 @@ import { ROOMS_LIST_PATH } from "../rooms/roomsListPath";
 import { useLoad } from "../workspace/useLoad";
 import { BuddyHome } from "./BuddyHome";
 import { report } from "../../telemetry/report";
+
+const listAgentEntries = () => agentDirectory.listEntries();
+
+/** Module-level, so `useLoad` gets the same loader on every render. */
+const listRooms = () => roomsClient.list({ includeArchived: false });
 
 interface Count {
   value: number | null;
@@ -45,7 +53,7 @@ function CountCard({
   return (
     <Card sx={{ flex: "1 1 200px", minWidth: 200 }}>
       <CardActionArea component={RouterLink} to={to} sx={{ height: "100%", p: 2 }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between">
+        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between" }}>
           <Typography component="span" variant="subtitle1" sx={{ fontWeight: 600 }}>
             {label}
           </Typography>
@@ -105,9 +113,9 @@ function Counts({
   scope: ListScope;
   setupOffered: boolean;
 }) {
-  const agents = useLoad(loadAgents);
-  const rooms = useLoad(loadRooms);
-  const loadMembers = useCallback(() => fetchMembers(tenantId), [tenantId]);
+  const agents = useLoad(listAgentEntries);
+  const rooms = useLoad(listRooms);
+  const loadMembers = useCallback(() => workspaceClient.members(tenantId), [tenantId]);
   const members = useLoad(loadMembers);
   const caption = scope === "yours" ? "Yours" : null;
   // Get started ends with the person's first agent, as a first visit decides.
@@ -121,7 +129,7 @@ function Counts({
           <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
             Finish getting started
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
             Meet switch-buddy, your first agent, and connect the AI provider it runs on.
           </Typography>
           <Button
@@ -167,7 +175,7 @@ export default function OverviewPage() {
   const tenant = session?.tenant;
   if (!session || !tenant) return <CircularProgress />;
   const managementOffered = capabilities.features[AGENT_MANAGEMENT] === true;
-  const setupOffered = capabilities.features[HOSTED_AGENTS] === true && managementOffered;
+  const setupOffered = buddySetupOffered(capabilities);
   if (web) return <BuddyHome web={web} managementOffered={managementOffered} setupOffered={setupOffered} />;
   // A role can change while the page is open (the session is read again when
   // the tab comes back), and the server lists an admin rooms it hides from a

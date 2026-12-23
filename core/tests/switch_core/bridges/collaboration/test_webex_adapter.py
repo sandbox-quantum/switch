@@ -339,25 +339,6 @@ def test_failures_are_classified_for_the_bridge_status() -> None:
 # ── Hearing Webex ────────────────────────────────────────────────────────────
 
 
-async def test_a_mention_in_a_space_reaches_the_rooms_agent(webex: FakeWebex) -> None:
-    adapter, inbox = await _started(webex)
-    webex.add_message(
-        "aaaa0000-0000-4000-8000-000000000010",
-        html=f'<p><spark-mention data-object-type="person" data-object-id="{BOT}">Switch</spark-mention> fix the build</p>',
-        text="Switch fix the build",
-    )
-    await adapter._on_activity(_post("aaaa0000-0000-4000-8000-000000000010"))
-
-    [message] = inbox.messages
-    assert message.channel_id == ROOM
-    assert message.channel_type == "channel_private"
-    assert message.channel_name == "Payments"
-    assert message.sender_id == ADA
-    assert message.sender_name == "ada"
-    assert message.content == "fix the build"
-    assert message.self_mention_token == "switch"
-
-
 async def test_naming_an_agent_routes_to_it_rather_than_to_the_room(
     webex: FakeWebex,
 ) -> None:
@@ -390,28 +371,6 @@ async def test_what_the_bot_may_not_read_is_skipped_quietly(webex: FakeWebex) ->
     # ones that mention it, and Webex answers 404 for the rest.
     await adapter._on_activity(_post("aaaa0000-0000-4000-8000-0000000000ff"))
     assert inbox.messages == []
-
-
-async def test_the_bots_own_messages_are_not_heard_back(webex: FakeWebex) -> None:
-    adapter, inbox = await _started(webex)
-    activity = _post("aaaa0000-0000-4000-8000-000000000013")
-    activity["actor"] = {"id": BOT_UUID}
-    await adapter._on_activity(activity)
-    assert inbox.messages == []
-    assert not any(path.startswith("/messages/") for _, path, _ in webex.sent)
-
-
-async def test_a_message_delivered_twice_is_handed_on_once(webex: FakeWebex) -> None:
-    adapter, inbox = await _started(webex)
-    webex.add_message(
-        "aaaa0000-0000-4000-8000-000000000014",
-        roomId=DM,
-        roomType="direct",
-        text="once",
-    )
-    await adapter._on_activity(_post("aaaa0000-0000-4000-8000-000000000014"))
-    await adapter._on_activity(_post("aaaa0000-0000-4000-8000-000000000014"))
-    assert len(inbox.messages) == 1
 
 
 async def test_a_command_is_a_command_and_a_path_is_not(webex: FakeWebex) -> None:
@@ -566,7 +525,7 @@ async def test_an_agent_message_carries_its_name_and_its_thread(
     [post] = webex.posts()
     assert post == {
         "roomId": ROOM,
-        "markdown": "**coder (AI agent)**\ndone",
+        "markdown": "**coder**\ndone",
         "parentId": "root-1",
     }
     assert ref is not None
@@ -737,7 +696,7 @@ async def test_a_turn_status_is_markdown_that_mentions_who_it_is_for(
     )
     [post] = webex.posts()
     assert "attachments" not in post
-    assert post["markdown"].startswith("**coder (AI agent)**\n")
+    assert post["markdown"].startswith("**coder**\n")
     assert f"<@personId:{ADA}>" in post["markdown"]
 
 

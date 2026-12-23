@@ -43,6 +43,7 @@ use `tenant_session` and bind the tenant of the row the work is acting on.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import switch_core
@@ -86,11 +87,21 @@ _ALLOWED_MODULES = {
     # workspace: enumerate, then read each one's connections under its own
     # policy, the same shape as service-token upkeep above.
     "switch_core.gateway.connector_apps",
+    # The Switch Trust agent inventory sends each organization's workspaces'
+    # agents to the Switch Trust it connected: enumerate the organizations
+    # and their workspaces, then read each organization's settings and each
+    # workspace's agents under its own policy.
+    "switch_core.trust.inventory",
     # The room routing migration's dry run reports on every workspace's rooms
     # for the operator: enumerate, then read each one's rooms under its own
     # policy in a read-only transaction, the same shape as the Connectors
     # page above.
     "switch_core.routing_migration_dryrun",
+    # The operator skill-storage CLI (`switch-skill-storage`) reports status,
+    # migrates, verifies, and sweeps skill blobs across every workspace:
+    # enumerate workspaces via `all_tenant_ids`, then bind each workspace with
+    # `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Data retention deletes what each workspace no longer keeps, hourly:
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
@@ -182,6 +193,16 @@ _ALLOWED_MODULES = {
     # the tenant it produced, so a wrong answer here is a miss rather than a
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
+    # A plugin's change notice: signed with the secret it shares with Switch,
+    # and naming the plugin by id, or by its slug with the item it is about.
+    # Which workspace holds the plugin (or the item) is read before its secret
+    # can be, and the plugin is then re-read scoped to that workspace, so a
+    # wrong answer is a miss.
+    "switch_core.plugins.items",
+    # The URLs installed plug-ins' screens are served at, read before any
+    # workspace is known (the Origin check, single sign-on's landing): every
+    # workspace listed, each read scoped to it, only URLs kept.
+    "switch_core.plugins.urls",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
     # state, and may reach any process. The state is the one thing that names
@@ -254,8 +275,28 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Every process keeps each workspace's custom connectors in memory, so a
+    # service looked up by slug answers without a read: on boot, reconnect
+    # and each re-check it enumerates the workspaces that have one, then reads
+    # each one's connectors under its own policy, the same shape as the
+    # bindings above.
+    "switch_core.connections.custom",
+    # The operator exporting a single user's data across workspaces: enumerates
+    # tenants with no tenant bound, then reads each workspace under its own
+    # policy (`tenant_session`), the same shape as organization_export.
+    "switch_core.accounts.user_export",
+    # Trial-end data lifecycle enumerates organizations with no tenant bound,
+    # then binds each organization (`organization_session`) to warn admins and
+    # schedule/trigger 30-day purges of unpaid trials.
+    "switch_core.retention.trial_lifecycle",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
+    # An organization invite link stops when its maker stops being the
+    # organization's `org_admin`, whichever of its workspaces it sits in and
+    # whatever their membership there: enumerate the organization's
+    # workspaces, then revoke each one's links with it bound. The WorkOS
+    # mirror calls this with nothing bound at all.
+    "switch_core.invitation_revocation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -277,6 +318,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
     "switch_core.bridges.agent.operations.agent_management",
+    # `request_agent_rule` and `suggest_agent_rule`: agent operations, run
+    # from an authenticated agent call like the two modules above.
+    "switch_core.bridges.agent.operations.rule_links",
     # An agent's risky change is held from its authenticated operation and
     # applied from the owner's `!agent-change` command, which `commands`
     # below runs with the room's tenant bound.
@@ -335,9 +379,6 @@ _RAW_SESSION_FACTORY_MODULES = {
     # theatre. Same shape, and same reasoning, as reading `users`.
     "switch_core.telemetry.deployment",
     "switch_core.telemetry.reporter",
-    # Its own reads are the per-tenant fan-out above; this is the one global
-    # read beside them, the deployment's user count.
-    "switch_core.telemetry.snapshot",
     # A person's milestones: a claim in `telemetry_milestones`, as above,
     # and how old the person's account is, from `users`, which is global too.
     "switch_core.telemetry.milestones",
@@ -345,6 +386,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
     "switch_core.process_lease",
+    # `switch-skill-storage` records instance-wide operator audit events in
+    # `server_audit_events` (global table, no tenant policy) under `no_tenant()`.
+    # Every workspace-scoped query in the module uses `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Which process runs each piece of work that must run once: it reads
     # `switch_core_processes` and claims and releases `ownership_leases`, both
     # tables with no tenant and no policy (`rls_ddl.GLOBAL_TABLES`). One
@@ -422,6 +467,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # deployment and service, shared by every tenant's sign-ins, so read at
     # boot and after the operator changes one, in a session bound to none.
     "switch_core.connections.app_credentials",
+    # Where the Switch Trust agent inventory was sent and what each
+    # workspace's last did there (`trust_inventory_targets`,
+    # `trust_inventory_sent`, in `rls_ddl.GLOBAL_TABLES`): one process sends
+    # it for every organization, and a row outlives the organization it was
+    # sent for. Every organization and workspace it reads is bound.
+    "switch_core.trust.inventory",
     #
     # ── The hosted alerts: raised and cleared as `server_audit_events` rows, decided
     # from `cloud_machines` heartbeats, both tables with no tenant and no
@@ -459,6 +510,22 @@ _RAW_SESSION_FACTORY_MODULES = {
     # the store's `workspaces_on`; the owner notice reads the person and
     # workspace in its own module.
     "switch_core.visibility.box_updates",
+    # An owner's update of their box: its unbound sessions touch only
+    # `box_update_requests` (each press and where it has got to),
+    # `server_audit_events` (who pressed, how it ended), `hosted_migrations`
+    # and `cloud_machines` (sleeping and waking the box), all tables with no
+    # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
+    # interrupted on a session with its workspace bound (`tenant_session`).
+    "switch_core.visibility.box_update_now",
+    # Holding and releasing the wake of a box behind on a critical update:
+    # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
+    # (the updates seen) and `server_audit_events` (its alert), all global.
+    "switch_core.visibility.critical_wake",
+    # The automatic rollback of stuck boxes and Core's no-room retries: unbound
+    # sessions on `cloud_machines` (its marks and retry schedule),
+    # `box_update_targets` (the updates seen) and `server_audit_events` (its
+    # alerts), all global, each machine read again under its lock.
+    "switch_core.visibility.box_rollback",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
@@ -659,14 +726,17 @@ def _calls_session_factory(path: Path) -> bool:
     )
 
 
-def _modules_where(predicate: object, *, skip: Path | None = None) -> set[str]:
+@functools.cache
+def _modules_where(predicate: object, *, skip: Path | None = None) -> frozenset[str]:
+    """Walked and parsed once per (predicate, skip): the tree does not change
+    while the tests run."""
     found = set()
     for path in _PACKAGE_ROOT.rglob("*.py"):
         if skip is not None and path == skip:
             continue
         if predicate(path):  # type: ignore[operator]
             found.add(_module_name(path))
-    return found
+    return frozenset(found)
 
 
 def test_only_the_allowed_modules_reach_the_exemption() -> None:

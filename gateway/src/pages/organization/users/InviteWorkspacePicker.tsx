@@ -9,7 +9,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useId, useState } from "react";
-import type { OrganizationWorkspace } from "../../../data/api";
+import type { OrganizationWorkspace } from "@switch-console/switch-client/contracts/workspace";
 
 /** Which of the organization's workspaces an invite link is for, before the
  * link itself is made (`CreateInvitationDialog`): a link brings someone into
@@ -37,7 +37,7 @@ export default function InviteWorkspacePicker({
     <Dialog open onClose={onClose} maxWidth="xs" fullWidth aria-labelledby={titleId}>
       <DialogTitle id={titleId}>Invite users</DialogTitle>
       <DialogContent>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
           An invite link brings people into one workspace. Org admin is given to someone already
           in the organization, from their row.
         </Typography>

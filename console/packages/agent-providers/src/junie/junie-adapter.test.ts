@@ -1,8 +1,11 @@
 import type * as fs from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { AcpConfigOption } from '../acp/protocol';
-import type { ProviderSessionStartInput } from '../adapter';
+import { type ProviderSessionStartInput, SteerNotSentError, withoutProviderTag } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 
@@ -20,6 +23,9 @@ const junie = {
   authStatuses: [] as Array<Record<string, unknown>>,
   authRequired: false,
   modelOffered: true,
+  modelOption: undefined as AcpConfigOption | undefined,
+  /** Written to standard error before Junie answers `session/new`. */
+  stderr: '',
 };
 const BRAVE_MODE: AcpConfigOption = {
   id: 'brave_mode',
@@ -46,7 +52,7 @@ const MODEL: AcpConfigOption = {
 };
 const configOptions = () => [
   ...(junie.braveMode ? [BRAVE_MODE] : []),
-  ...(junie.modelOffered ? [MODEL] : []),
+  ...(junie.modelOffered ? [junie.modelOption ?? MODEL] : []),
 ];
 
 vi.mock('node:child_process', () => ({
@@ -59,6 +65,7 @@ vi.mock('node:child_process', () => ({
     }));
     server.on('message', (message: { id?: number; method?: string }) => {
       if (message.method !== 'session/new' || message.id === undefined) return;
+      if (junie.stderr) server.stderr.write(junie.stderr);
       if (junie.authRequired) {
         server.send({
           id: message.id,
@@ -92,10 +99,14 @@ const {
   junieMcpServer,
   junieOwnProvider,
   junieReadiness,
+  junieServiceAccount,
   junieSessionReport,
   junieSubagent,
+  parseJunieTaskReply,
   readinessFromAuthStatus,
+  withJunieHome,
 } = await import('./junie-adapter');
+const { EXECUTION_INHERIT_ENV } = await import('../host/agent-env');
 
 beforeEach(() => {
   servers.length = 0;
@@ -108,6 +119,8 @@ beforeEach(() => {
   junie.authStatuses = [];
   junie.authRequired = false;
   junie.modelOffered = true;
+  junie.modelOption = undefined;
+  junie.stderr = '';
 });
 
 async function setup(input: Partial<ProviderSessionStartInput> = {}) {
@@ -138,15 +151,112 @@ const configSet = (server: FakeAppServer, configId: string) =>
     (m) => m.method === 'session/set_config_option' && m.params?.configId === configId
   )?.params;
 
+describe('on an Amazon Bedrock login through the provider gateway', () => {
+  const BEDROCK_MODELS: AcpConfigOption = {
+    id: 'model',
+    type: 'select',
+    currentValue: 'v1:20:proxy:switch-bedrock:claude-opus-5-5',
+    options: [
+      {
+        options: [
+          { value: 'v1:20:proxy:switch-bedrock:claude-haiku-5-5', name: 'Claude Haiku 5.5' },
+          { value: 'v1:20:proxy:switch-bedrock:claude-opus-5-5', name: 'Claude Opus 5.5' },
+        ],
+      },
+    ],
+  };
+  const bedrockEnv = async () => ({
+    HOME: '/home/dev',
+    JUNIE_HOME: await mkdtemp(join(tmpdir(), 'junie-bedrock-test-')),
+    SWITCH_JUNIE_BEDROCK_PROXY: JSON.stringify({
+      name: 'switch-bedrock',
+      kind: 'Bedrock',
+      'api-url': 'http://127.0.0.1:41000',
+      'available-models': ['eu.anthropic.claude-opus-5-5', 'eu.anthropic.claude-haiku-5-5'],
+      headers: ['Authorization: Bearer swpg_placeholder'],
+    }),
+  });
+
+  it("runs the login's own model, named as the login names it", async () => {
+    junie.modelOption = BEDROCK_MODELS;
+    const { server } = await setup({
+      env: await bedrockEnv(),
+      model: { id: 'eu.anthropic.claude-haiku-5-5' },
+    });
+    expect(configSet(server, 'model')).toMatchObject({
+      value: 'v1:20:proxy:switch-bedrock:claude-haiku-5-5',
+    });
+  });
+
+  it("says, in plain words, that a model outside the login's can't run", async () => {
+    junie.modelOption = BEDROCK_MODELS;
+    junie.stderr =
+      'Junie 26.12.1 (4289.3) (pid=25326): log file: /data/agents/watchers/a/junie-home/logs/log-1.log\n';
+    const failure = await setup({
+      env: await bedrockEnv(),
+      model: { id: 'eu.anthropic.claude-sonnet-5-5' },
+    }).then(
+      () => '',
+      (error: Error) => withoutProviderTag(error.message)
+    );
+    expect(failure).toBe(
+      "Could not start Junie: Unavailable model: eu.anthropic.claude-sonnet-5-5\nOn its Amazon Bedrock login Junie runs only the login's model, eu.anthropic.claude-opus-5-5, and the faster one beside it, eu.anthropic.claude-haiku-5-5. Leave the agent's model empty to run on them, or give Junie the Bedrock login again with the model you want."
+    );
+  });
+});
+
 describe('sessions', () => {
-  it('runs junie in ACP mode without update checks, on the environment it was given', async () => {
+  it('runs junie in ACP mode without update checks, with its home in the home it was given', async () => {
     const { server } = await setup();
     expect(spawned.at(-1)).toEqual({
       command: 'junie',
       args: ['--acp=true', '--skip-update-check'],
-      env: { HOME: '/home/dev' },
+      env:
+        process.platform === 'win32'
+          ? { HOME: '/home/dev' }
+          : { HOME: '/home/dev', JUNIE_HOME: join('/home/dev', '.junie') },
     });
     expect(server.received.some((m) => m.method === 'authenticate')).toBe(false);
+  });
+
+  it('points junie at the session skills folder', async () => {
+    const launch = await junieAcp.launch({
+      binaryPath: 'junie',
+      cwd: '/work',
+      env: {},
+      skillsDir: '/session/skills',
+    });
+    expect(launch.args).toEqual([
+      '--acp=true',
+      '--skip-update-check',
+      '--skill-location',
+      '/session/skills',
+    ]);
+  });
+
+  it('keeps a JUNIE_HOME the session was given', async () => {
+    await setup({ env: { HOME: '/home/dev', JUNIE_HOME: '/srv/junie' } });
+    expect(spawned.at(-1)?.env).toEqual({ HOME: '/home/dev', JUNIE_HOME: '/srv/junie' });
+  });
+
+  it("points Junie's home at the session's home rather than the user database's", () => {
+    expect(withJunieHome({ HOME: '/agents/a1/home', PATH: '/bin' }, 'linux')).toEqual({
+      HOME: '/agents/a1/home',
+      PATH: '/bin',
+      JUNIE_HOME: join('/agents/a1/home', '.junie'),
+    });
+    expect(withJunieHome({ HOME: '/agents/a1/home', JUNIE_HOME: ' ' }, 'darwin')).toEqual({
+      HOME: '/agents/a1/home',
+      JUNIE_HOME: join('/agents/a1/home', '.junie'),
+    });
+    expect(withJunieHome({ HOME: '/h', JUNIE_HOME: '/kept' }, 'linux')).toEqual({
+      HOME: '/h',
+      JUNIE_HOME: '/kept',
+    });
+    expect(withJunieHome({ PATH: '/bin' }, 'linux')).toEqual({ PATH: '/bin' });
+    expect(withJunieHome({ HOME: 'C:\\Users\\dev' }, 'win32')).toEqual({
+      HOME: 'C:\\Users\\dev',
+    });
   });
 
   it.each([
@@ -348,6 +458,34 @@ describe('sessions', () => {
     expect(events.at(-1)).toMatchObject({ type: 'session.state.changed', status: 'error' });
   });
 
+  it("says why when Junie cancels a turn on its own after saying what failed (Junie 26.12.1's model error)", async () => {
+    const { adapter, events, server } = await setup();
+    await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'hello' });
+    const prompt = await server.waitFor('session/prompt');
+    const sessionId = (prompt.params as { sessionId: string }).sessionId;
+    server.send({
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'Bedrock: messages.3.content.0: Invalid `signature` in `thinking` block.\n\n',
+          },
+        },
+      },
+    });
+    server.send({ id: prompt.id, result: { stopReason: 'cancelled' } });
+    await flush();
+    expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+      turnId: 't',
+      outcome: 'error',
+      message:
+        'Junie cancelled the turn itself, without being interrupted: Bedrock: messages.3.content.0: Invalid `signature` in `thinking` block.',
+    });
+  });
+
   it.each(['cancel', 'decline'] as const)(
     'reports a turn Junie cancels after an approval was answered %s as an interruption',
     async (decision) => {
@@ -408,6 +546,103 @@ describe('sessions', () => {
   });
 });
 
+describe('messages sent while Junie works', () => {
+  it("steers them into the running turn through Junie's _session/steering", async () => {
+    const { adapter, server } = await setup();
+    expect(adapter.capabilities.steering).toBe(true);
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'run sleep 15, then 2+2' });
+    await server.waitFor('session/prompt');
+    server.reply('_session/steering', { outcome: 'injected' });
+    expect(
+      await adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't2',
+        text: 'also say banana',
+        expectedTurnId: 't1',
+      })
+    ).toEqual({ turnId: 't2', steeredInto: 't1' });
+    expect(server.received.find((m) => m.method === '_session/steering')?.params).toEqual({
+      sessionId: 'native',
+      prompt: [{ type: 'text', text: 'also say banana' }],
+    });
+    expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
+  });
+
+  it('ends a steered turn as answered when Junie dropped the tool call it was making (Junie 26.12.1)', async () => {
+    const { adapter, events, server } = await setup({ runtimeMode: 'full-access' });
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'run sleep 30, then 2+2' });
+    const prompt = await server.waitFor('session/prompt');
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'connect',
+        title: 'switch/connect_to_room',
+        status: 'in_progress',
+        _meta: { is_mcp_tool_call: true },
+      },
+    });
+    await flush();
+    server.reply('_session/steering', { outcome: 'injected' });
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't2',
+      text: 'also say banana',
+      expectedTurnId: 't1',
+    });
+    // One it starts as it takes the message is dropped too.
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'post',
+        title: 'switch/post_message',
+        status: 'in_progress',
+        _meta: { is_mcp_tool_call: true },
+      },
+    });
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '2+2 = 4. banana' },
+      },
+    });
+    server.send({ id: prompt.id, result: { stopReason: 'end_turn' } });
+    await flush();
+    expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+      turnId: 't1',
+      outcome: 'completed',
+    });
+    for (const title of ['switch/connect_to_room', 'switch/post_message'])
+      expect(
+        events.find((e) => e.type === 'item.completed' && e.item.title === title)
+      ).toMatchObject({
+        item: {
+          status: 'failed',
+          text: 'Junie dropped this call when a message was steered into the turn.',
+        },
+      });
+  });
+
+  it('leaves a message to queue when this Junie refuses the steer', async () => {
+    const { adapter, server } = await setup();
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+    await server.waitFor('session/prompt');
+    server.on('message', (message: { id?: number; method?: string }) => {
+      if (message.method !== '_session/steering' || message.id === undefined) return;
+      server.send({ id: message.id, error: { code: -32601, message: 'Method not found' } });
+    });
+    await expect(
+      adapter.sendTurn({ sessionId: 's', turnId: 't2', text: 'now', expectedTurnId: 't1' })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(await adapter.sendTurn({ sessionId: 's', turnId: 't3', text: 'later' })).toEqual({
+      turnId: 't3',
+    });
+    expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
+  });
+});
+
 describe('MCP tool naming', () => {
   const marked = { _meta: { is_mcp_tool_call: true } };
 
@@ -438,6 +673,38 @@ describe('sign-in check', () => {
     const result = await checkAcpSignIn(junieAcp, { ...input, env: { JUNIE_API_KEY: 'perm-x' } });
     expect(result.status).toBe('authenticated');
     expect(spawned).toHaveLength(0);
+  });
+
+  it('takes a JetBrains service account as signed in, and one half of it as unusable', async () => {
+    const account = {
+      JUNIE_SERVICE_ACCOUNT_ID: 'client-id-placeholder',
+      JUNIE_SERVICE_ACCOUNT_SECRET: 'secret-placeholder',
+    };
+    await expect(checkAcpSignIn(junieAcp, { ...input, env: account })).resolves.toMatchObject({
+      status: 'authenticated',
+    });
+    await expect(
+      checkAcpSignIn(junieAcp, {
+        ...input,
+        env: { JUNIE_SERVICE_ACCOUNT_ID: 'client-id-placeholder' },
+      })
+    ).resolves.toMatchObject({ status: 'unconfigured', loginHelps: false });
+    expect(spawned).toHaveLength(0);
+    expect(junieServiceAccount({ ...account, JUNIE_SERVICE_ACCOUNT_SECRET: ' ' })).toBe(
+      'incomplete'
+    );
+    expect(junieServiceAccount({})).toBeUndefined();
+    // A service account and inline proxies set on the machine reach the session, as Junie documents them.
+    for (const name of [
+      'JUNIE_SERVICE_ACCOUNT_ID',
+      'JUNIE_SERVICE_ACCOUNT_SECRET',
+      'JUNIE_WORKSPACE_ID',
+      'JUNIE_PROXY_CONFIG',
+    ])
+      expect(EXECUTION_INHERIT_ENV).toContain(name);
+    expect(
+      parseJunieTaskReply('{"errors":["Cannot find authorization"]}', '', 'service-account').message
+    ).toMatch(/^Junie didn't accept the JetBrains service account it was given/);
   });
 
   it('reads the account from the status Junie publishes for an empty session, never calling authenticate', async () => {

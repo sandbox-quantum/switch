@@ -26,6 +26,12 @@ const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 const MCP_PREFIX = 'mcp__';
 
 /**
+ * The model name the Claude Code CLI gives assistant messages it writes
+ * itself. The SDK does not export it.
+ */
+const SYNTHETIC_MODEL = '<synthetic>';
+
+/**
  * Every mode names its permission mode, so the CLI never falls back to the
  * `defaultMode` in the person's own Claude Code settings: with `auto` there,
  * the CLI settles tool calls before `canUseTool` is asked, and connector tools
@@ -89,6 +95,20 @@ export function toolNameForItem(toolName: string, input: Record<string, unknown>
   return toolName;
 }
 
+/**
+ * What a call is for, in the agent's own words: the `description` Claude gives
+ * a shell command or a subagent. Other tools' `description` inputs are content
+ * (an issue's body, a commit message), not a description of the call.
+ */
+export function toolDescription(
+  toolName: string,
+  input: Record<string, unknown>
+): string | undefined {
+  if (!COMMAND_TOOLS.has(toolName) && !SUBAGENT_TOOLS.has(toolName)) return undefined;
+  const description = stringField(input, 'description')?.trim();
+  return description ? truncate(description) : undefined;
+}
+
 export function toolTitle(toolName: string, input: Record<string, unknown>): string {
   if (COMMAND_TOOLS.has(toolName)) {
     const command = stringField(input, 'command') ?? stringField(input, 'description');
@@ -105,6 +125,18 @@ export function toolTitle(toolName: string, input: Record<string, unknown>): str
   if (WEB_TOOLS.has(toolName)) {
     const target = stringField(input, 'query') ?? stringField(input, 'url');
     return target ? truncate(target) : toolName;
+  }
+  if (toolName === 'Skill') {
+    const raw = stringField(input, 'skill');
+    const skill = raw?.startsWith('switch-skills:') ? raw.slice('switch-skills:'.length) : raw;
+    return skill ? `Skill: ${truncate(skill)}` : toolName;
+  }
+  if (mcpToolParts(toolName)?.tool === 'read_skill') {
+    const name = stringField(input, 'name');
+    const path = stringField(input, 'path');
+    if (name) {
+      return path ? `read_skill: ${truncate(`${name}/${path}`)}` : `read_skill: ${truncate(name)}`;
+    }
   }
   return toolName;
 }
@@ -192,10 +224,11 @@ export function isUsageLimitText(text: string): boolean {
 /**
  * The text of an assistant message the CLI wrote in place of a reply because
  * the account's usage limit was reached, or undefined when it is not one. The
- * CLI marks such a message with `error`; its text is the notice.
+ * CLI marks such a message with `error` or writes it as a synthetic message;
+ * its text is the notice. A model's own reply is never read as one.
  */
 export function usageLimitNotice(message: SDKAssistantMessage): string | undefined {
-  if (message.error === undefined) return undefined;
+  if (message.error === undefined && message.message.model !== SYNTHETIC_MODEL) return undefined;
   const text = assistantText(message);
   return isUsageLimitText(text) ? text : undefined;
 }

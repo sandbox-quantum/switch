@@ -1,6 +1,37 @@
 {
-  "revision": 10,
+  "revision": 22,
   "bodies": {
+    "switch_core.agent_secrets.schemas.CreateSecretRequest": [
+      "expires_at",
+      "name",
+      "note"
+    ],
+    "switch_core.agent_secrets.schemas.PutSecretGrantRequest": [
+      "delivery",
+      "scope",
+      "sealed"
+    ],
+    "switch_core.agent_secrets.schemas.SealedSecret": [
+      "alg",
+      "ciphertext",
+      "ephemeral_key",
+      "key_id",
+      "nonce"
+    ],
+    "switch_core.agent_secrets.schemas.SecretExpiryRequest": [
+      "expires_at"
+    ],
+    "switch_core.agent_secrets.schemas.SecretNoteRequest": [
+      "note"
+    ],
+    "switch_core.agent_secrets.schemas.SecretScope": [
+      "agentId",
+      "controllerId",
+      "delivery",
+      "expiresAt",
+      "name",
+      "secretId"
+    ],
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
       "answers"
@@ -63,15 +94,53 @@
       "replace"
     ],
     "switch_core.gateway.connector_apps.SaveApp": [
+      "choices",
       "client_id",
       "client_secret",
       "private_key",
       "replace"
     ],
     "switch_core.gateway.connector_apps.StartManifest": [
+      "name_tag",
       "only_owner",
       "organization",
       "redirect_url"
+    ],
+    "switch_core.gateway.custom_connectors.AddressBody": [
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.CreateBody": [
+      "api_key",
+      "audience",
+      "auth_type",
+      "category",
+      "description",
+      "header_name",
+      "header_prefix",
+      "icon_data_url",
+      "links",
+      "name",
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.Links": [
+      "documentation",
+      "privacy",
+      "support"
+    ],
+    "switch_core.gateway.custom_connectors.PatchBody": [
+      "audience",
+      "category",
+      "description",
+      "icon_data_url",
+      "links",
+      "name"
+    ],
+    "switch_core.gateway.custom_connectors.TestBody": [
+      "api_key",
+      "auth_type",
+      "header_name",
+      "header_prefix",
+      "url"
     ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",
@@ -89,9 +158,18 @@
       "action",
       "revision"
     ],
+    "switch_core.gateway.hosted_machines.MachineUpdateRequest": [
+      "keep_waiting",
+      "mode",
+      "seen_busy",
+      "target"
+    ],
     "switch_core.gateway.organization_services.SettingBody": [
       "enabled",
       "locked"
+    ],
+    "switch_core.gateway.plugins.RunActionRequest": [
+      "params"
     ],
     "switch_core.gateway.rooms.TemplateAgentBody": [
       "addressing",
@@ -168,8 +246,13 @@
     "switch_core.gateway.schemas.UpdateMeRequest": [
       "name"
     ],
+    "switch_core.gateway.service_connections.DropBody": [
+      "repository_ids"
+    ],
     "switch_core.gateway.service_connections.GrantBody": [
       "access",
+      "allowed_destructive_tools",
+      "destructive_mode",
       "resources",
       "tool_mode",
       "tools"
@@ -194,14 +277,36 @@
     "switch_core.gateway.service_flows.FlowSecret": [
       "completion_secret"
     ],
+    "switch_core.gateway.service_flows.PastedAddress": [
+      "address"
+    ],
     "switch_core.gateway.service_flows.StartFlow": [
       "choices",
       "completion_secret",
+      "level",
       "port",
       "state"
     ],
     "switch_core.gateway.service_flows.StartWebFlow": [
-      "choices"
+      "choices",
+      "level"
+    ],
+    "switch_core.gateway.skills.SkillCreateRequest": [
+      "content",
+      "description",
+      "files",
+      "slug",
+      "title"
+    ],
+    "switch_core.gateway.skills.SkillSharingSetting": [
+      "members_can_share_skills"
+    ],
+    "switch_core.gateway.skills.SkillUpdateRequest": [
+      "content",
+      "description",
+      "files",
+      "slug",
+      "title"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"
@@ -241,6 +346,11 @@
       "provider",
       "skills"
     ],
+    "switch_core.management.schemas.KiroSignInChoice": [
+      "region",
+      "start_url",
+      "via"
+    ],
     "switch_core.management.schemas.PatchManagedAgentRequest": [
       "controller_id",
       "definition",
@@ -253,7 +363,11 @@
     ],
     "switch_core.management.schemas.SkillV1": [
       "content",
+      "files",
       "name"
+    ],
+    "switch_core.management.schemas.StartBrowserLoginRequest": [
+      "kiro"
     ],
     "switch_core.management.schemas.UpdateControllerRequest": [
       "description",
@@ -266,7 +380,7 @@
     "switch_core.management.sealed_logins.PutSealedLoginRequest": [
       "sealed"
     ],
-    "switch_core.management.sealed_logins.SealedLogin": [
+    "switch_core.sealed_envelope.SealedLogin": [
       "alg",
       "ciphertext",
       "ephemeral_key",

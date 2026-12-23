@@ -7,6 +7,7 @@ import {
   type ServiceEndpoint,
   type ServiceRefusal,
   type ServiceTokenAnswer,
+  type WithheldPermission,
 } from './service-access';
 import { redactServiceToken } from './service-credential';
 
@@ -14,6 +15,12 @@ import { redactServiceToken } from './service-credential';
 export const REFRESH_BEFORE_MS = 5 * 60_000;
 /** After a rejected token is replaced, another rejection is not acted on for this long. */
 export const REJECTION_WINDOW_MS = 60_000;
+/**
+ * After a token made without a permission is replaced on the service saying
+ * it cannot do something, another such report is not acted on for this long:
+ * as long as Switch keeps what an installation accepted.
+ */
+export const INSUFFICIENT_WINDOW_MS = 5 * 60_000;
 /** Left on a cached token for it to be handed out while Switch cannot issue another. */
 const STILL_USABLE_MS = 60_000;
 /** A cached token's grant is read again at most this often, when the token is asked for. */
@@ -32,6 +39,16 @@ export const GRANT_CHECK_MS = 30_000;
  * refusal. Only one such report a minute per service is acted on, so a token
  * the service keeps refusing does not turn into a token issued per command.
  *
+ * A token can be made without a permission its grant asks for, where the
+ * App or its installation does not have it yet (`withheld`). When a helper
+ * reports the service said such a token cannot do something (`gh` told
+ * "Resource not accessible by integration"), Switch is asked for another, and
+ * it replaces the token only if it was made with different permissions:
+ * otherwise, or if Switch can't issue one, the token that works is kept, so
+ * the helper hands out the same one and says nothing. Only one such report
+ * every five minutes per service is acted on; a token made with everything its
+ * grant asks for is kept, since another would be no different.
+ *
  * A widened grant revokes nothing, so its cached token would keep the old
  * reach until it expired. When a cached token is asked for, the agent's grants
  * are read again if they were not in the last half minute, and the token is
@@ -42,6 +59,7 @@ export class AgentServiceTokens {
   private readonly cached = new Map<string, IssuedServiceToken>();
   private readonly issuing = new Map<string, Promise<IssuedServiceToken | ServiceRefusal>>();
   private readonly replacedAt = new Map<string, number>();
+  private readonly reissuedAt = new Map<string, number>();
   private readonly checkedAt = new Map<string, number>();
   private checking: Promise<Map<string, number | undefined>> | null = null;
 
@@ -55,9 +73,23 @@ export class AgentServiceTokens {
     }
   ) {}
 
-  async answer(service: string, rejected: string | null): Promise<ServiceTokenAnswer> {
+  async answer(
+    service: string,
+    rejected: string | null,
+    insufficient: string | null
+  ): Promise<ServiceTokenAnswer> {
     const now = this.deps.now();
     let cached = this.cached.get(service);
+    const reissued = this.reissuedAt.get(service);
+    if (
+      insufficient !== null &&
+      cached?.token === insufficient &&
+      cached.withheld.length > 0 &&
+      (reissued === undefined || now - reissued >= INSUFFICIENT_WINDOW_MS)
+    ) {
+      this.reissuedAt.set(service, now);
+      return this.reissue(service, cached);
+    }
     if (rejected !== null && cached?.token === rejected) {
       const replaced = this.replacedAt.get(service);
       if (replaced !== undefined && now - replaced < REJECTION_WINDOW_MS)
@@ -100,6 +132,55 @@ export class AgentServiceTokens {
   }
 
   /**
+   * Another token in place of `current`, which the service said cannot do
+   * something: the new one where it was made with different permissions or
+   * under another grant, or `current` was rejected meanwhile; otherwise
+   * `current`, which still works (while keeping the new one cached if
+   * `current` needs renewing anyway).
+   */
+  private async reissue(service: string, current: IssuedServiceToken): Promise<ServiceTokenAnswer> {
+    const replacedBefore = this.replacedAt.get(service);
+    let outcome: IssuedServiceToken | ServiceRefusal;
+    try {
+      outcome = await this.issue(service);
+    } catch (error) {
+      outcome = {
+        code: 'unreachable',
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+      };
+    }
+    const currentStillCached = this.replacedAt.get(service) === replacedBefore;
+    if ('token' in outcome) {
+      if (
+        !currentStillCached ||
+        !sameWithheld(outcome.withheld, current.withheld) ||
+        outcome.grantRevision !== current.grantRevision
+      )
+        return tokenAnswer(outcome);
+      if (
+        this.cached.get(service) === outcome &&
+        current.useUntil - this.deps.now() > REFRESH_BEFORE_MS
+      )
+        this.cached.set(service, current);
+      return tokenAnswer(current);
+    }
+    const final = endsServiceUse(outcome.code);
+    if (final) this.cached.delete(service);
+    else if (
+      currentStillCached &&
+      this.cached.get(service) === current &&
+      current.useUntil - this.deps.now() > STILL_USABLE_MS
+    ) {
+      console.warn(
+        `Switch could not issue another ${service} token (${outcome.message}); handing out the current one, which is used until ${new Date(current.useUntil).toISOString()}.`
+      );
+      return tokenAnswer(current);
+    }
+    return { kind: 'refused', code: outcome.code, message: outcome.message, final };
+  }
+
+  /**
    * Whether `token`'s grant is the one it was issued under, read from Switch
    * at most every `GRANT_CHECK_MS` per service. While the grants cannot be
    * read the token stands, with a warning, as it would until it expired.
@@ -117,7 +198,7 @@ export class AgentServiceTokens {
       revisions = await this.readRevisions();
     } catch (error) {
       console.warn(
-        `Switch could not be reached to check this agent's ${service} grant (${error instanceof Error ? error.message : String(error)}); handing out the current token, which expires at ${new Date(token.expiresAt).toISOString()}.`
+        `Switch could not confirm this agent's ${service} grant (${error instanceof Error ? error.message : String(error)}); handing out the current token, which expires at ${new Date(token.expiresAt).toISOString()}.`
       );
       return true;
     }
@@ -156,6 +237,21 @@ export class AgentServiceTokens {
   }
 }
 
+function sameWithheld(a: WithheldPermission[], b: WithheldPermission[]): boolean {
+  const key = (list: WithheldPermission[]) =>
+    JSON.stringify(
+      list
+        .map((entry) => [entry.permission, entry.given])
+        .sort((x, y) => String(x[0]).localeCompare(String(y[0])))
+    );
+  return key(a) === key(b);
+}
+
 function tokenAnswer(token: IssuedServiceToken): ServiceTokenAnswer {
-  return { kind: 'token', token: token.token, expiresAt: new Date(token.expiresAt).toISOString() };
+  return {
+    kind: 'token',
+    token: token.token,
+    expiresAt: new Date(token.expiresAt).toISOString(),
+    missing: token.missingRepositories,
+  };
 }

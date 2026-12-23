@@ -529,8 +529,9 @@ function addressedServerKind(url: string): TelemetryServerKind {
  * "First" means the first that can actually be opened, where there is one: a
  * withdrawn membership and an unmatched placeholder are both refused by the
  * gateway, and landing on either is not a wrong guess a click corrects. Where
- * there is no such workspace it still picks, for the same reason it does not
- * refuse a choice between several — the seam says why on the first call.
+ * there is no such workspace it selects none and leaves the selection where it
+ * was, without refusing, for the same reason it does not refuse a choice
+ * between several.
  */
 export async function setActiveServerId(id: string): Promise<void> {
   const server = await getServer(id);
@@ -545,7 +546,10 @@ export async function setActiveServerId(id: string): Promise<void> {
   const openable = found.find(
     (candidate) => workspaceUnavailability(candidate, found.length) === null
   );
-  await setActiveWorkspaceId((openable ?? found[0]!).id);
+  // None can be opened (the account left or was removed from every workspace
+  // it had here): the selection stays where it was rather than landing on a
+  // workspace every call is refused for, with no way back out of it.
+  if (openable) await setActiveWorkspaceId(openable.id);
 }
 
 // ---------------------------------------------------------------------------

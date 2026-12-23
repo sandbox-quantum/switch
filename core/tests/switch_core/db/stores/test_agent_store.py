@@ -1,13 +1,27 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Agent, ApiKey, Client, Room, Task, Tenant, User
+from switch_core.db.models import (
+    Agent,
+    ApiKey,
+    Client,
+    Room,
+    Task,
+    Tenant,
+    TenantNotBoundError,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.tenant_context import no_tenant, tenant_scope
 
 
 async def _make_agent(session: AsyncSession, name: str, *, unique: str = "") -> Agent:
@@ -72,6 +86,40 @@ async def _make_task(
     session.add(task)
     await session.flush()
     return task
+
+
+class TestDeleteWhileAddedToARoom:
+    async def test_a_room_membership_added_while_the_agent_is_deleted_goes_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Another process adds the agent to a room in the moment it is being
+        deleted: the delete waits and takes the membership along, rather than
+        being refused by it."""
+        store = AgentStore()
+        async with session_factory() as session:
+            room = await _make_room(session, "room-racing")
+            agent = await _make_agent(session, "racing")
+            await session.commit()
+            room_id, agent_id = room.id, agent.id
+
+        async with session_factory() as adding:
+            await RoomStore().add_agents(adding, room_id, [agent_id])
+            await adding.flush()
+
+            async def delete_agent() -> None:
+                async with session_factory() as deleting:
+                    await store.delete(deleting, agent_id)
+                    await deleting.commit()
+
+            deletion = asyncio.create_task(delete_agent())
+            await asyncio.sleep(0.5)
+            assert not deletion.done(), "the delete did not wait for the membership"
+            await adding.commit()
+            await asyncio.wait_for(deletion, timeout=10)
+
+        async with session_factory() as verify:
+            assert await verify.get(Agent, agent_id) is None
+            assert await RoomStore().get_agent_ids(verify, room_id) == []
 
 
 class TestDeleteAgentWithTasks:
@@ -196,3 +244,74 @@ class TestGetByNameMultiTenant:
             result = await store.get_by_name_insensitive(verify, "sharedname")
             assert result is not None
             assert result.id == other_id
+
+    async def test_get_all_and_get_by_names_return_only_the_bound_tenants_agents(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = AgentStore()
+        other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            await session.flush()
+            own_id = (await _make_agent(session, "shared-list-name")).id
+            await session.commit()
+
+        async with tenant_session(session_factory, other_tenant) as other_session:
+            other_id = (
+                await _make_agent(other_session, "shared-list-name", unique="other")
+            ).id
+            await other_session.commit()
+
+        async with session_factory() as verify:
+            assert [a.id for a in await store.get_all(verify)] == [own_id]
+            assert [
+                a.id for a in await store.get_by_names(verify, ["shared-list-name"])
+            ] == [own_id]
+            assert [a.id for a in await store.page(verify, after=None, limit=10)] == [
+                own_id
+            ]
+
+        async with tenant_session(session_factory, other_tenant) as verify:
+            assert [a.id for a in await store.get_all(verify)] == [other_id]
+            assert [
+                a.id for a in await store.get_by_names(verify, ["shared-list-name"])
+            ] == [other_id]
+            assert [a.id for a in await store.page(verify, after=None, limit=10)] == [
+                other_id
+            ]
+
+
+class TestAgentStoreQueryTenantScoping:
+    async def test_tenant_scoped_reads_require_bound_tenant(self) -> None:
+        store = AgentStore()
+        mock_session = AsyncMock()
+
+        with no_tenant():
+            with pytest.raises(TenantNotBoundError):
+                await store.get_all(mock_session)
+            with pytest.raises(TenantNotBoundError):
+                await store.get_by_names(mock_session, ["bot"])
+            with pytest.raises(TenantNotBoundError):
+                await store.page(mock_session, after=None, limit=10)
+            with pytest.raises(TenantNotBoundError):
+                await store.get_by_owner(mock_session, "user-1")
+
+    async def test_tenant_scoped_reads_filter_by_ambient_tenant_in_query(self) -> None:
+        store = AgentStore()
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_session.execute.return_value = mock_result
+
+        with tenant_scope("tenant-abc"):
+            await store.get_all(mock_session)
+            await store.get_by_names(mock_session, ["bot"])
+            await store.page(mock_session, after=None, limit=10)
+            await store.get_by_owner(mock_session, "user-1")
+
+        assert mock_session.execute.call_count == 4
+        for call in mock_session.execute.call_args_list:
+            stmt = call[0][0]
+            compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            assert "agents.tenant_id = 'tenant-abc'" in compiled

@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pieceOf, SKILL_INDEX_FILE } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from './log';
 import type { SeparateUsersConfig } from './separate-users';
@@ -113,7 +114,8 @@ beforeEach(() => {
     v: 1,
     user: 'controller',
     uid: process.getuid!(),
-    gid: process.getgid!(),
+    // A group of this user's other than its own, where it has one: the group is seen to change.
+    gid: process.getgroups!().find((group) => group !== process.getgid!()) ?? process.getgid!(),
     dataDir: join(dir, 'data'),
     agentsDir: join(dir, 'agents'),
     agentUsers: 2,
@@ -151,6 +153,13 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
       `/run/credentials/switch-agent-${config.uid}@01.service/relay`
     );
     expect(await runtime.readCredentials('agent-1')).toEqual(RELAY);
+    // Its unit ends its sessions with it: the controller opens their secrets over the hub.
+    expect(runtime.hubSecrets).toBe(true);
+    await runtime.writeCredentials('agent-1', { ...RELAY, controllerId: 'controller-1' });
+    expect(await runtime.readCredentials('agent-1')).toEqual({
+      ...RELAY,
+      controllerId: 'controller-1',
+    });
     expect(readFileSync(join(root, '.switch-agent-id'), 'utf8').trim()).toBe('agent-1');
     const saved = JSON.parse(readFileSync(join(root, 'watcher', 'config.json'), 'utf8'));
     expect(saved.session.agentId).toBe('agent-1');
@@ -181,6 +190,8 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
       ...env,
       COPILOT_GITHUB_TOKEN: 'token-placeholder',
       COPILOT_HOME: '/home/controller/.copilot',
+      // Junie's home then follows the agent's own (`withJunieHome`).
+      JUNIE_HOME: '/home/controller/.junie',
     };
     runtime = makeRuntime();
     await start('agent-1');
@@ -196,6 +207,45 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     await expect(runtime.writeCredentials('agent-3', RELAY)).rejects.toMatchObject({
       reason: 'capacity_exceeded',
     });
+  });
+
+  it('rewrites a running agent host’s config from before skills moved out of it, keeping its identity', async () => {
+    await start('agent-1');
+    const path = join(config.agentsDir, '01', 'watcher', 'config.json');
+    const legacy = JSON.parse(readFileSync(path, 'utf8'));
+    // Inline skills past the 1 MiB it reads: what main wrote.
+    legacy.execution.skills = [{ name: 'big', content: 'x\n'.repeat(800 * 1024) }];
+    writeFileSync(path, JSON.stringify(legacy));
+    expect(statSync(path).size).toBeGreaterThan(1024 * 1024);
+    systemctl.calls.length = 0;
+    const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
+    await runtime.launch('agent-1', template('agent-1', cwd), LAUNCH);
+    expect(systemctl.verbs()).toEqual([]);
+    const after = JSON.parse(readFileSync(path, 'utf8'));
+    expect(after.session.hostId).toBe(legacy.session.hostId);
+    expect(after.execution.skills).toBeUndefined();
+    expect(statSync(path).size).toBeLessThan(1024 * 1024);
+  });
+
+  it("keeps an agent's skill pieces in its own directory, shared read-only with its group", async () => {
+    await start('agent-1');
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    await runtime.skillStore('agent-1').write(piece);
+    const folder = join(config.agentsDir, '01', 'watcher', 'skills', piece.digest);
+    expect(statSync(folder).gid).toBe(config.gid);
+    expect(statSync(join(folder, 'SKILL.md')).mode & 0o040).toBe(0o040);
+    // The config names them beside itself, never inside: an older host reads it.
+    const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
+    const named = template('agent-1', cwd);
+    const index = { skills: [{ name: 'runbook', digest: piece.digest }], own: [0] };
+    named.execution!.skillIndex = index;
+    await runtime.launch('agent-1', named, LAUNCH);
+    const watcher = join(config.agentsDir, '01', 'watcher');
+    expect(
+      JSON.parse(readFileSync(join(watcher, 'config.json'), 'utf8')).execution
+    ).not.toHaveProperty('skillIndex');
+    expect(JSON.parse(readFileSync(join(watcher, SKILL_INDEX_FILE), 'utf8'))).toEqual({ index });
+    expect(statSync(join(watcher, SKILL_INDEX_FILE)).gid).toBe(config.gid);
   });
 
   it('hands a running agent host its new configuration without restarting it', async () => {

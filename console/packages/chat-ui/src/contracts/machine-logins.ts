@@ -1,12 +1,34 @@
+import type {
+  BrowserSignInOptions,
+  KiroSignInChoice,
+} from '@switch-console/switch-client/contracts/management';
+import type { ModelProvider } from '../model/model-key-login';
+
+export type { BrowserSignInOptions, KiroSignInChoice };
+
 /**
  * A provider login to give a machine: a key or token typed in (or a sign-in
  * file picked, `auth-json`), this
  * computer's own sign-in for the provider, read from its file, or (Claude
  * and Antigravity) Google Vertex AI, with a service account key pasted or picked, or this
- * computer's Google application-default sign-in.
+ * computer's Google application-default sign-in, or a model provider's key
+ * (`model-key`): the model provider, the key, and the model, endpoint,
+ * region and (Vertex AI, whose key is a service account key's JSON) project,
+ * each blank where not given; or (Claude) an Amazon Bedrock API key with its
+ * region and maybe a model (`bedrock`).
  */
 export type MachineLoginInput =
   | { source: 'typed'; kind: 'api-key' | 'setup-token' | 'auth-json'; credential: string }
+  | {
+      source: 'model-key';
+      provider: ModelProvider;
+      key: string;
+      model: string;
+      baseUrl: string;
+      region: string;
+      project: string;
+    }
+  | { source: 'bedrock'; key: string; region: string; model: string }
   | { source: 'this-computer' }
   | {
       source: 'vertex';
@@ -33,7 +55,7 @@ export type BrowserSignInState =
  */
 export type BrowserSignInHost = {
   /** Starts it; answers the operation the machine runs it as. */
-  start: () => Promise<string>;
+  start: (options?: BrowserSignInOptions) => Promise<string>;
   read: (operationId: string) => Promise<BrowserSignInState>;
   sendCode: (operationId: string, code: string) => Promise<void>;
   /**

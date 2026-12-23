@@ -19,7 +19,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.audit_history_ddl import WORKSPACE_DELETED_ACTION
@@ -72,6 +72,7 @@ class AuditAction(StrEnum):
     BRIDGE_CREATED = "collaboration_bridge.created"
     BRIDGE_UPDATED = "collaboration_bridge.updated"
     BRIDGE_DEFAULT_SET = "collaboration_bridge.default_set"
+    BRIDGE_RESTARTED = "collaboration_bridge.restarted"
     BRIDGE_DELETED = "collaboration_bridge.deleted"
     # A claim took effect. Once links needed confirming from the account
     # (CHOO-3881), that is when the account confirmed one, not when someone
@@ -92,6 +93,21 @@ class AuditAction(StrEnum):
     SERVICE_CONNECTION_REVOKED = "service.connection_revoked"
     SERVICE_GRANT_SET = "service_grant.set"
     SERVICE_GRANT_REMOVED = "service_grant.removed"
+    # A grant placed again on what its service reaches now: moved to another
+    # installation of a GitHub App, or repositories missing or back.
+    SERVICE_GRANT_PLACED = "service_grant.placed"
+    # Its owner dropped repositories a grant no longer reached.
+    SERVICE_GRANT_REPOSITORIES_DROPPED = "service_grant.repositories_dropped"
+    # A person's own secret, and its grants to their agents; never a value.
+    AGENT_SECRET_CREATED = "agent_secret.created"
+    AGENT_SECRET_UPDATED = "agent_secret.updated"
+    AGENT_SECRET_DELETED = "agent_secret.deleted"
+    AGENT_SECRET_GRANTED = "agent_secret.granted"
+    AGENT_SECRET_REVOKED = "agent_secret.revoked"
+    # An agent asked its owner for a secret (`request_secret`), and the owner
+    # declined it; a request the owner grants is `AGENT_SECRET_GRANTED`.
+    AGENT_SECRET_REQUESTED = "agent_secret.requested"
+    AGENT_SECRET_DECLINED = "agent_secret.declined"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
     # An agent changed another of its owner's agents, or created one, with
     # nobody confirming (`bridges/agent/agent_change_requests.py`).
@@ -107,6 +123,11 @@ class AuditAction(StrEnum):
     AGENT_DELETED = "agent.deleted"
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
+    SKILL_SAVED_BY_AGENT = "skill.saved_by_agent"
+    SKILL_ATTACHED_BY_AGENT = "skill.attached_by_agent"
+    SKILL_DETACHED_BY_AGENT = "skill.detached_by_agent"
+    SKILL_SHARED_BY_AGENT = "skill.shared_by_agent"
+    SKILL_UNSHARED_BY_AGENT = "skill.unshared_by_agent"
     # Switch posted "I was restarted…" in a room as a managed agent: for its
     # controller or for a box that never came back.
     AGENT_RESTART_NOTICE_POSTED = "agent.restart_notice_posted"
@@ -129,6 +150,14 @@ class AuditAction(StrEnum):
     OWNERSHIP_TRANSFERRED = "ownership.transferred"
     ROOM_ADMIN_ADDED = "room_admin.added"
     ROOM_ADMIN_REMOVED = "room_admin.removed"
+    # A workspace admin turned "Members can share skills" on or off
+    # (`details.agents_resynced`: the agents told to fetch their skills again).
+    SKILL_SHARING_ENABLED = "skill_sharing.enabled"
+    SKILL_SHARING_DISABLED = "skill_sharing.disabled"
+    # A workspace admin removed a shared skill from the workspace, with every
+    # copy kept of it. The details name its files and their hashes, never the
+    # content.
+    SKILL_REMOVED_BY_ADMIN = "skill.removed_by_admin"
     RETENTION_POLICY_SET = "retention_policy.set"
     RETENTION_POLICY_CLEARED = "retention_policy.cleared"
     PERSON_ERASURE_REQUESTED = "person_erasure.requested"
@@ -207,6 +236,9 @@ class OrganizationAuditAction(StrEnum):
     SERVICE_CLEARED = "organization.service_cleared"
     GUARDRAILS_CONNECTED = "organization.guardrails_connected"
     GUARDRAILS_DISCONNECTED = "organization.guardrails_disconnected"
+    GUARDRAILS_INSTRUCTIONS_SHARING_CHANGED = (
+        "organization.guardrails_instructions_sharing_changed"
+    )
     # Changes made in a directory kept outside Switch, brought in at sign-in,
     # from its events or by the daily check (`details.source`).
     MEMBER_ADDED_FROM_DIRECTORY = "organization.member_added_from_directory"
@@ -225,6 +257,12 @@ class OrganizationAuditAction(StrEnum):
     DIRECTORY_INVITATION_SENT = "organization.directory_invitation_sent"
     DIRECTORY_INVITATION_RESENT = "organization.directory_invitation_resent"
     DIRECTORY_INVITATION_REVOKED = "organization.directory_invitation_revoked"
+    # One of its admins made or revoked an organization invite link, or
+    # someone joined with one, which added them to the directory
+    # (`gateway/organization_invite_links.py`).
+    INVITE_LINK_CREATED = "organization.invite_link_created"
+    INVITE_LINK_REVOKED = "organization.invite_link_revoked"
+    MEMBER_JOINED_BY_LINK = "organization.member_joined_by_link"
     # Someone finished a second sign-in to the organization's directory to
     # act as one of its admins. No longer recorded: kept so the events
     # recorded before can still be read.
@@ -284,6 +322,9 @@ class ServerAuditAction(StrEnum):
     # What a run of the purge did at WorkOS, or that it could not (no API
     # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
     ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
+    # Operator skill storage commands (`switch-skill-storage migrate/sweep --execute`).
+    SKILL_STORAGE_MIGRATED = "skill_storage.migrated"
+    SKILL_STORAGE_SWEPT = "skill_storage.swept"
     ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
     # The operator exported everything Switch holds for an organization at
     # its owner's request (`accounts/organization_export.py`): the archive's
@@ -343,6 +384,9 @@ class ServerAuditAction(StrEnum):
     # the deadline (`visibility/box_updates.py`). Machine, image and times only.
     HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
     HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
+    # A box's owner pressed Update (`box_update_now`): who, the box's keyed id,
+    # the mode and what came of the press; and each update's outcome.
+    HOSTED_BOX_UPDATE_NOW = "hosted.box_update_now"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the
@@ -435,6 +479,32 @@ async def record_audit_event(
         organization_id=None,
     )
     return event
+
+
+async def seconds_since_last(
+    session: AsyncSession, *, action: AuditAction, target_id: str
+) -> float | None:
+    """How long ago `action` was last recorded on `target_id` in the bound
+    tenant, by the database's clock, or None if it never was.
+
+    Takes a lock on the pair until the caller's transaction ends, so two
+    requests asking at once are answered one after the other and the second
+    sees the event the first recorded."""
+    await session.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtextextended(f"{action.value}:{target_id}", 0)
+            )
+        )
+    )
+    seconds = await session.scalar(
+        select(
+            func.extract(
+                "epoch", func.clock_timestamp() - func.max(AuditEvent.occurred_at)
+            )
+        ).where(AuditEvent.action == action.value, AuditEvent.target_id == target_id)
+    )
+    return None if seconds is None else float(seconds)
 
 
 async def record_organization_audit_event(

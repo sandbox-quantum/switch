@@ -7,6 +7,7 @@ import {
   CONTROL_FILE,
   ensureSharedProcess,
   sharedConfigSchema,
+  SKILL_PIECES_DIR,
 } from '@switch-console/agent-providers';
 import {
   macEquals,
@@ -20,7 +21,7 @@ import { dataLayout } from '../paths';
 import { probeProvider } from '../runtime';
 import type { Provider } from '../schemas';
 import { pushTicketUntilTaken } from './control-port-box';
-import { writeKeptLogin } from './kept-logins';
+import { forgetKeptLogin, writeKeptLogin } from './kept-logins';
 import { Launcher, MEASURE_INTERVAL_MS } from './launcher';
 import { type LauncherAddress, netOptions, parseLoopback } from './launcher-address';
 import { portIsHosts, spawnedSupervision } from './launcher-spawn';
@@ -174,20 +175,26 @@ export async function runLauncher(
           ownsPort: (port) => portIsHosts('/proc', host.pid, port),
           taken: (answer) => macEquals(answer, takenMac(host.key, ticket)),
         }),
-      probe: (provider, binaryPath, env) =>
+      probe: (provider, binaryPath, env, { verify }) =>
         mkdir(join(dataDir, 'probe'), { recursive: true, mode: 0o700 }).then(() =>
-          probeProvider(bundlePath, provider as Provider, binaryPath, join(dataDir, 'probe'), {
-            ...process.env,
-            ...env,
-          })
+          probeProvider(
+            bundlePath,
+            provider as Provider,
+            binaryPath,
+            join(dataDir, 'probe'),
+            { ...process.env, ...env },
+            { box: false, verify }
+          )
         ),
       warm: (agentId, roomId) =>
         warmOverControlPort(join(layout.watcherRoot(agentId), CONTROL_FILE), roomId),
       // This container's home, on the agents' volume: where their CLIs read a login.
       keepLogin: (provider, files) => writeKeptLogin(homedir(), provider, files),
+      forgetLogin: (provider) => forgetKeptLogin(homedir(), provider),
       workspacesRoot: flag(argv, '--workspaces'),
       dataRoot: dataDir,
       credentialsPath: (agentId) => layout.agentCredentials(agentId),
+      skillStore: (agentId) => join(layout.watcherRoot(agentId), SKILL_PIECES_DIR),
       signal: (pid, name) => process.kill(pid, name),
       version: defaults.version,
       // The file name only: a path isn't safe to log on the other side.

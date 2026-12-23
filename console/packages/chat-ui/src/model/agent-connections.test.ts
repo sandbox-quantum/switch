@@ -5,6 +5,7 @@ import {
   connectionCardBlockedReason,
   connectionCardDetail,
   connectionCardStatus,
+  connectionCardTrouble,
   noConnectorsSetUp,
   ownerOnlyRequest,
   ownerOnlyWarningText,
@@ -23,9 +24,15 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     unavailable_reason: null,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: null,
     key: null,
     workspace_enabled: null,
+    custom: null,
+    replaced_by: [],
+    consent: null,
+    connect_levels: [],
     ...overrides,
   };
 }
@@ -77,7 +84,7 @@ describe("an agent's connection cards", () => {
       []
     );
     expect(cards.map((card) => card.slug)).toEqual(['datadog']);
-    expect(unconnected).toEqual(['Atlassian']);
+    expect(unconnected).toEqual([{ slug: 'atlassian', name: 'Atlassian' }]);
   });
 
   it('names only what you could connect and then turn on here', () => {
@@ -110,7 +117,7 @@ describe("an agent's connection cards", () => {
       []
     );
     expect(cards).toEqual([]);
-    expect(unconnected).toEqual(['Atlassian']);
+    expect(unconnected).toEqual([{ slug: 'atlassian', name: 'Atlassian' }]);
   });
 
   it('leaves out coming-soon and switched-off placeholders, and services nothing here can grant', () => {
@@ -124,6 +131,17 @@ describe("an agent's connection cards", () => {
     );
     expect(cards).toEqual([]);
     expect(unconnected).toEqual([]);
+  });
+
+  it('does not ask to connect a service others replace, but keeps its card while connected', () => {
+    const suite = service('suite', { replaced_by: ['docs'] });
+    const { cards, unconnected } = agentConnectionCards(
+      [{ ...suite, status: 'not_connected' }, service('docs', { status: 'not_connected' })],
+      []
+    );
+    expect(cards).toEqual([]);
+    expect(unconnected).toEqual([{ slug: 'docs', name: 'Docs' }]);
+    expect(agentConnectionCards([suite], []).cards.map((card) => card.slug)).toEqual(['suite']);
   });
 
   it('never hides a grant: one on a disconnected or unlisted service still has a card to remove it', () => {
@@ -142,14 +160,99 @@ describe("an agent's connection cards", () => {
     ]);
   });
 
-  it('shows what the agent has: on or off, and the access level for GitHub', () => {
+  it('shows what the agent has: its access level, or off', () => {
     const [github, atlassian, datadog] = agentConnectionCards(
       [service('github', { pass_through: false }), service('atlassian'), service('datadog')],
       [grant('github', { access: 'write' }), grant('atlassian')]
     ).cards;
     expect(connectionCardStatus(github)).toBe('Read and push');
+    // A connection at no level Switch knows, such as a pasted key, is just on.
     expect(connectionCardStatus(atlassian)).toBe('On');
     expect(connectionCardStatus(datadog)).toBe('Off');
+    const [writes] = agentConnectionCards(
+      [service('atlassian', { consent: 'write' })],
+      [grant('atlassian', { access: 'write' })]
+    ).cards;
+    expect(connectionCardStatus(writes)).toBe('Read and write');
+    const [readOnly] = agentConnectionCards(
+      [service('atlassian', { consent: 'write', read_only_reason: 'Agents may only read here.' })],
+      [grant('atlassian', { access: 'write' })]
+    ).cards;
+    expect(connectionCardStatus(readOnly)).toBe('Read');
+    const [connectedAtRead] = agentConnectionCards(
+      [service('atlassian', { consent: 'read' })],
+      [grant('atlassian', { access: 'write' })]
+    ).cards;
+    expect(connectionCardStatus(connectedAtRead)).toBe('Read');
+  });
+
+  it('shows an on/off grant at the level its connection was raised to', () => {
+    const [raised] = agentConnectionCards(
+      [service('google-docs', { consent: 'write' })],
+      [grant('google-docs', { access: 'read' })]
+    ).cards;
+    expect(connectionCardStatus(raised)).toBe('Read and write');
+  });
+
+  it('shows a leveled on/off grant by its level', () => {
+    const [read, write] = agentConnectionCards(
+      [service('stripe', { grant_levels: true }), service('sentry', { grant_levels: true })],
+      [grant('stripe', { access: 'read' }), grant('sentry', { access: 'write' })]
+    ).cards;
+    expect([read.kind, write.kind]).toEqual(['on-off', 'on-off']);
+    expect(connectionCardStatus(read)).toBe('Read');
+    expect(connectionCardStatus(write)).toBe('Read and write');
+  });
+
+  it('marks a GitHub grant short of its repositories, and one made as another account', () => {
+    const reach = (state: 'ok' | 'partial' | 'no_access', missing: number) => ({
+      state,
+      repositories: [1, 2, 3, 4].map((id) => ({
+        id,
+        state: id <= missing ? ('missing' as const) : ('ok' as const),
+      })),
+    });
+    const [partial, none, ok, changed] = agentConnectionCards(
+      [service('github', { pass_through: false }), service('atlassian')],
+      [
+        grant('github', { reach: reach('partial', 1) }),
+        grant('atlassian', { account_changed: true }),
+      ]
+    ).cards.flatMap((card) =>
+      card.slug === 'github'
+        ? [
+            card,
+            { ...card, grant: grant('github', { reach: reach('no_access', 4) }) },
+            { ...card, grant: grant('github', { reach: reach('ok', 0) }) },
+          ]
+        : [card]
+    );
+    expect(connectionCardTrouble(partial)).toEqual({
+      label: 'Partial access',
+      short: 'It reaches 3 of its 4 repositories.',
+    });
+    expect(connectionCardTrouble(none)).toEqual({
+      label: 'No access',
+      short: "It can't reach any of its repositories now.",
+    });
+    expect(connectionCardTrouble(ok)).toBeNull();
+    // Changed or removed from its grant card, which says why.
+    expect(connectionCardTrouble(changed)).toEqual({ label: 'No access', short: null });
+  });
+
+  it('marks a service needing reauthorization as Reconnect needed, with or without a grant', () => {
+    const [granted, ungranted] = agentConnectionCards(
+      [
+        service('launchdarkly', { name: 'LaunchDarkly', status: 'needs_reauthorization' }),
+        service('google', { name: 'Google', status: 'needs_reauthorization' }),
+      ],
+      [grant('launchdarkly', { access: 'write' })]
+    ).cards;
+    expect(connectionCardTrouble(granted)).toEqual({ label: 'Reconnect needed', short: null });
+    expect(connectionCardDetail(granted)).toBe(
+      'Your LaunchDarkly sign-in expired. Reconnect it to restore access.'
+    );
+    expect(connectionCardTrouble(ungranted)).toEqual({ label: 'Reconnect needed', short: null });
   });
 
   it("says what a grant does, else why it can't be turned on, else what the service is", () => {
@@ -246,11 +349,12 @@ describe("an agent's connection cards", () => {
 
 describe('the note naming unconnected services', () => {
   it('sends them to Connectors', () => {
-    expect(unconnectedNote(['Atlassian'])).toBe(
-      'Not connected: Atlassian. Connect it from Connectors to turn it on here.'
+    const atlassian = { slug: 'atlassian', name: 'Atlassian' };
+    expect(unconnectedNote([atlassian])).toBe(
+      'Not connected yet. Connect it in Connectors to turn it on here.'
     );
-    expect(unconnectedNote(['Atlassian', 'Google Workspace'])).toBe(
-      'Not connected: Atlassian, Google Workspace. Connect them from Connectors to turn them on here.'
+    expect(unconnectedNote([atlassian, { slug: 'linear', name: 'Linear' }])).toBe(
+      'Not connected yet. Connect one in Connectors to turn it on here.'
     );
   });
 

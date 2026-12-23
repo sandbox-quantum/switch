@@ -124,6 +124,8 @@ export type BuddyFrameProps = {
   intro: BuddyIntro | null;
   /** The step's card; null for none. */
   children: ReactNode;
+  /** A wider column, for a card with a long text to read (the license). */
+  wide?: boolean;
 };
 
 /**
@@ -154,6 +156,7 @@ export function BuddyFrame({
   footer,
   intro,
   children,
+  wide = false,
 }: BuddyFrameProps) {
   const reduced = useReducedMotion() ?? false;
   const [seen] = useState(() => frameShown);
@@ -221,7 +224,7 @@ export function BuddyFrame({
       </motion.div>
       <h1 className="sr-only">{title}</h1>
       <motion.div
-        className="mt-12 w-full max-w-[560px]"
+        className={`mt-12 w-full ${wide ? 'max-w-[820px]' : 'max-w-[560px]'}`}
         animate={{ opacity: leaving ? 0 : 1 }}
         transition={{ duration: 0.3 }}
       >

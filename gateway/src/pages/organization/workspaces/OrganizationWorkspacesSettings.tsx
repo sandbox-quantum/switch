@@ -5,7 +5,7 @@ import InfoTip from "../../../components/InfoTip";
 import PageHeader from "../../../components/PageHeader";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
 import { useAuth } from "../../../data/AuthContext";
-import { fetchCurrentOrganization, fetchOrganizationWorkspaces } from "../../../data/api";
+import { workspaceClient } from "../../../data/clients";
 import { useLoad } from "../../workspace/useLoad";
 import CreateWorkspaceDialog from "./CreateWorkspaceDialog";
 import WorkspacesTable from "./WorkspacesTable";
@@ -16,9 +16,9 @@ import WorkspacesTable from "./WorkspacesTable";
  * only: running the organization's workspaces is its admins'. */
 export default function OrganizationWorkspacesSettings() {
   const { session, recheck } = useAuth();
-  const loadOrganization = useCallback(() => fetchCurrentOrganization(), []);
+  const loadOrganization = useCallback(() => workspaceClient.currentOrganization(), []);
   const organization = useLoad(loadOrganization);
-  const loadWorkspaces = useCallback(() => fetchOrganizationWorkspaces(), []);
+  const loadWorkspaces = useCallback(() => workspaceClient.organizationWorkspaces(), []);
   const workspaces = useLoad(loadWorkspaces);
   const [createOpen, setCreateOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -42,7 +42,7 @@ export default function OrganizationWorkspacesSettings() {
         title={<Typography variant="h5">Workspaces</Typography>}
         description={
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 0.5 }}>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               The workspaces in {organization.data?.name ?? "this organization"}.
             </Typography>
             <InfoTip>

@@ -77,6 +77,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
     setActive: setActiveWorkspace,
     create: createWorkspace,
     idOnServerInScope: () => active.workspaceId,
+    onServer: () => [],
   },
 }));
 

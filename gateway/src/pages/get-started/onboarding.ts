@@ -9,18 +9,13 @@ import {
   isBuddyWelcomeChatName,
 } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { type ProviderLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
-import {
-  type CloudMachine,
-  type Controller,
-  type ManagedAgent,
-  ManagementApiError,
-  type OperationOutcome,
-  cloudMachineLifecycle,
-  fetchManagedAgents,
-  managementError,
-  operationOutcome,
-} from "../../data/management";
-import { deleteAgent, startOverTestAccount } from "../../data/api";
+import { type OperationOutcome, operationOutcome } from "../../data/management";
+import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud-machines";
+import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { ManagementApiError, managementError } from "../../data/gatewayCall";
+import { managementClient } from "../../data/clients";
+import { accountClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
 import { gatewayFetch, ServerTimeout } from "../../data/gatewayFetch";
 import { webChatsClient } from "../chats/webChatClient";
 
@@ -70,6 +65,22 @@ export function fetchHostedMachines(): Promise<{
 }
 
 /**
+ * Tells the server the person is back (the page opened, or its tab came back
+ * into view): their sleeping cloud device in this workspace wakes, and an
+ * awake one is kept from sleeping. A server from before it took this answers
+ * 405 (the path reads as a machine's id there, and only a GET is known) or
+ * 404, which leaves things as they were.
+ */
+export async function wakeOnReturn(): Promise<void> {
+  await call<{ machine: CloudMachine | null }>("/hosted-machines/wake", { method: "POST" }).catch(
+    (caught: unknown) => {
+      if (!(caught instanceof ManagementApiError && (caught.status === 404 || caught.status === 405)))
+        throw caught;
+    },
+  );
+}
+
+/**
  * Claims and starts the person's cloud device in the workspace they are in,
  * so it warms before an agent needs it. The server makes this safe to ask
  * again; it refuses, in its own words, when the workspace may have none.
@@ -86,17 +97,8 @@ export function needsWaking(machine: CloudMachine): boolean {
 /** Starts the device again when it is asleep or its owner stopped it; otherwise does nothing. */
 export async function wakeCloudMachine(machine: CloudMachine): Promise<void> {
   if (needsWaking(machine))
-    await cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
+    await managementClient.cloudMachineLifecycle(machine.machine_id, "start", machine.revision);
 }
-
-/** What every Switch Cloud device installs, so these can be picked before it has reported its own. */
-export const CLOUD_DEVICE_PROVIDERS: readonly string[] = [
-  "claude",
-  "codex",
-  "opencode",
-  "cursor",
-  "antigravity",
-];
 
 /**
  * Gives the machine a provider login, sealed here to the machine's own key.
@@ -161,7 +163,7 @@ export async function createBuddy(input: {
 }): Promise<{ agentId: string; name: string }> {
   return createBuddyShared(input.person, input.provider, input.controllerId, {
     listAgents: async () => {
-      const agents = await fetchManagedAgents();
+      const agents = await managementClient.managedAgents();
       return agents.map((agent) => ({
         agentId: agent.agent_id,
         name: agent.name,
@@ -236,12 +238,12 @@ export async function startOver(input: {
 }): Promise<string | null> {
   const until = Date.now() + START_OVER_LIMIT_MS;
   for (;;) {
-    const progress = await startOverTestAccount(input.email).catch((caught: unknown) => {
+    const progress = await accountClient.startOverTestAccount(input.email).catch((caught: unknown) => {
       if (caught instanceof ServerTimeout) return null;
       throw caught;
     });
     if (progress?.finished) {
-      if (input.buddyId) await deleteAgent(input.buddyId);
+      if (input.buddyId) await agentDirectory.delete(input.buddyId);
       const controller = input.controller;
       if (controller)
         for (const status of controller.status?.providers ?? [])

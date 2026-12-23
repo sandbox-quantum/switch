@@ -21,7 +21,11 @@ import type {
   DefaultRoutingMode,
   RoomRouting,
   RoomRoutingChange,
-} from '@switch-console/chat-ui/contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
+import type {
+  RoomAgentSettings,
+  RoomSettingField,
+} from '@switch-console/switch-client/contracts/room-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
 
 /**
@@ -243,6 +247,8 @@ export type SwitchAuthConfig = {
   /** Whether anyone may create an account with an email and password. False
    * for a server predating the field. */
   signupEnabled: boolean;
+  /** Whether this server allows self-service account deletion. False on older servers. */
+  accountDeletionEnabled: boolean;
   /** Whether this server allows test-account resets. False on older servers. */
   testAccountResetEnabled: boolean;
   /**
@@ -284,6 +290,16 @@ export type StoppedForDeletedAccount = {
    */
   machineLeftRunning: 'another_account' | 'unconfirmed' | null;
 };
+
+/**
+ * Where deleting an account has got to: `finished` once it is gone, this
+ * Console signed out of it, and what this computer ran for it stopped (said in
+ * `stopped`); otherwise `waiting` says what it waits on (a cloud box still
+ * being removed), nothing of the account is gone yet, and asking again carries on.
+ */
+export type DeleteAccountProgress =
+  | { finished: true; stopped: StoppedForDeletedAccount }
+  | { finished: false; waiting: string | null };
 
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
@@ -408,6 +424,10 @@ export type RemoteAgentSummary = {
    * server older than the field, which reads the same as open. */
   addressingPolicy: AddressingPolicy | null;
   midTurnDelivery?: 'steer' | 'queue';
+  /** Whether the agent's CLI can take a message into a running turn at all:
+   * false where `midTurnDelivery` changes nothing, null for an agent of no
+   * known provider or a server older than the field. */
+  steersMidTurn?: boolean | null;
   /** Absolute URL of the agent's own icon, or null when it has none. Null is
    * the ordinary state rather than an error: the display layer draws a
    * name-derived avatar instead, so the fallback can change without every
@@ -501,17 +521,17 @@ export type RemoteRoomSummary = {
   serverPermissions?: {
     canWrite: boolean;
     canChangeMembers: boolean;
-    /** Bringing agents in: being in the room, or a workspace admin. */
+    /** Bringing agents in: being in the room. */
     canInviteAgents: boolean;
-    /** Adding people and attaching resources: being in the room, or a workspace admin. */
+    /** Adding people and attaching resources: being in the room. */
     canAddPeople: boolean;
     canAttach: boolean;
-    /** Taking agents out: the room's owner, a room admin or a workspace admin. */
+    /** Taking agents out: the room's owner, a room admin or the platform operator. */
     canRemoveMembers: boolean;
     canManage: boolean;
-    /** Archiving and unarchiving: the room's owner, a room admin or a workspace admin. */
+    /** Archiving and unarchiving: the room's owner, a room admin or the platform operator. */
     canArchive: boolean;
-    /** Choosing the room's room admins: the room's owner or a workspace admin. */
+    /** Choosing the room's room admins: the room's owner or the platform operator. */
     canManageAdmins: boolean;
     canUnlink: boolean;
   };
@@ -570,6 +590,16 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
    * `awaiting_manual_poll`, `disconnected` or `no_session`. An agent the server
    * says nothing about is missing rather than guessed at. */
   agentStatuses: Record<string, string>;
+  /** What each member agent runs with in this room in place of its own
+   * settings, by agent id; an agent that runs here as everywhere is missing. */
+  agentRoomSettings: Record<string, RoomAgentSettings>;
+  /** Whether the viewer may put skills on the room or take them off (its
+   * owner and room admins). Absent where the server has no skills on rooms. */
+  canAttachSkills?: boolean;
+  /** The member agents whose settings for this room the viewer may change. */
+  agentSettingsEditable: string[];
+  /** For each of those agents, the advanced settings its provider takes for a room. */
+  agentSettingsFields: Record<string, RoomSettingField[]>;
   /** The room's assumable roles, with who holds each. */
   roles: RemoteRoomRole[];
   /** Ids of the member agents told when someone joins the room. */
@@ -580,6 +610,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   transportRoomId: string | null;
   /** When the room was archived, or null while it is in use. */
   archivedAt: string | null;
+  /** A workspace admin froze it: read-only, as archived. */
+  frozen?: boolean;
   /** What happens to a message here that tags no agent, and where that
    * comes from. Undefined from a server that predates one routing mode per room. */
   routing?: RoomRouting;
@@ -587,7 +619,7 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
 
 /**
  * One of a room's room admins (mirrors the gateway `RoomAdminEntry`): a person
- * in the room its owner, or a workspace admin, let change it as the owner does.
+ * in the room its owner, or the platform operator, let change it as the owner does.
  */
 export type RemoteRoomAdmin = {
   userId: string;
@@ -612,12 +644,12 @@ export type SetRoomTriageAgentParams = {
   agentId: string | null;
 };
 
-/** `public` lets every member of the workspace in; `private` only the owner and admins. */
+/** `public` lets every member of the workspace in; `private` only the owner (or the operator). */
 export type RoomVisibility = 'public' | 'private';
 
 /**
- * A room's access: who may see it. Changing a room is its owner's and the
- * admins' either way, so its write visibility is not read here, and a room
+ * A room's access: who may see it. Changing a room is its owner's (or the
+ * operator's) either way, so its write visibility is not read here, and a room
  * once "read & write" or "read only" is public like the rest.
  */
 export type RoomAccess = 'public' | 'private';
@@ -675,6 +707,12 @@ export type RetireOutcome = {
  * an empty string clears the field rather than leaving it. */
 /** Name a room after the channel it is linked to. */
 export type SyncRoomNameParams = { workspaceId: string; roomId: string };
+export type SetRoomAgentSettingsParams = {
+  workspaceId: string;
+  roomId: string;
+  agentId: string;
+  settings: RoomAgentSettings;
+};
 
 export type UpdateRoomParams = {
   workspaceId: string;
@@ -682,7 +720,7 @@ export type UpdateRoomParams = {
   name?: string;
   description?: string;
   instructions?: string;
-  /** Changing it is for the room's owner or an admin; the server refuses anyone else. */
+  /** Changing it is for the room's owner (or the platform operator); the server refuses anyone else. */
   readVisibility?: RoomVisibility;
 };
 
@@ -760,6 +798,14 @@ export type RemoteBridge = {
    */
   canCreateChannels: boolean;
   /**
+   * Why a new channel cannot be made here even though the operator allows it,
+   * in the server's words, or null when nothing stands in the way. The server
+   * sets it for a Microsoft Teams connection Switch is in no team on, which
+   * has no default team to make a channel in. A room form leaves the
+   * connection out while it is set. Null on a server predating the field.
+   */
+  channelCreationBlocker: string | null;
+  /**
    * Whether this platform has a user directory Switch can search. False where
    * the only people it can name are the ones who have spoken to it, which is
    * why the "which account is you" step is not offered while connecting one:
@@ -784,6 +830,12 @@ export type RemoteBridge = {
    * field reports.
    */
   attention: string | null;
+  /**
+   * The email of the account the connection makes a bot per agent with (a
+   * Zulip connection's agent bots owner), shown to a workspace admin; null when
+   * it makes none, to anyone else, and from a server predating the field.
+   */
+  agentBotsOwner: string | null;
   /**
    * True only for a running bridge on Switch's distributed Microsoft Teams
    * app — the one installed by a Microsoft admin approving Switch's own app,
@@ -924,6 +976,10 @@ export type RemoteBridgeType = {
   /** Whether connections of this type receive events on an address of their
    * own, which the operator has to give the platform. */
   receivesWebhooks: boolean;
+  /** For a type that receives webhooks, whether the server has a public
+   * address for the platform to send them to; null for a type that receives
+   * none, or a server that predates the field. */
+  publicAddress: boolean | null;
   fields: BridgeConfigField[];
   /** Whether this platform can create channels at all — read from the
    * adapter class, so it is answerable before any connection of this type
@@ -1444,6 +1500,15 @@ export type AddressingRule = {
 
 export type AddressingPolicy = {
   rules: AddressingRule[];
+};
+
+/** An agent's addressing policy, and what the signed-in user may do with it. */
+export type AgentAddressing = {
+  /** Null when the agent is open (no policy set). */
+  policy: AddressingPolicy | null;
+  /** They may let more people or agents address it: its owner, or a
+   * workspace admin when it acts for no person. */
+  canWiden: boolean;
 };
 
 /**

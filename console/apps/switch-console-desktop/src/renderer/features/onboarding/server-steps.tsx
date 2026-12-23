@@ -141,6 +141,7 @@ function LicenseGateStep({
       // A new version is a new step: buddy says so, and the new text replaces the old.
       step={`license:${license.version}`}
       title="Review the license"
+      wide
       lines={changed ? licenseLines('changed') : [greeting(user?.name), ...licenseLines('first')]}
       intro={license.reason === 'first' && !changed ? buddyIntro(user?.name) : null}
       actions={null}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChatRequestError, callGateway, webFailures } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { callGateway, webFailures } from "./webChatClient";
 
 function answer(status: number, body: unknown): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
@@ -39,11 +40,26 @@ describe("callGateway", () => {
       ),
     );
     const error = await callGateway("/chats/r1/messages", {}).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(ChatRequestError);
+    expect(error).toBeInstanceOf(GatewayRequestError);
     expect(error).toMatchObject({ kind: "http", status: 403, apiCode: "NOT_A_MEMBER" });
     expect(webFailures.chatFailure(error)).toEqual({
       kind: "not-a-member",
       message: "You are not in this chat.",
+      uncertain: false,
+    });
+  });
+
+  it("reads a chat that is gone or out of sight as not found", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        answer(404, { detail: { code: "ROOM_NOT_FOUND", message: "Room not found." } }),
+      ),
+    );
+    const error = await callGateway("/chats/r1/messages", {}).catch((caught: unknown) => caught);
+    expect(webFailures.chatFailure(error)).toEqual({
+      kind: "not-found",
+      message: "Room not found.",
       uncertain: false,
     });
   });

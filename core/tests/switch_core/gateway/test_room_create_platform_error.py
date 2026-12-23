@@ -80,7 +80,7 @@ async def _call(exc: Exception) -> HTTPException:
             external_user_store=None,  # type: ignore[arg-type]
             protocol=None,  # type: ignore[arg-type]
             decisions=None,  # type: ignore[arg-type]
-            user=type("U", (), {"id": "u1"})(),  # type: ignore[arg-type]
+            user=type("U", (), {"id": "u1", "role": "user"})(),  # type: ignore[arg-type]
             is_admin=False,
             agent_store=_NoAgents(),  # type: ignore[arg-type]
         )
@@ -115,7 +115,7 @@ async def test_a_channel_another_room_uses_is_a_409() -> None:
 
 async def test_a_private_channel_the_caller_may_not_bind_is_a_403() -> None:
     error = PrivateChannelBindRefused(
-        "Only a workspace admin can connect a private Teams channel to a room."
+        "Only a member of the channel can connect a private Teams channel to a room."
     )
 
     exc = await _call(error)
@@ -154,7 +154,7 @@ async def test_an_ordinary_bug_is_not_dressed_up_as_a_platform_refusal() -> None
             external_user_store=None,  # type: ignore[arg-type]
             protocol=None,  # type: ignore[arg-type]
             decisions=None,  # type: ignore[arg-type]
-            user=type("U", (), {"id": "u1"})(),  # type: ignore[arg-type]
+            user=type("U", (), {"id": "u1", "role": "user"})(),  # type: ignore[arg-type]
             is_admin=False,
             agent_store=_NoAgents(),  # type: ignore[arg-type]
         )

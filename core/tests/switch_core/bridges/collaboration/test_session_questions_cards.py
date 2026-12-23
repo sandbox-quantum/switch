@@ -677,6 +677,19 @@ def test_offline_questions_hide_controls_and_typed_answer_instructions(card):
 
 
 @pytest.mark.parametrize("card", [_one_question(), _form()])
+def test_unavailable_reason_cannot_forge_markup_in_text_fallback(card):
+    message = render_request(
+        card,
+        ONE,
+        unavailable_reason="<!channel> & <https://phishing.example.com|Click here>",
+    )
+    expected = "&lt;!channel&gt; &amp; &lt;https://phishing.example.com|Click here&gt;"
+    assert _footer(message.blocks) == expected
+    assert message.text == expected
+    assert "<!channel>" not in message.text
+
+
+@pytest.mark.parametrize("card", [_one_question(), _form()])
 def test_unavailable_reason_escapes_mrkdwn_and_bounds_fallback_text(card):
     reason = (
         "<!channel> Session failed: <https://attacker.example|login> & " + "x" * 3500

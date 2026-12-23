@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import PROMPT_TOKEN_PREFIX
+from switch_core.account_links import PROMPT_TOKEN_PREFIX, prompt_offer_value
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import (
@@ -39,6 +39,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.user_store import UserStore
+from tests.buddy_chat_rooms import BuddyChatBridges, room_service
 
 from .dummy_platform.adapter import (
     DummyChatAdapter,
@@ -131,11 +132,13 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
         _session_factory=world.session_factory,
         _external_user_store=_STORE,
         _user_store=UserStore(),
+        _room_service=room_service(world.session_factory, BuddyChatBridges()),
         _receipts=MessagingEventReceiptStore(),
         _adapter=adapter,
         _channel_to_room={},
         _create_room_for_channel=_no_room,
         _remember_lobby_sender=_remember_nobody,
+        _lobby_commands={},
     )
     bridge._handle_account_command = CollaborationCore._handle_account_command.__get__(
         bridge
@@ -683,9 +686,11 @@ class TestPromptPresses:
             action_id=position_action(2),
             value=f"{PROMPT_TOKEN_PREFIX}abc",
         )
+        vote = press.model_copy(update={"value": prompt_offer_value([17, 42, 83])})
 
         await CollaborationCore._handle_inbound_interaction(bridge, press)
+        await CollaborationCore._handle_inbound_interaction(bridge, vote)
 
-        assert answered == [press]
+        assert answered == [press, vote]
         # Bound to the connection it arrived on, one workspace of the platform.
-        assert bound_to == ["bridge-1"]
+        assert bound_to == ["bridge-1", "bridge-1"]

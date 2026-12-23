@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { log } from '@main/lib/logger';
 import {
+  type ConnectLevel,
   SERVICE_CALLBACK_PATH,
   type ServiceFlow,
   type ServiceSignInStarted,
@@ -33,12 +34,14 @@ const key = (server: SwitchServer, service: string, id: string) =>
 
 /**
  * Start signing in to `service` with what the person picked first (a vendor's
- * site; none for a service that asks for nothing), and open the browser.
+ * site; none for a service that asks for nothing) at `level` (null for the
+ * highest the service offers), and open the browser.
  */
 export async function startServiceBrowserFlow(
   server: SwitchServer,
   service: string,
   choices: Record<string, string>,
+  level: ConnectLevel | null,
   open: (url: string) => Promise<void>
 ): Promise<ServiceSignInStarted> {
   const state = randomBytes(32).toString('base64url');
@@ -90,12 +93,18 @@ export async function startServiceBrowserFlow(
   active.set(key(server, service, state), entry);
   let started = false;
   try {
-    const flow = await startServiceConnection(server, service, {
-      port: listener.port,
-      state,
-      completion_secret: secret,
-      choices,
-    });
+    const flow = await startServiceConnection(
+      server,
+      service,
+      {
+        port: listener.port,
+        state,
+        completion_secret: secret,
+        choices,
+        level,
+      },
+      name
+    );
     started = true;
     try {
       await open(flow.url);

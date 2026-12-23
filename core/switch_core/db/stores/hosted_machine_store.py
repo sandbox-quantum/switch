@@ -300,6 +300,30 @@ async def workspace_on(
     )
 
 
+async def machines_of_controllers(
+    session: AsyncSession, tenant_id: str, controller_ids: list[str]
+) -> dict[str, tuple[CloudMachine, MachineWorkspace]]:
+    """The live machine each of `controller_ids` runs on for the bound
+    workspace `tenant_id`, with the workspace's row on it, in one statement.
+    A controller on no machine that serves the workspace is left out."""
+    if not controller_ids:
+        return {}
+    rows = await session.execute(
+        select(MachineWorkspace, CloudMachine)
+        .join(CloudMachine, CloudMachine.id == MachineWorkspace.machine_id)
+        .where(
+            MachineWorkspace.tenant_id == tenant_id,
+            MachineWorkspace.controller_id.in_(controller_ids),
+            CloudMachine.state != "deleted",
+        )
+    )
+    return {
+        workspace.controller_id: (machine, workspace)
+        for workspace, machine in rows.tuples()
+        if workspace.controller_id is not None and serves_workspace(machine, tenant_id)
+    }
+
+
 async def managed_agent_ids(
     session: AsyncSession, controller_id: str | None
 ) -> list[str]:
@@ -393,15 +417,37 @@ async def owner_paused(session: AsyncSession, owner_id: str) -> bool:
     return paused_at is not None
 
 
-async def _pool_boxes_counted(session: AsyncSession) -> int:
-    """The warm pool's boxes that count towards the launch capacity and the
-    box ceiling: requested and waiting (a claimed one is its machine's)."""
-    counted = await session.scalar(
+async def owner_turned_off(
+    session: AsyncSession, tenant_id: str, owner_id: str
+) -> bool:
+    """Whether a workspace administrator has turned hosted agents off for this
+    person in `tenant_id` (`tenant_members.hosted_enabled`)."""
+    enabled = await session.scalar(
+        select(TenantMember.hosted_enabled).where(
+            TenantMember.tenant_id == tenant_id,
+            TenantMember.user_id == owner_id,
+        )
+    )
+    return enabled is False
+
+
+async def capacity_used(session: AsyncSession) -> int:
+    """What counts towards `hosted_launch_capacity`: live boxes, and the warm
+    pool's requested and waiting boxes (a claimed one is its machine's). v1
+    machines don't count: they're frozen, and the capacity is for boxes. Read
+    under `lock_claims` by everything that adds a box: a claim and a pool
+    refill."""
+    live = await session.scalar(
+        select(func.count())
+        .select_from(CloudMachine)
+        .where(CloudMachine.state != "deleted", CloudMachine.backend == "box")
+    )
+    pooled = await session.scalar(
         select(func.count())
         .select_from(HostedPoolBox)
         .where(HostedPoolBox.state.in_(["requested", "waiting"]))
     )
-    return counted or 0
+    return (live or 0) + (pooled or 0)
 
 
 async def _refuse_if_person_full(
@@ -636,6 +682,8 @@ def claim_conflict(machine: CloudMachine, now: datetime) -> str | None:
         return MACHINE_SUSPENDED
     if machine.stop_reason == "paused":
         return MACHINE_PAUSED
+    if machine.stop_reason == "turned_off":
+        return MACHINE_TURNED_OFF
     if admin_stopped(machine):
         return MACHINE_STOPPED_BY_ADMIN
     if machine.stop_reason == "migration":
@@ -877,13 +925,15 @@ class CloudMachineStore:
         machine = await self.live_for(session, owner_id, tenant_id)
         if machine is not None:
             machine = await self.locked(session, machine.id)
-        # Pause and suspension are powers over boxes: a paused or suspended
+        # Pause, suspension and turn-off are powers over boxes: a blocked
         # person gets no box, while their v1 machine serves them as before.
         if machine is None or machine.state == "deleted" or machine.backend == "box":
             if await owner_paused(session, owner_id):
                 raise CloudMachineConflict(MACHINE_PAUSED)
             if await owner_suspended(session, owner_id):
                 raise CloudMachineConflict(MACHINE_SUSPENDED)
+            if await owner_turned_off(session, tenant_id, owner_id):
+                raise CloudMachineConflict(MACHINE_TURNED_OFF)
         if machine is not None and machine.state != "deleted":
             if (conflict := claim_conflict(machine, now)) is not None:
                 raise CloudMachineConflict(conflict)
@@ -935,16 +985,9 @@ class CloudMachineStore:
 
         # A box made or revived from here on is one more of the owner's.
         await _refuse_if_person_full(session, owner_id, per_person)
-        # Boxes only: v1 machines are frozen, and `capacity` is for boxes.
-        live = await session.scalar(
-            select(func.count())
-            .select_from(CloudMachine)
-            .where(CloudMachine.state != "deleted", CloudMachine.backend == "box")
-        )
         # The warm pool's waiting and requested boxes count towards the
         # capacity too: they're machines made, or being made, for people.
-        pooled = await _pool_boxes_counted(session)
-        full = (live or 0) + pooled >= capacity
+        full = await capacity_used(session) >= capacity
         picked: str | None = None
         if full:
             # Taking a waiting pool box adds nothing (it's counted already),
@@ -1416,6 +1459,15 @@ class CloudMachineStore:
         self.start(machine, now)
         await session.flush()
 
+    async def lift_move_hold(
+        self, factory: async_sessionmaker[AsyncSession], machine_id: str
+    ) -> None:
+        """A rollback before the flip: lift any hold on the agents that a
+        flip left behind when it died after its per-workspace commits and
+        before its own, so the v1 machine's next controller takes them.
+        Nothing to do when no flip ran. Each workspace commits its own."""
+        await self._set_moving_from(factory, machine_id, hold=False)
+
     async def _set_moving_from(
         self,
         factory: async_sessionmaker[AsyncSession],
@@ -1454,11 +1506,13 @@ class CloudMachineStore:
     def start(self, machine: CloudMachine, now: datetime) -> None:
         # An operator's pause holds: nothing starts the box until a resume
         # clears it, whichever path asks. So does a suspension, until it's
-        # lifted.
+        # lifted, and a turn-off, until the admin turns the person back on.
         if machine.stop_reason == "suspended":
             raise CloudMachineConflict(MACHINE_SUSPENDED)
         if machine.stop_reason == "paused":
             raise CloudMachineConflict(MACHINE_PAUSED)
+        if machine.stop_reason == "turned_off":
+            raise CloudMachineConflict(MACHINE_TURNED_OFF)
         if admin_stopped(machine):
             raise CloudMachineConflict(MACHINE_STOPPED_BY_ADMIN)
         # Nor does anything start a machine frozen for the move to a box: only

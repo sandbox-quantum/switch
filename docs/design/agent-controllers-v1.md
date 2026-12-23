@@ -102,12 +102,45 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     bindings. Returns the controller as the owner's list shows it.
 - `GET  /v1/management/controllers/{id}/assignment`
   - Honours `If-None-Match`; returns `200` with an `ETag` header, or `304`.
+  - A controller that reports the `skills.pieces` feature gets each agent's skills as
+    `definition.skill_index` (`{skills: [{name, digest, bytes}], own: [index]}`), names and
+    digests only, and no `definition.skills`; any other controller gets the bodies inline in
+    `definition.skills`, as before. The ETag differs between the two shapes.
+  - One that also reports `skills.rooms` (sent only beside `skills.pieces`) gets the room
+    skills each agent gets in its index too: pooled with its own in `skills`, and a `rooms`
+    map of indexes into it by room id, which its sessions in each room get on disk beside the
+    agent's own. Never inline. The ETag differs again once an index carries `rooms`.
+- `GET  /v1/management/controllers/{id}/agents/{agent_id}/skills/{digest}`
+  - One skill as a piece: `{name, digest, files: [{path, bytes}]}`, each file's bytes in
+    base64 and `SKILL.md` among them. A piece's content never changes for its digest.
+  - Only for an agent placed on this controller and a digest that agent is delivered now
+    (its own skills, or for a `skills.rooms` controller its room skills);
+    anything else is `404 not_found`. `503` (retryable) when the skill's stored files can't be
+    read right now.
 - `PUT  /v1/management/controllers/{id}/status`
-  - Body: a `StatusReport`.
-  - Returns `{assignment_revision, report_within_s, controller_release}`.
+  - Body: a `StatusReport`. An agent's entry may carry `skills_problem: [{code, names,
+    previous?}]`, the skills that didn't reach it and why: `too_large`, `unreadable`,
+    `fetch_failed`, `write_failed`, `check_failed` (with no names: the store couldn't be asked which pieces it holds, and the agent keeps its setup), `launcher_outdated` (a split box's launcher too old for
+    pieces) or `host_outdated` (an agent host on an older bundle, until it is restarted onto
+    the controller's). `previous: true` when the agent still runs the version it had of each;
+    absent, it runs without them. `{code: unreadable, names: []}` when the index beside its config is missing or doesn't read, so it runs without any. Absent when every skill did. With `reason:
+    config_too_large`, `config_too_large_part` names the largest part of the config it
+    couldn't write: `instructions`, `rooms` or `skills`. An agent running on its last settings
+    meanwhile reports `process: running` with that reason, not `failed`.
+  - A skill whose piece can't be got never holds back the rest of the agent's config: it keeps
+    the version the agent has, or goes without, and is retried with backoff; only a store that
+    can't be asked at all holds the agent as it is. The index a config was written with lives
+    in `skill-index.json` beside its `config.json`, never inside it, so an older controller or
+    host reads the config after a downgrade.
+  - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
-    deployment names (`CONTROLLER_RELEASE_*`), or null when it names none and for a
-    `console` controller, which updates with Switch Console.
+    deployment names (`CONTROLLER_RELEASE_*`), or null when it names none, for a
+    `console` controller, which updates with Switch Console, and across the release
+    line: when the controller's reported version and the named one are not both
+    stable (`x.y.z`) or both prerelease (`x.y.z-…`), or either doesn't parse
+    (`release_for` in `management/schemas.py`, `release_line` in `config.py`). Not behind a flag:
+    a development build ranks below the stable release it follows, so crossing the
+    line by version order installs older code.
   - An older `seq` is ignored, and the response is still 200.
 - `GET  /v1/management/controllers/{id}/operations?state=pending`
   - Expired leases are re-offered.
@@ -150,10 +183,20 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     shows it open but the process holding it stopped or died), its last `status`, and
     `workspaces_dir`: the directory the controller makes
     agents' workspaces in, from that status (`machine.workspaces_dir`), null when it has not
-    reported one. `release` is `{wanted, running, current}`: the controller version the
-    deployment names, the one the controller last reported, and whether they are the
-    same; null when the deployment names none, and for a `console` controller. How the controller's move to it is going
-    is in its status's `update` (`{target, state, problem}`), when it reports one.
+    reported one. `release` is `{wanted, running, current, behind}`: the controller version the
+    deployment names, the one the controller last reported, whether they are the
+    same, and whether the controller is behind it (`true | false | null`: true only for a
+    self-updating controller on the same line whose version orders below the named one,
+    with semver precedence over the versions `CONTROLLER_RELEASE_VERSION` accepts;
+    null when either doesn't parse). `release` is null when the deployment names none,
+    for a `console` controller, and across the line, where `release_withheld`
+    (`{reason: "different_line", named, running}`, otherwise null) says why. How the controller's move to it is going
+    is in its status's `update` (`{target, state, problem}`), when it reports one. The
+    ordering and line vectors both implementations test against are in
+    `properties/contracts/controller-release-vectors.json`.
+- `GET    /gateway/management/controller-release` returns `{controller_release: {version, url, sha256} | null}`:
+  the release Switch Console installs on an SSH host it sets up the standard way. Null
+  unless a release is configured; an older server's 404 reads as null in Console. Same access as creating an enrollment code.
 - `PATCH  /gateway/management/controllers/{id}`
   - Body: `{name?, description?}`, at least one. Renames the machine and/or changes its
     description; `description: null` (or blank) clears it. Same limits as at enrollment;
@@ -214,7 +257,10 @@ Any change that affects a controller bumps its `assignment_revision` and nudges 
 `auto_mode` asks the provider for its own automatic review: safe actions run, risky ones
 still ask a person. Left out on create, it is the provider's default for a new agent
 (`new_agent_auto_mode` in `providers/registry.py`): `true`, except `false` for `opencode`,
-whose auto mode has no review and answers every permission ask itself. `auto_approve` is bypass, every permission
+whose auto mode has no review and answers every permission ask itself, for `droid`, whose
+auto mode runs commands up to a risk level, for `copilot`, whose Assisted review can let a
+risky command through, and for the providers with no auto mode
+(`supports_auto_mode` false: `cursor`, `pi`, `kiro`, `cline`, `deepseek-harness`, `hermes`). `auto_approve` is bypass, every permission
 check skipped, and wins over `auto_mode`. A definition stored before `auto_mode` existed has
 no such key and reads as `false` (`schemas.stored_definition`): the managed-agent view, the
 assignment entry and an agent's update all fill it in that way, so an existing agent keeps
@@ -250,6 +296,24 @@ apply, rather than starting the agent without it.
   `provider` needs an `advanced_config` the new provider takes.
 
 The assignment entry adds the agent's `name`, `display_name` and `icon_url`, read from the agents row.
+
+### Settings for one room
+An agent can run differently in one room than its definition says. Its membership of the
+room (`room_agents.settings`, `management/room_settings.py`) can hold a `model`, an
+`advanced_config` merged over the definition's key by key, and `instructions` added after
+the definition's. Provider, directory, approval mode and the advanced settings that widen
+what the agent may do (`permissionMode`, `tools`, `disallowedTools`, `isolation`,
+`webSearch`) are refused for one room: they stay the definition's. The settings go with
+the membership, and are checked against the agent's provider when set.
+
+The assignment entry's definition carries them as `room_settings`, by room id, only when
+the agent has some, so a controller from before them drops the field unread. A change
+bumps the definition's revision and its controller's `assignment_revision`. The controller
+works out a definition per room into the watcher's template (`rooms`, written only when
+there are some), and the host starts each session with its room's definition in place of
+the agent's. A session saved under an earlier one is restarted on its own conversation
+once idle, as for a change to the definition itself, so only that room's conversation
+restarts.
 
 ### Reason codes
 These are the codes from the contract, plus `forbidden`, `invalid_credential`, `enrollment_code_invalid`,
@@ -336,7 +400,11 @@ exactly the answer a missing one does.
   - `install-service --separate-users` / `uninstall-service --separate-users`: as root,
     once, on Linux with systemd and polkit; see "Each agent as a Linux user of its own" below
   - `doctor`: what the machine lacks to run agents
-  - `update [--check]`: the newest release, from GitHub
+  - `update [--check]`: the newest stable release, from GitHub. Refused on a development build.
+  - `install-release --prefix --version --url --sha256`: installs that release into a new
+    npm prefix, checked as the updater checks, and prints its CLI. Switch Console's bootstrap
+    for the standard install on an SSH host.
+  - `start-guard`: run only by the guard unit a controller arms before switching releases.
 - **Data dir:** `SWITCH_CONTROLLER_DATA_DIR`, otherwise the OS default.
   - macOS: `~/Library/Application Support/Switch/agent-controller`
   - Linux: `$XDG_STATE_HOME/switch/agent-controller`, or `~/.local/state/switch/agent-controller`
@@ -364,8 +432,33 @@ exactly the answer a missing one does.
   - Nothing an agent runs outlives the controller: stopping the controller stops every agent host and session, and the next run starts them again from their journals and confirmed cursors.
 - **Status:** sent on every change, and every `report_within_s`.
   - Machine: os, arch, disk, memory, sessions, and `workspaces_dir` (`~/.switch/agents/<server>`, absolute).
-  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min. `provider.recheck` forces a probe.
+  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min (a CLI not found, for a minute). `provider.recheck` reads the login shell's PATH again and forces a probe.
   - Agents: read from each running agent host's state and `supervisor/failure.json`, mapped to the contract's process states and reason codes, with `directory`, the working directory its agent host was configured with.
+- **Self-update** (`self-update.ts`, `start-guard.ts`; the README's "Updates" has the whole
+  of it): a self-updating controller follows `controller_release` once no session is
+  mid-turn, refusing an older version or one on the other line. Under the systemd user unit
+  `install-service` wrote, it arms a **start guard** before it switches: a store snapshot
+  (`VACUUM INTO`, checked), `pending-update.json` in the releases directory (attempt, target,
+  SHA-256, previous release, `NRestarts` and boot id), and `<unit>-start-guard.service`
+  (`Type=simple`, enabled, started with `--no-block`) running `start-guard` from the release
+  it leaves. The new release deletes the marker, then the snapshot, on its first status
+  answer. The guard reverts when the service fails, restarts three times beyond the
+  hand-over, or isn't confirmed within 120 s of the guard starting (monotonic): it stops the
+  service, re-reads the marker (a confirm may have landed), writes its decision into the
+  marker (`reverting: {store, problem, start}`) so a rerun after a kill or reboot carries
+  on, points `current` back, puts the snapshot back only when the new release raised the
+  store's schema (the old files kept in `store-before-revert-<attempt>/`), records the
+  attempt (held for a day; an hour for other failures; keyed by version and SHA-256), and
+  starts the service. The previous release reports `update {state: "failed", problem}`.
+- **Standard install on an SSH host** (Switch Console, `host-controller-service.ts`): with a
+  release named, Console runs its own bundle once
+  as a bootstrap for `install-release` into `server-<server id>/package-<version>`, then
+  `enroll` and `install-service` from the release. Records are in Console's
+  `host-controllers/standard.json`, apart from `state.json`, which older Consoles read. It
+  falls back to the Console-carried controller (`--updated-by-console`, `console-<server
+  id>`) with a reason: chosen ("Use this Console's controller", ticked by default in a
+  development build), `dev_build`, `no_release`, `no_systemd`, `no_npm`, `not_linux`,
+  `install_failed`, `installed_before`.
 - **Operations:** `agent.restart` restarts the agent host. `provider.recheck` forces a probe and reports.
 - **Provider logins given to the machine** (`sealed-logins.ts`, contract §5): `enroll` makes an
   X25519 keypair and sends the public half; a controller enrolled before registers it once

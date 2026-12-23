@@ -7,7 +7,6 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Client, ClientRoom, CollaborationBridge, Room
@@ -93,9 +92,7 @@ async def test_adding_nobody_reports_nothing(
     room_id = await _bridged_room(session_factory)
     service, sink = _service(session_factory, resolved={})
 
-    assert await service.add_users_to_room(room_id, ["nobody"], via="person") == [
-        "nobody"
-    ]
+    assert await service.add_users_to_room(room_id, ["nobody"]) == ["nobody"]
 
     assert sink.events("room_users_added") == []
 
@@ -106,14 +103,12 @@ async def test_the_people_added_are_counted(
     room_id = await _bridged_room(session_factory)
     service, sink = _service(session_factory, resolved={"ann": "U1"})
 
-    assert await service.add_users_to_room(room_id, ["ann", "nobody"], via="agent") == [
-        "nobody"
-    ]
+    assert await service.add_users_to_room(room_id, ["ann", "nobody"]) == ["nobody"]
 
     assert sink.events("room_users_added") == [{"user_count": 1}]
 
 
-async def test_a_room_no_messaging_app_carries_is_refused_and_counted(
+async def test_a_room_no_messaging_app_carries_takes_workspace_members(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -124,16 +119,22 @@ async def test_a_room_no_messaging_app_carries_is_refused_and_counted(
         )
         session.add(room)
         await session.commit()
-        room_id = room.id
-    service, sink = _service(session_factory, resolved={"ann": "U1"})
+        room_id, tenant_id = room.id, room.tenant_id
+    service, _ = _service(session_factory, resolved={})
+    chats = SimpleNamespace(join_people=AsyncMock(return_value=["nobody"]))
+    service.use_chats(chats)  # type: ignore[arg-type]
 
-    with pytest.raises(ValueError, match="not bridged"):
-        await service.add_users_to_room(room_id, ["ann"], via="agent")
-
-    assert sink.events("room_users_add_refused") == [
-        {"reason": "not_bridged", "via": "agent"}
+    assert await service.add_users_to_room(room_id, ["ann@example.com", "nobody"]) == [
+        "nobody"
     ]
-    assert sink.events("room_users_added") == []
+
+    chats.join_people.assert_awaited_once_with(
+        tenant_id,
+        room_id,
+        user_names=["ann@example.com", "nobody"],
+        user_ids=[],
+        announce=True,
+    )
 
 
 async def test_someone_already_in_the_room_is_not_added_again(
@@ -145,6 +146,6 @@ async def test_someone_already_in_the_room_is_not_added_again(
         session_factory, resolved={"ann": "U1"}, already_in=frozenset({"ann"})
     )
 
-    assert await service.add_users_to_room(room_id, ["ann"], via="person") == []
+    assert await service.add_users_to_room(room_id, ["ann"]) == []
 
     assert sink.events("room_users_added") == []

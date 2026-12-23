@@ -125,6 +125,7 @@ async def answer(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> dict[str, Any]:
     """Run one call a controller sent on its socket, and return the frame
     that answers it: every call is answered, a failure with 500 as over
@@ -135,7 +136,11 @@ async def answer(
         return _result(id_, 400, {"detail": str(exc)})
     try:
         return await _run(
-            call, principal=principal, protocol=protocol, authenticator=authenticator
+            call,
+            principal=principal,
+            protocol=protocol,
+            authenticator=authenticator,
+            switch_url=switch_url,
         )
     except Exception:
         logger.exception("A call to %s on a controller's socket failed", call.operation)
@@ -148,6 +153,7 @@ async def _run(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> dict[str, Any]:
     id_ = call.id
     try:
@@ -208,6 +214,7 @@ async def _run(
                 agent_id=call.agent_id,
                 connection_id=session_key,
                 session=caller,
+                switch_url=switch_url,
             )
         except HTTPException as exc:
             return _result(id_, exc.status_code, {"detail": exc.detail})

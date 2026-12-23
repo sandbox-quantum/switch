@@ -47,6 +47,11 @@ SOURCES: tuple[Source, ...] = get_args(Source)
 # The property every event carries for it, reserved like `deployment_kind`.
 SOURCE_PROPERTY = "source"
 
+# Sent, as true, on an event credited to a person who did not do it just now
+# (`Attribution.on_behalf`); left out otherwise, so a count of active people is
+# every person event without it.
+ON_BEHALF_PROPERTY = "on_behalf"
+
 # The header Switch Console and the web dashboard name themselves with. An
 # attribution, not a credential: anyone can send it, so nothing may be
 # authorised on it.
@@ -70,6 +75,16 @@ class Attribution:
     # are counted at all (`pseudonyms.Pseudonyms.chat_device_id`). Never set
     # for an app or a bot posting there.
     chat_account: str | None = None
+    # The browser a signed-out (or signed-in) dashboard visitor is using: the
+    # random id the dashboard keeps for 30 days, only ever hashed
+    # (`Pseudonyms.browser_device_id`). It lets a visit before sign-in join the
+    # person's account once they sign in.
+    browser: str | None = None
+    # The event is about `person` but they did not do it just now: their agent
+    # connecting or taking a turn, a session started for them, their cloud
+    # machine, an admin adding them. Counted as theirs, never as them being
+    # active (`ON_BEHALF_PROPERTY`).
+    on_behalf: bool = False
 
 
 def chat_account_key(bridge_id: str, external_user_id: str) -> str:
@@ -110,13 +125,23 @@ def current_attribution() -> Attribution:
 
 @contextmanager
 def attributed(
-    source: Source, *, person: str | None, chat_account: str | None = None
+    source: Source,
+    *,
+    person: str | None,
+    chat_account: str | None = None,
+    on_behalf: bool = False,
 ) -> Iterator[None]:
     """Attribute what this task reports inside the block to `source` and
-    `person`, and to the chat account they acted from, if they did."""
+    `person`, to the chat account they acted from, if they did, and as done on
+    their behalf rather than by them, if it was."""
     token = _binding.set(
         _Binding(
-            Attribution(source=source, person=person, chat_account=chat_account),
+            Attribution(
+                source=source,
+                person=person,
+                chat_account=chat_account,
+                on_behalf=on_behalf,
+            ),
             _current_task(),
         )
     )
@@ -130,6 +155,18 @@ def attributed_to_person(person: str) -> Iterator[None]:
     it came through."""
     with attributed(current_attribution().source, person=person):
         yield
+
+
+def credited_to(owner: str | None) -> Attribution:
+    """An event about something of `owner`'s (their agent, their session,
+    their buddy), reported as theirs through whatever this task came through:
+    on their behalf unless this task is their own request."""
+    doing = current_attribution()
+    return Attribution(
+        source=doing.source,
+        person=owner,
+        on_behalf=owner is not None and doing.person != owner,
+    )
 
 
 def bind_person(person: str) -> None:

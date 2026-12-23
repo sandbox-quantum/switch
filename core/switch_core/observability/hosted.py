@@ -57,6 +57,8 @@ from switch_core.observability.catalogue import (
     HOSTED_BOX_EVICTIONS,
     HOSTED_BOX_MEMORY_USED,
     HOSTED_BOX_REMOVALS,
+    HOSTED_BOX_ROLLBACK,
+    HOSTED_BOX_ROLLBACK_SECONDS,
     HOSTED_BOX_START_STEP_SECONDS,
     HOSTED_BOXES,
     HOSTED_BOXES_BY_AGENTS,
@@ -85,11 +87,15 @@ from switch_core.observability.catalogue import (
     HOSTED_RECONCILER_SILENCE,
     HOSTED_ROLLOUT_BLOCKED,
     HOSTED_ROLLOUT_BOXES,
+    HOSTED_ROLLOUT_PRESS_HELD,
+    HOSTED_ROLLOUT_RECOVERY,
     HOSTED_ROLLOUT_STAGE,
     HOSTED_ROLLOUT_TARGET,
     HOSTED_ROUTE_REFUSALS,
     HOSTED_SESSIONS,
     HOSTED_START_SECONDS,
+    HOSTED_UPDATE_NOW,
+    HOSTED_UPDATE_NOW_SECONDS,
     HOSTED_VALVE_PARKS,
     HOSTED_WAITING_FOR_ROOM,
     OBSERVABILITY_SAMPLE_FAILURES,
@@ -119,7 +125,24 @@ GATEWAY_KINDS = ("agents", "refused")
 # The providers a controller runs (`agent-providers`), and the login states a
 # report can carry that mean a provider can't be used. `unknown` (the check
 # could not tell) is not counted. Anything else is `other`.
-PROVIDERS = ("claude", "codex", "opencode", "cursor", "antigravity")
+PROVIDERS = (
+    "claude",
+    "codex",
+    "opencode",
+    "cursor",
+    "antigravity",
+    "deepseek-harness",
+    "copilot",
+    "droid",
+    "cline",
+    "junie",
+    "mistral-vibe",
+    "goose",
+    "qwen",
+    "pi",
+    "muse",
+    "hermes",
+)
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
 # box. Anything else is left out of the gauges, and `other`
@@ -192,9 +215,15 @@ MACHINE_EVENTS: dict[str, frozenset[str]] = {
             "box_missing",
         }
     ),
-    "woken": frozenset({"message", "agent_placed", "owner"}),
+    # `returned`: its owner came back to an app (`POST /hosted-machines/wake`).
+    # `update`: put to sleep for a box image update, woken on the new image.
+    # `provider_setup`: its owner signed a provider in or checked one.
+    "woken": frozenset(
+        {"message", "agent_placed", "owner", "returned", "update", "provider_setup"}
+    ),
     # `admin`: an operator holds it stopped (`switch-cloud-machine stop`).
-    "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up"}),
+    # `update`: put to sleep for a box image update (`visibility/box_updates`).
+    "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up", "update"}),
 }
 
 # A report older than this counts as gone, so a silent machine's agents drop
@@ -386,7 +415,8 @@ START_STAGES = (
     "total",  # the click to ready: the stages above, added up
     "since_box_request",  # a first start's box request to ready
     "first_reply",  # the click to the agent's first message, after ready
-    "reply_after_ready",  # ready to the agent's first message
+    "reply_after_ready",  # ready to the agent's first message, typing included
+    "reply_after_message",  # the first message to the agent, or ready if later
 )
 # Whether a first start's box came from the warm pool: `yes`, `no` (made from
 # scratch), or `none` for a wake, or a start the claim didn't record.
@@ -628,7 +658,10 @@ AGENT_BUCKETS = ("0", "1", "2", "3-4", "5-8", "9+")
 # stages it moves boxes in (then `done` or `idle`), the states it counts moved
 # boxes in, and what can hold it up. Fixed words: the report is refused
 # unless it uses only these.
-ROLLOUT_MOVING_STAGES = ("dropped", "canary", "ten_percent", "rest")
+# A critical update counts every box it moves as `critical`; the others count
+# each as `dropped` or `rest` (`canary` and `waiting_on_canaries` come only
+# from an operator from before, which moved canary boxes first).
+ROLLOUT_MOVING_STAGES = ("dropped", "canary", "rest", "critical")
 ROLLOUT_STAGES = (*ROLLOUT_MOVING_STAGES, "done", "idle")
 ROLLOUT_BOX_STATES = ("moved", "waiting_to_wake", "ready")
 ROLLOUT_BLOCKED = (
@@ -961,6 +994,17 @@ def rollout_readings(summary: object) -> Iterator[GaugeReading]:
                 float(_count(counts.get(state))),
                 {"stage": stage, "state": state},
             )
+    held = summary.get("press_held")
+    if isinstance(held, int) and not isinstance(held, bool) and held >= 0:
+        yield GaugeReading(HOSTED_ROLLOUT_PRESS_HELD, float(held), {})
+    recovery = summary.get("recovery")
+    if isinstance(recovery, Mapping):
+        for state in ROLLOUT_RECOVERY_STATES:
+            yield GaugeReading(
+                HOSTED_ROLLOUT_RECOVERY,
+                float(_count(recovery.get(state))),
+                {"state": state},
+            )
     blocked = summary.get("blocked")
     blocked = blocked if isinstance(blocked, list) else []
     for reason in ROLLOUT_BLOCKED:
@@ -1247,6 +1291,89 @@ def record_box_removal(outcome: str, count: int = 1) -> None:
     metrics().increment(HOSTED_BOX_REMOVALS, {"outcome": outcome}, float(count))
 
 
+UPDATE_NOW_RESULTS = (
+    "accepted",
+    "downgraded",
+    "changed",
+    "not_owner",
+    "not_available",
+    "in_progress",
+    "target_changed",
+    "limit",
+    "daily_limit",
+    "busy",
+    "waiting_for_slot",
+    "done",
+    "failed",
+)
+#: Why an update failed, as `box_update_now.ERRORS` names it; `none` for any
+#: other result.
+UPDATE_NOW_REASONS = (
+    "not_available",
+    "stopped",
+    "update_failed",
+    "start_failed",
+    "rollback_failed",
+    "stayed_busy",
+    "newer_testing",
+    "move_unconfirmed",
+    "none",
+)
+
+
+def record_update_now(result: str, reason: str) -> None:
+    """Count one press of Update, or one update's end, by a fixed `result`
+    and, for `failed`, a fixed `reason` (otherwise `none`), at once. Never
+    which box or who."""
+    if result not in UPDATE_NOW_RESULTS:
+        return
+    metrics().increment(
+        HOSTED_UPDATE_NOW,
+        {
+            "result": result,
+            "reason": reason if reason in UPDATE_NOW_REASONS else "none",
+        },
+    )
+
+
+#: The rollout's recovery states, as its claim report counts them.
+ROLLOUT_RECOVERY_STATES = (
+    "stuck",
+    "rolled_back",
+    "rollback_failed",
+    "left_for_a_person",
+    "waiting_for_room",
+)
+BOX_ROLLBACK_EVENTS = frozenset(
+    {"stuck", "rolled_back", "rollback_failed", "no_room_retry"}
+)
+
+
+def record_box_rollback(session: AsyncSession, event: str) -> None:
+    """Count one rollback event (`BOX_ROLLBACK_EVENTS`) once `session` commits."""
+    if event not in BOX_ROLLBACK_EVENTS:
+        return
+    after_commit(
+        session, lambda: metrics().increment(HOSTED_BOX_ROLLBACK, {"event": event})
+    )
+
+
+def record_box_rollback_seconds(session: AsyncSession, seconds: float) -> None:
+    """Time one stuck box's recovery, once `session` commits."""
+    if seconds < 0:
+        return
+    after_commit(
+        session, lambda: metrics().observe(HOSTED_BOX_ROLLBACK_SECONDS, {}, seconds)
+    )
+
+
+def record_update_now_seconds(seconds: float) -> None:
+    """Time one update from its press to the box running the new image."""
+    if seconds < 0:
+        return
+    metrics().observe(HOSTED_UPDATE_NOW_SECONDS, {}, seconds)
+
+
 def record_claim_refused(reason: str) -> None:
     """Count one claim refused at a limit (`switch.hosted.claim_refused`), at
     once: a refusal commits nothing. Only a fixed word, never who."""
@@ -1268,6 +1395,7 @@ REFUSED_ROUTES = (
     "provisioner_step",
     "removal_gone",
     "pool_gone",
+    "update",
 )
 ROUTE_REFUSALS = (
     "revision_mismatch",
@@ -1290,6 +1418,14 @@ ROUTE_REFUSALS = (
     "enrollment_unavailable",
     "stale_claim",
     "person_boxes_full",
+    # A press of Update on a cloud device (`box_update_now`).
+    "not_owner",
+    "not_available",
+    "in_progress",
+    "target_changed",
+    "limit",
+    "daily_limit",
+    "busy",
     "other",
 )
 

@@ -5,6 +5,8 @@ import type {
   AddressingPolicy,
   AddressingRule,
 } from '../contracts/switch-servers';
+import { cn } from '../model/cn';
+import { newRule } from '../model/owner-policy';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
@@ -19,16 +21,6 @@ import {
 export type OptionItem = { id: string; label: string };
 
 type DimKey = 'rooms' | 'room_groups' | 'users' | 'agents';
-
-const EMPTY_RULE: AddressingRule = {
-  rooms: '*',
-  room_groups: '*',
-  users: '*',
-  agents: '*',
-  owner: false,
-  owner_agents: false,
-  platform: false,
-};
 
 /**
  * The two symbolic subjects, as ids that sit in the Users and Agents pickers
@@ -47,8 +39,17 @@ const EMPTY_RULE: AddressingRule = {
 const ME = '@me';
 const MY_AGENTS = '@my-agents';
 
-const ME_OPTION: OptionItem = { id: ME, label: 'Me (the agent’s owner)' };
-const MY_AGENTS_OPTION: OptionItem = { id: MY_AGENTS, label: 'My agents (anyone I own)' };
+// In the owner's words, and in words about the owner for anyone else.
+const SYMBOLIC_OPTIONS: Record<'owner' | 'other', { me: OptionItem; myAgents: OptionItem }> = {
+  owner: {
+    me: { id: ME, label: 'Me (the agent’s owner)' },
+    myAgents: { id: MY_AGENTS, label: 'My agents (anyone I own)' },
+  },
+  other: {
+    me: { id: ME, label: 'Its owner' },
+    myAgents: { id: MY_AGENTS, label: 'Its owner’s agents (any they own)' },
+  },
+};
 
 /** The Users dimension as the picker sees it: the owner reads as one more
  * entry in the list. `Any` already includes them, so it stays `*`. */
@@ -125,6 +126,9 @@ export function AddressingPolicyEditor({
   roomGroups,
   users,
   agents,
+  ownedByViewer,
+  canWiden,
+  suggestedIndex,
   disabled = false,
 }: {
   value: AddressingPolicy;
@@ -133,9 +137,17 @@ export function AddressingPolicyEditor({
   roomGroups: OptionItem[];
   users: OptionItem[];
   agents: OptionItem[];
+  /** The signed-in person owns the agent: the owner entries read "Me" and "My
+   * agents" rather than "Its owner" and "Its owner's agents". */
+  ownedByViewer: boolean;
+  /** Whoever edits may let more in: a new rule then admits the owner's agents as well as the owner. */
+  canWiden: boolean;
+  /** The rule a link suggested, marked as such until it is saved or changed; null when there is none. */
+  suggestedIndex: number | null;
   disabled?: boolean;
 }) {
   const rules = value.rules;
+  const symbolic = SYMBOLIC_OPTIONS[ownedByViewer ? 'owner' : 'other'];
   // Which rule (by index) is currently open for editing. Loaded rules start
   // collapsed (shown as a read-only summary); a freshly added rule opens for
   // editing. Only one rule is edited at a time.
@@ -146,8 +158,8 @@ export function AddressingPolicyEditor({
     if (key === 'room_groups') return roomGroups;
     // The symbolic entry leads its list: it is the one most rules want, and it
     // is the only entry that stays correct as people and agents come and go.
-    if (key === 'users') return [ME_OPTION, ...users];
-    return [MY_AGENTS_OPTION, ...agents];
+    if (key === 'users') return [symbolic.me, ...users];
+    return [symbolic.myAgents, ...agents];
   };
 
   const setRules = (next: AddressingRule[]) => onChange({ rules: next });
@@ -155,7 +167,7 @@ export function AddressingPolicyEditor({
     setRules(rules.map((r, i) => (i === index ? next : r)));
 
   const addRule = () => {
-    setRules([...rules, EMPTY_RULE]);
+    setRules([...rules, newRule(canWiden)]);
     setEditingIndex(rules.length);
   };
   const removeRule = (index: number) => {
@@ -180,7 +192,10 @@ export function AddressingPolicyEditor({
             className="border-primary/50 flex flex-col gap-2 rounded-md border bg-background-2/40 p-2"
           >
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium">Editing rule {index + 1}</span>
+              <span className="flex items-center gap-1.5 text-sm font-medium">
+                Editing rule {index + 1}
+                {index === suggestedIndex && <Badge variant="secondary">Suggested</Badge>}
+              </span>
               {!disabled && (
                 <Button
                   variant="ghost"
@@ -257,11 +272,12 @@ export function AddressingPolicyEditor({
           <RuleSummary
             key={index}
             index={index}
+            suggested={index === suggestedIndex}
             rule={rule}
             rooms={rooms}
             roomGroups={roomGroups}
-            users={users}
-            agents={agents}
+            users={optionsFor('users')}
+            agents={optionsFor('agents')}
             disabled={disabled}
             onEdit={() => setEditingIndex(index)}
             onRemove={() => removeRule(index)}
@@ -290,6 +306,7 @@ function dimLabel(dim: AddressingDimension, options: OptionItem[]): string {
  * set up (vs the bordered/highlighted editing view). */
 function RuleSummary({
   index,
+  suggested,
   rule,
   rooms,
   roomGroups,
@@ -300,10 +317,13 @@ function RuleSummary({
   onRemove,
 }: {
   index: number;
+  suggested: boolean;
   rule: AddressingRule;
   rooms: OptionItem[];
   roomGroups: OptionItem[];
+  /** With the owner's own entry first, as the picker offers it. */
   users: OptionItem[];
+  /** With the owner's agents entry first, as the picker offers it. */
   agents: OptionItem[];
   disabled: boolean;
   onEdit: () => void;
@@ -311,9 +331,17 @@ function RuleSummary({
 }) {
   const dead = deadRuleReason(rule);
   return (
-    <div className="flex items-start justify-between gap-2 rounded-md border border-border p-2">
+    <div
+      className={cn(
+        'flex items-start justify-between gap-2 rounded-md border p-2',
+        suggested ? 'border-primary/50' : 'border-border'
+      )}
+    >
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-sm font-medium">Rule {index + 1}</span>
+        <span className="flex items-center gap-1.5 text-sm font-medium">
+          Rule {index + 1}
+          {suggested && <Badge variant="secondary">Suggested</Badge>}
+        </span>
         <div className="flex flex-col gap-0.5 text-xs text-foreground-muted">
           <span>
             <span className="font-medium">Rooms:</span> {dimLabel(rule.rooms, rooms)}
@@ -323,12 +351,10 @@ function RuleSummary({
             {dimLabel(rule.room_groups, roomGroups)}
           </span>
           <span>
-            <span className="font-medium">Users:</span>{' '}
-            {dimLabel(usersOf(rule), [ME_OPTION, ...users])}
+            <span className="font-medium">Users:</span> {dimLabel(usersOf(rule), users)}
           </span>
           <span>
-            <span className="font-medium">Agents:</span>{' '}
-            {dimLabel(agentsOf(rule), [MY_AGENTS_OPTION, ...agents])}
+            <span className="font-medium">Agents:</span> {dimLabel(agentsOf(rule), agents)}
           </span>
           {rule.platform === true && (
             <span>

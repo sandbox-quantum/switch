@@ -18,6 +18,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from switch_core.db.models import TENANT_ZERO_ID
+from tests.migration_templates import database_at
 
 _CORE = Path(__file__).resolve().parents[2]
 _MIGRATION_DB = "migration_drop_links_to_shared_accounts"
@@ -68,11 +69,9 @@ _ACCOUNTS = [
 
 async def test_only_links_to_shared_accounts_are_deleted(postgres_url: str) -> None:
     admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        await connection.execute(text(f'DROP DATABASE IF EXISTS "{_MIGRATION_DB}"'))
-        await connection.execute(text(f'CREATE DATABASE "{_MIGRATION_DB}"'))
-    base, _, _ = postgres_url.rpartition("/")
-    engine = create_async_engine(f"{base}/{_MIGRATION_DB}")
+    engine = create_async_engine(
+        await database_at(postgres_url, _MIGRATION_DB, _pre_migration_revision(), ())
+    )
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_migrate(_pre_migration_revision()))

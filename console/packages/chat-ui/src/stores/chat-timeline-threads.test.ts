@@ -1,6 +1,9 @@
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '../contracts/chats';
-import { ChatTimeline, type TimelineApi } from './chat-timeline-store';
 
 const makeMessage = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
   messageId: 'msg-1',
@@ -28,6 +31,10 @@ const makeMessage = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
   kickoff: null,
   agentChange: null,
   agentChangeSettled: null,
+  secretRequest: null,
+  ui: null,
+  uiAnswer: null,
+  uiPress: null,
   ...overrides,
 });
 
@@ -36,6 +43,7 @@ const makeApi = (): TimelineApi => ({
   threadMessages: vi.fn().mockResolvedValue([]),
   upload: vi.fn().mockResolvedValue({ uploadId: '', uri: '', filename: '', mimetype: '', size: 0 }),
   send: vi.fn().mockResolvedValue([]),
+  press: vi.fn().mockResolvedValue([]),
   newId: () => crypto.randomUUID(),
 });
 

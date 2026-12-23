@@ -14,11 +14,13 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 import EditableField from "../../components/EditableField";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import { type Me, changeMyName, fetchAuthConfig, fetchMe } from "../../data/api";
+import type { Me } from "@switch-console/switch-client/contracts/account";
+import { fetchAuthConfig } from "../../data/signIn";
+import { accountClient } from "../../data/clients";
 import ChangePasswordDialog from "../../layout/ChangePasswordDialog";
 import { tokenVar } from "../../theme/tokens";
 import DeleteAccountDialog from "./DeleteAccountDialog";
-import OrganizationsWithoutWorkspace from "./OrganizationsWithoutWorkspace";
+import YourOrganizations from "./YourOrganizations";
 
 // What `PATCH /auth/me` accepts.
 const NAME_MAX = 255;
@@ -35,7 +37,7 @@ export default function AccountPage() {
 
   useEffect(() => {
     let current = true;
-    fetchMe()
+    accountClient.me()
       .then((read) => current && setMe(read))
       .catch((err) => current && setLoadError(err instanceof Error ? err.message : String(err)));
     return () => {
@@ -48,7 +50,7 @@ export default function AccountPage() {
       <Typography variant="h5" sx={{ mb: 1 }}>
         Your account
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 3 }}>
         About you, not this workspace — the same in every workspace you're in.
       </Typography>
       {loadError ? (
@@ -63,40 +65,54 @@ export default function AccountPage() {
 }
 
 function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => void }) {
-  const { logout, logoutEverywhere, recheck } = useAuth();
+  const { logout, recheck } = useAuth();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState<"delete" | "reset" | null>(null);
+  const [accountDeletionEnabled, setAccountDeletionEnabled] = useState(false);
   const [testServer, setTestServer] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
   useEffect(() => {
+    let current = true;
     fetchAuthConfig().then(
-      (config) => setTestServer(config?.test_account_reset_enabled === true),
-      () => setTestServer(false),
+      (config) => {
+        if (!current) return;
+        setConfigError(null);
+        setAccountDeletionEnabled(config?.account_deletion_enabled === true);
+        setTestServer(config?.test_account_reset_enabled === true);
+      },
+      (err) => {
+        if (!current) return;
+        setAccountDeletionEnabled(false);
+        setTestServer(false);
+        setConfigError(err instanceof Error ? err.message : String(err));
+      },
     );
+    return () => {
+      current = false;
+    };
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
-  // Which sign-out is under way. Both buttons wait for it: a sign-out that
-  // fails says so here, and this browser stays signed in.
-  const [signingOut, setSigningOut] = useState<"here" | "everywhere" | null>(null);
+  // A sign-out that fails says so here, and this browser stays signed in.
+  const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
   // The session is read again for everywhere else the name shows.
   const rename = async (draft: string) => {
-    const renamed = await changeMyName(draft);
+    const renamed = await accountClient.changeMyName(draft);
     onRenamed(renamed);
     await recheck();
     setNotice(`Display name changed to ${renamed.name}.`);
   };
 
   // A sign-out that works leaves the page, so only a failure comes back here.
-  const signOut = async (which: "here" | "everywhere") => {
-    setSigningOut(which);
+  const signOut = async () => {
+    setSigningOut(true);
     setSignOutError(null);
     try {
-      await (which === "here" ? logout() : logoutEverywhere());
+      await logout();
     } catch (err) {
-      const what = which === "here" ? "Couldn't sign out" : "Couldn't sign out of every device";
-      setSignOutError(`${what}: ${err instanceof Error ? err.message : String(err)}`);
-      setSigningOut(null);
+      setSignOutError(`Couldn't sign out: ${err instanceof Error ? err.message : String(err)}`);
+      setSigningOut(false);
     }
   };
 
@@ -117,7 +133,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
       </Stack>
 
       <Stack spacing={2} sx={{ mt: 4 }}>
-        <OrganizationsWithoutWorkspace />
+        <YourOrganizations />
         {/* An account made through single sign-on has no password here. */}
         {me.has_password && (
           <AccountCard
@@ -136,36 +152,34 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
         )}
         <AccountCard
           title="Sign out"
-          description="Ends this browser session, or every session you have open. Your agents keep running."
+          description="Ends this browser session. Your agents keep running."
           error={signOutError}
         >
           <Button
-            variant="text"
-            onClick={() => void signOut("everywhere")}
-            disabled={signingOut !== null}
-            loading={signingOut === "everywhere"}
-          >
-            Sign out of all devices
-          </Button>
-          <Button
             variant="outlined"
             startIcon={<LogOut size="1em" />}
-            onClick={() => void signOut("here")}
-            disabled={signingOut !== null}
-            loading={signingOut === "here"}
+            onClick={() => void signOut()}
+            loading={signingOut}
           >
             Sign out
           </Button>
         </AccountCard>
-        <AccountCard
-          title="Delete account"
-          description="Removes you from every workspace you're in, and deletes the agents you own and the connector accounts you connected."
-          error={null}
-        >
-          <Button variant="outlined" color="error" onClick={() => setDeleteOpen("delete")}>
-            Delete account
-          </Button>
-        </AccountCard>
+        {configError && (
+          <Alert severity="warning">
+            Couldn&apos;t load account options ({configError}); some actions may be hidden.
+          </Alert>
+        )}
+        {accountDeletionEnabled && (
+          <AccountCard
+            title="Delete account"
+            description="Removes you from every workspace you're in, and deletes the agents you own and the connector accounts you connected."
+            error={null}
+          >
+            <Button variant="outlined" color="error" onClick={() => setDeleteOpen("delete")}>
+              Delete account
+            </Button>
+          </AccountCard>
+        )}
         {testServer && (
           <AccountCard
             title="Reset test account"
@@ -246,14 +260,13 @@ function AccountCard({
         <Typography variant="body2" sx={{ fontWeight: 500 }}>
           {title}
         </Typography>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {description}
         </Typography>
       </Box>
       <Stack
         direction="row"
-        flexWrap="wrap"
-        sx={{ gap: 1, flexShrink: 0, maxWidth: "100%", "& > *": { whiteSpace: "nowrap" } }}
+        sx={{ flexWrap: "wrap", gap: 1, flexShrink: 0, maxWidth: "100%", "& > *": { whiteSpace: "nowrap" } }}
       >
         {children}
       </Stack>

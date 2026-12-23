@@ -122,6 +122,20 @@ def _select(
 
 _ON_OFF = [("true", "On"), ("false", "Off")]
 
+COMPACT_AT_TOKENS_KEY = "compactAtTokens"
+"""The context size, in tokens, past which a session compacts as soon as a
+turn ends. Applied by the session host rather than the provider."""
+
+MIN_COMPACT_AT_TOKENS = 1000
+
+_COMPACT_AT_TOKENS = _field(
+    COMPACT_AT_TOKENS_KEY,
+    "Compact early at (tokens)",
+    "number",
+    placeholder="e.g. 150000 — blank leaves it to the provider",
+    help="Compact the conversation as soon as a turn ends with at least this many tokens in context, instead of waiting for the provider to do it when its window is nearly full. The next message waits until the compaction finishes. A compaction that cannot get under this is not retried until the context is under it again. `!usage` shows how full the context is and when it last compacted. Only agents run by the agent controller apply it.",
+)
+
 CLAUDE_FIELDS: tuple[AdvancedField, ...] = (
     _field(
         "tools",
@@ -164,6 +178,7 @@ CLAUDE_FIELDS: tuple[AdvancedField, ...] = (
     ),
     _select("effort", "Effort", "Inherit", ["low", "medium", "high", "xhigh", "max"]),
     _select("memory", "Persistent memory", "Off", ["user", "project", "local"]),
+    _COMPACT_AT_TOKENS,
 )
 
 CODEX_FIELDS: tuple[AdvancedField, ...] = (
@@ -195,6 +210,7 @@ CODEX_FIELDS: tuple[AdvancedField, ...] = (
         _ON_OFF,
         help="Whether this agent may search the web.",
     ),
+    _COMPACT_AT_TOKENS,
 )
 
 OPENCODE_FIELDS: tuple[AdvancedField, ...] = (
@@ -242,4 +258,7 @@ OPENCODE_FIELDS: tuple[AdvancedField, ...] = (
         help="The cheaper model OpenCode uses for background work like naming the conversation. Worth setting to match the model above when the point is to keep everything on one machine — otherwise that background work goes wherever your own config sends it.",
         catalogue=Catalogue(kind="model", model_field=None),
     ),
+    _COMPACT_AT_TOKENS,
 )
+
+PI_FIELDS: tuple[AdvancedField, ...] = (_COMPACT_AT_TOKENS,)

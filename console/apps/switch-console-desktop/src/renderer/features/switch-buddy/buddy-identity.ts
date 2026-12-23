@@ -1,4 +1,4 @@
-import { buddyAgentName, findBuddy } from '@switch-console/chat-ui/model/buddy';
+import { findBuddy } from '@switch-console/chat-ui/model/buddy';
 import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 
@@ -49,15 +49,4 @@ export function buddyIsPending({
 /** The first name to greet someone by: the first word of their name. */
 export function firstNameOf(name: string | null | undefined): string | null {
   return name?.trim().split(/\s+/)[0] || null;
-}
-
-/**
- * The name the person's buddy will have, for showing it before it exists: the
- * one it is created under unless someone else in the workspace holds it, when
- * a number is added then.
- */
-export function expectedBuddyName(
-  user: { name: string | null; email: string | null } | null
-): string {
-  return buddyAgentName({ name: user?.name ?? null, email: user?.email ?? null }, new Set());
 }

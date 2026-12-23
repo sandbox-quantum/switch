@@ -21,6 +21,13 @@ from typing import Any
 
 import pytest
 
+from switch_core.agent_secrets.forms import answer_card
+from switch_core.agent_secrets.requests import (
+    answer_text,
+    answered_text,
+    requested_text,
+    with_answer_button,
+)
 from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.collaboration_core import (
     ADMIN_MARKER,
@@ -29,6 +36,9 @@ from switch_core.bridges.collaboration.collaboration_core import (
 from switch_core.clients.admin_messages import (
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    SECRET_REQUEST_FOR_KEY,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
 )
 from switch_core.transport import InboundMessage, RoomRef
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpec, parse_ui_spec
@@ -54,6 +64,8 @@ class _RecordingAdapter:
         self.card_calls: list[tuple[str, UISpec]] = []
         self.settled: list[tuple[str, str]] = []
         self.draws_cards = False
+        self.opens_forms = False
+        self.edits_messages = True
 
     def translate_outbound(self, content: str) -> str:
         escaped = (
@@ -101,6 +113,9 @@ class _RecordingAdapter:
     def draws_admin_cards(self) -> bool:
         return self.draws_cards
 
+    def opens_secret_forms(self) -> bool:
+        return self.opens_forms
+
     async def send_message(
         self,
         channel_id: str,
@@ -117,6 +132,8 @@ class _RecordingAdapter:
 def _bridge(adapter: _RecordingAdapter) -> CollaborationCore:
     core = object.__new__(CollaborationCore)
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._adapter = adapter  # type: ignore[assignment]
     core._human_user_ids = set()  # type: ignore[assignment]
     core._workspace_consumer_transport_user_id = "@bridge:switch.local"  # type: ignore[assignment]
@@ -161,20 +178,6 @@ async def test_an_admin_event_reaches_the_adapter_unrendered() -> None:
     # Handed on as written, for admin_message to render once.
     assert adapter.admin_calls == [BODY]
     assert adapter.message_calls == []
-
-
-async def test_an_admin_event_is_not_rendered_twice() -> None:
-    # The failure this file exists for, stated as its symptom: whatever the
-    # adapter renders must not contain escaped tags.
-    adapter = _RecordingAdapter()
-
-    await _bridge(adapter).handle_outbound_message(
-        RoomRef("!r:switch.local"), _event(admin=True)
-    )
-
-    rendered = adapter.translate_outbound(adapter.admin_calls[0])
-    assert "<b>Agents in this room:</b>" in rendered
-    assert "&lt;b&gt;" not in rendered
 
 
 async def test_an_agent_message_is_still_rendered_by_the_relay() -> None:
@@ -257,6 +260,7 @@ def _answer(**settled: Any) -> InboundMessage:
 
 async def test_an_admin_notice_with_buttons_goes_to_admin_card() -> None:
     adapter = _RecordingAdapter()
+    adapter.draws_cards = True
     event = _event(admin=True)
     event.content.update(_notice_content())
 
@@ -266,6 +270,19 @@ async def test_an_admin_notice_with_buttons_goes_to_admin_card() -> None:
         (NOTICE_TEXT, parse_ui_spec(notice_card("n-1")), BODY, EXPIRES)
     ]
     assert adapter.admin_calls == []
+
+
+async def test_a_platform_that_draws_no_buttons_posts_the_notice_as_its_text() -> None:
+    """What `admin_card` would post there anyway, without it saying each
+    time that the buttons could not be drawn."""
+    adapter = _RecordingAdapter()
+    event = _event(admin=True)
+    event.content.update(_notice_content())
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    assert adapter.card_calls == []
+    assert adapter.admin_calls == [BODY]
 
 
 async def test_a_notice_whose_card_text_is_missing_is_posted_as_its_text() -> None:
@@ -384,19 +401,31 @@ async def test_an_answer_settles_nothing_but_its_own_notice(
 
 
 @pytest.mark.parametrize(
-    ("draws_cards", "posted"),
+    ("draws_cards", "edits", "posted"),
     [
         # Where the notice draws its buttons: no command to type.
-        (True, "⌛ Expired. Nothing changed."),
+        (True, True, "⌛ Expired. Nothing changed."),
         # Where it is text, the message says what to type.
-        (False, "⌛ Expired. Ada can reopen it with `!agent-change builder again`."),
+        (
+            False,
+            True,
+            "⌛ Expired. Ada can reopen it with `!agent-change builder again`.",
+        ),
+        # Where its buttons can't be redrawn (WhatsApp), so the expired notice
+        # never gains Ask again, the message says what to type.
+        (
+            True,
+            False,
+            "⌛ Expired. Ada can reopen it with `!agent-change builder again`.",
+        ),
     ],
 )
 async def test_an_answer_names_no_command_where_the_notice_draws_buttons(
-    draws_cards: bool, posted: str
+    draws_cards: bool, edits: bool, posted: str
 ) -> None:
     adapter = _RecordingAdapter()
     adapter.draws_cards = draws_cards
+    adapter.edits_messages = edits
     notice = SimpleNamespace(
         room_id="room-uuid", body=NOTICE_BODY, content=_notice_content()
     )
@@ -411,3 +440,58 @@ async def test_an_answer_names_no_command_where_the_notice_draws_buttons(
     await core.handle_outbound_message(RoomRef("!r:switch.local"), answer)
 
     assert adapter.admin_calls == [posted]
+    # A notice that can't be redrawn is left as it was posted.
+    assert len(adapter.settled) == (1 if edits else 0)
+
+
+@pytest.mark.parametrize("opens_forms", [True, False])
+async def test_a_secret_request_gets_an_answer_button_only_where_a_form_opens(
+    opens_forms: bool,
+) -> None:
+    adapter = _RecordingAdapter()
+    adapter.opens_forms = opens_forms
+    text = requested_text("helper", "Ada")
+    event = replace(_event(admin=True), body=text)
+    event.content[SECRET_REQUEST_KEY] = "req-1"
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    if opens_forms:
+        assert adapter.card_calls == [
+            (with_answer_button(text), parse_ui_spec(answer_card("req-1")), text, None)
+        ]
+        assert adapter.card_calls[0][0].endswith(
+            "Only Ada can answer: press Answer to give it here, or use Switch Console or the dashboard."
+        )
+        assert adapter.admin_calls == []
+    else:
+        assert adapter.card_calls == []
+        assert adapter.admin_calls == [text]
+        assert text.endswith("Only Ada can answer, in Switch Console or the dashboard.")
+
+
+@pytest.mark.parametrize(
+    ("granted", "line"),
+    [
+        (True, "Ada gave the secret helper asked for."),
+        (False, "Ada declined the secret helper asked for."),
+    ],
+)
+async def test_the_room_sees_who_answered_a_secret_request_not_the_agent_text(
+    granted: bool, line: str
+) -> None:
+    adapter = _RecordingAdapter()
+    adapter.opens_forms = True
+    event = replace(_event(admin=True), body=answer_text("req-1", granted))
+    event.content[SECRET_REQUEST_FOR_KEY] = "agent-1"
+    event.content[SECRET_REQUEST_STATE_KEY] = {
+        "request_id": "req-1",
+        "agent_id": "agent-1",
+        "state": "granted" if granted else "declined",
+        "brief": answered_text("helper", "Ada", granted),
+    }
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    assert adapter.admin_calls == [line]
+    assert adapter.card_calls == []

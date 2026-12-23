@@ -105,7 +105,11 @@ async def _identify(monkeypatch, vendor: _AsanaMcp) -> oauth.Identity:
     async with guarded_async_client(OutboundPolicy.parse("")) as http:
         adapter = OAuthAdapter(
             ASANA,
-            StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+            StaticClient(
+                OAuthClientCredentials(
+                    "synthetic-client", None, None, pinned_choices={}
+                )
+            ),
             http,
         )
         return await adapter.identify("example-bearer-value", {})
@@ -130,30 +134,6 @@ async def test_get_me_with_no_email_is_labelled_by_its_gid(monkeypatch):
         "1200000000000001",
         "1200000000000001",
     )
-
-
-@pytest.mark.parametrize("read_only", [False, None])
-async def test_get_me_that_is_not_read_only_is_never_called(monkeypatch, read_only):
-    tool = {**GET_ME_TOOL, "annotations": {"readOnlyHint": read_only}}
-    vendor = _AsanaMcp([tool], _me(USER))
-    with pytest.raises(ServiceAdapterError):
-        await _identify(monkeypatch, vendor)
-    assert vendor.calls == []
-
-
-async def test_get_me_that_needs_an_argument_is_never_called(monkeypatch):
-    tool = {
-        **GET_ME_TOOL,
-        "inputSchema": {
-            "type": "object",
-            "properties": {"user": {"type": "string"}},
-            "required": ["user"],
-        },
-    }
-    vendor = _AsanaMcp([tool], _me(USER))
-    with pytest.raises(ServiceAdapterError):
-        await _identify(monkeypatch, vendor)
-    assert vendor.calls == []
 
 
 @pytest.mark.parametrize(

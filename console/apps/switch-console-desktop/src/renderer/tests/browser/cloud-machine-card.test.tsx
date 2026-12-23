@@ -128,7 +128,7 @@ it.each([
   ['stopping', { ...sleepingMachine(), state: 'stopping' } satisfies CloudMachine],
 ])('shows the machine card for a sleeping machine (%s)', async (_state, machine) => {
   switchServers.cloudMachineLifecycle.mockResolvedValue(machine);
-  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={null} />);
 
   expect(el.textContent).toMatch(/Cloud machine/);
   expect(el.textContent).toMatch(/Sleeping · c7i\.2xlarge · 1 agent/);
@@ -146,7 +146,7 @@ it('stops a ready machine once confirmed', async () => {
     sleeping: false,
   } satisfies CloudMachine;
   switchServers.cloudMachineLifecycle.mockResolvedValue(machine);
-  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={null} />);
 
   expect(el.textContent).toMatch(/Ready · c7i\.2xlarge · 1 agent/);
   expect(button(el, /start machine/i)).toBeUndefined();
@@ -163,6 +163,36 @@ it('stops a ready machine once confirmed', async () => {
   );
 });
 
+it('counts a box getting ready every second, and turns to a bit longer at 20 seconds', async () => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+  });
+  const now = Date.parse('2026-01-15T00:00:00Z');
+  vi.setSystemTime(now);
+  const machine = {
+    ...sleepingMachine(),
+    backend: 'box',
+    instance_type: null,
+    state: 'provisioning',
+    desired_state: 'running',
+    stop_reason: null,
+    sleeping: false,
+    start: { kind: 'first', since: new Date(now - 12_000).toISOString(), waiting_for_room: false },
+  } satisfies CloudMachine;
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={null} />);
+
+  expect(el.textContent).toMatch(/Getting your cloud box ready · 12s · 1 agent/);
+  expect(el.querySelector('[role="status"]')?.textContent).toBe('Usually about 15 seconds.');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(8000);
+  });
+  expect(el.textContent).toMatch(/Getting your cloud box ready · 20s/);
+  const status = el.querySelector('[role="status"]');
+  expect(status?.textContent).toBe('Just a bit longer…');
+  expect(status?.className).toMatch(/text-foreground-warning/);
+});
+
 it('leaves the cloud machine off Your Agents', async () => {
   switchServers.cloudMachines.mockResolvedValue([sleepingMachine()]);
   const el = await renderPanel();
@@ -171,4 +201,39 @@ it('leaves the cloud machine off Your Agents', async () => {
   expect(el.textContent).not.toMatch(/Cloud machine/);
   expect(button(el, /machine/i)).toBeUndefined();
   expect(switchServers.cloudMachines).not.toHaveBeenCalled();
+});
+
+it('says Updating and holds Stop while its cloud device restarts for an update, as the web does', async () => {
+  const machine = {
+    ...sleepingMachine(),
+    state: 'ready',
+    desired_state: 'running',
+    stop_reason: null,
+    sleeping: false,
+  } satisfies CloudMachine;
+  const update = {
+    version: {
+      current: '0.3.0',
+      target: '0.4.0',
+      up_to_date: false,
+      on_hold: false,
+      update_available: true,
+      can_update: true,
+      busy_agents: 0,
+      update: {
+        mode: 'now' as const,
+        state: 'restarting' as const,
+        started_at: '2026-12-15T10:00:00Z',
+        wait_until: null,
+        error: null,
+      },
+    },
+    sleeping: false,
+    start: vi.fn(),
+    onChanged: vi.fn(),
+    notify: vi.fn(),
+  };
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={update} />);
+  expect(el.textContent).toMatch(/Updating/);
+  expect((button(el, /stop machine/i) as HTMLButtonElement).disabled).toBe(true);
 });

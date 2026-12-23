@@ -24,7 +24,7 @@ from switch_core.db.statement_timeout import current_statement_timeout
 from switch_core.gateway import admission
 from switch_core.gateway.admission import (
     GatewayAdmission,
-    _Line,
+    _Turns,
     caller_key,
     writes_on_get,
 )
@@ -76,6 +76,7 @@ def _admission(
     *,
     limit: int = 10,
     per_caller: int = 2,
+    caller_burst: int | None = None,
     anonymous: int = 5,
     body_timeout_s: float = 10.0,
 ) -> GatewayAdmission:
@@ -83,6 +84,8 @@ def _admission(
         gateway,  # type: ignore[arg-type]
         limit=limit,
         per_caller=per_caller,
+        # No burst unless a test asks for one.
+        caller_burst=per_caller if caller_burst is None else caller_burst,
         anonymous=anonymous,
         body_timeout_s=body_timeout_s,
         read_timeout="10s",
@@ -273,8 +276,8 @@ async def test_callers_with_nothing_running_are_forgotten() -> None:
         async with _client(app, _session(name)) as client:
             assert (await client.get("/rooms")).status_code == 200
 
-    assert app._callers == {}
-    assert app._process.idle
+    assert app._turns.running == {}
+    assert app._turns.idle
 
 
 async def test_reads_run_under_the_statement_timeout_and_writes_do_not() -> None:
@@ -305,7 +308,7 @@ async def test_a_request_a_statement_timeout_stopped_is_answered_503() -> None:
 
     assert (read.status_code, write.status_code) == (503, 503)
     assert "took longer than Switch allows" in read.json()["detail"]
-    assert app._callers == {} and app._process.idle
+    assert app._turns.idle
 
 
 async def test_any_other_error_still_reaches_the_server() -> None:
@@ -318,20 +321,116 @@ async def test_any_other_error_still_reaches_the_server() -> None:
 
 
 async def test_a_turn_handed_to_a_request_that_went_away_passes_to_the_next() -> None:
-    line = _Line(1)
-    assert await line.take(1.0)
-    leaving = asyncio.create_task(line.take(1.0))
-    staying = asyncio.create_task(line.take(1.0))
+    turns = _Turns(limit=1, share=1, burst=1, anonymous=1)
+    assert await turns.take("ada", 1.0)
+    leaving = asyncio.create_task(turns.take("bob", 1.0))
+    staying = asyncio.create_task(turns.take("cy", 1.0))
     await asyncio.sleep(0.01)
     leaving.cancel()
     await asyncio.sleep(0.01)
-    line.give_back()
+    turns.give_back("ada")
 
     assert await staying
     with pytest.raises(asyncio.CancelledError):
         await leaving
-    line.give_back()
-    assert line.idle
+    turns.give_back("cy")
+    assert turns.idle
+
+
+# Sharing turns past a caller's share (`caller_burst`).
+
+
+async def test_a_caller_alone_runs_past_its_share_up_to_its_burst() -> None:
+    gateway = _Gateway()
+    app = _admission(gateway, limit=10, per_caller=2, caller_burst=4)
+    async with _client(app, _session("ada")) as ada:
+        held = [asyncio.create_task(ada.get(f"/hold/{i}")) for i in range(5)]
+        await _until(lambda: len(gateway.started) == 4)
+        await asyncio.sleep(0.05)
+        # Four run with nobody else waiting; the fifth waits for one of them.
+        assert len(gateway.started) == 4
+        gateway.release.set()
+        answers = await asyncio.gather(*held)
+
+    assert [a.status_code for a in answers] == [200] * 5
+
+
+async def test_a_caller_that_arrives_goes_ahead_of_one_past_its_share() -> None:
+    turns = _Turns(limit=4, share=1, burst=3, anonymous=4)
+    for _ in range(3):
+        assert await turns.take("ada", 0)
+    assert await turns.take("cy", 0)
+    # The process is full: ada's fourth and then bob's first both wait.
+    ada_more = asyncio.create_task(turns.take("ada", 1.0))
+    await asyncio.sleep(0.01)
+    bob = asyncio.create_task(turns.take("bob", 1.0))
+    await asyncio.sleep(0.01)
+
+    turns.give_back("ada")
+
+    # The turn goes to bob, who had none running, though ada asked first.
+    assert await bob
+    assert not ada_more.done()
+    # And ada, past her share with others running, waits until she is back
+    # under her share.
+    turns.give_back("ada")
+    assert not ada_more.done()
+    turns.give_back("ada")
+    assert await ada_more
+    assert turns.running == {"ada": 1, "cy": 1, "bob": 1}
+
+
+async def test_a_caller_past_its_share_never_keeps_another_from_a_free_turn() -> None:
+    turns = _Turns(limit=10, share=1, burst=5, anonymous=10)
+    assert await turns.take("ada", 0)
+    assert await turns.take("ada", 0)  # alone: past her share, within burst
+    # Free turns are left, so bob runs at once.
+    assert await turns.take("bob", 0)
+    # With nobody waiting ada may still go on bursting.
+    assert await turns.take("ada", 0)
+    assert turns.running == {"ada": 3, "bob": 1}
+
+
+async def test_an_address_never_runs_past_its_share() -> None:
+    # The defaults: 30 turns, a share of 4, a burst of 15, 7 for addresses.
+    turns = _Turns(limit=30, share=4, burst=15, anonymous=7)
+    for _ in range(4):
+        assert await turns.take("address:10.0.0.1", 0)
+    # Alone, with nobody waiting, and still held to its share.
+    assert not await turns.take("address:10.0.0.1", 0)
+    # So a second address finds the rest of the anonymous budget.
+    for _ in range(3):
+        assert await turns.take("address:10.0.0.2", 0)
+    assert turns.anonymous_full("address:10.0.0.2")
+    # A signed-in person still finds a turn.
+    assert await turns.take("user:ada", 0)
+
+
+async def test_callers_past_their_share_leave_a_newcomer_its_share() -> None:
+    turns = _Turns(limit=30, share=4, burst=15, anonymous=7)
+    taken = {"user:ada": 0, "user:bob": 0}
+    for caller in taken:
+        while await turns.take(caller, 0):
+            taken[caller] += 1
+    # Ada reaches her burst; bob stops where a whole share is still free.
+    assert taken == {"user:ada": 15, "user:bob": 11}
+    for _ in range(4):
+        assert await turns.take("user:cy", 0)
+    assert turns.running_total == 30
+
+
+async def test_a_caller_never_runs_past_its_burst() -> None:
+    gateway = _Gateway()
+    app = _admission(gateway, limit=10, per_caller=1, caller_burst=2)
+    async with _client(app, _session("ada")) as ada:
+        held = [asyncio.create_task(ada.get(f"/hold/{i}")) for i in range(2)]
+        await _until(lambda: len(gateway.started) == 2)
+        refused = await ada.get("/more")
+        gateway.release.set()
+        await asyncio.gather(*held)
+
+    # Turned away as her own, not the process's: 8 turns were still free.
+    assert refused.status_code == 429
 
 
 # A body that does not arrive in time.
@@ -369,7 +468,7 @@ async def test_a_body_that_trickles_in_loses_its_turn() -> None:
     assert slow.status_code == 408
     assert "did not finish arriving within 0.2 seconds" in slow.json()["detail"]
     assert after.status_code == 200
-    assert app._callers == {} and app._process.idle
+    assert app._turns.idle
 
 
 async def test_an_app_reading_the_body_itself_is_answered_408_too() -> None:
@@ -386,7 +485,7 @@ async def test_an_app_reading_the_body_itself_is_answered_408_too() -> None:
         stop.set()
 
     assert slow.status_code == 408
-    assert app._callers == {} and app._process.idle
+    assert app._turns.idle
 
 
 async def test_a_body_that_arrives_in_time_is_served() -> None:
@@ -434,6 +533,21 @@ async def test_requests_without_a_session_at_their_budget_leave_signed_in_people
     assert "not signed in" in refused.json()["detail"]
     assert "/auth/login" not in gateway.started
     assert served.status_code == 200
+    assert app._turns.idle
+
+
+async def test_completed_requests_without_a_session_give_back_their_anonymous_turns() -> (
+    None
+):
+    gateway = _Gateway()
+    gateway.release.set()
+    app = _admission(gateway, limit=4, per_caller=1, anonymous=2)
+    async with _client(app, address="192.0.2.1") as client:
+        statuses = [(await client.get("/auth/login")).status_code for _ in range(4)]
+
+    assert statuses == [200, 200, 200, 200]
+    assert app._turns.running_anonymous == 0
+    assert app._turns.idle
 
 
 async def test_callers_at_their_share_leave_room_for_one_more() -> None:

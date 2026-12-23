@@ -16,7 +16,8 @@ of its agents' watchers exactly the stream it would have had from Switch:
 - `agent.attached {agent_id, from_seq, rooms}`: the agent's events follow from
   `from_seq`.
 - `agent.event {agent_id, seq, event}`: `event` is today's domain event data,
-  `sequence` and `missed` included.
+  `sequence` and `missed` included, and `room_context` on a message the agent
+  is asked in a room whose threads are one conversation.
 - `agent.gap {agent_id, from_sequence, resumed_at, rooms, all_rooms, reason}`.
 - `agent.session_command {agent_id, room_id, command}`: an in-room command
   (`!reset`, `!compact`, `!interrupt`, a Stop press) for the session working in
@@ -55,6 +56,8 @@ from switch_core.bridges.agent.protocol.controller_presence import (
 from switch_core.bridges.agent.protocol.event_buffer import (
     CursorExpiredError,
     EventBuffer,
+    hands_room_context,
+    is_context,
     transient_failure,
 )
 from switch_core.bridges.agent.protocol.liveness import TAKEN_OVER, Closure
@@ -369,8 +372,9 @@ class _ControllerStream:
             binding = self._presence.binding(agent_id)
             if binding is None:
                 continue
+            mark = self._presence.room_mark()
             rooms = await self._rooms_of(agent_id)
-            self._presence.set_rooms(agent_id, rooms)
+            self._presence.rooms_read(agent_id, rooms, mark)
             head = await self._buffer.head(self._tenant, agent_id)
             requested = conn.resume_cursors.get(agent_id)
             cursor = head if requested is None else requested
@@ -550,15 +554,34 @@ class _ControllerStream:
             missed = await self._buffer.unread_batch(
                 self._tenant,
                 agent_id,
-                [(item.room_id, item.room_seq) for item in pending if item.notifiable],
+                [
+                    (item.room_id, item.room_seq)
+                    for item in pending
+                    if item.notifiable and not is_context(item.event)
+                ],
+            )
+            # The room's messages since the agent was last asked there, handed
+            # over with each message it is asked in a room whose people read
+            # threads as one conversation.
+            context = await self._buffer.room_context(
+                self._tenant,
+                agent_id,
+                [
+                    (item.room_id, item.room_seq)
+                    for item in pending
+                    if hands_room_context(item.event)
+                ],
             )
         frames: list[ControllerFrame] = []
         for item in pending:
             data = item.event.model_dump(mode="json")
             data["sequence"] = item.seq
-            if item.notifiable:
+            if item.notifiable and not is_context(item.event):
                 unread = missed[(item.room_id, item.room_seq)]
                 data["missed"] = {"count": unread.count, "reason": unread.reason}
+            handed = context.get((item.room_id, item.room_seq))
+            if handed is not None and hands_room_context(item.event):
+                data["room_context"] = handed.as_json()
             attached.cursor = item.seq
             self._conn.sent_cursors[agent_id] = item.seq
             frames.append(

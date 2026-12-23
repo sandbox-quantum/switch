@@ -12,14 +12,15 @@ import type { ParticipantMarks } from "@switch-console/chat-ui/components/partic
 import { pickAccent } from "@switch-console/chat-ui/model/agent-accent";
 import { attachmentFilename } from "@switch-console/chat-ui/model/attachment-filename";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
-import { configureFailures, failureText } from "@switch-console/chat-ui/model/failures";
+import { configureFailures, failureText } from "@switch-console/switch-client/model/failures";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
-import { fetchAvatarSettings } from "../../data/api";
-import { agentsClient } from "../../data/useManagedAgent";
+import { connectorsClient } from "../../data/clients";
+import { agentDirectory } from "../../data/clients";
+import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
 import { askBuddy, buddyChatPath } from "./askBuddy";
 import { useAppLogos } from "../messaging-apps/appLogos";
@@ -28,6 +29,11 @@ import { webChatsClient, webFailures } from "./webChatClient";
 import { type WebChats, createWebChats } from "./webChats";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
+import { WebSecretRequest } from "./WebSecretRequest";
+
+const fetchServiceConnections = (...args: Parameters<typeof connectorsClient.serviceConnections>) => connectorsClient.serviceConnections(...args);
+
+const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
 configureFailures(webFailures);
 
@@ -42,10 +48,21 @@ export function useWebChats(): WebChats | null {
 function useThirdPartyAvatars(): boolean | null {
   const settings = useQuery({
     queryKey: ["avatar-settings"],
-    queryFn: fetchAvatarSettings,
+    queryFn: loadAvatarSettings,
     staleTime: Infinity,
   });
   return settings.data?.third_party_avatars_enabled ?? null;
+}
+
+/** A custom connector's name, read from the connections list only once a call to one is drawn. */
+function useConnectorName(_serverId: string, slug: string | null): string | null {
+  const services = useQuery({
+    queryKey: ["service-connections"],
+    queryFn: fetchServiceConnections,
+    enabled: slug !== null,
+    retry: false,
+  });
+  return services.data?.find((entry) => entry.slug === slug)?.name ?? null;
 }
 
 function AgentAvatar({ name, iconUrl, size }: Pick<AgentAvatarProps, "name" | "iconUrl" | "size">) {
@@ -201,9 +218,10 @@ type RenameRequest = {
 };
 
 export default function WebChatHost({ children }: { children: ReactNode }) {
-  const { user, session } = useAuth();
+  const { user, session, capabilities } = useAuth();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
+  const secretsOn = capabilities.features.agent_secrets;
   // Group chats are always on.
   const groupChats = true;
   const navigate = useNavigate();
@@ -218,8 +236,8 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!tenantId) return;
     let current = true;
-    agentsClient
-      .listManagedAgents()
+    managementClient
+      .managedAgents()
       .then((agents) => {
         if (current) setOwnBuddyId(findBuddy(agents)?.agent_id ?? null);
       })
@@ -273,6 +291,12 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
               title: "That page is in Switch Console",
               description: "It has no page in the web dashboard yet.",
             });
+          else if (target.kind === "unreadable")
+            setToast({
+              title: "Could not open that link",
+              description: target.reason,
+              variant: "destructive",
+            });
         },
         isModalOpen: () => document.querySelector('[role="dialog"][aria-modal="true"]') !== null,
         toast: setToast,
@@ -280,10 +304,12 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
         hasBridgeIcon: bridgeIcons.hasBridgeIcon,
         useChatPeople,
         useGroupChats: () => groupChats,
+        useConnectorName,
         useDarkMode,
         useAgentAccent,
         AgentAvatar,
         BridgeIcon: bridgeIcons.BridgeIcon,
+        AnswerSecretRequest: secretsOn ? WebSecretRequest : undefined,
         confirm: (opts) =>
           new Promise<boolean>((resolve) => {
             setConfirmRequest({ ...opts, resolve });
@@ -320,7 +346,7 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
           }
         },
       },
-    [web, userId, tenantId, groupChats, navigate, location, setConfirmRequest, setRenameRequest, bridgeIcons, ownBuddyId],
+    [web, userId, tenantId, secretsOn, groupChats, navigate, location, setConfirmRequest, setRenameRequest, bridgeIcons, ownBuddyId],
   );
 
   if (!host || !web) return <>{children}</>;

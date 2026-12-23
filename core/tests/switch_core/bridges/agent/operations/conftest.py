@@ -54,6 +54,9 @@ class FakeRoomService:
         self._sf = session_factory
         self._agents = agent_store
 
+    async def tell_made_by_agent(self, room: Room, creator_agent_id: str) -> None:
+        return None
+
     async def create_room(self, config: RoomCreateConfig) -> RoomCreateResult:
         async with self._sf() as session:
             agent_ids: list[str] = []
@@ -205,6 +208,8 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         session_factory=fake_protocol.session_factory,
         room_group_store=fake_protocol.room_group_store,
         console_rooms=None,
+        room_items=None,
+        decisions=None,
         client_lifecycle=fake_protocol.client_lifecycle,
         telemetry=fake_protocol.telemetry,
     )

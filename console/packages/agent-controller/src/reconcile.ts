@@ -3,35 +3,53 @@ import { isAbsolute } from 'node:path';
 import {
   isSafeId,
   machineCap,
+  providerAgentEnvironment,
   providerLoginEnvironment,
   providerUnsupportedReason,
   runtimeModeFor,
+  type SharedHostConfig,
 } from '@switch-console/agent-providers';
 import type { AgentRemovalDeps, LeftoverWatch } from './box/agent-removal';
+import {
+  isConfigProblemDetail,
+  NEWER_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL_CLOUD,
+  UNOBSERVABLE_DETAIL,
+} from './config-problems';
 import {
   type DefinitionContext,
   effectiveDefinition,
   howToAllow,
   unallowedDirectory,
 } from './device-policy';
-import { ReasonedError } from './errors';
+import { LaunchOutcomeUnknown, ReasonedError } from './errors';
+import { localAppMcpSignature, type LocalAppMcpServers } from './local-apps-mcp';
 import { errorCode, errorMessage, type Logger } from './log';
+import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
-import { type AgentObservation, type AgentRuntime, emptyObservation } from './runtime';
+import {
+  type AgentObservation,
+  type AgentRuntime,
+  emptyObservation,
+  MAX_CONFIG_BYTES,
+} from './runtime';
 import {
   type AgentAssignment,
+  type AgentDefinition,
   type Assignment,
   isProvider,
   type Provider,
   type ReasonCode,
 } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import type { PieceStore, SkillDelivery } from './skill-delivery';
 import { syncDefinitionSkills } from './skills';
 import { isCredentialFailure, LAUNCH_GRACE_MS, noSessionMidTurn } from './status';
 import type { AgentRow, ControllerStore } from './store';
 import {
   advancedConfigDefinitionProblem,
   buildWatcherTemplate,
+  definitionInRoom,
   launchPermissionMode,
 } from './template';
 
@@ -47,6 +65,12 @@ export type StartAction = {
   why: string;
   /** Box mode: false for a restart nobody in its rooms asked for, so a cut-off turn owes its line. */
   asked?: boolean;
+  /**
+   * Only to bring its skills in line, on a host already running what it was
+   * given: a launch that fails is tried again with backoff, never recorded
+   * as the agent failing.
+   */
+  skillsRetry?: true;
 };
 
 export type Action =
@@ -55,6 +79,10 @@ export type Action =
   | { kind: 'stop'; agentId: string; revision: number; write: boolean }
   | { kind: 'remove'; agentId: string }
   | { kind: 'invalid'; agentId: string; revision: number; detail: string; stop: boolean }
+  /** Its saved config is a newer controller's (`configProblem: 'newer'`): left as it is, and said. */
+  | { kind: 'unreadable'; agentId: string; revision: number; detail: string }
+  /** Its saved config reads again: the failure that said it couldn't goes. */
+  | { kind: 'readable'; agentId: string }
   /** Outside box mode: not started, because this machine already runs as many agent hosts as it has room for. */
   | { kind: 'over_capacity'; agentId: string; revision: number; detail: string }
   | {
@@ -64,6 +92,15 @@ export type Action =
       /** Held for a restart owed for new credentials: said once per debt, not every pass. */
       owedCredentials?: true;
     };
+
+/** How long a config too large to write waits before it is built again. */
+export const CONFIG_TOO_LARGE_RETRY_MS = 5 * 60_000;
+
+export {
+  NEWER_CONFIG_DETAIL,
+  NEWER_CONFIG_DETAIL_CLOUD,
+  UNOBSERVABLE_DETAIL,
+} from './config-problems';
 
 /** Box mode: how long a restart for new credentials waits for a session's turn to end before it goes ahead anyway. */
 export const CREDENTIAL_RESTART_WAIT_MS = 10 * 60 * 1000;
@@ -123,6 +160,13 @@ export function definitionProblem(
     entry.definition
   );
   if (advancedProblem) return advancedProblem;
+  for (const [roomId, room] of Object.entries(entry.definition.room_settings ?? {})) {
+    const problem = advancedConfigDefinitionProblem(
+      entry.definition.provider,
+      definitionInRoom(entry.definition, room)
+    );
+    if (problem) return `In room ${roomId}: ${problem}`;
+  }
   if (entry.definition.isolation === 'unknown')
     return 'This controller does not know the isolation this agent asks for.';
   if (entry.definition.directory === null && !isSafeId(entry.definition.name))
@@ -187,9 +231,22 @@ export function planReconcile(input: {
   observations: Map<string, AgentObservation>;
   /** Agents whose relay credentials file was rewritten in this pass. */
   credentialsChanged: Set<string>;
+  /**
+   * The local-app MCP servers' current signature per agent (`localAppMcpSignature`
+   * of what a start would attach now), for agents whose host is alive. A live
+   * host reads its servers only when it starts, so a changed signature (the
+   * broker came back on other ports or tokens) restarts it at the same revision.
+   */
+  localMcpSignatures?: ReadonlyMap<string, string>;
   nowMs: number;
   /** Box mode (`ControllerDeps.box`). */
   box?: boolean;
+  /**
+   * Agents whose last config lacks a skill they should have, or whose store
+   * couldn't be asked (`SkillDelivery`), whose next try is due: started
+   * again, not restarted, to fetch it.
+   */
+  skillsRetryDue?: Set<string>;
   /**
    * Agents whose agent host is stopped on purpose until their next message
    * (resting until their next message; `AgentRest`). Not started for
@@ -249,6 +306,12 @@ export function planReconcile(input: {
       continue;
     }
     if (entry.desired_state === 'stopped') {
+      // Its files can't be read: nothing says it is off, so it is stopped
+      // for real, and recorded only once that went through.
+      if (observation.configProblem === 'unobservable') {
+        actions.push({ kind: 'stop', agentId, revision: entry.revision, write: true });
+        continue;
+      }
       const off = observation.flags === null || observation.flags.enabled === false;
       if (observation.alive || !off) {
         if (observation.flags?.enabled !== false || applied !== entry.revision)
@@ -256,6 +319,41 @@ export function planReconcile(input: {
       } else if (applied !== entry.revision)
         actions.push({ kind: 'stop', agentId, revision: entry.revision, write: false });
       continue;
+    }
+    if (observation.configProblem === 'newer' || observation.configProblem === 'unobservable') {
+      // Nothing is written over what this controller can't read: a newer
+      // one's, after a downgrade, or files it can't open. Only this agent
+      // waits; said once per revision. Stopping it (above) needs no config.
+      const detail =
+        observation.configProblem !== 'newer'
+          ? UNOBSERVABLE_DETAIL
+          : input.box
+            ? NEWER_CONFIG_DETAIL_CLOUD
+            : NEWER_CONFIG_DETAIL;
+      if (row?.failure?.revision !== entry.revision || row.failure.detail !== detail)
+        actions.push({ kind: 'unreadable', agentId, revision: entry.revision, detail });
+      continue;
+    }
+    if (observation.configProblem === 'damaged') {
+      // Not JSON at all: nothing in it to keep, so it is written afresh.
+      actions.push({
+        kind: 'start',
+        agentId,
+        entry,
+        relaunch: true,
+        restart: observation.alive,
+        replaceIdentity: true,
+        clearTakenOver: false,
+        why: 'its saved config is damaged; writing it afresh',
+      });
+      continue;
+    }
+    if (isConfigProblemDetail(row?.failure?.detail)) {
+      // An observe that didn't answer (a split box's launcher, slow) says
+      // nothing about the config: the last known problem stands.
+      if (observation.unobserved) continue;
+      // Readable again (Switch was updated): the failure no longer holds.
+      actions.push({ kind: 'readable', agentId });
     }
     const suspended = input.suspended?.has(agentId) ?? false;
     if (suspended && applied !== null && applied >= entry.revision) continue;
@@ -267,6 +365,17 @@ export function planReconcile(input: {
       relaunch: applied !== null || observation.configured !== null,
     };
     if (applied === null || applied < entry.revision) {
+      // A config too large to write was tried at this revision moments ago,
+      // its host running on its last settings: building it again gives the
+      // same, so it waits.
+      // A host that died starts again on the next pass, on its last settings.
+      if (
+        observation.alive &&
+        row?.failure?.reason === 'config_too_large' &&
+        row.failure.revision === entry.revision &&
+        input.nowMs - Date.parse(row.changedAt) < CONFIG_TOO_LARGE_RETRY_MS
+      )
+        continue;
       // The working directory is resolved when starting, and compared there too.
       const replaceIdentity =
         observation.configured !== null &&
@@ -283,6 +392,7 @@ export function planReconcile(input: {
       continue;
     }
     if (observation.alive) {
+      const desiredMcpSignature = input.localMcpSignatures?.get(agentId);
       if (observation.flags?.enabled === false)
         actions.push({
           ...base,
@@ -323,7 +433,48 @@ export function planReconcile(input: {
                 ? 'its relay endpoint or token changed; a session was still mid-turn after the wait'
                 : 'its relay endpoint or token changed',
           });
-      } else if (
+      } else if (observation.configProblem === 'too_large')
+        // Written before skills moved out of its config: rewritten, keeping
+        // its identity, without stopping it.
+        actions.push({
+          ...base,
+          restart: false,
+          replaceIdentity: false,
+          clearTakenOver: false,
+          why: 'its config is too large to read; rewriting it without skills inline',
+        });
+      else if (
+        desiredMcpSignature !== undefined &&
+        observation.configured !== null &&
+        observation.configured.localMcpSignature !== desiredMcpSignature
+      ) {
+        // Wait for an active turn to finish: a local-app connect/disconnect or
+        // policy change also refreshes discovery while keeping the previous
+        // bundle open, so restarting mid-turn would cut off an in-flight reply.
+        if (!noSessionMidTurn([observation]))
+          actions.push({
+            kind: 'hold',
+            agentId,
+            why: 'a session is mid-turn; it restarts for its local tool broker endpoints once the turn ends',
+          });
+        else
+          actions.push({
+            ...base,
+            restart: true,
+            replaceIdentity: false,
+            clearTakenOver: false,
+            why: 'its local tool broker endpoints changed',
+          });
+      } else if (input.skillsRetryDue?.has(agentId))
+        actions.push({
+          ...base,
+          restart: false,
+          replaceIdentity: false,
+          clearTakenOver: false,
+          why: 'its skills are due another try',
+          skillsRetry: true,
+        });
+      else if (
         observation.configured !== null &&
         !devicePolicyApplied(observation.configured, entry, input.context)
       )
@@ -421,9 +572,32 @@ function agentHostCap(log: Logger): number | undefined {
   return defaultHostCap.max;
 }
 
+/**
+ * The box model login an agent's definition picks (`modelLogin` in its
+ * advanced configuration: a model provider's id), where more than one fits
+ * its provider; undefined where it picks none.
+ */
+export function modelLoginOf(
+  definition: Pick<AgentDefinition, 'advanced_config'>
+): string | undefined {
+  const value = definition.advanced_config[MODEL_LOGIN_FIELD];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
 export type ReconcileDeps = {
   store: ControllerStore;
   runtime: AgentRuntime;
+  /**
+   * Gets each agent's skills onto this machine as pieces (`skill-delivery.ts`).
+   * Absent (tests), the definition's inline skills go in the config as before.
+   */
+  /**
+   * Per agent whose newest config was too large to write, its largest part,
+   * for its status (`config_too_large_part`). In memory: the next pass finds
+   * it again.
+   */
+  configTooLarge?: Map<string, ConfigPart>;
+  skills?: SkillDelivery;
   /** What definitions are checked against here, as it stands now (`definitionProblem`). */
   context: () => DefinitionContext;
   /**
@@ -440,10 +614,18 @@ export type ReconcileDeps = {
    * no longer to be used, and `'relay'` or true when the endpoint, hub or
    * token changed (a running host is cut off from the relay).
    */
-  ensureCredentials: (agentId: string, provider: string) => Promise<CredentialChange>;
+  ensureCredentials: (
+    agentId: string,
+    provider: string,
+    modelLogin?: string
+  ) => Promise<CredentialChange>;
 
-  /** The login Switch gave the machine for `provider`, when its agents use it rather than the machine's own. */
-  givenLogin: (provider: Provider) => Promise<GivenLogin | null>;
+  /**
+   * The login Switch gave the machine for `provider`, when its agents use it
+   * rather than the machine's own; on a box with no login of its own, the
+   * box's model login, the one the agent picked (`modelLogin`) first.
+   */
+  givenLogin: (provider: Provider, modelLogin?: string) => Promise<GivenLogin | null>;
   /**
    * Box mode, with a provider gateway: the CLI environment for an agent's
    * gateway-backed login (a local base URL and its opaque token), and for
@@ -451,6 +633,11 @@ export type ReconcileDeps = {
    * one. Absent, logins go in the environment as they are.
    */
   gatewayEnv?: (agentId: string, login: GivenLogin) => Promise<GatewayCli | null>;
+  /**
+   * The local-app broker's MCP servers for `agentId`, when this controller
+   * runs beside Console's broker; absent, sessions get no local-app tools.
+   */
+  localAppMcp?: (agentId: string) => Promise<LocalAppMcpServers | undefined>;
   /** The agent is no longer assigned here: the relay stops accepting its token. */
   forgetAgent: (agentId: string) => void;
   binaryPath: (provider: Provider) => Promise<string | null>;
@@ -485,6 +672,9 @@ export async function startAgent(
   deps: ReconcileDeps
 ): Promise<StartFailure | null> {
   const { agentId, entry } = action;
+  // A store that couldn't be asked for this revision waits for its retry;
+  // the agent runs as it is. Any other revision goes at once.
+  if (deps.skills && !deps.skills.due(agentId, entry.revision)) return null;
   const definition = effectiveDefinition(entry, deps.context());
   const nowMs = deps.now();
   const now = new Date(nowMs).toISOString();
@@ -492,10 +682,13 @@ export async function startAgent(
     const provider = definition.provider;
     if (!isProvider(provider))
       throw new ReasonedError('definition_invalid', `Unknown provider '${provider}'.`);
-    await deps.ensureCredentials(agentId, provider);
-    const login = await deps.givenLogin(provider);
+    const modelLogin = modelLoginOf(definition);
+    await deps.ensureCredentials(agentId, provider, modelLogin);
+    const login = await deps.givenLogin(provider, modelLogin);
     const cwd = await deps.runtime.workingDirectory(agentId, definition.name, definition.directory);
-    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, definition.skills ?? []);
+    // Skills now travel in `SharedHostConfig.execution.skills` and are delivered
+    // into each provider's session-isolated directory; prune any legacy `.switch/skills`.
+    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, []);
     const binaryPath = await deps.binaryPath(provider);
     if (!binaryPath)
       throw new ReasonedError(
@@ -510,7 +703,14 @@ export async function startAgent(
       cwd,
       credentialsPath: deps.runtime.credentialsPath(agentId, provider),
       binaryPath,
+      localAppMcp: await deps.localAppMcp?.(agentId),
     });
+    // What the CLI keeps once per machine that must stay this agent's own
+    // (Qwen Code's saved memory): folders under the agent's state root.
+    template.start.input.env = {
+      ...template.start.input.env,
+      ...providerAgentEnvironment(provider, deps.runtime.agentStateRoot(agentId)),
+    };
     // A login Switch gave the machine: its environment goes in the agent's
     // configuration, and its files are written by the agent host, which then
     // runs in a process of its own.
@@ -526,8 +726,11 @@ export async function startAgent(
           };
       if (cli) template.start.input.env = { ...template.start.input.env, ...cli.env };
       // Before the agent's own configuration, so these keys stay at the top level.
-      if (cli?.codexConfig && template.execution)
+      if (cli?.codexConfig && template.execution) {
         template.execution.codexConfig = `${cli.codexConfig}${template.execution.codexConfig}`;
+        for (const room of Object.values(template.rooms ?? {}))
+          room.codexConfig = `${cli.codexConfig}${room.codexConfig}`;
+      }
     }
     const observation = await deps.runtime.observe(agentId);
     const replaceIdentity =
@@ -535,6 +738,73 @@ export async function startAgent(
       (observation.configured !== null &&
         (observation.configured.provider !== provider || observation.configured.cwd !== cwd));
     const restart = action.restart || replaceIdentity;
+    /** The store whose pieces this launch's config names, tidied once it is written. */
+    let piecesIn: PieceStore | null = null;
+    if (deps.skills && template.execution) {
+      // Pieces in the agent's store, named by digest, where its host reads
+      // them: a host on this controller's bundle, or one this launch restarts
+      // onto it. Elsewhere the bodies go in the config, as before.
+      const store = deps.runtime.skillStore?.(agentId) ?? null;
+      const readsPieces =
+        store !== null && (restart || !(observation.alive && observation.outdated));
+      const delivered = await deps.skills.deliver(
+        agentId,
+        entry.revision,
+        definition,
+        readsPieces ? store : null
+      );
+      if (delivered.kind === 'wait') return null;
+      delete template.execution.skills;
+      if (delivered.kind === 'index') {
+        template.execution.skillIndex = delivered.index;
+        piecesIn = store;
+      } else if (delivered.skills.length > 0) {
+        // A host that can't read pieces (an older launcher's) takes them in
+        // its config, which it reads only up to `MAX_CONFIG_BYTES`: the last
+        // ones go until it fits, and the status says which.
+        const skills = [...delivered.skills];
+        template.execution.skills = skills;
+        const dropped: string[] = [];
+        while (skills.length > 0 && Buffer.byteLength(JSON.stringify(template)) > MAX_CONFIG_BYTES)
+          dropped.unshift(skills.pop()!.name);
+        if (skills.length === 0) delete template.execution.skills;
+        if (dropped.length > 0)
+          deps.skills.noteDropped(agentId, {
+            // A store it can't use is an older host on this machine's runtime
+            // (until it is restarted onto this bundle); none, an older launcher.
+            code: store === null ? 'launcher_outdated' : 'host_outdated',
+            names: dropped,
+          });
+      }
+    }
+    // A config its host couldn't read back is never written: the agent keeps
+    // the last one it has, started on it if its host is down, and says why
+    // and what is large, rather than getting stuck.
+    if (Buffer.byteLength(JSON.stringify(template)) > MAX_CONFIG_BYTES) {
+      const part = largestConfigPart(template);
+      deps.configTooLarge?.set(agentId, part);
+      let running = observation.alive;
+      const written =
+        !running && observation.configured !== null
+          ? ((await deps.runtime.writtenConfig?.(agentId)) ?? null)
+          : null;
+      if (written) {
+        await deps.runtime.launch(agentId, written, {
+          isolation: definition.isolation === 'isolated' || login ? 'isolated' : 'shared',
+          restart: false,
+          replaceIdentity: false,
+          clearTakenOver: action.clearTakenOver,
+        });
+        running = true;
+        deps.log.warn(
+          'Started the agent on its last settings; its new ones are too large to load',
+          {
+            agentId,
+          }
+        );
+      }
+      throw new ReasonedError('config_too_large', configTooLargeDetail(part, running));
+    }
     // Box mode: the host it starts writes the login it is given now, so a copy
     // of one withdrawn or replaced since must not outlive the host that used it.
     if (deps.box && (restart || !observation.alive))
@@ -545,8 +815,10 @@ export async function startAgent(
       replaceIdentity,
       clearTakenOver: action.clearTakenOver,
       ...(action.asked === false ? { asked: false } : {}),
-      ...(deps.runtime.skillsAtLaunch ? { skills: definition.skills ?? [] } : {}),
+      ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
+    await deps.skills?.committed(agentId, piecesIn);
+    deps.configTooLarge?.delete(agentId);
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's
     // restart), it now runs on the credentials as written: no restart is owed
@@ -557,8 +829,28 @@ export async function startAgent(
     deps.log.info('Started agent', { agentId, revision: entry.revision, why: action.why });
     return null;
   } catch (error) {
+    if (error instanceof LaunchOutcomeUnknown) {
+      // Maybe done, maybe not: nothing recorded either way. The revision stays
+      // unapplied, so the next pass launches again, with a newer id, over it.
+      deps.log.warn('A launch went unanswered; trying again on the next pass', {
+        agentId,
+        revision: entry.revision,
+        code: error.code,
+      });
+      return null;
+    }
     const reason = reasonFor(error);
     const detail = errorMessage(error);
+    if (action.skillsRetry && reason !== 'config_too_large') {
+      // The host runs what it was given; only its skills are behind, and
+      // they are tried again, later.
+      deps.skills?.launchFailed(agentId);
+      deps.log.warn('Could not relaunch an agent to bring its skills in line; trying again later', {
+        agentId,
+        error: detail,
+      });
+      return null;
+    }
     deps.store.recordFailure(agentId, { revision: entry.revision, reason, detail }, now);
     deps.log.error('Could not start agent', {
       agentId,
@@ -570,6 +862,70 @@ export async function startAgent(
   }
 }
 
+/** The part of an agent's config that is largest, when it is too large to write. */
+export type ConfigPart = 'instructions' | 'rooms' | 'skills';
+
+export function largestConfigPart(template: SharedHostConfig): ConfigPart {
+  const size = (value: unknown) =>
+    value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value));
+  const parts: [ConfigPart, number][] = [
+    ['instructions', size(template.execution?.context) + size(template.execution?.instructions)],
+    ['rooms', size(template.rooms)],
+    ['skills', size(template.execution?.skills)],
+  ];
+  return parts.reduce((largest, part) => (part[1] > largest[1] ? part : largest))[0];
+}
+
+/** What an agent's status says when its config is too large to write. */
+export function configTooLargeDetail(part: ConfigPart, running: boolean): string {
+  const what = running
+    ? "This agent's settings are too large for this device to load, so it keeps running with its last settings."
+    : "This agent's settings are too large for this device to load, so it isn't running.";
+  const fix = {
+    instructions: 'Its instructions are the largest part: shorten them.',
+    // Each room with settings of its own carries a full copy of the agent's
+    // setup: the count of rooms, not their instructions, makes it large.
+    rooms:
+      "Its settings for particular rooms are the largest part, since each of those rooms carries a full copy of its setup: clear them in rooms that don't need them, or take it out of rooms it doesn't need.",
+    skills: 'Its skills are the largest part: detach one, or update Switch on this device.',
+  }[part];
+  return `${what} ${fix}`;
+}
+
+/**
+ * The agents due another try at their skills (`SkillDelivery.retryDue`), and
+ * any running at their revision whose pieces, checked once after this
+ * controller starts, don't all match what is assigned: one left out or kept
+ * at its previous version before a restart, or a piece deleted since. What
+ * was written is the record, not this controller's memory.
+ */
+async function skillsRetryDue(
+  assignment: Assignment,
+  rows: AgentRow[],
+  observations: Map<string, AgentObservation>,
+  deps: ReconcileDeps
+): Promise<Set<string>> {
+  const skills = deps.skills!;
+  const due = skills.retryDue();
+  const applied = new Map(rows.map((row) => [row.agentId, row.appliedRevision]));
+  for (const entry of assignment.agents) {
+    const agentId = entry.agent_id;
+    if (
+      entry.desired_state !== 'running' ||
+      !observations.get(agentId)?.alive ||
+      applied.get(agentId) !== entry.revision ||
+      !skills.unchecked(agentId) ||
+      due.has(agentId) ||
+      // A wait set after a launch that failed is kept, not checked past.
+      skills.waiting(agentId)
+    )
+      continue;
+    const store = deps.runtime.skillStore?.(agentId) ?? null;
+    if (store && !(await skills.check(agentId, entry.definition, store))) due.add(agentId);
+  }
+  return due;
+}
+
 /**
  * Box mode: the given login's copies under the agent's host root go
  * (`AgentRuntime.forgetProviderLogin`), with why in the log.
@@ -577,6 +933,42 @@ export async function startAgent(
 async function forgetLogin(agentId: string, deps: ReconcileDeps, why: string): Promise<void> {
   await deps.runtime.forgetProviderLogin(agentId);
   deps.log.info('Deleted the agent’s login copies', { agentId, why });
+}
+
+/**
+ * Box mode: restarts the running agents on `provider` whose host is alive,
+ * after a login their CLI keeps itself (Cursor's, Antigravity's) was signed
+ * out on the box: a host keeps a login it has loaded, so it would carry on
+ * answering on it. A resting host loads none until its next message, which
+ * then finds the provider signed out. Answers the agents restarted.
+ */
+export async function restartAgentsOn(
+  provider: Provider,
+  assignment: Assignment | null,
+  deps: ReconcileDeps
+): Promise<string[]> {
+  const restarted: string[] = [];
+  for (const entry of assignment?.agents ?? []) {
+    if (entry.desired_state !== 'running') continue;
+    if (effectiveDefinition(entry, deps.context()).provider !== provider) continue;
+    if (!(await deps.runtime.observe(entry.agent_id)).alive) continue;
+    await startAgent(
+      {
+        kind: 'start',
+        agentId: entry.agent_id,
+        entry,
+        restart: true,
+        replaceIdentity: false,
+        clearTakenOver: false,
+        relaunch: true,
+        asked: false,
+        why: `its ${provider} sign-in was signed out on this machine`,
+      },
+      deps
+    );
+    restarted.push(entry.agent_id);
+  }
+  return restarted;
 }
 
 /** Carries out one action. Per-agent failures are recorded on the agent and logged. */
@@ -609,6 +1001,7 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
         }
       }
       deps.forgetAgent(action.agentId);
+      deps.skills?.forget(action.agentId);
       deps.store.deleteAgent(action.agentId);
       deps.log.info(
         deps.box
@@ -628,6 +1021,19 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
         agentId: action.agentId,
         detail: action.detail,
       });
+      return;
+    case 'unreadable':
+      deps.store.recordFailure(
+        action.agentId,
+        { revision: action.revision, reason: 'internal', detail: action.detail },
+        now
+      );
+      deps.log.error('Agent’s saved config can’t be read; leaving it as it is', {
+        agentId: action.agentId,
+      });
+      return;
+    case 'readable':
+      deps.store.clearFailure(action.agentId);
       return;
     case 'over_capacity': {
       // Said once per revision and detail, not on every pass.
@@ -752,10 +1158,24 @@ export async function reconcile(
     }
     // Observed even when it cannot be applied: one running under what is no
     // longer allowed here is stopped.
-    observations.set(entry.agent_id, await deps.runtime.observe(entry.agent_id));
+    try {
+      observations.set(entry.agent_id, await deps.runtime.observe(entry.agent_id));
+    } catch (error) {
+      // One agent's files that can't be read hold back that agent only.
+      deps.log.error('Could not read an agent’s files on this machine; leaving it as it is', {
+        agentId: entry.agent_id,
+        error: errorMessage(error),
+      });
+      observations.set(entry.agent_id, { ...emptyObservation(), configProblem: 'unobservable' });
+      continue;
+    }
     if (entry.desired_state !== 'running' || definitionProblem(entry, context)) continue;
     try {
-      const change = await deps.ensureCredentials(entry.agent_id, entry.definition.provider);
+      const change = await deps.ensureCredentials(
+        entry.agent_id,
+        entry.definition.provider,
+        modelLoginOf(entry.definition)
+      );
       if (change) credentialsChanged.add(entry.agent_id);
       if (deps.box) {
         if (change === 'login') loginOnly.add(entry.agent_id);
@@ -789,13 +1209,31 @@ export async function reconcile(
     for (const agentId of loginOnly) owedRestarts.owe(agentId, deps.now());
     for (const agentId of owedRestarts.owed().keys()) credentialsChanged.add(agentId);
   }
+  // What a start would attach for each live agent now, so a host still holding
+  // the previous broker's endpoints (a Console restart rebinds them) is restarted.
+  // Skip agents whose discovery read returned undefined (file absent during
+  // Console startup/shutdown or unreadable) so we do not bounce hosts to empty
+  // servers and back.
+  const localMcpSignatures = new Map<string, string>();
+  if (deps.localAppMcp) {
+    for (const entry of assignment.agents) {
+      if (entry.desired_state !== 'running' || !observations.get(entry.agent_id)?.alive) continue;
+      const servers = await deps.localAppMcp(entry.agent_id);
+      if (servers === undefined) continue;
+      localMcpSignatures.set(entry.agent_id, localAppMcpSignature(servers));
+    }
+  }
+  const rows = deps.store.agents();
+  const skillsDue = deps.skills ? await skillsRetryDue(assignment, rows, observations, deps) : null;
   const actions = planReconcile({
     assignment,
     context,
-    rows: deps.store.agents(),
+    rows,
     observations,
     credentialsChanged,
+    ...(deps.localAppMcp ? { localMcpSignatures } : {}),
     nowMs: deps.now(),
+    ...(skillsDue ? { skillsRetryDue: skillsDue } : {}),
     ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),
     ...(deps.rest
@@ -808,6 +1246,12 @@ export async function reconcile(
         }
       : {}),
   });
+  // Retries due that this pass doesn't start wait for one that does.
+  if (skillsDue)
+    deps.skills!.planned(
+      skillsDue,
+      new Set(actions.filter((action) => action.kind === 'start').map((action) => action.agentId))
+    );
   for (const action of actions) {
     try {
       await executeAction(action, deps);
@@ -834,8 +1278,14 @@ export async function reconcile(
  * What `ensureCredentials` changed for an agent: nothing (`false`), or the
  * reason its host must pick up new credentials. Box only for now: the box
  * tells a login change, a withdrawn login and a moved relay apart.
+ *
+ * - `'login'`: a login replaced by another; the host restarts once its turn ends.
+ * - `'given'`: a login where the agent had none, so no turn can be using one:
+ *   the host restarts at once, as for a moved relay.
+ * - `'withdrawn'`: the login taken back; the host restarts at once.
+ * - `'relay'`: a new relay endpoint or token.
  */
-export type CredentialChange = false | 'login' | 'withdrawn' | 'relay' | boolean;
+export type CredentialChange = false | 'login' | 'given' | 'withdrawn' | 'relay' | boolean;
 
 export { syncDefinitionSkills } from './skills';
 

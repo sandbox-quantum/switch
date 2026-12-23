@@ -7,9 +7,11 @@ import { icon as cursor } from "@switch-console/provider-icons/cursor";
 import { icon as deepseekHarness } from "@switch-console/provider-icons/deepseek-harness";
 import { icon as droid } from "@switch-console/provider-icons/droid";
 import { icon as goose } from "@switch-console/provider-icons/goose";
+import { icon as hermes } from "@switch-console/provider-icons/hermes";
 import { icon as junie } from "@switch-console/provider-icons/junie";
 import { icon as kiro } from "@switch-console/provider-icons/kiro";
 import { icon as mistralVibe } from "@switch-console/provider-icons/mistral-vibe";
+import { icon as muse } from "@switch-console/provider-icons/muse";
 import { icon as opencode } from "@switch-console/provider-icons/opencode";
 import { icon as pi } from "@switch-console/provider-icons/pi";
 import { icon as qwen } from "@switch-console/provider-icons/qwen";
@@ -24,13 +26,18 @@ const ICONS: Record<string, typeof claude> = {
   "deepseek-harness": deepseekHarness,
   droid,
   goose,
+  hermes,
   junie,
   kiro,
   "mistral-vibe": mistralVibe,
+  muse,
   opencode,
   pi,
   qwen,
 };
+
+/** The providers the web has an icon for, which a test holds equal to Console's plugins. */
+export const PROVIDER_ICON_IDS: readonly string[] = Object.keys(ICONS);
 
 /** An AI provider's icon, the artwork Console's plugins carry, drawn as Console draws it; nothing for one it has none for. */
 export function ProviderIcon({ provider, size }: { provider: string; size: number }) {

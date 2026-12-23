@@ -23,9 +23,12 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.api.service_routes import router as service_router
+from switch_core.bridges.agent.api.service_routes import (
+    secrets_router as agent_secrets_router,
+)
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
-from switch_core.connections.loader import CATALOG
+from switch_core.connections.loader import CATALOG, Connection, offered_catalog
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -39,6 +42,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.feature_flags import KNOWN_FEATURE_FLAGS
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
@@ -60,18 +64,33 @@ from tests.switch_core.management.harness import (
 STORE = ServiceConnectionStore()
 RESOURCES = {"installation_id": 7, "repository_ids": [70, 71]}
 
+GOOGLE_PRODUCTS = (
+    "google-drive",
+    "google-docs",
+    "google-sheets",
+    "google-slides",
+    "google-calendar",
+)
+# A catalog without the Google products, where Google Workspace replaced by
+# nothing is connected anew, as its tests need.
+BEFORE_SPLIT_CATALOG = offered_catalog(
+    {slug: entry for slug, entry in CATALOG.items() if slug not in GOOGLE_PRODUCTS},
+    dict.fromkeys(KNOWN_FEATURE_FLAGS, False),
+)
+
 
 def build_service_harness(
     session_factory: async_sessionmaker[AsyncSession],
     vendor: FakeVendor,
     *,
     workspace_gate: bool,
+    catalog: dict[str, Connection],
 ) -> tuple[Harness, ServiceBroker]:
     harness = build_harness(session_factory)
     broker = ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
-        catalog=CATALOG,
+        catalog=catalog,
         adapters={"github": vendor},
         organization_apps=None,
         disabled={},
@@ -83,12 +102,13 @@ def build_service_harness(
         allow_non_expiring_keys=False,
     )
     harness.app.include_router(service_router, prefix="/agents")
+    harness.app.include_router(agent_secrets_router, prefix="/agents")
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(workspace_services_router)
     harness.app.state.service_broker = broker
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        None, {}, SignInFlows(session_factory, TEST_KEYRING)
+        None, {}, SignInFlows(session_factory, TEST_KEYRING), "auto", frozenset()
     )
     return harness, broker
 
@@ -201,8 +221,11 @@ async def grant_directly(
             tool_mode="deny",
             tools=[],
             resources=RESOURCES,
+            chosen_resources={},
             account_id="1001",
             created_by=owner_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return grant

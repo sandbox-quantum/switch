@@ -223,11 +223,21 @@ export class RoleWorld {
     });
     this.fixtures.defer(`template ${template.id}`, () => client.deleteTemplate(template.id));
 
+    const skillSlug = this.names.name(`${tag}-skill`).toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 64);
+    const skill = await client.createSkill({
+      title: skillSlug,
+      slug: skillSlug,
+      description,
+      content: `# ${skillSlug}\n\nA skill for the role matrix to open.\n`,
+    });
+    this.fixtures.defer(`skill ${skill.id}`, () => client.deleteSkill(skill.id));
+
     return {
       roomId: room.id,
       agentId: agent.id,
       referenceId: reference.id,
       documentId: document.id,
+      skillId: skill.id,
       packageId: pkg.id,
       templateId: template.id,
       names: {
@@ -235,6 +245,7 @@ export class RoleWorld {
         [agent.id]: agent.name,
         [reference.id]: referenceName,
         [document.id]: documentName,
+        [skill.id]: skillSlug,
         [pkg.id]: pkg.name,
         [template.id]: templateName,
       },
@@ -248,6 +259,7 @@ export interface PageObjects {
   agentId: string;
   referenceId: string;
   documentId: string;
+  skillId: string;
   packageId: string;
   templateId: string;
   /** Each object's name, by its id. */

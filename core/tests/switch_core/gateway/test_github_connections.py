@@ -267,6 +267,11 @@ async def test_browser_handoff_completes_through_console_and_saves_encrypted(
     )
     assert status.json()["sso_hidden_organizations"] == []
     assert status.json()["can_revoke"] is True
+    assert status.json()["app"] == {
+        "slug": "example-app",
+        "url": "https://github.com/apps/example-app",
+        "source": "server",
+    }
     assert "SYNTHETIC-ACCESS" not in status.text
     async with factory() as session:
         row = await session.scalar(
@@ -480,11 +485,23 @@ async def test_a_page_open_at_another_address_is_told_where_to_connect_github(
         BASE + "/flows/web", headers={"Origin": "https://switch.internal.example"}
     )
     assert refused.status_code == 409
-    assert "Open Switch at https://switch.example.com" in refused.json()["detail"]
+    # GitHub returns to the App's own origin; both addresses are named, so the
+    # advice does not read as the address the person is already on.
+    assert refused.json()["detail"] == (
+        "You're on https://switch.internal.example; GitHub returns sign-ins to "
+        "https://switch.example.com. Open Switch at https://switch.example.com "
+        "and connect from there. If that brings you back here, ask whoever runs "
+        "Switch to have GitHub return sign-ins to https://switch.internal.example."
+    )
     allowed = await client.post(
         BASE + "/flows/web", headers={"Origin": "https://switch.example.com"}
     )
     assert allowed.status_code == 200, allowed.text
+    # Another port on the same host shares its cookies.
+    other_port = await client.post(
+        BASE + "/flows/web", headers={"Origin": "https://switch.example.com:8443"}
+    )
+    assert other_port.status_code == 200, other_port.text
 
 
 async def test_a_connection_through_a_replaced_app_tells_its_owner_to_reconnect(
@@ -727,7 +744,7 @@ async def test_loopback_destination_cannot_be_changed(github_app, change):
 
 
 async def test_github_identity_cannot_link_to_another_workspace_user(github_app):
-    client, _, identity, factory = github_app
+    client, github, identity, factory = github_app
     first = await authorize(client)
     await relay(client, first)
     assert (await complete(client, first)).status_code == 200
@@ -742,6 +759,10 @@ async def test_github_identity_cannot_link_to_another_workspace_user(github_app)
         session.add(other)
         await session.commit()
     identity["user"] = other
+    github.exchange.return_value = {
+        **github.exchange.return_value,
+        "access_token": "SYNTHETIC-SECOND-ACCESS",
+    }
     second = await authorize(client)
     await relay(client, second)
     response = await complete(client, second)
@@ -760,6 +781,8 @@ async def test_github_identity_cannot_link_to_another_workspace_user(github_app)
         rows = (await session.scalars(select(ServiceConnection))).all()
         assert len(rows) == 1
         assert rows[0].user_id == "github-user"
+    # Only the second user's token; the first user's sign-in stays live.
+    github.revoke.assert_awaited_once_with("SYNTHETIC-SECOND-ACCESS")
 
 
 async def _sign_in_as_another_user(github_app):
@@ -790,13 +813,6 @@ async def _sign_in_as_another_user(github_app):
     assert response.status_code == 409
     assert response.json()["code"] == "account_linked_elsewhere"
     return response
-
-
-async def test_a_github_sign_in_linked_elsewhere_is_revoked(github_app):
-    _, github, _, _ = github_app
-    await _sign_in_as_another_user(github_app)
-    # Only the second user's token; the first user's sign-in stays live.
-    github.revoke.assert_awaited_once_with("SYNTHETIC-SECOND-ACCESS")
 
 
 async def test_a_github_sign_in_linked_elsewhere_says_when_it_was_not_revoked(
@@ -1000,6 +1016,7 @@ async def test_with_no_app_every_sign_in_route_says_why_github_cannot_be_used(
     assert status.json() == {
         "status": "not_connected",
         "install_url": None,
+        "app": None,
         "can_revoke": False,
     }
     answer = await _start(client)
@@ -1292,6 +1309,12 @@ class TestOrganizationsApp:
         app.state.github_connections = None
 
         async with await _client(app) as client:
+            # The Connectors page names whose App it is.
+            assert (await client.get(BASE)).json()["app"] == {
+                "slug": "organization-app",
+                "url": "https://github.com/apps/organization-app",
+                "source": "organization",
+            }
             state = secrets.token_urlsafe(32)
             started = await client.post(
                 BASE + "/flows",

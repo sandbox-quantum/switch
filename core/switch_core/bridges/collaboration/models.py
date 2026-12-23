@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, SecretStr
 
 from switch_core.sessions.attachments import normalise_mime_type
 
@@ -56,10 +56,16 @@ class CreatedChannel(BaseModel):
     reports when the channel is renamed. It can differ from what was asked
     for: the platform's naming rules applied, and a suffix where the name was
     taken.
+
+    `setup_note` is what someone has to do on the platform before Switch can
+    post in the channel, in words for the person who made the room, or None
+    when the channel is ready. Most platforms never need one; a Teams private
+    channel does, because the app has to be added to it by hand.
     """
 
     id: str
     name: str
+    setup_note: str | None = None
 
 
 class ChannelCreationUnsupported(ValueError):
@@ -288,6 +294,11 @@ class InboundCommand(BaseModel):
     # pending Discord interaction). None when the platform gives the command
     # no private reply; `PlatformAdapter.answer_command` is what reads it.
     reply_ref: str | None = None
+    # The command reached this app alone: a slash command, which the platform
+    # hands to the one app it belongs to (Slack, Discord). False for a command
+    # typed in the channel, which every app there reads, so another Switch
+    # app in the same channel may run it as well.
+    only_this_app: bool = False
 
 
 @dataclass(frozen=True)
@@ -347,10 +358,39 @@ class InboundInteraction(BaseModel):
     interaction_id: str | None = None
 
 
+class SecretForm(BaseModel):
+    """The form an agent's owner answers its secret request in, on a platform
+    that opens one (`PlatformAdapter.opens_secret_forms`). Everything shown
+    is for the owner's eyes: they asked to see it by pressing Answer."""
+
+    request_id: str
+    agent_name: str
+    name: str
+    purpose: str
+
+
+class InboundSecretAnswer(BaseModel):
+    """A submitted `SecretForm`. The value is a `SecretStr`, so neither a
+    repr nor a validation error ever shows it."""
+
+    channel_id: str
+    sender_id: str
+    sender_name: str
+    # Where a reply goes beside the press, as `InboundInteraction.thread_ref`.
+    thread_ref: str | None
+    request_id: str
+    value: SecretStr
+
+
 class InboundAgentJoin(BaseModel):
     channel_id: str
     channel_type: ChannelType
     agent_name: str
+    # Whether the add is judged as an invite from a chat account nobody can
+    # name: where anyone in the channel may add an agent's account and the
+    # platform doesn't say who did (Zulip). The room then takes in only an
+    # agent anyone may address, and offers to invite any other.
+    adder_unknown: bool
     channel_name: str | None = None
     # The platform account that added the agent, where the platform says.
     added_by_external_user_id: str | None = None
@@ -418,6 +458,23 @@ class InboundMessageDeleted(BaseModel):
 
     channel_id: str
     message_ref: str
+
+
+class InboundPostRefused(BaseModel):
+    """The platform took a post the bridge sent, and has since said it was
+    never delivered, as WhatsApp does in a status update after accepting a
+    send.
+
+    `message_ref` is the ref the send returned, or one of the further parts a
+    split message took (`PlatformAdapter.take_further_refs`). `reason` says
+    why in words for the room, completing "it didn't reach <platform>: …" as
+    `PlatformRefused.reason` does. `channel_id` is None when the platform
+    named the post but not its chat: the bridge's record of the post says
+    which."""
+
+    channel_id: str | None
+    message_ref: str
+    reason: str
 
 
 class InboundMessageEdited(BaseModel):

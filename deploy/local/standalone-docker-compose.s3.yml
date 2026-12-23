@@ -1,0 +1,19 @@
+# Optional Compose override for standalone-docker-compose.yml when enabling
+# optional S3 skill storage with static AWS credentials from your shell or .env:
+#
+#   docker compose \
+#     -f deploy/local/standalone-docker-compose.yml \
+#     -f deploy/local/standalone-docker-compose.s3.yml \
+#     up -d
+#
+# Kept separate from standalone-docker-compose.yml so unrelated AWS_*
+# credentials in a developer's shell are never forwarded into switch-core by
+# default.
+services:
+  switch:
+    environment:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+      AWS_DEFAULT_REGION:
+      AWS_REGION:

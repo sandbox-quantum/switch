@@ -3,7 +3,8 @@ import type { CredentialChange, GatewayCli } from '../reconcile';
 import type { GatewayRecord } from '../runtime';
 import type { GivenLogin } from '../sealed-logins';
 import { ChatgptRefreshRefused } from './chatgpt-tokens';
-import { gatewayPlanFor, type LoginCaches } from './gateway-logins';
+import { type GatewayPlan, gatewayPlanFor, type LoginCaches } from './gateway-logins';
+import { keptGivenLogin } from './kept-logins';
 import type { ProviderGateway } from './provider-gateway';
 
 /** The provider gateway and what it needs, when the controller runs one. */
@@ -24,12 +25,19 @@ export type GatewayDeps = LoginCaches & {
  *   the host's environment doesn't change, so it doesn't restart;
  * - a token saved before a controller restart is registered again, so a host
  *   that outlived the controller keeps working;
- * - a login given, or changed to another kind, gets a new token, and the host
- *   restarts for its new environment (`'login'`, which waits for a turn);
+ * - a login changed to another kind gets a new token, and the host restarts
+ *   for its new environment (`'login'`, which waits for a turn);
+ * - a login given where the agent had none gets a token too, and the host
+ *   restarts at once (`'given'`): no turn of its can be using a login, and
+ *   every one it starts until then would fail as not signed in;
  * - a gateway-backed login withdrawn stops working at once (`'withdrawn'`);
- * - a login the gateway can't front isn't handed to the agent at all
- *   (`refused`): with the gateway on, only gateway-backed providers are
- *   offered, so no plaintext login reaches the box.
+ * - a key given for a provider whose agents hold it on a box
+ *   (`keptGivenLogin`: Copilot, Droid, Cline, Junie) is written to the file
+ *   as on a machine of the person's own (`fileLogin`), and goes in its
+ *   agents' environment;
+ * - any other login the gateway can't front isn't handed to the agent at
+ *   all (`refused`): a box offers only gateway-backed logins and kept keys,
+ *   so no other plaintext login reaches the box.
  *
  * `change` is undefined when the gateway has nothing to say: the file's own
  * comparison then decides, as without a gateway.
@@ -48,7 +56,8 @@ export function resolveGateway(
 } {
   const plan = login && !foreignLogin(owner, login) ? gatewayPlanFor(login, deps) : null;
   if (login && plan) {
-    const same = saved !== null && saved.provider === login.provider && saved.kind === login.kind;
+    const kind = recordKind(login, plan);
+    const same = saved !== null && saved.provider === login.provider && saved.kind === kind;
     if (same) {
       if (deps.gateway.has(agentId)) deps.gateway.update(agentId, plan.route);
       else deps.gateway.register(agentId, saved.token, plan.route);
@@ -57,9 +66,15 @@ export function resolveGateway(
     const token = deps.gateway.mint(agentId, plan.route);
     return {
       fileLogin: null,
-      record: { token, provider: login.provider, kind: login.kind, revision: login.revision },
-      change: 'login',
+      record: { token, provider: login.provider, kind, revision: login.revision },
+      change: saved ? 'login' : 'given',
     };
+  }
+  if (login && !foreignLogin(owner, login) && keptGivenLogin(login)) {
+    // The file's own comparison decides, unless a gateway token goes with it.
+    if (!saved) return { fileLogin: login, record: null };
+    deps.gateway.forget(agentId);
+    return { fileLogin: login, record: null, change: 'login' };
   }
   if (saved) {
     deps.gateway.forget(agentId);
@@ -90,18 +105,36 @@ export function foreignLogin(owner: string | undefined, login: GivenLogin): bool
   return owner !== undefined && login.owner !== undefined && owner !== login.owner;
 }
 
-/** The CLI's environment (and Codex's configuration) for an agent's gateway-backed login, or null when it isn't one. */
+/**
+ * What an agent's gateway record names its login's kind by: the kind, with
+ * the shape of the CLI's environment where it varies within the kind
+ * (`GatewayPlan.shape`), so a revision that changes the environment (another
+ * model provider, model or region) is a new login for the agent's host.
+ */
+export function recordKind(
+  login: Pick<GivenLogin, 'kind'>,
+  plan: Pick<GatewayPlan, 'shape'>
+): string {
+  return plan.shape === undefined ? login.kind : `${login.kind} ${plan.shape}`;
+}
+
+/**
+ * The CLI's environment (and Codex's configuration) for an agent's
+ * gateway-backed login, or null when it isn't one. `root` is the agent's own
+ * state folder, for a CLI that keeps a file beside its login there.
+ */
 export function gatewayEnvironment(
   login: GivenLogin,
   record: GatewayRecord | null | undefined,
-  deps: GatewayDeps
+  deps: GatewayDeps,
+  root?: string
 ): GatewayCli | null {
-  if (!record || record.provider !== login.provider || record.kind !== login.kind) return null;
+  if (!record || record.provider !== login.provider) return null;
   const plan = gatewayPlanFor(login, deps);
-  if (!plan) return null;
+  if (!plan || record.kind !== recordKind(login, plan)) return null;
   const endpoint = deps.gateway.endpoint;
   return {
-    env: plan.env(endpoint, record.token),
+    env: plan.env(endpoint, record.token, root),
     codexConfig: plan.codexConfig ? plan.codexConfig(endpoint) : null,
   };
 }

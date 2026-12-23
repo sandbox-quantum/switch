@@ -1,4 +1,9 @@
-import { GrantCard, OnOffGrant } from '@switch-console/chat-ui/components/service-grants';
+import {
+  GrantCard,
+  OnOffGrant,
+  isReconnectError,
+} from '@switch-console/chat-ui/components/service-grants';
+import type { DestructiveMode } from '@switch-console/chat-ui/contracts/service-grants';
 import {
   ownerOnlyRequest,
   ownerOnlyWarningText,
@@ -24,6 +29,7 @@ import { GitHubGrantPicker } from '@renderer/features/connectors/github-grant-pi
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
+import { useCurrentViewId, useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { githubThroughApp } from '@shared/core/switch-servers/connection-catalog';
 import type { GitHubConnection } from '@shared/core/switch-servers/github-connection';
 import type { ServiceGrant } from '@shared/core/switch-servers/service-grants';
@@ -84,6 +90,8 @@ export function ServiceGrantsRow({
   cloud: boolean;
 }) {
   const queryClient = useQueryClient();
+  const { navigate } = useNavigate();
+  const currentView = useCurrentViewId();
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const shown = useFeatureFlags(serverId).service_connections;
@@ -109,21 +117,45 @@ export function ServiceGrantsRow({
   });
 
   const change = useMutation({
-    mutationFn: async (run: () => Promise<string | null | void>) => run(),
+    mutationFn: async ({ run }: { service?: string; run: () => Promise<string | null | void> }) =>
+      run(),
     onSuccess: async (warning) => {
       setNotice(warning ?? null);
       setEditing(false);
       await queryClient.invalidateQueries({ queryKey: grantsKey });
     },
   });
-  const set = (service: string, access: Access | null, resources: Record<string, unknown>) =>
-    change.mutate(() =>
-      rpc.workspaces.setServiceGrant({ workspaceId, agentId, service, access, resources })
-    );
+  const failedService = change.isError ? (change.variables?.service ?? null) : null;
+  const set = (
+    service: string,
+    access: Access | null,
+    resources: Record<string, unknown>,
+    destructive?: { mode: DestructiveMode; allowedTools: string[] }
+  ) =>
+    change.mutate({
+      service,
+      run: () =>
+        rpc.workspaces.setServiceGrant({
+          workspaceId,
+          agentId,
+          service,
+          access,
+          resources,
+          ...(destructive
+            ? {
+                destructive_mode: destructive.mode,
+                allowed_destructive_tools: destructive.allowedTools,
+              }
+            : {}),
+        }),
+    });
   const remove = (service: string) =>
-    change.mutate(async () => {
-      const warning = await rpc.workspaces.removeServiceGrant({ workspaceId, agentId, service });
-      return [warning, cloud ? null : REMOVED_GRANT_NOTE].filter(Boolean).join(' ') || null;
+    change.mutate({
+      service,
+      run: async () => {
+        const warning = await rpc.workspaces.removeServiceGrant({ workspaceId, agentId, service });
+        return [warning, cloud ? null : REMOVED_GRANT_NOTE].filter(Boolean).join(' ') || null;
+      },
     });
 
   if (!shown) return null;
@@ -147,7 +179,7 @@ export function ServiceGrantsRow({
   // GitHub connected with a pasted token is on or off, among the others.
   const githubService = services.data?.find((service) => service.slug === 'github');
   const githubApp = githubService === undefined || githubThroughApp(githubService);
-  // Services whose agents use the owner's own token: on or off, nothing to choose.
+  // Services whose agents use the owner's own token: on or off, at a level where it lists its tools.
   const onOff = (services.data ?? []).filter((service) => service.enabled && service.pass_through);
   const onOffSlugs = new Set(onOff.map((service) => service.slug));
   return (
@@ -159,11 +191,16 @@ export function ServiceGrantsRow({
           access for what you turn on, and nothing else.
         </p>
       </div>
-      {change.isError && (
-        <span className="text-xs text-destructive">
-          {failureText(change.error, 'Could not change its access.')}
-        </span>
-      )}
+      {change.isError &&
+        !(
+          failedService !== null &&
+          onOffSlugs.has(failedService) &&
+          isReconnectError(change.error)
+        ) && (
+          <span className="text-xs text-destructive">
+            {failureText(change.error, 'Could not change its access.')}
+          </span>
+        )}
       {notice && <span className="text-xs text-foreground-muted">{notice}</span>}
 
       {grants.data.addressing_open && grants.data.grants.length > 0 && (
@@ -175,13 +212,15 @@ export function ServiceGrantsRow({
               variant="outline"
               disabled={change.isPending}
               onClick={() =>
-                change.mutate(async () => {
-                  await rpc.workspaces.updateAddressingPolicy(
-                    ownerOnlyRequest(workspaceId, agentId)
-                  );
-                  await queryClient.invalidateQueries({
-                    queryKey: ['agent-addressing-policy', workspaceId, agentId],
-                  });
+                change.mutate({
+                  run: async () => {
+                    await rpc.workspaces.updateAddressingPolicy(
+                      ownerOnlyRequest(workspaceId, agentId)
+                    );
+                    await queryClient.invalidateQueries({
+                      queryKey: ['agent-addressing-policy', workspaceId, agentId],
+                    });
+                  },
                 })
               }
             >
@@ -217,8 +256,27 @@ export function ServiceGrantsRow({
           grant={current.grants.find((grant) => grant.service === service.slug) ?? null}
           agentName={agentName}
           busy={change.isPending}
-          onTurnOn={() => set(service.slug, null, {})}
+          onTurnOn={(access) => set(service.slug, access, {})}
           onTurnOff={() => remove(service.slug)}
+          onSetDestructive={(mode, allowedTools) =>
+            set(service.slug, 'write', {}, { mode, allowedTools })
+          }
+          onReconnect={
+            serverId
+              ? () =>
+                  navigate('connectors', {
+                    serverId,
+                    connector: service.slug,
+                    back: { label: agentName, view: currentView },
+                  })
+              : undefined
+          }
+          reconnectRequired={
+            failedService === service.slug && change.isError && isReconnectError(change.error)
+          }
+          readToolLevels={() =>
+            rpc.workspaces.getToolLevels({ workspaceId, service: service.slug })
+          }
         />
       ))}
 
@@ -257,7 +315,7 @@ export function GitHubGrantForm({
   onSave,
 }: {
   github: { data: GitHubConnection | undefined; isError: boolean; error: unknown };
-  current: ServiceGrant | null;
+  current: Pick<ServiceGrant, 'access' | 'resources'> | null;
   /** Why the server's App lets agents read only; null where pushing can be granted. */
   readOnlyReason: string | null;
   agentName: string;

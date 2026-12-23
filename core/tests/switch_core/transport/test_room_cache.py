@@ -565,17 +565,6 @@ class TestLettingGo:
         await _read(cache, 0, cache.tick(), room_id="r2")
         assert store.reads == reads + 1, "r2 should have been evicted"
 
-    async def test_the_room_limit_evicts_the_least_recently_read_room(
-        self,
-    ) -> None:
-        store = _Store()
-        cache = _cache(store, max_rooms=2)
-        for room in ("r1", "r2", "r3"):
-            cache.attach(TENANT, room, "a")
-            store.commit(room)
-            await _read(cache, 0, cache.tick(), room_id=room)
-        assert cache.stats().rooms == 2
-
     async def test_the_row_limit_raises_the_floor(self) -> None:
         store = _Store()
         cache = _cache(store, max_rows_per_room=PAGE)

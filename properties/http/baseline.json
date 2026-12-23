@@ -1,0 +1,384 @@
+{
+  "format_version": 1,
+  "schemathesis_version": "4.33.1",
+  "entries": [
+    {
+      "id": "b5d8a3",
+      "operation": "DELETE /messaging-apps/installs/{install_id}",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "500",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "0568c5",
+      "operation": "GET /hosted-controller/machines",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "447ada",
+      "operation": "POST /agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "500",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "a6f2d8",
+      "operation": "POST /chats",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "2e1cf3",
+      "operation": "POST /chats/{room_id}/attachments",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "ddf53f",
+      "operation": "POST /chats/{room_id}/controls",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "f26d32",
+      "operation": "POST /chats/{room_id}/members",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "9427d4",
+      "operation": "POST /chats/{room_id}/messages",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "b85de2",
+      "operation": "POST /chats/{room_id}/warm",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "bb5fbd",
+      "operation": "POST /collaborations/setup/slack/check",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "d70772",
+      "operation": "POST /hosted-controller/machines/{machine_id}/observation",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "711a45",
+      "operation": "POST /hosted-controller/machines/{machine_id}/prepare",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "2eabbd",
+      "operation": "POST /hosted-machines/ensure",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "a3d86f",
+      "operation": "POST /invitations/mine/accept",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "500",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "10c14f",
+      "operation": "POST /provider-connections/github/flows",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "b07551",
+      "operation": "POST /rooms",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "500",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "a7e892",
+      "operation": "POST /templates",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "86e588",
+      "operation": "PUT /chats/{room_id}/read",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-11-08",
+      "last_seen": "2026-11-08"
+    },
+    {
+      "id": "c1e4a2",
+      "operation": "POST /auth/email/confirmation",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "d2f5b3",
+      "operation": "POST /support/requests",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "e3a6c4",
+      "operation": "POST /decision-settings/test",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "f4b7d5",
+      "operation": "POST /organizations/current/invitation-links",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "a5c8e6",
+      "operation": "POST /rooms/{room_id}/freeze",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "b6d9f7",
+      "operation": "POST /rooms/{room_id}/schedules",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "c7e0a8",
+      "operation": "PUT /decision-settings",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "d8f1b9",
+      "operation": "PUT /rooms/{room_id}/auto-route",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "e9a2c0",
+      "operation": "PUT /rooms/{room_id}/routing",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11"
+    },
+    {
+      "id": "f1b3d1",
+      "operation": "POST /agent-secrets",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "a2c4e2",
+      "operation": "POST /custom-connectors",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "b3d5f3",
+      "operation": "POST /custom-connectors/icon",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "c4e6a4",
+      "operation": "POST /custom-connectors/inspect",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "d5f7b5",
+      "operation": "POST /custom-connectors/test",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-18",
+      "last_seen": "2026-12-18"
+    },
+    {
+      "id": "1a9c01",
+      "operation": "GET /chats",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "2b8d02",
+      "operation": "GET /chats/activity/events",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "3c7e03",
+      "operation": "GET /chats/archived",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "4d6f04",
+      "operation": "GET /chats/events",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "5e5a05",
+      "operation": "POST /chats/{room_id}/items",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "6f4b06",
+      "operation": "POST /collaborations/setup/zulip/account",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "7a3c07",
+      "operation": "POST /collaborations/setup/zulip/check",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "8b2d08",
+      "operation": "POST /collaborations/setup/zulip/server",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "9c1e09",
+      "operation": "POST /plugins",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    },
+    {
+      "id": "0d0f0a",
+      "operation": "PUT /plugins/{slug}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/detail/type",
+      "first_seen": "2026-12-22",
+      "last_seen": "2026-12-22"
+    }
+  ]
+}

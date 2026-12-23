@@ -1,18 +1,32 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ENROLL_SCRIPT,
+  ENROLLED_HERE_SCRIPT,
+  enrolledHereResultSchema,
   enrollResultSchema,
   nodeIsNewEnough,
   PREPARE_SCRIPT,
+  PRUNE_PACKAGES_SCRIPT,
   prepareResultSchema,
+  pruneResultSchema,
   SEALING_KEY_SCRIPT,
+  STANDARD_STOP_SCRIPT,
   sealingKeyResultSchema,
   START_SCRIPT,
   STATUS_SCRIPT,
@@ -36,6 +50,8 @@ const flag = (name) => rest[rest.indexOf(name) + 1];
 if (command === 'enroll') {
   if (flag('--code') === 'bad') { process.stderr.write('switch-agent-controller: The enrollment code is invalid or expired.\n'); process.exit(2); }
   process.stdout.write('Enrolled as controller ctl-1 ("' + flag('--name') + '") on ' + flag('--server') + '.\n');
+  if (flag('--name') === 'second-box') process.stdout.write('Data: ' + path.join(flag('--data-dir'), 'workspace-controllers', 'ws-2') + '\n');
+  else if (flag('--name') !== 'old-box') process.stdout.write('Data: ' + flag('--data-dir') + '\n');
   process.exit(0);
 }
 if (command === 'sealing-key') {
@@ -59,11 +75,29 @@ setInterval(() => {}, 1000);
 let home: string;
 let bundle: string;
 
-async function run(script: string, options: unknown): Promise<unknown> {
+async function run(
+  script: string,
+  options: unknown,
+  env: Record<string, string> = {}
+): Promise<unknown> {
+  // Not this machine's XDG_CONFIG_HOME (a CI runner sets one): a test that wants one passes it.
+  const { XDG_CONFIG_HOME: _ownConfig, ...inherited } = process.env;
   const { stdout } = await execute(process.execPath, ['-e', script, JSON.stringify(options)], {
-    env: { ...process.env, HOME: home },
+    env: { ...inherited, HOME: home, ...env },
   });
   return JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+}
+
+/** A `systemctl` on PATH that only writes down what it was asked, so no test reaches the machine's own. */
+function stubSystemctl(): { path: string; calls: () => string[] } {
+  const bin = join(home, 'stub-bin');
+  const log = join(home, 'systemctl.log');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'systemctl'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+  return {
+    path: `${bin}:/usr/bin:/bin`,
+    calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
+  };
 }
 
 function dataDir(): string {
@@ -115,6 +149,20 @@ describe('looking the host over', () => {
     expect(existsSync(join(directory, stale))).toBe(false);
   });
 
+  it.skipIf(!existsSync(join(dirname(process.execPath), 'npm')))(
+    'finds npm beside the node it runs under when npm is not on the PATH',
+    async () => {
+      const prepared = prepareResultSchema.parse(
+        await run(
+          PREPARE_SCRIPT,
+          { bundleName: 'agent-controller-x.mjs', hash: 'x' },
+          { PATH: '/nowhere' }
+        )
+      );
+      expect(prepared.npm).toBe(true);
+    }
+  );
+
   it('knows which Node can run the controller', () => {
     expect(nodeIsNewEnough('22.13.0')).toBe(true);
     expect(nodeIsNewEnough('24.1.0')).toBe(true);
@@ -159,7 +207,40 @@ describe('enrolling', () => {
         dataDir: '~/.local/state/switch/agent-controller/console-server-1',
       })
     );
-    expect(result).toEqual({ ok: true, controllerId: 'ctl-1' });
+    expect(result).toEqual({
+      ok: true,
+      controllerId: 'ctl-1',
+      dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+    });
+  });
+
+  it('reports the folder the controller put a second workspace in', async () => {
+    const result = enrollResultSchema.parse(
+      await run(ENROLL_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        server: 'https://switch.example.com',
+        code: 'swce_good',
+        name: 'second-box',
+        dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+      })
+    );
+    expect(result).toMatchObject({ ok: true, controllerId: 'ctl-1' });
+    expect(result.ok && result.dataDir).toBe(join(dataDir(), 'workspace-controllers', 'ws-2'));
+  });
+
+  it('keeps the folder named when an older controller does not say', async () => {
+    const result = enrollResultSchema.parse(
+      await run(ENROLL_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        server: 'https://switch.example.com',
+        code: 'swce_good',
+        name: 'old-box',
+        dataDir: '~/x',
+      })
+    );
+    expect(result).toEqual({ ok: true, controllerId: 'ctl-1', dataDir: '~/x' });
   });
 
   it('reports why, when the controller refuses', async () => {
@@ -345,5 +426,240 @@ describe('the systemd unit', () => {
     expect(() => systemdUnit({ ...input, description: 'x\nExecStartPre=/bin/sh' })).toThrow(
       /control characters/
     );
+  });
+});
+
+describe('a standard install on the host', () => {
+  const base = () => join(home, '.local', 'state', 'switch', 'agent-controller', 'server-server-1');
+  const workspace = (name: string) => join(base(), 'workspace-controllers', 'switch.example', name);
+  function controllerOn(name: string, packageName: string): string {
+    const releases = join(workspace(name), 'releases');
+    mkdirSync(releases, { recursive: true });
+    symlinkSync(join(base(), packageName), join(releases, 'current'));
+    return releases;
+  }
+
+  beforeEach(() => {
+    for (const name of ['package-0.33.4-dev.1', 'package-0.33.4-dev.2'])
+      mkdirSync(join(base(), name), { recursive: true });
+  });
+
+  it('tidies the packages no controller there runs, and none while an update is pending', async () => {
+    const releases = controllerOn('workspace-a', 'package-0.33.4-dev.2');
+    writeFileSync(join(releases, 'pending-update.json'), '{}');
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: true,
+      removed: [],
+    });
+    rmSync(join(releases, 'pending-update.json'));
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: false,
+      removed: ['package-0.33.4-dev.1'],
+    });
+    expect(readdirSync(base()).sort()).toEqual(['package-0.33.4-dev.2', 'workspace-controllers']);
+  });
+
+  it('removes nothing while a controller’s current link cannot be read', async () => {
+    const releases = join(workspace('workspace-a'), 'releases');
+    mkdirSync(releases, { recursive: true });
+    // A link to itself: reading it fails, and not because it is missing.
+    symlinkSync(join(releases, 'current'), join(releases, 'current'));
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: true,
+      removed: [],
+    });
+  });
+
+  it('removes its units and data folder, and the base with its packages once no controller is left', async () => {
+    controllerOn('workspace-a', 'package-0.33.4-dev.1');
+    controllerOn('workspace-b', 'package-0.33.4-dev.2');
+    const units = join(home, '.config', 'systemd', 'user');
+    mkdirSync(units, { recursive: true });
+    for (const unit of ['switch-agent-controller-aaaa', 'switch-agent-controller-aaaa-start-guard'])
+      writeFileSync(join(units, `${unit}.service`), '');
+    const systemctl = stubSystemctl();
+    const stop = (name: string, unit: string | null) =>
+      run(
+        STANDARD_STOP_SCRIPT,
+        { unit, dataDir: workspace(name), base: base(), wipe: true },
+        { PATH: systemctl.path }
+      );
+
+    expect(await stop('workspace-a', 'switch-agent-controller-aaaa')).toEqual({
+      removedBase: false,
+    });
+    expect(readdirSync(units)).toEqual([]);
+    // The guard first: inside its window it could start the service again.
+    expect(systemctl.calls().filter((call) => call.includes('disable'))).toEqual([
+      '--user disable --now switch-agent-controller-aaaa-start-guard.service',
+      '--user disable --now switch-agent-controller-aaaa.service',
+    ]);
+    expect(existsSync(workspace('workspace-a'))).toBe(false);
+    expect(existsSync(join(base(), 'package-0.33.4-dev.2'))).toBe(true);
+
+    // The last one goes with the base. No unit is named when only a package was
+    // written (a release refused, or a host that did not enroll).
+    expect(await stop('workspace-b', null)).toEqual({ removedBase: true });
+    expect(existsSync(base())).toBe(false);
+  });
+});
+
+describe('a standard install on the host, while a controller is being installed', () => {
+  const base = () => join(home, '.local', 'state', 'switch', 'agent-controller', 'server-server-1');
+  const placed = () => join(base(), 'workspace-controllers', 'switch.example', 'workspace-a');
+
+  it('tidies nothing while a controller is enrolled but has no current link yet', async () => {
+    mkdirSync(join(base(), 'package-0.33.4-dev.2'), { recursive: true });
+    mkdirSync(placed(), { recursive: true });
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: true,
+      removed: [],
+    });
+    expect(existsSync(join(base(), 'package-0.33.4-dev.2'))).toBe(true);
+  });
+
+  it('keeps the package a controller in the base runs from when removing an install that did not enroll', async () => {
+    const packageDir = join(base(), 'package-0.33.4-dev.2');
+    mkdirSync(packageDir, { recursive: true });
+    mkdirSync(join(placed(), 'releases'), { recursive: true });
+    symlinkSync(packageDir, join(placed(), 'releases', 'current'));
+    const stopped = await run(
+      STANDARD_STOP_SCRIPT,
+      { unit: null, dataDir: packageDir, base: base(), wipe: true },
+      { PATH: stubSystemctl().path }
+    );
+    expect(stopped).toEqual({ removedBase: false });
+    expect(existsSync(packageDir)).toBe(true);
+    expect(existsSync(placed())).toBe(true);
+  });
+
+  it('removes the units from XDG_CONFIG_HOME when the host sets it, as install-service wrote them', async () => {
+    const config = join(home, 'xdg-config');
+    const units = join(config, 'systemd', 'user');
+    mkdirSync(units, { recursive: true });
+    for (const name of [
+      'switch-agent-controller-1a2b3c4d',
+      'switch-agent-controller-1a2b3c4d-start-guard',
+    ])
+      writeFileSync(join(units, `${name}.service`), '[Unit]\n');
+    mkdirSync(placed(), { recursive: true });
+    await run(
+      STANDARD_STOP_SCRIPT,
+      { unit: 'switch-agent-controller-1a2b3c4d', dataDir: placed(), base: base(), wipe: true },
+      { PATH: stubSystemctl().path, XDG_CONFIG_HOME: config }
+    );
+    expect(readdirSync(units)).toEqual([]);
+  });
+});
+
+describe('what is enrolled in this Console’s folders already', () => {
+  it('asks each workspace folder with the controller’s status, a standard one through its own release', async () => {
+    const carried = join(home, 'state', 'console-s1');
+    const standard = join(home, 'state', 'server-s1');
+    const placed = (base: string, workspace: string) =>
+      join(base, 'workspace-controllers', 'switch.example', `workspace-${workspace}`);
+    for (const dir of [placed(carried, 'a'), placed(carried, 'b'), placed(standard, 'a')]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'controller.db'), '');
+    }
+    // A stand-in `status`: which controller the folder holds, and whether it was revoked.
+    const status = (who: string) =>
+      `const w = process.argv[process.argv.indexOf('--workspace') + 1];
+       if (w.endsWith('/b')) { console.log('Controller:     c-b (\\"x\\")'); console.log('Revoked at:     2026-12-20'); }
+       else console.log('Controller:     ${who} (\\"x\\")');`;
+    const bundle = join(home, 'bundle.mjs');
+    writeFileSync(bundle, status('c-carried'));
+    const own = join(
+      placed(standard, 'a'),
+      'releases',
+      'current',
+      'lib',
+      'node_modules',
+      'switch-agent-controller'
+    );
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, 'cli.mjs'), status('c-standard'));
+    writeFileSync(
+      join(own, 'package.json'),
+      JSON.stringify({ version: '0.33.4-dev.1002.ga99bd0c' })
+    );
+
+    const result = enrolledHereResultSchema.parse(
+      await run(ENROLLED_HERE_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        bases: [
+          { kind: 'standard', base: standard },
+          { kind: 'console', base: carried },
+        ],
+      })
+    );
+    expect(result.found).toEqual([
+      expect.objectContaining({
+        kind: 'standard',
+        controllerId: 'c-standard',
+        revoked: false,
+        version: '0.33.4-dev.1002.ga99bd0c',
+      }),
+      expect.objectContaining({
+        kind: 'console',
+        controllerId: 'c-carried',
+        revoked: false,
+        dataDir: placed(carried, 'a'),
+      }),
+      expect.objectContaining({ kind: 'console', controllerId: 'c-b', revoked: true }),
+    ]);
+  });
+
+  it('takes a package.json it can’t read as no version, and looks on', async () => {
+    const standard = join(home, 'state', 'server-s2');
+    const dirs = ['a', 'b'].map((w) =>
+      join(standard, 'workspace-controllers', 'switch.example', `workspace-${w}`)
+    );
+    for (const dir of dirs) {
+      const own = join(
+        dir,
+        'releases',
+        'current',
+        'lib',
+        'node_modules',
+        'switch-agent-controller'
+      );
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(dir, 'controller.db'), '');
+      writeFileSync(join(own, 'cli.mjs'), `console.log('Controller:     c-x ("x")');`);
+    }
+    writeFileSync(
+      join(
+        dirs[0]!,
+        'releases',
+        'current',
+        'lib',
+        'node_modules',
+        'switch-agent-controller',
+        'package.json'
+      ),
+      '{ not json'
+    );
+    writeFileSync(
+      join(
+        dirs[1]!,
+        'releases',
+        'current',
+        'lib',
+        'node_modules',
+        'switch-agent-controller',
+        'package.json'
+      ),
+      JSON.stringify({ version: '0.33.4' })
+    );
+    const result = enrolledHereResultSchema.parse(
+      await run(ENROLLED_HERE_SCRIPT, {
+        node: process.execPath,
+        bundle: join(home, 'none.mjs'),
+        bases: [{ kind: 'standard', base: standard }],
+      })
+    );
+    expect(result.found.map((one) => one.version)).toEqual([null, '0.33.4']);
   });
 });

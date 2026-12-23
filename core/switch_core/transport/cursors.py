@@ -215,16 +215,16 @@ class CursorWriter:
         self._cursors = cursors
         self._leases = leases
         self._process_id = process_id
-        # The newest place each (client, room) has reached and not yet been
-        # written, with the consumer run that reached it.
-        self._pending: dict[tuple[str, str], tuple[ConsumerCursors, int]] = {}
+        # The newest place each (tenant, client, room) has reached and not yet
+        # been written, with the consumer run that reached it.
+        self._pending: dict[tuple[str, str, str], tuple[ConsumerCursors, int]] = {}
         self._wake = asyncio.Event()
         # One write at a time, whether the loop's or a flush's: two would
         # each write half of what the other has taken.
         self._lock = asyncio.Lock()
 
     def advance(self, consumer: ConsumerCursors, room_id: str, seq: int) -> None:
-        key = (consumer.client_id, room_id)
+        key = (consumer.tenant_id, consumer.client_id, room_id)
         current = self._pending.get(key)
         if current is None or current[0] is not consumer or current[1] < seq:
             self._pending[key] = (consumer, seq)
@@ -263,8 +263,8 @@ class CursorWriter:
             by_tenant: dict[
                 str, dict[tuple[str, str], tuple[ConsumerCursors, int]]
             ] = {}
-            for key, entry in batch.items():
-                by_tenant.setdefault(entry[0].tenant_id, {})[key] = entry
+            for (tenant_id, client_id, room_id), entry in batch.items():
+                by_tenant.setdefault(tenant_id, {})[(client_id, room_id)] = entry
             failed: BaseException | None = None
             for tenant_id, entries in by_tenant.items():
                 try:
@@ -280,7 +280,8 @@ class CursorWriter:
     ) -> None:
         """Put entries that were not written back, unless something newer from
         the same consumer run arrived meanwhile."""
-        for key, (consumer, seq) in entries.items():
+        for (client_id, room_id), (consumer, seq) in entries.items():
+            key = (consumer.tenant_id, client_id, room_id)
             current = self._pending.get(key)
             if current is None or (current[0] is consumer and current[1] < seq):
                 self._pending[key] = (consumer, seq)

@@ -8,9 +8,12 @@
  */
 import { useChatEntrance } from '@switch-console/chat-ui/components/chat-entrance';
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
-import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { withChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -104,6 +107,10 @@ function welcome(): ChatTimeline {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
+    ui: null,
+    uiAnswer: null,
+    uiPress: null,
   };
   timeline.apply(message);
   return timeline;
@@ -138,6 +145,7 @@ function OpenedChat() {
       activities={[]}
       onReply={() => {}}
       entrance={useChatEntrance('room-1')}
+      direct={false}
     />
   );
 }
@@ -166,6 +174,7 @@ async function land(opened = false): Promise<void> {
                 activities={[]}
                 onReply={() => {}}
                 entrance={{ firstAgent: true, firstOwn: false, typed: true }}
+                direct={false}
               />
             )
           )}

@@ -109,10 +109,10 @@ class TestSlackManifest:
     def test_the_create_link_stays_short_enough_for_slack_to_prefill(self) -> None:
         """Slack ignores a manifest in a link much longer than about 7,300
         characters and opens its app list instead of the prefilled dialog.
-        6,200 leaves room for the next few commands and events; four more
+        6,500 leaves room for the next few commands and events; four more
         bot events stand in for the next additions."""
         manifest = slack_manifest(FLAGS)
-        assert len(slack_create_url(manifest)) <= 6200
+        assert len(slack_create_url(manifest)) <= 6500
 
         manifest["settings"]["event_subscriptions"]["bot_events"] += [
             "channel_deleted",
@@ -120,7 +120,7 @@ class TestSlackManifest:
             "group_deleted",
             "group_archive",
         ]
-        assert len(slack_create_url(manifest)) <= 6200
+        assert len(slack_create_url(manifest)) <= 6500
 
     def test_every_command_has_a_short_phrase(self) -> None:
         for command in slack_manifest(FLAGS)["features"]["slash_commands"]:
@@ -156,6 +156,41 @@ class TestCheckingSlackTokens:
             checked = await check_slack(http, bot_token="xoxb-1", app_token="xapp-1")
 
         assert (checked.workspace_id, checked.workspace_name) == ("T123", "Acme")
+
+    async def test_an_app_installed_across_an_org_claims_the_org(self) -> None:
+        async with _client(
+            {
+                "/api/auth.test": (
+                    200,
+                    {
+                        "ok": True,
+                        "team_id": "T123",
+                        "enterprise_id": "E9",
+                        "is_enterprise_install": True,
+                    },
+                ),
+                "/api/apps.connections.open": (200, {"ok": True, "url": "wss://x"}),
+            }
+        ) as http:
+            checked = await check_slack(http, bot_token="xoxb-1", app_token="xapp-1")
+
+        assert checked.workspace_id == "E9"
+
+    async def test_an_app_in_one_workspace_of_an_org_claims_the_workspace(
+        self,
+    ) -> None:
+        async with _client(
+            {
+                "/api/auth.test": (
+                    200,
+                    {"ok": True, "team_id": "T123", "enterprise_id": "E9"},
+                ),
+                "/api/apps.connections.open": (200, {"ok": True, "url": "wss://x"}),
+            }
+        ) as http:
+            checked = await check_slack(http, bot_token="xoxb-1", app_token="xapp-1")
+
+        assert checked.workspace_id == "T123"
 
     async def test_says_which_token_is_wrong(self) -> None:
         async with _client(

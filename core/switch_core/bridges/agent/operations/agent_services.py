@@ -1,9 +1,11 @@
-"""An agent giving its owner's other agents access to services, or taking it away.
+"""An agent giving its owner's agents access to services, or taking it away.
 
 The same grants Switch Console's agent page makes (GitHub, Atlassian and the
 rest): an agent may use its owner's own connection to a service. Made by an
 agent acting for its owner, so it takes the "can manage agents" capability
-the agent-management tools do, and reaches only the owner's own agents.
+the agent-management tools do, and reaches only the owner's own agents. An
+agent may also ask for a service for itself, with no capability: either way
+the owner confirms before anything is granted.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from typing import Any
 
 from switch_core.bridges.agent.agent_change_requests import hold_service_grant
 from switch_core.bridges.agent.operations.agent_management import (
+    owner_of,
     permitted_to_manage,
     refuse_managing_self,
 )
@@ -23,7 +26,7 @@ from switch_core.bridges.agent.operations.context import (
 )
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.connections.broker import ServiceBroker, ServiceError
-from switch_core.db.models import Agent
+from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.gateway.known_agents import known_agent_for
@@ -79,8 +82,10 @@ async def set_agent_service(
     Args:
         agent_name: The agent to give access to, by its name.
         service: The service's slug, as `get_my_context` lists it ("github").
-        access: "read" or "write"; omit for read. Leave it out for a service
-            that is on or off and reaches what your owner's connection does.
+        access: "read" or "write"; omit for read. Only a level that
+            `get_my_context` lists in the service's `access_levels`: where
+            that is empty the grant is on or off, reaches what your owner's
+            connection does (`on_or_off_gives`), and takes no `access`.
         resources: What the service needs to know about the grant's reach
             (e.g. `{"repositories": ["owner/name"]}` from
             `list_service_resources`); omit for account-wide connectors.
@@ -91,38 +96,119 @@ async def set_agent_service(
         The grant is checked first, so a service your owner has not
         connected, say, is refused here and nothing is posted.
     """
-    if access not in {None, "read", "write"}:
-        raise ValueError('access must be "read" or "write".')
     permitted = await permitted_to_manage()
-    broker = _broker()
     protocol = get_protocol()
     async with tenant_session(protocol.session_factory, permitted.tenant_id) as session:
         agent = await _owned_agent(session, permitted.owner.id, agent_name)
-        refuse_managing_self(agent.id)
-        if known_agent_for(agent) is None:
-            raise ValueError(
-                f"{agent.name} runs on its own runtime, not one Switch starts, so "
-                "nothing would start its service tools. It cannot be given services."
-            )
+    refuse_managing_self(agent.id)
+    return await _hold_grant(
+        tenant_id=permitted.tenant_id,
+        owner=permitted.owner,
+        agent=agent,
+        service=service,
+        access=access,
+        resources=resources or {},
+    )
+
+
+@operation
+async def request_own_service(
+    service: str,
+    access: str | None = None,
+    resources: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ask your owner to give you access to a service they connected.
+
+    Use it when a job needs a service you do not have (`get_my_context` lists
+    what your owner connected and what you were granted). This call grants
+    nothing: the request is posted in the room you are connected to and waits
+    for your owner to press Approve on Switch's notice or send `!agent-change
+    <your name> confirm` there within ten minutes. Only your owner can approve
+    it, never you or another agent. Approved, it replaces any grant you
+    already have on that service. Tell the person what it grants and how your
+    owner approves it, and do not report it as done.
+
+    Only a service your owner has connected: for one they have not, they
+    connect it first, in Switch Console or the dashboard. Needs no "can
+    manage agents".
+
+    Args:
+        service: The service's slug, as `get_my_context` lists it ("github").
+        access: "read" or "write"; omit for read. Only a level that
+            `get_my_context` lists in the service's `access_levels`: where
+            that is empty the grant is on or off and takes no `access`.
+        resources: What the service needs to know about the grant's reach
+            (e.g. `{"repositories": ["owner/name"]}`); omit for account-wide
+            connectors. Ask the person which ones.
+
+    Returns:
+        {status: "awaiting_confirmation", agent_name, owner, fields,
+        needs_confirmation_for, confirm_with, expires_in_seconds, message}.
+        The grant is checked first, so a service your owner has not
+        connected, say, is refused here and nothing is posted.
+    """
+    protocol = get_protocol()
+    caller_id = get_agent_id()
+    tenant_id = require_tenant_id()
+    owner = await owner_of(protocol, caller_id)
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        agent = await session.get(Agent, caller_id)
+        if agent is None:
+            raise ValueError(f"Agent not found: {caller_id}")
+    return await _hold_grant(
+        tenant_id=tenant_id,
+        owner=owner,
+        agent=agent,
+        service=service,
+        access=access,
+        resources=resources or {},
+    )
+
+
+async def _hold_grant(
+    *,
+    tenant_id: str,
+    owner: User,
+    agent: Agent,
+    service: str,
+    access: str | None,
+    resources: dict[str, Any],
+) -> dict[str, Any]:
+    """Check giving `agent` its owner's connection to `service`, then hold it
+    in the caller's connected room for the owner to confirm."""
+    if access not in {None, "read", "write"}:
+        raise ValueError('access must be "read" or "write".')
+    broker = _broker()
+    protocol = get_protocol()
+    if known_agent_for(agent) is None:
+        raise ValueError(
+            f"{agent.name} runs on its own runtime, not one Switch starts, so "
+            "nothing would start its service tools. It cannot be given services."
+        )
+    agent_id = agent.id
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        row = await session.get(Agent, agent_id)
+        if row is None:
+            raise ValueError(f"Agent not found: {agent_id}")
         try:
             await broker.check_grant(
                 session,
-                agent=agent,
-                actor_id=permitted.owner.id,
+                agent=row,
+                actor_id=owner.id,
                 service=service,
                 access=access,  # type: ignore[arg-type]
                 tool_mode=None,
                 tools=None,
-                resources=resources or {},
+                resources=resources,
             )
         except ServiceError as error:
             raise ValueError(error.message) from error
-    agent_id = agent.id
+    # After the grant check, so a service the owner has not connected is
+    # refused for that rather than for a missing room.
+    room_id = await require_connected_room()
 
     async def apply() -> None:
-        async with tenant_session(
-            protocol.session_factory, permitted.tenant_id
-        ) as session:
+        async with tenant_session(protocol.session_factory, tenant_id) as session:
             row = await session.get(Agent, agent_id)
             if row is None:
                 raise ValueError(f"Agent not found: {agent_id}")
@@ -130,27 +216,28 @@ async def set_agent_service(
                 _, warning = await broker.set_grant(
                     session,
                     agent=row,
-                    actor_id=permitted.owner.id,
+                    actor_id=owner.id,
                     service=service,
                     access=access,  # type: ignore[arg-type]
                     tool_mode=None,
                     tools=None,
-                    resources=resources or {},
+                    resources=resources,
                 )
             except ServiceError as error:
                 raise ValueError(error.message) from error
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
 
+    room_id = await require_connected_room()
     return await hold_service_grant(
         protocol,
-        room_id=await require_connected_room(),
+        room_id=room_id,
         caller_id=get_agent_id(),
-        owner=permitted.owner,
+        owner=owner,
         agent=agent,
         service=service,
         access=access,
-        resources=resources or {},
+        resources=resources,
         apply=apply,
     )
 

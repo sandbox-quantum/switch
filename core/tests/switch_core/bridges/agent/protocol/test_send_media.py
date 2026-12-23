@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,6 +16,7 @@ from switch_core.delivery.media_limits import (
     WorkspaceMediaFull,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.transport.types import DownloadResult
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +60,7 @@ class _FakeClient:
         thread_root_id: str | None = None,
         group: dict[str, object] | None = None,
         authored: str | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> str | None:
         self.sends.append(
             {
@@ -76,9 +80,28 @@ class _FakeClient:
         return f"$media-event-{len(self.sends)}"
 
 
-def _build_service(client: _FakeClient, *, max_bytes: int = 100) -> AgentCore:
+def _build_service(
+    client: _FakeClient, *, max_bytes: int = 100, bridge_type: str | None = None
+) -> AgentCore:
+    """`bridge_type` is the platform the room is bridged to; None for an
+    internal-only room."""
+
     async def _require(agent_id: str, room_id: str):
-        return SimpleNamespace(id=room_id, transport_room_id="!room", bridge_id=None)
+        return SimpleNamespace(
+            id=room_id,
+            transport_room_id="!room",
+            bridge_id=None if bridge_type is None else "bridge-1",
+        )
+
+    @asynccontextmanager
+    async def _session_factory():
+        yield SimpleNamespace()
+
+    async def _get_bridge(session: Any, bridge_id: str):
+        assert bridge_id == "bridge-1"
+        return SimpleNamespace(type=bridge_type)
+
+    gaps = {"teams": "Microsoft Teams"}
 
     async def _resolve_thread_root(
         client_: Any, transport_room_id: str, thread_id: str
@@ -95,6 +118,11 @@ def _build_service(client: _FakeClient, *, max_bytes: int = 100) -> AgentCore:
     )
     svc.config = SimpleNamespace(agent_media_max_bytes=max_bytes)  # type: ignore[assignment]
     svc._resolve_thread_root = _resolve_thread_root  # type: ignore[assignment]
+    svc.session_factory = _session_factory  # type: ignore[assignment]
+    svc.bridge_store = SimpleNamespace(get=_get_bridge)  # type: ignore[assignment]
+    svc.collab_lifecycle = SimpleNamespace(  # type: ignore[assignment]
+        file_relay_gap=lambda bridge_type: gaps.get(bridge_type)
+    )
     return svc
 
 
@@ -143,22 +171,36 @@ async def test_send_media_caption_and_thread() -> None:
     assert sent["thread_root_id"] == "root-of-$mid-thread"
 
 
-async def test_send_media_non_image_is_file_msgtype() -> None:
+async def test_a_send_into_a_teams_room_says_teams_gets_no_files() -> None:
+    """Teams shows a notice in place of the files, and the bridge relays later
+    and reports to nobody, so the agent is told now rather than told "sent"."""
     client = _FakeClient()
-    svc = _build_service(client)
+    svc = _build_service(client, bridge_type="teams")
 
-    await svc.send_media("agent-1", "room-1", [(b"%PDF", "doc.pdf", "application/pdf")])
+    result = await svc.send_media(
+        "agent-1",
+        "room-1",
+        [(b"a,b", "data.csv", "text/csv"), (b"png", "chart.png", "image/png")],
+    )
 
-    assert client.sends[0]["msgtype"] == "m.file"
+    assert len(client.sends) == 2, "the files are still posted to the room"
+    [entry] = result["not_delivered"]
+    assert entry["platform"] == "Microsoft Teams"
+    assert "Switch can't send files to Microsoft Teams" in entry["reason"]
 
 
-async def test_send_media_oversize_raises() -> None:
+@pytest.mark.parametrize("bridge_type", [None, "slack"])
+async def test_a_send_that_reaches_its_platform_reports_nothing_undelivered(
+    bridge_type: str | None,
+) -> None:
     client = _FakeClient()
-    svc = _build_service(client, max_bytes=3)
+    svc = _build_service(client, bridge_type=bridge_type)
 
-    with pytest.raises(ValueError, match="over the 3-byte limit"):
-        await svc.send_media("agent-1", "room-1", [(b"toolarge", "c.png", "image/png")])
-    assert client.uploads == []
+    result = await svc.send_media(
+        "agent-1", "room-1", [(b"png", "chart.png", "image/png")]
+    )
+
+    assert "not_delivered" not in result
 
 
 async def test_send_media_empty_raises() -> None:
@@ -267,3 +309,39 @@ async def test_a_post_the_file_limits_refuse_stores_nothing(
 
     assert client.uploads == []
     assert client.sends == []
+
+
+async def test_download_media_refuses_attachment_not_in_room() -> None:
+    """An agent in room A cannot download media attached only to room B."""
+
+    room_attachments = {("room-b", "mxc://s/secret")}
+
+    async def fake_scalar(stmt: Any) -> bool:
+        params = stmt.compile().params
+        return (params["room_id_1"], params["uri_1"]) in room_attachments
+
+    @asynccontextmanager
+    async def fake_session_factory():
+        yield SimpleNamespace(scalar=fake_scalar)
+
+    transport = SimpleNamespace(
+        download_media=AsyncMock(
+            return_value=DownloadResult(
+                body=b"secret", content_type="text/plain", filename="secret.txt"
+            )
+        )
+    )
+    fake_client = SimpleNamespace(tenant_id="tenant-a", transport=transport)
+    svc = _build_service(fake_client)  # type: ignore[arg-type]
+    svc.session_factory = fake_session_factory  # type: ignore[assignment]
+    svc.require_room_member = svc.require_room_poster  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="not found in room"):
+        await svc.download_media("agent-1", "room-a", "mxc://s/secret")
+    transport.download_media.assert_not_awaited()
+
+    body, content_type, filename = await svc.download_media(
+        "agent-1", "room-b", "mxc://s/secret"
+    )
+    assert (body, content_type, filename) == (b"secret", "text/plain", "secret.txt")
+    transport.download_media.assert_awaited_once_with("mxc://s/secret")

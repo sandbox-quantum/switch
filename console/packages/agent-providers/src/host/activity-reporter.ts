@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { TokenUsage } from '../events';
 import { Journal } from './journal';
 import { roomMessageWords } from './room-prompt';
+import type { TurnEnd } from './session-host';
 import type { TurnErrorKind } from './turn-error-kind';
 
 /**
@@ -51,6 +52,51 @@ export type ActivityRow = {
    * that predates it takes the row.
    */
   error_kind?: TurnErrorKind;
+  /**
+   * On a tool call: what it is for, in the agent's own words. Left out where
+   * the agent did not say, so a server that predates it takes the row.
+   */
+  description?: string;
+  /**
+   * On a tool call: the raw name of the tool the agent called. Left out where
+   * the provider did not say, so a server that predates it takes the row.
+   */
+  tool?: string;
+  /**
+   * On a Switch posting tool call: the target `room_id` the agent passed.
+   * Left out otherwise, so a server that predates it takes every other row.
+   */
+  target_room_id?: string;
+  /**
+   * On the turn's own row: tokens the agent has written so far. Left out
+   * where the provider does not count them, so a server that predates it
+   * takes the row.
+   */
+  output_tokens?: number;
+  /**
+   * On the turn's own row: the agent's live background work, as it stands
+   * now. Left out where the agent has none, so a server that predates it
+   * takes the row.
+   */
+  background?: BackgroundRow[];
+  /**
+   * How full the context was as the turn ended, on its own row once it has.
+   * Left out when the provider did not say, so a server that predates it
+   * takes the row.
+   */
+  context?: { used_tokens: number; window_tokens: number | null };
+  /** The compactions the provider made during the turn, on its own row once it has ended. */
+  compactions?: {
+    trigger: 'auto' | 'manual' | 'early';
+    tokens_before: number | null;
+    tokens_after: number | null;
+  }[];
+};
+
+export type BackgroundRow = {
+  task_id: string;
+  description: string;
+  kind: 'subagent' | 'shell' | 'other';
 };
 
 export type UsageRow = {
@@ -88,6 +134,10 @@ export type Report =
 
 type Placement = Pick<ActivityRow, 'room_id' | 'thread_id' | 'message_id'>;
 
+type NoticeEvent = Omit<ServerEvent, 'body'> & {
+  body: Extract<ServerEvent['body'], { type: 'notice' }>;
+};
+
 const ENDED = new Set(['completed', 'interrupted', 'error', 'cancelled']);
 
 /**
@@ -106,6 +156,7 @@ const cursorSchema = z.strictObject({ through: z.number().int().nonnegative() })
 export class ActivityReporter {
   private runningTurn: string | null = null;
   private endedTurn: { turnId: string; sequence: number } | null = null;
+  private heldNotices: NoticeEvent[] = [];
 
   private constructor(private readonly journal: Journal<z.infer<typeof cursorSchema>>) {}
 
@@ -133,7 +184,8 @@ export class ActivityReporter {
 
   /**
    * Follow events already reported, without reporting them again, so a notice
-   * after a restart still knows which turn it belongs to.
+   * after a restart still knows which turn it belongs to, and one raised
+   * outside any turn (a session ended while idle) still waits for the next.
    */
   catchUp(events: ServerEvent[]): void {
     for (const event of events) this.track(event);
@@ -142,8 +194,7 @@ export class ActivityReporter {
   reports(
     event: ServerEvent,
     originOf: (turnId: string) => Origin | null,
-    usageOf: (turnId: string) => TokenUsage[],
-    errorKindOf: (turnId: string) => TurnErrorKind | null
+    endOf: (turnId: string) => TurnEnd
   ): Report[] {
     const body = event.body;
     const place = (turnId: string, itemOrigin?: Origin | null): Placement => {
@@ -155,11 +206,29 @@ export class ActivityReporter {
       };
     };
     const noticeTurn = body.type === 'notice' ? this.noticeTurn(event.sequence) : null;
+    const held = body.type === 'turn.upsert' && body.status === 'running' ? this.heldNotices : [];
     this.track(event);
+    const noticeRow = (notice: NoticeEvent, turnId: string): Report => ({
+      kind: 'activity',
+      row: {
+        turn_id: turnId,
+        item_id: `notice:${notice.sequence}`,
+        kind: 'notice',
+        revision: 0,
+        status: notice.body.level,
+        title: truncate(notice.body.message, MAX_TITLE),
+        text: truncate(notice.body.message, MAX_TEXT),
+        command_id: null,
+        ...place(turnId),
+        occurred_at: notice.occurredAt,
+      },
+    });
     switch (body.type) {
       case 'turn.upsert': {
-        const usage = ENDED.has(body.status) ? usageOf(body.turnId) : [];
-        const errorKind = body.status === 'error' ? errorKindOf(body.turnId) : null;
+        const end = ENDED.has(body.status) ? endOf(body.turnId) : null;
+        const usage = end?.usage ?? [];
+        const errorKind = body.status === 'error' ? (end?.errorKind ?? null) : null;
+        const compactions = end?.compactions ?? [];
         return [
           {
             kind: 'activity',
@@ -176,8 +245,36 @@ export class ActivityReporter {
               occurred_at: event.occurredAt,
               ...(usage.length > 0 ? { usage: usage.map(usageRow) } : {}),
               ...(errorKind !== null ? { error_kind: errorKind } : {}),
+              ...(end?.context
+                ? {
+                    context: {
+                      used_tokens: end.context.usedTokens,
+                      window_tokens: end.context.windowTokens,
+                    },
+                  }
+                : {}),
+              ...(compactions.length > 0
+                ? {
+                    compactions: compactions.map((c) => ({
+                      trigger: c.trigger,
+                      tokens_before: c.tokensBefore,
+                      tokens_after: c.tokensAfter,
+                    })),
+                  }
+                : {}),
+              ...(body.outputTokens !== undefined ? { output_tokens: body.outputTokens } : {}),
+              ...(body.background
+                ? {
+                    background: body.background.map((task) => ({
+                      task_id: task.taskId,
+                      description: task.description,
+                      kind: task.kind,
+                    })),
+                  }
+                : {}),
             },
           },
+          ...held.map((notice) => noticeRow(notice, body.turnId)),
         ];
       }
       case 'item.upsert': {
@@ -205,31 +302,24 @@ export class ActivityReporter {
               ...place(item.turnId, item.kind === 'user-message' ? item.origin : null),
               occurred_at: event.occurredAt,
               ...(item.kind === 'user-message' && item.delivery ? { delivery: item.delivery } : {}),
+              ...(item.kind === 'tool-activity' && item.description
+                ? { description: truncate(item.description, MAX_TITLE) }
+                : {}),
+              ...(item.kind === 'tool-activity' && item.tool
+                ? { tool: truncate(item.tool, MAX_LABEL) }
+                : {}),
+              ...(item.kind === 'tool-activity' && item.targetRoomId
+                ? { target_room_id: truncate(item.targetRoomId, MAX_LABEL) }
+                : {}),
             },
           },
         ];
       }
       case 'notice': {
-        // A notice outside any turn (a model change, a room delivery problem)
-        // has no turn to be drawn in on a platform.
+        // A notice outside any turn (a model change, a session ended while
+        // idle) is drawn in the next turn to run instead.
         if (noticeTurn === null) return [];
-        return [
-          {
-            kind: 'activity',
-            row: {
-              turn_id: noticeTurn,
-              item_id: `notice:${event.sequence}`,
-              kind: 'notice',
-              revision: 0,
-              status: body.level,
-              title: truncate(body.message, MAX_TITLE),
-              text: truncate(body.message, MAX_TEXT),
-              command_id: null,
-              ...place(noticeTurn),
-              occurred_at: event.occurredAt,
-            },
-          },
-        ];
+        return [noticeRow({ ...event, body }, noticeTurn)];
       }
       case 'request.opened': {
         const { request } = body;
@@ -297,9 +387,12 @@ export class ActivityReporter {
 
   private track(event: ServerEvent): void {
     const body = event.body;
+    if (body.type === 'notice' && this.noticeTurn(event.sequence) === null)
+      this.heldNotices.push({ ...event, body });
     if (body.type !== 'turn.upsert') return;
     if (body.status === 'running') {
       this.runningTurn = body.turnId;
+      this.heldNotices = [];
       return;
     }
     if (body.status === 'queued') return;

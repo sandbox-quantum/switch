@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { app } from 'electron';
+import { hostSlug as toHostSlug } from './host/remote-identity';
 
 /** Root for the local managed stack's on-disk runtime artifacts (compose file +
  * env) and persisted metadata (ports.json), under the app's user-data dir so it
@@ -24,5 +25,5 @@ export function localServerBundleRoot(): string | null {
  * per SSH host under user-data. The stack's compose file + `.env` live on the
  * remote host itself, not here. */
 export function remoteServerStateDir(hostSlug: string): string {
-  return join(app.getPath('userData'), 'remote-switch-server', hostSlug);
+  return join(app.getPath('userData'), 'remote-switch-server', toHostSlug(hostSlug));
 }

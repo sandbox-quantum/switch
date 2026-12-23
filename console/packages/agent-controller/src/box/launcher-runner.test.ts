@@ -9,16 +9,19 @@ import { credentialsCrossing, failureLine, LauncherRunner } from './launcher-run
 import { OwnerMarkers } from './owner-marker';
 
 const AGENT = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
+const PIECES: ReadonlySet<string> = new Set(['skill-pieces']);
 type Reply = Extract<LauncherReport, { kind: 'reply' }>;
 
 function setup(
-  answer: (order: Omit<LauncherOrder, 'id'>) => Partial<Reply> = () => ({ ok: true })
+  answer: (order: Omit<LauncherOrder, 'id'>) => Partial<Reply> = () => ({ ok: true }),
+  launcherFeatures: ReadonlySet<string> = new Set()
 ) {
   const orders: Omit<LauncherOrder, 'id'>[] = [];
   const tickets = new HostTickets();
   const markers = new OwnerMarkers(Buffer.alloc(32, 5));
   const runner = new LauncherRunner({
     link: {
+      launcherFeatures,
       order: async (order) => {
         orders.push(order);
         return { kind: 'reply', id: orders.length, ok: true, ...answer(order) } as Reply;
@@ -124,12 +127,37 @@ describe('LauncherRunner', () => {
       ]);
   });
 
+  it('lets a kept provider’s own key through for an agent on that provider only', async () => {
+    const key = { COPILOT_GITHUB_TOKEN: 'github_pat_real' };
+    expect(credentialsCrossing(key, ['COPILOT_GITHUB_TOKEN'])).toEqual([]);
+    expect(credentialsCrossing(key)).toEqual(['COPILOT_GITHUB_TOKEN']);
+    // Only the named variable: anything else with it is still refused.
+    expect(
+      credentialsCrossing({ ...key, ANTHROPIC_API_KEY: 'sk-ant-real' }, ['COPILOT_GITHUB_TOKEN'])
+    ).toEqual(['ANTHROPIC_API_KEY']);
+    const launch = (provider: string) =>
+      ({
+        start: { provider, input: { cwd: '/data/workspaces/a', env: { ...key } } },
+      }) as unknown as SharedHostConfig;
+    const { runner, orders } = setup();
+    await runner.launch(AGENT, launch('copilot'), options);
+    expect(orders).toHaveLength(1);
+    await expect(runner.launch(AGENT, launch('claude'), options)).rejects.toThrow(
+      /COPILOT_GITHUB_TOKEN/
+    );
+    expect(orders).toHaveLength(1);
+  });
+
   it('leaves variables that carry no credential alone', () => {
     expect(
       credentialsCrossing({
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000/swpg_x',
         CLAUDE_CODE_USE_VERTEX: '1',
         PATH: '/usr/bin',
+        toString: 'production',
+        valueOf: '1',
+        constructor: 'default',
+        hasOwnProperty: 'true',
       })
     ).toEqual([]);
   });
@@ -233,6 +261,16 @@ describe('LauncherRunner', () => {
       observation: { alive: false, health: null, failure: 'rm -rf / please', outdated: false },
     }));
     expect((await words.runner.observe(AGENT)).failure).toBe('The agent host reported a failure.');
+    for (const proto of ['toString', 'valueOf', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(failureLine(proto)).toBe('The agent host reported a failure.');
+      const protoReply = setup(() => ({
+        ok: true,
+        observation: { alive: false, health: null, failure: proto, outdated: false },
+      }));
+      expect((await protoReply.runner.observe(AGENT)).failure).toBe(
+        'The agent host reported a failure.'
+      );
+    }
     // An extra field, or a failure past 64 characters: not taken at all.
     for (const observation of [
       { alive: true, health: null, failure: null, outdated: false, configured: { cwd: '/etc' } },
@@ -257,5 +295,59 @@ describe('LauncherRunner', () => {
     expect(notAnswered.failure).toBe('The launcher in the agents container is not connected.');
     // A rejected credential keeps the words the status looks for.
     expect(isCredentialFailure(failureLine('credentials_rejected'))).toBe(true);
+  });
+
+  it('asks a launcher that named skill-pieces what is wrong with the config and the index, and no other', async () => {
+    const observation = {
+      alive: true,
+      health: null,
+      failure: null,
+      outdated: false,
+      configProblem: 'newer',
+      skillIndex: 'damaged',
+    };
+    const current = setup(() => ({ ok: true, observation }), PIECES);
+    expect(await current.runner.observe(AGENT)).toMatchObject({
+      configProblem: 'newer',
+      skillIndex: 'damaged',
+    });
+    expect(current.orders[0]).toEqual({ kind: 'observe', agentId: AGENT, extras: true });
+    // A launcher that named no features is never sent the field it would refuse.
+    const older = setup(
+      () => ({
+        ok: true,
+        observation: { alive: true, health: null, failure: null, outdated: false },
+      }),
+      new Set()
+    );
+    await older.runner.observe(AGENT);
+    expect(older.orders[0]).toEqual({ kind: 'observe', agentId: AGENT });
+  });
+
+  it('reads a config or index code it doesn’t know as absent, not as a failure', async () => {
+    const newer = setup(
+      () => ({
+        ok: true,
+        observation: {
+          alive: true,
+          health: null,
+          failure: null,
+          outdated: false,
+          configProblem: 'from-the-future',
+          skillIndex: 'sideways',
+        },
+      }),
+      PIECES
+    );
+    const seen = await newer.runner.observe(AGENT);
+    expect(seen.alive).toBe(true);
+    expect(seen.failure).toBeNull();
+    expect(seen).not.toHaveProperty('configProblem');
+    expect(seen).not.toHaveProperty('skillIndex');
+  });
+
+  it('marks an observation the launcher didn’t answer as unobserved', async () => {
+    const lost = setup(() => ({ ok: false, code: 'launcher_lost' }));
+    expect(await lost.runner.observe(AGENT)).toMatchObject({ unobserved: true, alive: false });
   });
 });

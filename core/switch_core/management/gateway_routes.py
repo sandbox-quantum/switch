@@ -4,10 +4,11 @@ Cookie-authenticated through `get_current_user`, which binds the caller's
 tenant; every route then acts only on the caller's own controllers and
 agents, except that an admin of the workspace, or of its organization, sees
 every device and managed agent in it (`GET /workspace`), and removes any of
-them. Someone else's is otherwise answered exactly like one that does not
-exist, so these routes disclose nothing about another person's machines.
-The agent list (`gateway/agents.py`) names the device each agent is placed
-on to its owner and to workspace admins too.
+them (`authz.can_oversee`). Changing one, or what it runs, stays its owner's.
+Someone else's is otherwise answered exactly like one that does not exist, so
+these routes disclose nothing about another person's machines. The agent
+list (`gateway/agents.py`) names the device each agent is placed on to its
+owner and to workspace admins too.
 
 Failures use the same error envelope as the controller routes.
 """
@@ -20,7 +21,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import DeploymentKind, SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
@@ -33,7 +33,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.deeplinks import gateway_url_is_loopback, url_host_address
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_config,
@@ -51,12 +55,14 @@ from switch_core.management.schemas import (
     PatchManagedAgentRequest,
     PutManagedAgentRequest,
     SignInCodeRequest,
+    StartBrowserLoginRequest,
     UpdateControllerRequest,
     wire_time,
 )
 from switch_core.management.sealed_logins import PutSealedLoginRequest
 from switch_core.management.service import ManagementService, placement_from
 from switch_core.management.workspace_devices import workspace_devices
+from switch_core.providers.box_model_logins import model_provider_of
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.agents import placement_of
 from switch_core.telemetry.ages import age_days
@@ -181,6 +187,26 @@ async def create_enrollment_code(
     }
 
 
+@router.get("/controller-release")
+async def controller_release(
+    user: CurrentUser, management: Management
+) -> dict[str, Any]:
+    """The release Switch Console installs on an SSH host it sets up the
+    standard way, for whoever may ask for an enrollment code. Null with no
+    release configured: Console then installs as it always has."""
+    del user  # Signed in, as for an enrollment code; the release names no one.
+    release = management.settings.controller_release
+    if release is None:
+        return {"controller_release": None}
+    return {
+        "controller_release": {
+            "version": release.version,
+            "url": release.url,
+            "sha256": release.sha256,
+        }
+    }
+
+
 @router.post("/controllers", status_code=201)
 async def enroll_console(
     body: ConsoleControllerRequest,
@@ -231,16 +257,18 @@ async def list_workspace_devices(
     management: Management,
     user_store: Annotated[UserStore, Depends(get_user_store)],
 ) -> dict[str, list[dict[str, Any]]]:
-    """The workspace's devices, managed agents and operations, as the caller
-    may see them: everyone's to an admin, their own to anyone else, each
-    naming its owner and what the caller may do with it. Console reads the
-    caller's own from the lists below."""
+    """The caller's own devices and the operations sent to them, and the
+    workspace's managed agents as the caller may see them: everyone's to an
+    admin, their own to anyone else, each naming its owner and what the
+    caller may do with it. Console reads the caller's own from the lists
+    below."""
     return await workspace_devices(
         session,
         management,
         user_store,
         require_tenant_id(),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
+        everyones_devices=False,
     )
 
 
@@ -334,6 +362,17 @@ async def give_sealed_login(
     given = await management.give_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider, body.sealed
     )
+    model_provider = model_provider_of(provider)
+    if model_provider is not None:
+        emit_safely(
+            current_telemetry(),
+            "box_model_login_given",
+            {
+                "model_provider": model_provider,
+                "replaced": given["login"]["revision"] > 1,
+            },
+        )
+        return given
     device = await session.get(AgentController, controller_id)
     emit_safely(
         current_telemetry(),
@@ -371,12 +410,19 @@ async def start_browser_login(
     session: Session,
     user: CurrentUser,
     management: Management,
+    body: StartBrowserLoginRequest | None = None,
 ) -> dict[str, Any]:
     """Have this machine sign the provider in through a browser. Returns the
     `provider.login` operation (`method: "browser"`), whose `progress` names
-    the page to open, and whose result says whether the provider signs in."""
+    the page to open, and whose result says whether the provider signs in.
+    For Kiro the body may name the account to sign in with (`kiro`)."""
     return await management.start_browser_login(
-        session, require_tenant_id(), user.id, controller_id, provider
+        session,
+        require_tenant_id(),
+        user.id,
+        controller_id,
+        provider,
+        kiro=body.kiro if body is not None else None,
     )
 
 
@@ -406,6 +452,13 @@ async def withdraw_sealed_login(
     await management.withdraw_sealed_login(
         session, require_tenant_id(), user.id, controller_id, provider
     )
+    model_provider = model_provider_of(provider)
+    if model_provider is not None:
+        emit_safely(
+            current_telemetry(),
+            "box_model_login_removed",
+            {"model_provider": model_provider},
+        )
     return {"ok": True}
 
 

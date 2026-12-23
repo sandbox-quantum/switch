@@ -49,6 +49,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from switch_core.db.schema_version import record_expand_only
+from tests.migration_templates import database_at
 
 _CORE = Path(__file__).resolve().parents[2]
 _MIGRATION_DB = "migration_upstream_merge"
@@ -131,8 +132,74 @@ _AFTER_SEVENTEENTH = (
     "038de743f2c5",  # tenants_with_login_checks_to_sweep
     "c35549201790",  # tenants.services_on_by_default on
     "182e110d454d",  # users.free_beta_seen_at
+    "a7d3e91c4b62",  # invitations.organization_link and allowed_domains
+    "b4e8c2d7f915",  # service_grants.chosen_resources and reach_checked_at
+    "e6b3d9a2c418",  # box_update_records idle stops, rollout_target_since
+    "c7d2e9a4f816",  # card_answers
+    "63672a65f361",  # session-activity posts on platforms that cannot edit
+    "9d4e7f12b801",  # skills MVP tables
+    "bd4f29bd588b",  # Google products take Google Workspace's settings
+    "a9c4e1f7b2d3",  # room_agents.settings
+    "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
+    "82b2eb7cd84f",  # custom_connectors
+    "c3f7e8a1b204",  # purge_expired_organization_audit_history
+    "d4e8f9a2c305",  # rooms.bridge_disconnected_at, messages_purge_after
+    "e5f9a0b3d406",  # organizations trial lifecycle columns
+    "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
+    "d5f1c3a8e204",  # user_skills.imported_at
+    "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
+    "8c41e7a2d5f3",  # trust agent inventory
+    "eae2e4bde917",  # skills sharing: read_visibility and kept copies
+    "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
+    "b8d4f2a6c913",  # box_update_requests
+    "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
+    "f1c8a3d6b402",  # one pending secret request per agent and name
+    "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
+    "e7a41c9d2b63",  # the index for clearing a deleted client from messages
+    "b5d2e8f1c7a4",  # session activity description, tool, tokens and background
+    "1700cccdd565",  # plugins and room_items
+    "c4a1e7d2b9f3",  # apps
+    "a8f3c6d1e2b7",  # plugins absorb apps
+    "e3b9d4a7c612",  # plugins: what the relay needs to reach a store
+    "0aeb97186e99",  # hosted_operator_reports.rollout_movable_seen_at
+    "100f586ab197",  # box_update_records.movable_at
+    "5c1e7a9d2b40",  # box update rollout generation
+    "8d3f6b2a1c57",  # box_update_targets
+    "fd59538d63a9",  # cloud_machines.wake_held_at
+    "3b7e1c9a5d24",  # cloud_machines box rollback and no-room retries
+    "44f12dc6c6a7",  # collaboration_bridges.adapter_state
+    "52f9cd717c8f",  # the index for the turns running in a room
 )
-_HEAD = _AFTER_SEVENTEENTH[-1]
+_TARGET_ROOM_ID = "c8f1a2b4d903"
+_TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
+_EIGHTEENTH_MERGE = "9a4e7c2f1b86"
+_MAIN_NINETEENTH = (
+    "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
+)
+_NINETEENTH_MERGE = "b3d6f1a8c420"
+_AFTER_NINETEENTH = (
+    "f6a1b4c7d508",  # session_activity_items context and compactions
+)
+_AFTER_TWENTY_FIRST = (
+    "d7a4c1e86b52",  # how an app is shown: its steps, colour and cover
+    "e1b5d2f97a63",  # an app's look kept by the workspace, and its setup
+)
+_AFTER_TWENTY_SECOND = (
+    "6c2a9e4f1b37",  # service_grants.withheld_permissions
+)
+# Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
+# merge joining it with main's hosted plug-ins revision, the twentieth merge
+# joining that with the nineteenth, the twenty-first, joining that with
+# main's revision after the nineteenth, the twenty-second, joining that
+# with main's two after it, and the twenty-third, joining that with main's
+# one after those: the head.
+_ROOM_USER_SKILLS = "c4a7e2d9b815"
+_ROOM_SKILLS_MERGE = "cf05faad0ccd"
+_TWENTIETH_MERGE = "abad68c23610"
+_TWENTY_FIRST_MERGE = "923ef0b01066"
+_TWENTY_SECOND_MERGE = "be7ac84f0b14"
+_TWENTY_THIRD_MERGE = "2ad7638fad12"
+_HEAD = _TWENTY_THIRD_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -377,8 +444,51 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Ours after the seventeenth merge last, in order, then that merge, and
-    # the support requests revision once, somewhere after its parent.
+    # The twenty-second merge last, with main's two after the nineteenth's
+    # line once each, in order, after their parent; then the twenty-first
+    # last; the twentieth once, after the nineteenth; our room_user_skills
+    # merge once, after both its parents; room_user_skills once, after its
+    # parent.
+    assert ran[-1] == _TWENTY_THIRD_MERGE
+    ran = ran[:-1]
+    after = (*_AFTER_NINETEENTH, *_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND)
+    at = [ran.index(r) for r in after]
+    assert at == sorted(at)
+    assert ran.index(_TWENTY_SECOND_MERGE) > ran.index(_AFTER_TWENTY_FIRST[-1])
+    assert all(ran.count(r) == 1 for r in (*_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND))
+    ran = [r for r in ran if r not in _AFTER_TWENTY_SECOND]
+    assert ran[-1] == _TWENTY_SECOND_MERGE
+    ran = ran[:-1]
+    ran = [r for r in ran if r not in _AFTER_TWENTY_FIRST]
+    assert ran[-1] == _TWENTY_FIRST_MERGE
+    ran = ran[:-1]
+    assert ran.count(_TWENTIETH_MERGE) == 1
+    assert ran.index(_TWENTIETH_MERGE) > ran.index(_NINETEENTH_MERGE)
+    ran = [r for r in ran if r != _TWENTIETH_MERGE]
+    assert ran.count(_ROOM_SKILLS_MERGE) == 1
+    assert ran.index(_ROOM_SKILLS_MERGE) > ran.index(_MAIN_NINETEENTH)
+    ran = [r for r in ran if r != _ROOM_SKILLS_MERGE]
+    assert ran.count(_ROOM_USER_SKILLS) == 1
+    if "52f9cd717c8f" in ran:
+        assert ran.index(_ROOM_USER_SKILLS) > ran.index("52f9cd717c8f")
+    ran = [r for r in ran if r != _ROOM_USER_SKILLS]
+    # Ours after the nineteenth merge last, then that merge, with main's hosted-plugins revision once after
+    # 52f9cd717c8f, then eighteenth merge, with target_room_id once after its
+    # parent, then ours after the seventeenth merge in order.
+    assert ran[-len(_AFTER_NINETEENTH) :] == list(_AFTER_NINETEENTH)
+    ran = ran[: -len(_AFTER_NINETEENTH)]
+    assert ran[-1] == _NINETEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_MAIN_NINETEENTH) == 1
+    if _AFTER_SEVENTEENTH[-1] in ran:
+        assert ran.index(_MAIN_NINETEENTH) > ran.index(_AFTER_SEVENTEENTH[-1])
+    ran = [r for r in ran if r != _MAIN_NINETEENTH]
+    assert ran[-1] == _EIGHTEENTH_MERGE
+    ran = ran[:-1]
+    assert ran.count(_TARGET_ROOM_ID) == 1
+    if _TARGET_ROOM_ID_PARENT in ran:
+        assert ran.index(_TARGET_ROOM_ID) > ran.index(_TARGET_ROOM_ID_PARENT)
+    ran = [r for r in ran if r != _TARGET_ROOM_ID]
     assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
     ran = ran[: -len(_AFTER_SEVENTEENTH)]
     assert ran[-1] == _SEVENTEENTH_MERGE
@@ -427,7 +537,15 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     return [r for r in body if r != _MAIN_THIRTEENTH]
 
 
-async def _engine(postgres_url: str) -> AsyncEngine:
+async def _engine(postgres_url: str, revision: str) -> AsyncEngine:
+    """An engine on this module's database, already at `revision`, as
+    `_upgrade` would have left it."""
+    return create_async_engine(
+        await database_at(postgres_url, _MIGRATION_DB, revision, (record_expand_only,))
+    )
+
+
+async def _empty_engine(postgres_url: str) -> AsyncEngine:
     admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
     async with admin.connect() as connection:
         await connection.execute(text(f'DROP DATABASE IF EXISTS "{_MIGRATION_DB}"'))
@@ -470,6 +588,60 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    twenty_third = script.get_revision(_TWENTY_THIRD_MERGE)
+    assert twenty_third is not None
+    assert set(twenty_third._all_down_revisions) == {
+        _AFTER_TWENTY_SECOND[-1],
+        _TWENTY_SECOND_MERGE,
+    }
+    twenty_second = script.get_revision(_TWENTY_SECOND_MERGE)
+    assert twenty_second is not None
+    assert set(twenty_second._all_down_revisions) == {
+        _AFTER_TWENTY_FIRST[-1],
+        _TWENTY_FIRST_MERGE,
+    }
+    twenty_first = script.get_revision(_TWENTY_FIRST_MERGE)
+    assert twenty_first is not None
+    assert set(twenty_first._all_down_revisions) == {
+        _AFTER_NINETEENTH[-1],
+        _TWENTIETH_MERGE,
+    }
+    twentieth = script.get_revision(_TWENTIETH_MERGE)
+    assert twentieth is not None
+    assert set(twentieth._all_down_revisions) == {
+        _NINETEENTH_MERGE,
+        _ROOM_SKILLS_MERGE,
+    }
+    room_skills_merge = script.get_revision(_ROOM_SKILLS_MERGE)
+    assert room_skills_merge is not None
+    assert set(room_skills_merge._all_down_revisions) == {
+        _ROOM_USER_SKILLS,
+        _MAIN_NINETEENTH,
+    }
+    assert (
+        script.get_revision(_ROOM_USER_SKILLS).down_revision  # type: ignore[union-attr]
+        == "52f9cd717c8f"
+    )
+    nineteenth = script.get_revision(_NINETEENTH_MERGE)
+    assert nineteenth is not None
+    assert set(nineteenth._all_down_revisions) == {
+        _MAIN_NINETEENTH,
+        _EIGHTEENTH_MERGE,
+    }
+    assert (
+        script.get_revision(_MAIN_NINETEENTH).down_revision  # type: ignore[union-attr]
+        == _AFTER_SEVENTEENTH[-1]
+    )
+    eighteenth = script.get_revision(_EIGHTEENTH_MERGE)
+    assert eighteenth is not None
+    assert set(eighteenth._all_down_revisions) == {
+        _AFTER_SEVENTEENTH[-1],
+        _TARGET_ROOM_ID,
+    }
+    assert (
+        script.get_revision(_TARGET_ROOM_ID).down_revision  # type: ignore[union-attr]
+        == _TARGET_ROOM_ID_PARENT
+    )
     # Ours after the seventeenth merge, a straight line down to it; it joins
     # the last of ours after the sixteenth with the support requests revision.
     below = _SEVENTEENTH_MERGE
@@ -585,7 +757,7 @@ def test_only_a_revision_with_one_parent_is_marked_expand_only() -> None:
 
 
 async def test_a_fresh_database_upgrades_to_the_head(postgres_url: str) -> None:
-    engine = await _engine(postgres_url)
+    engine = await _empty_engine(postgres_url)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_HEAD))
@@ -605,7 +777,7 @@ async def test_the_test_servers_database_upgrades_through_both_chains(
     merge with main, main's next 10 and the second merge, main's
     `95b5d17f4519` and the third merge, main's next 6 and the fourth merge,
     main's next 3 and the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TEST_SERVER)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TEST_SERVER))
@@ -667,7 +839,7 @@ async def test_a_database_at_the_first_merge_runs_mains_ten_then_the_merges(
     upgrade runs main's ten revisions and the second merge, then main's
     `95b5d17f4519`, the third merge, main's next 6, the fourth merge, main's
     next 3 and the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _FIRST_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_FIRST_MAIN_MERGE))
@@ -719,7 +891,7 @@ async def test_a_database_at_the_second_merge_runs_mains_index_then_the_head(
     """At `31ab60609360`: the next upgrade runs main's `95b5d17f4519`, the
     third merge and main's next 6, the fourth merge and main's next 3, then
     the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _SECOND_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_SECOND_MAIN_MERGE))
@@ -759,7 +931,7 @@ async def test_a_database_at_the_third_merge_runs_mains_six_then_the_head(
     next upgrade runs main's six revisions in order, then the fourth merge and
     main's next 3, then the head, and the stop-reason check then allows both
     chains' values."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _THIRD_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_THIRD_MAIN_MERGE))
@@ -799,7 +971,7 @@ async def test_a_database_at_the_fourth_merge_runs_mains_three_then_the_head(
     next upgrade runs main's three revisions in order, then the fifth merge and
     main's `c8e4a1f7d392`, then the head, and nothing else, leaving main's new
     `cloud_machines.first_ready_at`."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _FOURTH_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_FOURTH_MAIN_MERGE))
@@ -840,81 +1012,58 @@ async def test_a_database_at_the_fourth_merge_runs_mains_three_then_the_head(
         await _drop(postgres_url)
 
 
-async def test_a_database_at_the_fifth_merge_runs_mains_link_prompts_then_the_head(
-    postgres_url: str,
-) -> None:
-    """At `abc98bfaa469`, the hosted-agents v2 head before the sixth merge: the
-    next upgrade runs main's `c8e4a1f7d392`, then the sixth merge and main's
-    `b7e2c4a9d1f6`, then the head, and nothing else."""
-    engine = await _engine(postgres_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_FIFTH_MAIN_MERGE))
-        assert await _version(engine) == [_FIFTH_MAIN_MERGE]
-        ran: list[str] = []
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_NINTH_MERGE, ran))
-        assert ran[0] == _SIXTH_MAIN_HEAD
-        assert set(ran[1:-1]) == {
+@pytest.mark.parametrize(
+    ("start", "first", "middle"),
+    [
+        # At the hosted-agents v2 head before the sixth merge: main's
+        # `c8e4a1f7d392`, then the sixth merge and main's `b7e2c4a9d1f6`.
+        pytest.param(
+            _FIFTH_MAIN_MERGE,
+            _SIXTH_MAIN_HEAD,
+            {
+                _SIXTH_MAIN_MERGE,
+                _SEVENTH_MAIN_HEAD,
+                _SEVENTH_MAIN_MERGE,
+                _EIGHTH_MAIN_HEAD,
+                _EIGHTH_MAIN_MERGE,
+                *_MAIN_NINTH,
+            },
+            id="fifth-merge-runs-mains-link-prompts",
+        ),
+        # At the head before the seventh merge: main's `b7e2c4a9d1f6`, then
+        # the seventh merge and main's `c5d1e8f3a6b2`.
+        pytest.param(
             _SIXTH_MAIN_MERGE,
             _SEVENTH_MAIN_HEAD,
+            {_SEVENTH_MAIN_MERGE, _EIGHTH_MAIN_HEAD, _EIGHTH_MAIN_MERGE, *_MAIN_NINTH},
+            id="sixth-merge-runs-mains-room-visibility",
+        ),
+        # At the head before the eighth merge: main's `c5d1e8f3a6b2`, then
+        # the eighth merge and main's next five.
+        pytest.param(
             _SEVENTH_MAIN_MERGE,
             _EIGHTH_MAIN_HEAD,
-            _EIGHTH_MAIN_MERGE,
-            *_MAIN_NINTH,
-        }
-        assert ran[-1] == _NINTH_MERGE
-        assert await _version(engine) == [_NINTH_MERGE]
-    finally:
-        await engine.dispose()
-        await _drop(postgres_url)
-
-
-async def test_a_database_at_the_sixth_merge_runs_mains_room_visibility_then_the_head(
-    postgres_url: str,
+            {_EIGHTH_MAIN_MERGE, *_MAIN_NINTH},
+            id="seventh-merge-runs-mains-grant-revisions",
+        ),
+    ],
+)
+async def test_a_database_at_a_merge_runs_mains_next_then_the_head(
+    postgres_url: str, start: str, first: str, middle: set[str]
 ) -> None:
-    """At `7578dcab9d39`, the hosted-agents v2 head before the seventh merge:
-    the next upgrade runs main's `b7e2c4a9d1f6`, then the seventh merge and
-    main's `c5d1e8f3a6b2`, then the head, and nothing else."""
-    engine = await _engine(postgres_url)
+    """At a hosted-agents v2 head before a later merge: the next upgrade runs
+    main's revision that merge joins first, then the revisions after it (main's
+    five in their order), then the head, and nothing else."""
+    engine = await _engine(postgres_url, start)
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_SIXTH_MAIN_MERGE))
-        assert await _version(engine) == [_SIXTH_MAIN_MERGE]
+            await connection.run_sync(_upgrade(start))
+        assert await _version(engine) == [start]
         ran: list[str] = []
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_NINTH_MERGE, ran))
-        assert ran[0] == _SEVENTH_MAIN_HEAD
-        assert set(ran[1:-1]) == {
-            _SEVENTH_MAIN_MERGE,
-            _EIGHTH_MAIN_HEAD,
-            _EIGHTH_MAIN_MERGE,
-            *_MAIN_NINTH,
-        }
-        assert [r for r in ran if r in _MAIN_NINTH] == list(_MAIN_NINTH)
-        assert ran[-1] == _NINTH_MERGE
-        assert await _version(engine) == [_NINTH_MERGE]
-    finally:
-        await engine.dispose()
-        await _drop(postgres_url)
-
-
-async def test_a_database_at_the_seventh_merge_runs_mains_grant_revisions_then_the_head(
-    postgres_url: str,
-) -> None:
-    """At `0c3b39b59766`, the hosted-agents v2 head before the eighth merge:
-    the next upgrade runs main's `c5d1e8f3a6b2`, then the eighth merge and
-    main's next five, then the head, and nothing else."""
-    engine = await _engine(postgres_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_SEVENTH_MAIN_MERGE))
-        assert await _version(engine) == [_SEVENTH_MAIN_MERGE]
-        ran: list[str] = []
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade(_NINTH_MERGE, ran))
-        assert ran[0] == _EIGHTH_MAIN_HEAD
-        assert set(ran[1:-1]) == {_EIGHTH_MAIN_MERGE, *_MAIN_NINTH}
+        assert ran[0] == first
+        assert set(ran[1:-1]) == middle
         assert [r for r in ran if r in _MAIN_NINTH] == list(_MAIN_NINTH)
         assert ran[-1] == _NINTH_MERGE
         assert await _version(engine) == [_NINTH_MERGE]
@@ -929,7 +1078,7 @@ async def test_a_database_at_the_eighth_merge_runs_mains_five_then_the_head(
     """At `97c1c62e3ca3`, the hosted-agents v2 head the test servers are stamped
     at: the next upgrade runs main's five revisions in order, then the head,
     and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _EIGHTH_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_EIGHTH_MAIN_MERGE))
@@ -950,7 +1099,7 @@ async def test_a_database_at_mains_head_takes_hosted_v2_then_the_head(
     """At main's own head `e2c7a94f1b38`, as a server on main is: the next
     upgrade runs the hosted-agents v2 chain and the merges, ends at the head,
     and leaves v2's columns and the stop-reason check's values in place."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _MAIN_ARCHIVE_HEAD)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_MAIN_ARCHIVE_HEAD))
@@ -997,7 +1146,7 @@ async def test_a_database_at_the_ninth_merge_runs_mains_seven_then_the_head(
     neither depends on the other), then the eleventh merge and main's three
     (which follow its device hash), then the twelfth merge and ours after it,
     and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _NINTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_NINTH_MERGE))
@@ -1030,7 +1179,7 @@ async def test_a_database_at_mains_new_head_takes_hosted_v2_then_the_head(
     """At main's `e5b2c8d4f1a7`, as a server on main is: the next upgrade runs
     the hosted agents v2 chain and its merges, none of main's revisions again,
     and the head last."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TENTH_MAIN_HEAD)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TENTH_MAIN_HEAD))
@@ -1054,7 +1203,7 @@ async def test_a_database_at_the_twelfth_merge_runs_ours_after_it(
     """At `d9e4b7a2c615`: the next upgrade runs our revisions after it, in
     order, and nothing else, and the stop-reason check then also allows the
     move's hold and a suspended owner's stop."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TWELFTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TWELFTH_MERGE))
@@ -1079,7 +1228,7 @@ async def test_a_database_at_the_tenth_merge_runs_mains_device_hash_then_the_hea
 ) -> None:
     """At `efd7dfbd0bb7`: an upgrade to the eleventh merge runs main's
     `f3a9c1d7e2b4`, then that merge, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TENTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TENTH_MERGE))
@@ -1100,7 +1249,7 @@ async def test_a_database_at_mains_device_hash_head_takes_hosted_v2_then_the_hea
     """At main's `f3a9c1d7e2b4`, as a server on main is now: the next upgrade
     runs the hosted agents v2 chain and its merges, none of main's revisions
     again, and the head last, with nothing missing."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _ELEVENTH_MAIN_HEAD)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_ELEVENTH_MAIN_HEAD))
@@ -1127,7 +1276,7 @@ async def test_a_v2_box_still_held_refuses_the_upgrade_until_it_is_lifted(
     database that ran hosted agents v2 and still has a box paused or turned off
     refuses the upgrade, and stays where it was. Once the box is resumed or
     turned on (it sleeps as `idle`), the same upgrade goes through."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _THIRD_MAIN_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_THIRD_MAIN_MERGE))
@@ -1219,7 +1368,7 @@ async def test_rows_already_there_come_through_upstreams_data_changes(
     """The test server's database holds rows, so the upgrade from
     `a90e3df4fe3f` is checked with some in place, for the two upstream revisions
     that act on existing data."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _TEST_SERVER)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_TEST_SERVER))
@@ -1266,7 +1415,7 @@ async def test_a_database_at_the_eleventh_merge_runs_mains_three_then_ours(
 ) -> None:
     """At `850587725db3`: the next upgrade runs main's three, the twelfth
     merge, then ours after it, and nothing else."""
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _ELEVENTH_MERGE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade(_ELEVENTH_MERGE))
@@ -1279,6 +1428,67 @@ async def test_a_database_at_the_eleventh_merge_runs_mains_three_then_ours(
             *_AFTER_MERGE,
         ]
         assert await _version(engine) == [_HEAD]
+    finally:
+        await engine.dispose()
+        await _drop(postgres_url)
+
+
+async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_revisions(
+    postgres_url: str,
+) -> None:
+    """A database already at `c8f1a2b4d903` (branched off `3b7e1c9a5d24`)
+    upgrades to `head` through the merge migration and gets main's two newer
+    revisions (`44f12dc6c6a7` and `52f9cd717c8f`)."""
+    engine = await _engine(postgres_url, _TARGET_ROOM_ID)
+    try:
+        ran: list[str] = []
+        async with engine.begin() as connection:
+            await connection.run_sync(_upgrade("head", ran))
+        assert ran[-1] == _HEAD
+        assert set(ran) == {
+            "44f12dc6c6a7",
+            "52f9cd717c8f",
+            _EIGHTEENTH_MERGE,
+            _MAIN_NINETEENTH,
+            _NINETEENTH_MERGE,
+            _ROOM_USER_SKILLS,
+            _ROOM_SKILLS_MERGE,
+            _TWENTIETH_MERGE,
+            *_AFTER_NINETEENTH,
+            _TWENTY_FIRST_MERGE,
+            *_AFTER_TWENTY_FIRST,
+            _TWENTY_SECOND_MERGE,
+            *_AFTER_TWENTY_SECOND,
+            _TWENTY_THIRD_MERGE,
+        }
+        assert await _version(engine) == [_HEAD]
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'collaboration_bridges' "
+                "AND column_name = 'adapter_state'",
+            )
+            == 1
+        )
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM pg_indexes "
+                "WHERE tablename = 'session_activity_items' "
+                "AND indexname = 'ix_session_activity_items_running_turns'",
+            )
+            == 1
+        )
+        assert (
+            await _scalar(
+                engine,
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'session_activity_items' "
+                "AND column_name = 'target_room_id'",
+            )
+            == 1
+        )
     finally:
         await engine.dispose()
         await _drop(postgres_url)

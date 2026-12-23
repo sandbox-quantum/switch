@@ -202,6 +202,13 @@ export class SwitchRoomsStore {
     return this.allRoomsByWorkspace.has(workspaceId);
   }
 
+  /** Whether the signed-in user owns the room or is in it themselves, as its workspace's room list last said. */
+  isYourRoom(roomId: string): boolean {
+    const workspaceId = this.roomWorkspaceById.get(roomId);
+    if (workspaceId === undefined) return false;
+    return (this.ownedRoomsByWorkspace.get(workspaceId) ?? []).some((room) => room.id === roomId);
+  }
+
   listedRoomsInWorkspace(workspaceId: string): RemoteRoomSummary[] {
     const serverId = workspacesStore.serverIdFor(workspaceId);
     const managed = switchServersStore.servers.find((s) => s.id === serverId)?.managed ?? false;
@@ -252,10 +259,12 @@ export class SwitchRoomsStore {
   }
 
   /**
-   * What the signed-in user may do with a room, by the gateway's own rules:
-   * its owner and the workspace's admins manage it — delete it, change who may
-   * see it, name it after its channel — and anyone may also write to a room
-   * whose write access is public.
+   * What the signed-in user may do with a room, by the server's own answer
+   * when it sends one, or else by the gateway's older rule, from before it
+   * did: its owner and the workspace's admins manage it — delete it, change
+   * who may see it, name it after its channel — and anyone may also write to
+   * a room whose write access is public. That older rule is for a server that
+   * predates the per-room answer.
    *
    * This mirrors the server so actions are not offered where they would only be
    * refused. It is not the check that protects anything — the server's is — and
@@ -445,7 +454,11 @@ export class SwitchRoomsStore {
    * Not a fault and not retryable — the user has to sign in. Reporting it as a
    * failure with a retry button offers an action that cannot work.
    */
-  get workspacesNotSignedIn(): { id: string; name: string; serverId: string }[] {
+  get workspacesNotSignedIn(): {
+    id: string;
+    name: string;
+    serverId: string;
+  }[] {
     return this.namedWorkspacesInScope(this.unreachableWorkspaceIds).flatMap((workspace) => {
       const serverId = workspacesStore.serverIdFor(workspace.id);
       return serverId !== null && serverAvailability(serverId) === 'signed-out'
@@ -576,7 +589,10 @@ export class SwitchRoomsStore {
     });
     let found: Record<string, RemoteAgentRoom[]> | null;
     try {
-      found = await rpc.workspaces.listRoomsOfAgents({ workspaceId, agentIds: switchAgentIds });
+      found = await rpc.workspaces.listRoomsOfAgents({
+        workspaceId,
+        agentIds: switchAgentIds,
+      });
     } catch (cause) {
       const error = failureText(cause, MEMBERSHIP_FAILED);
       for (const { k, request } of asked) this.settleMembership(k, request, { error });
@@ -663,11 +679,16 @@ export class SwitchRoomsStore {
     if (cached && !options.force) return cached;
     const request = this.startMembershipRequest(k);
     try {
-      const rooms = await rpc.workspaces.listAgentRooms({ workspaceId, agentId: switchAgentId });
+      const rooms = await rpc.workspaces.listAgentRooms({
+        workspaceId,
+        agentId: switchAgentId,
+      });
       this.settleMembership(k, request, { rooms });
       return rooms;
     } catch (cause) {
-      this.settleMembership(k, request, { error: failureText(cause, MEMBERSHIP_FAILED) });
+      this.settleMembership(k, request, {
+        error: failureText(cause, MEMBERSHIP_FAILED),
+      });
       return null;
     }
   }

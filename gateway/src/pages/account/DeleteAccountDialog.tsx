@@ -18,14 +18,9 @@ import {
 } from "@mui/material";
 import { useEffect, useId, useRef, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import {
-  ApiError,
-  type CloudKind,
-  type OwnOrganization,
-  accountDeletionCheck,
-  deleteMyAccount,
-  resetTestAccount,
-} from "../../data/api";
+import type { CloudKind, OwnOrganization } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 
 /** How often a deletion or reset still removing the cloud machine is asked
  * again, by itself; when the dialog says it's taking longer than usual; and
@@ -129,7 +124,7 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     setError(null);
     setRun({ state: "idle" });
     setWithOrganizations(true);
-    accountDeletionCheck(mode)
+    accountClient.accountDeletionCheck(mode)
       .then((found) => {
         if (!current) return;
         const offered = reset ? [] : found.organizations;
@@ -195,8 +190,8 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     try {
       for (;;) {
         const progress = reset
-          ? await resetTestAccount(confirmed)
-          : await deleteMyAccount(confirmed, deletingOrganizations);
+          ? await accountClient.resetTestAccount(confirmed)
+          : await accountClient.deleteMyAccount(confirmed, deletingOrganizations);
         if (progress.finished) {
           setRun({ state: "done", endSessionUrl: progress.endSessionUrl });
           return;
@@ -304,7 +299,7 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
             sx={{ display: "flex", alignItems: "flex-start", gap: 1.5, py: 1 }}
           >
             <CircularProgress size={18} sx={{ flexShrink: 0, mt: 0.25 }} />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {run.slow
                 ? `Still removing your ${yourMachine}. This can take a few minutes. Nothing else is deleted until ${several ? "they're" : "it's"} gone.`
                 : `Removing your ${yourMachine} and files first. This usually takes about a minute. You can keep this window open.`}
@@ -321,7 +316,7 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
             sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1 }}
           >
             <CircularProgress size={18} />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Checking whether your account can be deleted…
             </Typography>
           </Box>
@@ -506,7 +501,7 @@ function OrganizationChoice({
           </Typography>
         }
       />
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, pl: 3.5 }}>
+      <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.75, pl: 3.5 }}>
         {checked
           ? `You're the only member of ${one ? "this organization" : "these organizations"}. ${
               workspaces.length > 0

@@ -1,11 +1,13 @@
 """The license Switch is offered under, and who has accepted it.
 
-The text is the copy of the repository's LICENSE shipped inside the
-`switch_core` package (`switch_core/LICENSE`, kept identical by a test), so
+The text is the Switch AI Service Agreement as published at
+https://docs.switchagents.ai/legal/terms, word for word but for the page's
+"Last Updated" line, shipped inside the `switch_core` package
+(`switch_core/SERVICE_AGREEMENT.txt`) as plain text, so
 every install has it: a wheel, the server image and an editable checkout
 alike. It is read on first use, and a server missing it still starts: only
 the license routes fail, with a 503 that names the problem. Its version is a
-digest of that text: a changed license has a new version, and everyone is
+digest of that text: a changed agreement has a new version, and everyone is
 asked to accept it again.
 """
 
@@ -40,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+AGREEMENT_FILE = "SERVICE_AGREEMENT.txt"
+
 
 class LicenseView(BaseModel):
     version: str
@@ -48,7 +52,7 @@ class LicenseView(BaseModel):
 
 @cache
 def _read_license() -> LicenseView:
-    text = files("switch_core").joinpath("LICENSE").read_text(encoding="utf-8")
+    text = files("switch_core").joinpath(AGREEMENT_FILE).read_text(encoding="utf-8")
     return LicenseView(
         version=hashlib.sha256(text.encode()).hexdigest()[:16], text=text
     )
@@ -63,7 +67,7 @@ def current_license() -> LicenseView:
         raise HTTPException(
             status_code=503,
             detail=f"This server can't read the license it is offered under ({exc}). "
-            "Its install is missing switch_core/LICENSE.",
+            f"Its install is missing switch_core/{AGREEMENT_FILE}.",
         ) from exc
 
 

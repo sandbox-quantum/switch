@@ -4,7 +4,11 @@
  * paths/keys. (Aliases can contain characters not safe in a path or key.)
  */
 export function hostSlug(sshHost: string): string {
-  return sshHost.replace(/[^A-Za-z0-9_.-]/g, '_');
+  const slug = sshHost
+    .replace(/[^A-Za-z0-9_.-]/g, '_')
+    .replace(/\.{2,}/g, (dots) => '_'.repeat(dots.length))
+    .replace(/^\.|\.$/g, '_');
+  return slug || '_';
 }
 
 /** Encrypted-store key holding a remote host's stack secret bundle. */

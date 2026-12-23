@@ -1,7 +1,6 @@
 """Making people room admins, and taking it away.
 
-A room's owner, or a workspace admin, may make other people in the room room
-admins. A room admin changes the room as its owner does; `room_policy` says
+A room's owner may make other people in the room room admins. A room admin changes the room as its owner does; `room_policy` says
 what stays with the owner. Every surface (the gateway routes, the chat
 commands, the agent tools) goes through `grant` and `revoke` here, so the
 rules on who can be one live in one place:
@@ -167,7 +166,7 @@ async def revoke(
 ) -> bool:
     """Take `user_id` off `room`'s room admins, for `caller`. Returns False
     when they weren't one. A room admin may always step down themselves;
-    otherwise it is the owner's or a workspace admin's to do."""
+    otherwise it is the owner's to do."""
     if not steps_down(caller, user_id):
         _require_manage(caller, room)
     return await remove(session, room_store, room, user_id, by=caller.principal.id)

@@ -458,3 +458,61 @@ resources:
     expect(doc.resources.expert.instructions).toBe('Brief');
   });
 });
+
+describe('local_apps on agent templates', () => {
+  it('parses shorthand and object local_apps entries and warns on auto_approve', () => {
+    const doc = `
+version: 1
+agent:
+  name: artist
+  provider: claude
+  location: local
+  directory: /tmp/art
+  local_apps:
+    - blender
+    - app: unreal
+      auto_approve: [read, visual, exec_code, destructive]
+  instructions: Help build assets.
+`;
+    const parsed = parseTemplateAgents(doc);
+    expect(parsed.agents[0]!.localApps).toEqual([
+      { app: 'blender', autoApprove: [] },
+      { app: 'unreal', autoApprove: [] },
+    ]);
+    expect(parsed.warnings.some((w) => w.includes('auto_approve'))).toBe(true);
+  });
+
+  it('parses the example Blender 3D Asset Studio template cleanly', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { resolve } = await import('node:path');
+    const templatePath = resolve(
+      import.meta.dirname,
+      '../../../../../../../examples/agent-templates/blender-asset-studio.template.yaml'
+    );
+    const yamlText = await readFile(templatePath, 'utf8');
+    const parsed = parseTemplateAgents(yamlText);
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.unsaid).toEqual([]);
+    expect(parsed.agents).toHaveLength(1);
+    expect(parsed.agents[0]!.localApps).toEqual([{ app: 'blender', autoApprove: [] }]);
+  });
+
+  it('parses the multi-agent Indie Game Studio template cleanly', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { resolve } = await import('node:path');
+    const templatePath = resolve(
+      import.meta.dirname,
+      '../../../../../../../examples/agent-templates/indie-game-studio.template.yaml'
+    );
+    const yamlText = await readFile(templatePath, 'utf8');
+    const parsed = parseTemplateAgents(yamlText);
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.unsaid).toEqual([]);
+    expect(parsed.agents).toHaveLength(3);
+    expect(parsed.agents.map((a) => a.localApps)).toEqual([
+      [{ app: 'blender', autoApprove: [] }],
+      [{ app: 'unreal', autoApprove: [] }],
+      [{ app: 'unreal', autoApprove: [] }],
+    ]);
+  });
+});

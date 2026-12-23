@@ -87,18 +87,22 @@ export const PAGES: readonly MatrixPage[] = [
   page("/chats/agents/:agentId", EVERYONE),
   page("/chats/rooms/:roomId", EVERYONE),
   page("/chats/:roomId", EVERYONE),
-  page("/rooms/:roomId/manage", EVERYONE),
+  page("/rooms", EVERYONE),
   page("/rooms/:roomId/documents/:documentId", EVERYONE),
   page("/resources", EVERYONE),
   page("/resources/references/:id", EVERYONE),
   page("/resources/documents/:id", EVERYONE),
   page("/resources/packages/:id", EVERYONE),
+  page("/resources/skills/:id", EVERYONE, "skills"),
   page("/templates", EVERYONE),
   page("/templates/:id", EVERYONE),
   page("/agents", EVERYONE),
   page("/agents/:agentId/manage", EVERYONE),
   page("/connectors", EVERYONE),
   page("/connectors/:connectorId", EVERYONE),
+  page("/apps", EVERYONE, "plugins"),
+  page("/apps/new", EVERYONE, "plugins"),
+  page("/apps/:slug", EVERYONE, "plugins"),
 
   page("/settings/general", EVERYONE),
   page("/settings/general/private-channel-rooms", ADMINS),
@@ -144,9 +148,9 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/workspace", to: "/settings/users" },
   { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
   { from: "/organization", to: "/settings/org" },
-  { from: "/rooms", to: "/chats?tab=rooms" },
-  { from: "/rooms/new", to: "/chats?tab=rooms&new=room" },
+  { from: "/rooms/new", to: "/rooms?new=room" },
   { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
+  { from: "/rooms/:roomId/manage", to: "/chats/rooms/:roomId?tab=configuration" },
   { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
   { from: "/rooms/groups", to: "/settings/room-groups" },
   { from: "/rooms/graph", to: "/settings" },
@@ -157,28 +161,42 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/platform/workspaces", to: "/settings/org/workspaces" },
   { from: "/platform/users", to: "/settings/org/users" },
   { from: "/platform/connectors", to: "/settings/org/connector-apps" },
+  { from: "/settings/plugins", to: "/apps" },
 ];
 
-// The ecosystem graph has no rail item of its own: Home links to it. Nor do
-// rooms: they are opened from Chats. Nor does Get
+// The ecosystem graph has no rail item of its own: Home links to it. Nor does Get
 // started: a first visit opens it, and Home leads back while setup is unfinished.
 const RAIL_EVERYONE = [
   "Home",
   "Chats",
   "Agents",
+  "Rooms",
   "Templates",
   "Connectors",
   "Resources",
+  "Apps",
   "Settings",
 ];
 
-/** The navigation rail's labels, in order. */
+/** The navigation rail's labels, in order, with every flag on. */
 export const RAIL: Record<Persona, readonly string[]> = {
   orgAdmin: RAIL_EVERYONE,
   workspaceAdmin: RAIL_EVERYONE,
   member: RAIL_EVERYONE,
   operator: RAIL_EVERYONE,
 };
+
+/** The rail items that need a flag beyond the ones every page assumes, by
+ * label, and the flag: where it is off, the rail leaves the item out. */
+export const RAIL_FLAGS: Readonly<Record<string, string>> = { Apps: "plugins" };
+
+/** A role's rail on a server with `flags` on. */
+export function rail(persona: Persona, flags: ReadonlySet<string>): readonly string[] {
+  return RAIL[persona].filter((label) => {
+    const flag = RAIL_FLAGS[label];
+    return flag === undefined || flags.has(flag);
+  });
+}
 
 export type MatrixSettingsArea = "workspace" | "organization";
 

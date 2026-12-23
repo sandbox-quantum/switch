@@ -47,14 +47,20 @@ describe('browserUrlForChannelLink', () => {
   });
 
   it('passes an https link through untouched', () => {
-    // Discord, Teams and Telegram already hand out web URLs, which open anywhere.
+    // Discord, Teams, Telegram and Zulip already hand out web URLs, which open anywhere.
     expect(browserUrlForChannelLink('https://discord.com/channels/123/456')).toBe(
       'https://discord.com/channels/123/456'
     );
   });
 
+  it("passes a Zulip channel's narrow through untouched", () => {
+    expect(browserUrlForChannelLink('https://zulip.example.com/#narrow/channel/12-general')).toBe(
+      'https://zulip.example.com/#narrow/channel/12-general'
+    );
+  });
+
   it('gives up on a scheme it does not know', () => {
-    expect(browserUrlForChannelLink('zulip://stream/general')).toBeNull();
+    expect(browserUrlForChannelLink('unknown-app://channel/general')).toBeNull();
   });
 });
 
@@ -138,7 +144,11 @@ describe('appUrlForChannelLink', () => {
   it('leaves links no desktop app has its own form of alone', () => {
     expect(appUrlForChannelLink('https://matrix.to/#/!room:example.com')).toBeNull();
     expect(appUrlForChannelLink('https://example.com/client/T1')).toBeNull();
-    expect(appUrlForChannelLink('zulip://stream/general')).toBeNull();
+    expect(appUrlForChannelLink('unknown-app://channel/general')).toBeNull();
+  });
+
+  it("leaves a Zulip channel's narrow alone, since the Zulip app has no link for one", () => {
+    expect(appUrlForChannelLink('https://zulip.example.com/#narrow/channel/12-general')).toBeNull();
   });
 });
 
@@ -147,6 +157,13 @@ describe('webPageChannelLinks', () => {
     expect(webPageChannelLinks('https://discord.com/channels/123/456')).toEqual({
       primary: 'discord://-/channels/123/456',
       browser: 'https://discord.com/channels/123/456',
+    });
+  });
+
+  it('opens a Discord direct message in the app, with the web page beside it', () => {
+    expect(webPageChannelLinks('https://discord.com/channels/@me/111/222')).toEqual({
+      primary: 'discord://-/channels/@me/111/222',
+      browser: 'https://discord.com/channels/@me/111/222',
     });
   });
 
@@ -169,6 +186,24 @@ describe('webPageChannelLinks', () => {
       primary: 'https://matrix.to/#/!room:example.com',
       browser: null,
     });
+  });
+
+  it('opens a Zulip channel on the web, with nothing beside it', () => {
+    const link = 'https://zulip.example.com/#narrow/channel/12-general';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
+  });
+
+  it('opens Teams through its own web link, which picks the app or Teams on the web', () => {
+    // `msteams:` with no Teams app installed does nothing a page can see.
+    const link =
+      'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/channel?groupId=G1&tenantId=T1';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
+  });
+
+  it('opens a Teams chat link as it is too', () => {
+    const link =
+      'https://teams.microsoft.com/l/chat/19%3Agrp%40thread.v2/conversations?tenantId=T1';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
   });
 
   it('offers no web page when the app link has none', () => {

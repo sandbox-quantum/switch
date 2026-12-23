@@ -4,7 +4,7 @@ import type {
   LinkCode,
   LinkedIdentity,
   PendingIdentity,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/messaging";
 
 /** One of the signed-in person's accounts in a messaging app.
  *

@@ -161,7 +161,7 @@ async def test_every_publication_says_which_agent_it_is() -> None:
 
     await adapter.post_rich(CHANNEL, "my-agent", _activity(), None)
 
-    assert "<b>my-agent (AI agent)</b>" in _posted(adapter)["text"]
+    assert "<b>my-agent</b>" in _posted(adapter)["text"]
 
 
 async def test_a_redraw_still_names_the_agent_after_a_restart() -> None:
@@ -173,7 +173,7 @@ async def test_a_redraw_still_names_the_agent_after_a_restart() -> None:
     restarted = _adapter()
     await restarted.update_rich(CHANNEL, "my-agent", ref, _activity(), None)
 
-    assert "<b>my-agent (AI agent)</b>" in _edited(restarted)["text"]
+    assert "<b>my-agent</b>" in _edited(restarted)["text"]
 
 
 async def test_a_card_prints_the_handle_it_answers_to_in_a_code_span() -> None:
@@ -1358,7 +1358,9 @@ async def test_a_refused_press_is_told_to_the_presser_and_to_nobody_else() -> No
     answer = _bot(adapter).answers[0]
     assert answer["callback_query_id"] == "cq-1"
     assert answer["show_alert"] is True
-    assert "no longer open" in answer["text"]
+    assert answer["text"] == (
+        "Your answer to R7 did not land, because that card is no longer open."
+    )
     assert _bot(adapter).messages == []
 
 

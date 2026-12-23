@@ -35,6 +35,8 @@ class _Protocol:
     room_role_store = RoomRoleStore()
     agent_store = AgentStore()
     connections = SimpleNamespace(live_connection_ids=lambda: [])
+    # Skills off: room detail leaves `can_attach_skills` out.
+    config = SimpleNamespace(feature_flags={})
 
     async def get_agent_statuses_by_ids_in_session(
         self, session: AsyncSession, room_id: str, agent_ids: list[str]
@@ -108,20 +110,21 @@ async def test_room_detail_reports_what_the_caller_may_do(
     async with session_factory() as session:
         owner = await _user(session, "owner")
         admin = await _user(session, "admin")
+        operator = await _user(session, "operator")
+        operator.role = "admin"
         member = await _user(session, "member")
         public = await _room(session, "public", owner, write_visibility="public")
         read_only = await _room(session, "read-only", owner, write_visibility="private")
         await session.commit()
 
         # Public write no longer lets anyone change the room: that is its
-        # owner's and admins' (`room_policy`).
-        assert await _permissions(session, public, owner, False) == (True, True)
-        assert await _permissions(session, public, admin, True) == (True, True)
-        assert await _permissions(session, public, member, False) == (False, False)
-
-        assert await _permissions(session, read_only, owner, False) == (True, True)
-        assert await _permissions(session, read_only, admin, True) == (True, True)
-        assert await _permissions(session, read_only, member, False) == (False, False)
+        # owner's and the operator's (`room_policy`). A workspace admin is a
+        # member like any other here.
+        for room in (public, read_only):
+            assert await _permissions(session, room, owner, False) == (True, True)
+            assert await _permissions(session, room, operator, True) == (True, True)
+            assert await _permissions(session, room, admin, True) == (False, False)
+            assert await _permissions(session, room, member, False) == (False, False)
 
 
 async def test_taking_part_in_a_private_room_grants_reading_it_only(
@@ -172,3 +175,44 @@ async def test_a_change_answers_with_what_its_caller_may_do(
 
     assert detail.name == "renamed"
     assert (detail.can_write, detail.can_manage) == (True, True)
+
+
+async def test_room_detail_says_who_may_change_its_skills(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Its owner, while it takes changes; nobody once it is archived or
+    frozen; and nothing at all where the server has skills off."""
+    from datetime import UTC, datetime
+
+    from switch_core.feature_flags import SKILLS
+
+    class _SkillsOn(_Protocol):
+        config = SimpleNamespace(feature_flags={SKILLS: True})
+
+    async def detail(room: Room, user: User, protocol: Any) -> Any:
+        return await rooms_module.get_room(
+            room.id,
+            session,
+            _ROOM_STORE,
+            None,  # type: ignore[arg-type]
+            None,  # type: ignore[arg-type]
+            protocol,
+            _NO_DECISIONS,
+            user,
+            False,
+        )
+
+    async with session_factory() as session:
+        owner = await _user(session, "owner")
+        member = await _user(session, "member")
+        room = await _room(session, "room", owner, write_visibility="public")
+        await session.commit()
+        assert (await detail(room, owner, _SkillsOn())).can_attach_skills is True
+        assert (await detail(room, member, _SkillsOn())).can_attach_skills is False
+        assert (await detail(room, owner, _Protocol())).can_attach_skills is None
+        for state in ("archived_at", "frozen_at"):
+            setattr(room, state, datetime.now(UTC))
+            await session.commit()
+            assert (await detail(room, owner, _SkillsOn())).can_attach_skills is False
+            setattr(room, state, None)
+            await session.commit()

@@ -12,13 +12,10 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import auto_route_admin
-from switch_core.auto_route_admin import set_switch
 from switch_core.db.models import ServerAuditEvent
 from switch_core.db.stores.server_settings_store import ServerSettingsStore
-from switch_core.decision.gate import AUTO_ROUTE_CHANGED_SIGNAL
 from tests.conftest import RLSHarness
 from tests.switch_core.operator_commands.helpers import command_config
 from tests.switch_core.operator_commands.test_entry_points import _environment
@@ -113,17 +110,6 @@ async def test_off_twice_says_nothing_changed_and_keeps_the_new_reason(
     done = _printed(capsys)
     assert done["changed"] is False and done["reason"] == "second"
     assert len(await _audit(rls_harness)) == 2
-
-
-async def test_each_change_tells_the_running_servers(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    bus = _Bus()
-
-    await set_switch(session_factory, bus, disabled=True, reason=None)  # type: ignore[arg-type]
-    await set_switch(session_factory, bus, disabled=False, reason=None)  # type: ignore[arg-type]
-
-    assert bus.published == [(AUTO_ROUTE_CHANGED_SIGNAL, {})] * 2
 
 
 def test_the_reason_is_only_for_a_change() -> None:

@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.agent_icon import generated_icon_url, new_icon_url
@@ -22,10 +22,13 @@ from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
     AgentDefinition,
+    Skill,
     Tenant,
     TenantMember,
+    agent_user_skills,
 )
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.management.gateway_routes import box_router as gateway_box_router
 from switch_core.management.gateway_routes import router as gateway_router
@@ -50,6 +53,7 @@ from tests.switch_core.management.harness import (
     report_status,
     status_report,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 
 @pytest.fixture
@@ -154,7 +158,7 @@ class TestOwnerIsolation:
             for r in [*gateway_router.routes, *gateway_box_router.routes]
             if hasattr(r, "dependant")
         ]
-        assert len(routes) == 20
+        assert len(routes) == 21
         for route in routes:
             assert get_current_user in calls(route.dependant), route.path  # type: ignore[attr-defined]
 
@@ -251,7 +255,7 @@ class TestPlacement:
         assert response.status_code == 409
         assert response.json()["error"]["code"] == code
 
-    @pytest.mark.parametrize("auth", ["unknown", "something-new"])
+    @pytest.mark.parametrize("auth", ["unknown", "unconfirmed", "something-new"])
     async def test_an_unknown_login_passes(self, harness: Harness, auth: str) -> None:
         owner = await add_member(harness.session_factory, "ada")
         async with harness.client() as client:
@@ -334,16 +338,29 @@ class TestManagedAgents:
         assert agent.metadata_["known_agent_options"]["repo_dir"] == "/srv/example"
 
     @pytest.mark.parametrize(
-        ("provider_name", "expected"), [("claude", True), ("opencode", False)]
+        ("provider_name", "auto_mode_sent", "expected"),
+        [
+            ("claude", None, True),
+            ("opencode", None, False),
+            ("opencode", True, True),
+        ],
     )
     async def test_auto_mode_left_out_is_the_providers_default_for_a_new_agent(
-        self, harness: Harness, provider_name: str, expected: bool
+        self,
+        harness: Harness,
+        provider_name: str,
+        auto_mode_sent: bool | None,
+        expected: bool,
     ) -> None:
         # OpenCode's auto mode reviews nothing before a command runs, so a new
-        # OpenCode agent asks unless its owner turns auto mode on.
+        # OpenCode agent asks unless its owner turns auto mode on. None leaves
+        # auto_mode out of the request.
         owner = await add_member(harness.session_factory, "ada")
         body = definition(provider_name)
-        del body["auto_mode"]
+        if auto_mode_sent is None:
+            del body["auto_mode"]
+        else:
+            body["auto_mode"] = auto_mode_sent
         async with harness.client() as client:
             response = await create_managed_agent(
                 client,
@@ -354,21 +371,6 @@ class TestManagedAgents:
             )
         assert response.status_code == 201, response.text
         assert response.json()["definition"]["auto_mode"] is expected
-
-    async def test_an_opencode_agent_keeps_auto_mode_its_owner_asks_for(
-        self, harness: Harness
-    ) -> None:
-        owner = await add_member(harness.session_factory, "ada")
-        async with harness.client() as client:
-            response = await create_managed_agent(
-                client,
-                owner,
-                name="builder",
-                controller_id=None,
-                definition_body=definition("opencode", auto_mode=True),
-            )
-        assert response.status_code == 201, response.text
-        assert response.json()["definition"]["auto_mode"] is True
 
     async def test_an_additional_provider_needs_its_flag_for_a_new_agent(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -599,6 +601,8 @@ class TestManagedAgents:
             "droid",
             "cline",
             "junie",
+            "hermes",
+            "muse",
         }
         assert providers["cursor"] == {"fields": []}
         assert providers["kiro"] == {"fields": []}
@@ -637,6 +641,8 @@ class TestManagedAgents:
             "droid",
             "cline",
             "junie",
+            "hermes",
+            "muse",
         ]
         assert providers[0]["label"] == "Claude Code"
         assert providers[0]["supports_auto_mode"] is True
@@ -651,6 +657,15 @@ class TestManagedAgents:
                 "label",
                 "advanced_fields",
                 "supports_auto_mode",
+                "new_agent_auto_mode",
+                "new_agent_auto_approve",
+                "new_agent_auto_approve_on_cloud",
+                "login_kinds",
+                "browser_sign_in",
+                "cloud",
+                "local_sign_in",
+                "model_key",
+                "steers_mid_turn",
             }
             assert (
                 entry["supports_auto_mode"]
@@ -705,7 +720,7 @@ class TestManagedAgents:
         assert refreshed.metadata_["known_agent_type"] == "claude-code"
         assert refreshed.integration_profile["connection_model"] == "auto_session"
 
-    async def test_adopting_an_agent_of_another_known_type_is_refused(
+    async def test_changing_provider_registers_the_new_known_type(
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -719,8 +734,13 @@ class TestManagedAgents:
                 json={"definition": definition("codex")},
                 cookies=cookies_for(owner),
             )
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "validation_error"
+        assert response.status_code == 200, response.text
+        async with harness.session_factory() as session:
+            agent = await AgentStore().get(session, agent_id)
+        assert agent is not None
+        assert agent.metadata_["known_agent_type"] == (
+            agent_provider("codex").known_agent_type
+        )
 
     async def test_unmanaging_keeps_the_agent(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -1110,6 +1130,18 @@ class TestTheWorkingDirectory:
                 controller_id=controller.controller_id,
                 definition_body=definition(directory="../../etc"),
             )
+            traversal_name = await create_managed_agent(
+                client,
+                owner,
+                name="../../etc",
+                controller_id=controller.controller_id,
+            )
+            absolute_name = await create_managed_agent(
+                client,
+                owner,
+                name="/root/.ssh",
+                controller_id=controller.controller_id,
+            )
             created = await create_managed_agent(
                 client, owner, name="reviewer", controller_id=controller.controller_id
             )
@@ -1123,7 +1155,7 @@ class TestTheWorkingDirectory:
                 cookies=cookies,
             )
             kept = await client.get(path, cookies=cookies)
-        for refused in (climbing, relative, with_nul):
+        for refused in (climbing, traversal_name, absolute_name, relative, with_nul):
             assert refused.status_code == 422, refused.text
             assert refused.json()["error"]["code"] == "validation_error"
             assert "directory" in refused.json()["error"]["message"]
@@ -1666,3 +1698,192 @@ class TestControllerRestart:
                 client, cookies_for(ada), controller.controller_id, params={"x": 1}
             )
         assert with_params.status_code == 422, with_params.text
+
+
+def _running_entry(agent_id: str) -> dict[str, Any]:
+    """A running agent's status entry, as the fixture reports one."""
+    return status_report(1)["agents"][0] | {"agent_id": agent_id, "attached": True}
+
+
+class TestWhatTheAgentsDeviceSaysOfItsSkills:
+    """A managed agent's `skills_note`: what its device says of its skills as a
+    whole, served with its status, so it shows with no Library skill attached."""
+
+    async def _report(
+        self,
+        client: httpx.AsyncClient,
+        controller: EnrolledController,
+        seq: int,
+        features: list[str],
+        agents: list[dict[str, Any]] | None = None,
+    ) -> None:
+        await ensure_connected(client, controller)
+        report = status_report(seq, providers=[provider("claude")], agents=agents)
+        report["controller"]["features"] = features
+        response = await client.put(
+            f"/v1/management/controllers/{controller.controller_id}/status",
+            json=report,
+            headers=controller.headers,
+        )
+        assert response.status_code == 200, response.text
+
+    async def test_each_agent_level_note_with_no_skill_attached(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        pieces = ["skills.isolated", "skills.pieces"]
+        howto = {"name": "switch-howto", "content": "# How to\n"}
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await self._report(client, controller, 1, pieces)
+            created = await create_managed_agent(
+                client,
+                owner,
+                name="buddy",
+                controller_id=controller.controller_id,
+                definition_body=definition(skills=[howto]),
+            )
+            assert created.status_code == 201, created.text
+            agent_id = created.json()["agent_id"]
+
+            async def note(seq: int, features: list[str], **entry: Any) -> Any:
+                await self._report(
+                    client,
+                    controller,
+                    seq,
+                    features,
+                    [_running_entry(agent_id) | entry],
+                )
+                response = await client.get(
+                    f"/gateway/management/agents/{agent_id}", cookies=cookies_for(owner)
+                )
+                return response.json()["skills_note"]
+
+            def built_in(code: str) -> dict[str, Any]:
+                return {"skills_problem": [{"code": code, "names": ["switch-howto"]}]}
+
+            assert await note(2, pieces) is None
+            assert (
+                await note(3, pieces, reason="config_too_large") == "config_too_large"
+            )
+            assert (
+                await note(
+                    4, pieces, skills_problem=[{"code": "write_failed", "names": []}]
+                )
+                == "skills_retrying"
+            )
+            assert (
+                await note(5, pieces, **built_in("fetch_failed"))
+                == "built_in_not_loaded"
+            )
+            assert (
+                await note(6, pieces, **built_in("too_large"))
+                == "built_in_needs_update"
+            )
+            assert (
+                await note(7, pieces, **built_in("host_outdated"))
+                == "built_in_after_restart"
+            )
+            # Worded by what the device says is largest.
+            assert (
+                await note(
+                    8,
+                    pieces,
+                    reason="config_too_large",
+                    config_too_large_part="instructions",
+                )
+                == "config_too_large_instructions"
+            )
+            # A controller that takes no Library skills says nothing of them.
+            assert await note(9, [], reason="config_too_large") is None
+
+    @pytest.mark.parametrize("skills_on", [True, False])
+    async def test_an_older_controller_with_a_large_set_is_told_to_update(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        statement_counts: StatementCounts,
+        skills_on: bool,
+    ) -> None:
+        harness = build_harness(session_factory, skills=skills_on)
+        owner = await add_member(harness.session_factory, "ada")
+        inline_only = ["skills.isolated"]
+        # Built-in skills carried inline, counted with their files.
+        big = [
+            {
+                "name": f"big-{at}",
+                "content": "# Big\n" + "x" * 60_000,
+                "files": {f"ref/{part}.md": "y" * 62_000 for part in range(3)},
+            }
+            for at in range(2)
+        ]
+
+        async def attach_library(agent_id: str, count: int) -> None:
+            async with harness.session_factory() as session:
+                for _ in range(count):
+                    skill = Skill(
+                        slug=f"lib-{uuid.uuid4().hex[:8]}",
+                        title="Lib",
+                        description="d",
+                        owner_id=owner.id,
+                    )
+                    await SkillStore().create_with_files(
+                        session,
+                        skill,
+                        content="# Lib\n" + "x" * 60_000,
+                        files={f"ref/{p}.md": "y" * 62_000 for p in range(3)},
+                    )
+                    await session.execute(
+                        insert(agent_user_skills).values(
+                            tenant_id=TENANT_ZERO_ID,
+                            agent_id=agent_id,
+                            skill_id=skill.id,
+                        )
+                    )
+                await session.commit()
+
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await self._report(client, controller, 1, inline_only)
+            views = {}
+            for name, skills in [("small", big[:1]), ("large", big[:1])]:
+                created = await create_managed_agent(
+                    client,
+                    owner,
+                    name=name,
+                    controller_id=controller.controller_id,
+                    definition_body=definition(skills=skills),
+                )
+                assert created.status_code == 201, created.text
+                views[name] = created.json()["agent_id"]
+            # The large one's Library skills: sent inline only with skills on.
+            await attach_library(views["large"], 3)
+            await self._report(client, controller, 2, inline_only)
+
+            async def listed() -> dict[str, Any]:
+                response = await client.get(
+                    "/gateway/management/agents", cookies=cookies_for(owner)
+                )
+                assert response.status_code == 200, response.text
+                return {view["name"]: view["skills_note"] for view in response.json()}
+
+            with statement_counts.scope("two agents") as few:
+                notes = await listed()
+            # More agents with Library skills on the same older controller:
+            # the list runs no more statements for them.
+            for at in range(3):
+                created = await create_managed_agent(
+                    client,
+                    owner,
+                    name=f"more-{at}",
+                    controller_id=controller.controller_id,
+                    definition_body=definition(),
+                )
+                assert created.status_code == 201, created.text
+                await attach_library(created.json()["agent_id"], 1)
+            with statement_counts.scope("five agents") as many:
+                await listed()
+        assert notes == {
+            "small": None,
+            "large": "controller_outdated" if skills_on else None,
+        }
+        assert many.count == few.count, (few.statements, many.statements)

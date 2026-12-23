@@ -122,7 +122,7 @@ class TestRenameInPlace:
         names = _run(_go())
 
         assert admin.bodies("put", "/bots/bot-notes-taker") == [
-            {"username": "meeting-scribe", "display_name": "Meeting Scribe (AI agent)"}
+            {"username": "meeting-scribe", "display_name": "Meeting Scribe"}
         ]
         assert len(admin.bodies("post", "/bots")) == 1
         assert set(adapter._agent_bots) == {"meeting-scribe"}
@@ -182,7 +182,7 @@ class TestRenameInPlace:
         _run(_go())
 
         assert admin.bodies("put", "/bots/u-old") == [
-            {"username": "meeting-scribe", "display_name": "Meeting Scribe (AI agent)"}
+            {"username": "meeting-scribe", "display_name": "Meeting Scribe"}
         ]
         assert admin.bodies("post", "/bots") == []
         assert adapter._bot_id_to_username["u-old"] == "meeting-scribe"
@@ -204,7 +204,7 @@ class TestRenameInPlace:
         assert admin.bodies("post", "/bots") == [
             {
                 "username": "meeting-scribe",
-                "display_name": "Meeting Scribe (AI agent)",
+                "display_name": "Meeting Scribe",
                 "description": "Switch agent: a Switch agent",
             }
         ]
@@ -215,7 +215,7 @@ class TestCheckName:
     def _check(self, adapter: MattermostAdapter, name: str) -> None:
         async def _go() -> None:
             adapter._main_loop = asyncio.get_running_loop()
-            await adapter.check_agent_identity_name("agent-1", name)
+            await adapter.check_agent_identity_name("agent-1", name, None)
 
         _run(_go())
 
@@ -255,7 +255,7 @@ class TestDisplayNameChange:
         _run(_go())
 
         assert admin.bodies("put", "/bots/bot-notes-taker") == [
-            {"display_name": "Scribe (AI agent)"}
+            {"display_name": "Scribe"}
         ]
 
     def test_an_agent_with_no_bot_is_left_alone(self) -> None:

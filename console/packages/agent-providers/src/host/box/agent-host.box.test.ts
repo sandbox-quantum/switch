@@ -2044,10 +2044,10 @@ it('takes the model, approval mode, instructions and advanced configuration from
   saved.start.input.model = { id: 'haiku' };
   saved.start.input.resume = { nativeSessionId: 'native' };
 
-  const refreshed = withDefinitionOf(saved, edited);
+  const refreshed = withDefinitionOf(saved, edited, null);
 
-  expect(definitionChanged(saved, edited)).toBe(true);
-  expect(definitionChanged(refreshed, edited)).toBe(false);
+  expect(definitionChanged(saved, edited, null)).toBe(true);
+  expect(definitionChanged(refreshed, edited, null)).toBe(false);
   expect(refreshed.start.input).toMatchObject({
     sessionId: 'room-session',
     model: { id: 'claude-sonnet-4-6', options: { effort: 'high' } },
@@ -2068,7 +2068,7 @@ it('takes the model, approval mode, instructions and advanced configuration from
   delete edited.start.input.model;
   delete edited.start.input.agentName;
   delete edited.start.input.agentDefinition;
-  const cleared = withDefinitionOf(refreshed, edited);
+  const cleared = withDefinitionOf(refreshed, edited, null);
   expect(cleared.start.input.model).toBeUndefined();
   expect(cleared.start.input).not.toHaveProperty('agentName');
   expect(cleared.start.input).not.toHaveProperty('agentDefinition');
@@ -2086,15 +2086,15 @@ it('gives a session the provider login its agent signs in with now, keeping its 
   };
   saved.start.input.env = { SWITCHDASH_SESSION_ID: 'room-session', CURSOR_API_KEY: 'crsr_old' };
 
-  const refreshed = withDefinitionOf(saved, controller);
+  const refreshed = withDefinitionOf(saved, controller, null);
 
-  expect(definitionChanged(saved, controller)).toBe(true);
+  expect(definitionChanged(saved, controller, null)).toBe(true);
   expect(refreshed.start.input.env).toEqual({
     CURSOR_API_KEY: 'crsr_given',
     SWITCHDASH_SESSION_ID: 'room-session',
   });
   delete controller.start.input.env.CURSOR_API_KEY;
-  expect(withDefinitionOf(refreshed, controller).start.input.env).toEqual({
+  expect(withDefinitionOf(refreshed, controller, null).start.input.env).toEqual({
     SWITCHDASH_SESSION_ID: 'room-session',
   });
 });
@@ -2113,13 +2113,52 @@ it('gives a session the credentials and binary of whoever runs its watcher now',
   saved.execution!.credentialsPath = '/work/agent/.switch/agents/agent.json';
   delete saved.execution!.binaryPath;
 
-  const refreshed = withDefinitionOf(saved, controller);
+  const refreshed = withDefinitionOf(saved, controller, null);
 
-  expect(definitionChanged(saved, controller)).toBe(true);
+  expect(definitionChanged(saved, controller, null)).toBe(true);
   expect(refreshed.execution).toMatchObject({
     credentialsPath: '/data/agents/agent-1/credentials.json',
     binaryPath: '/usr/local/bin/claude',
   });
+});
+
+it('brings a session onto its watcher template’s updated mcpServers and connectorMcpServers', () => {
+  const root = '/state';
+  const template = watchable(root);
+  template.start.input.mcpServers = {
+    switch_blender: {
+      transport: 'http',
+      url: 'http://127.0.0.1:2222/mcp',
+      headers: { Authorization: 'Bearer NEW' },
+    },
+    switch_blender_guarded: {
+      transport: 'http',
+      url: 'http://127.0.0.1:2223/mcp',
+      headers: { Authorization: 'Bearer NEW_GUARDED' },
+    },
+  };
+  template.start.input.connectorMcpServers = ['switch_blender_guarded'];
+
+  const saved = watchable(root);
+  saved.session = {
+    ...saved.session,
+    agentId: template.session.agentId,
+    sessionId: 'room-session',
+  };
+  saved.start.input.mcpServers = {
+    switch_blender: {
+      transport: 'http',
+      url: 'http://127.0.0.1:1111/mcp',
+      headers: { Authorization: 'Bearer OLD' },
+    },
+  };
+  delete saved.start.input.connectorMcpServers;
+
+  expect(definitionChanged(saved, template, null)).toBe(true);
+  const refreshed = withDefinitionOf(saved, template, null);
+  expect(refreshed.start.input.mcpServers).toEqual(template.start.input.mcpServers);
+  expect(refreshed.start.input.connectorMcpServers).toEqual(['switch_blender_guarded']);
+  expect(definitionChanged(refreshed, template, null)).toBe(false);
 });
 
 it('leaves a session that runs as a definition file on disk as the agent it runs as', () => {
@@ -2135,7 +2174,7 @@ it('leaves a session that runs as a definition file on disk as the agent it runs
   };
   saved.execution!.agentDefinition = { name: 'helper', path: '.claude/agents/helper.md' };
 
-  const refreshed = withDefinitionOf(saved, edited);
+  const refreshed = withDefinitionOf(saved, edited, null);
 
   expect(refreshed.start.input).not.toHaveProperty('agentName');
   expect(refreshed.start.input).not.toHaveProperty('agentDefinition');
@@ -3216,7 +3255,7 @@ function switchOperations(answers: { owner: string | null; refuseTargeted?: bool
   return calls;
 }
 
-const SIGN_IN = 'Sign in on the execution machine with claude auth login.';
+const SIGN_IN = 'Run claude auth login on this device to sign in.';
 const quiet = { info: () => {}, warn: () => {} };
 
 it('keeps a message whose session cannot start, tells the room once in plain words, and answers it once it can', async () => {
@@ -3225,7 +3264,8 @@ it('keeps a message whose session cannot start, tells the room once in plain wor
   paths.root = root;
   const config = await spawning(root);
   const hosts = sessionHosts();
-  hosts.fail = SIGN_IN;
+  // As a provider error reads: its log tag never reaches the owner's page.
+  hosts.fail = `[codex:3f1c] ${SIGN_IN}`;
   hosts.failKind = 'no_login';
   const calls = switchOperations({ owner: 'ada' });
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -3233,13 +3273,14 @@ it('keeps a message whose session cannot start, tells the room once in plain wor
   vi.spyOn(console, 'info').mockImplementation(() => {});
   const waits = new RoomWaitList({ retryMs: 20, startRetryMs: 600_000, log: quiet });
 
+  const control = new WatcherControl();
   const abort = new AbortController();
   const run = runAgentHost(
     root,
     config,
     abort.signal,
     hosts.supervision,
-    new WatcherControl(),
+    control,
     openSwitchStream,
     waits
   );
@@ -3257,12 +3298,17 @@ it('keeps a message whose session cannot start, tells the room once in plain wor
     expect(calls[1]).toEqual({
       name: 'post_message',
       session: sessionId,
-      body: { body: keptLine('no_login', 'ada'), thread_id: 'thread-root' },
+      body: {
+        body: keptLine('no_login', 'ada', 'codex', config.session.agentId),
+        thread_id: 'thread-root',
+      },
     });
     // The raw failure stays in the log, never in the room.
     expect(JSON.stringify(calls)).not.toContain('claude auth login');
     expect(JSON.stringify(calls)).not.toContain('address me again');
     expect(error.mock.calls.some((call) => String(call[0]).includes(SIGN_IN))).toBe(true);
+    // Its owner can read why where the controller reports the agent.
+    expect(control.health().startFailure).toMatchObject({ kind: 'no_login', detail: SIGN_IN });
     // No retry loop: nothing starts the host again straight away.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(vi.mocked(ensureSharedProcess)).toHaveBeenCalledTimes(1);
@@ -3289,6 +3335,8 @@ it('keeps a message whose session cannot start, tells the room once in plain wor
       hosts.to(join(root, sessionId)).map((request) => (request as { handoff: Handoff }).handoff)
     ).toMatchObject([{ messageId: 'message-1' }, { messageId: 'message-2' }]);
     expect(waits.size).toBe(0);
+    // Started now, so nothing stands in the way any more.
+    expect(control.health().startFailure).toBeUndefined();
   } finally {
     abort.abort();
     await run;
@@ -3327,7 +3375,7 @@ it('still tells the room a message is kept when its placements are not taken', a
     await streams[0]!.onEvent!(addressed(1, 'room'));
     await eventually(() => calls.some((call) => call.name === 'post_message'));
     expect(calls.find((call) => call.name === 'post_message')?.body).toMatchObject({
-      body: keptLine('no_login', 'ada'),
+      body: keptLine('no_login', 'ada', 'codex', config.session.agentId),
     });
     expect(
       warn.mock.calls.some(([line]) =>
@@ -3367,9 +3415,14 @@ it("names no one when Switch doesn't say who the owner is, and survives a refuse
     await streams[0]!.onEvent!(addressed(1, 'room'));
     await eventually(() => calls.some((call) => call.name === 'post_message'));
     expect(calls.find((call) => call.name === 'post_message')!.body).toEqual({
-      body: keptLine('setup', null),
+      body: keptLine('setup', null, 'codex', config.session.agentId),
     });
-    expect(keptLine('setup', null)).toContain('My owner can see why');
+    expect(keptLine('setup', null, 'codex', config.session.agentId)).toContain(
+      `My owner can see why on [this agent's page](switchdash://open/agent/${config.session.agentId}?tab=settings).`
+    );
+    expect(keptLine('setup', null, 'codex', config.session.agentId)).not.toContain(
+      'The provider executable is missing.'
+    );
 
     // A post Switch refuses is logged, not fatal.
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
@@ -3432,7 +3485,9 @@ it('tells the room once a session keeps not taking a message, instead of startin
     const told = calls.filter((call) => call.name === 'post_message');
     expect(told).toHaveLength(1);
     // Nothing the owner can fix: the plain kept line, the cause in the log.
-    expect((told[0]!.body as { body: string }).body).toBe(keptLine('unknown', 'ada'));
+    expect((told[0]!.body as { body: string }).body).toBe(
+      keptLine('unknown', 'ada', 'codex', config.session.agentId)
+    );
     expect(
       error.mock.calls.some((call) =>
         String(call[0]).includes(`after being started ${MAX_HOST_RESTARTS} times`)
@@ -3726,6 +3781,7 @@ describe('wait for room', () => {
     return {
       hosts,
       control,
+      agentId: config.session.agentId,
       stream: streams[opened]!,
       stop: async () => {
         abort.abort();
@@ -4153,7 +4209,7 @@ describe('wait for room', () => {
       try {
         await host.stream.onEvent!(addressed(1, 'room'));
         await eventually(() => posts(calls).length === 1);
-        expect(posts(calls)).toEqual([keptLine('unknown', 'ada')]);
+        expect(posts(calls)).toEqual([keptLine('unknown', 'ada', 'codex', host.agentId)]);
         // Whatever stopped it clears: the next retry starts it and it is answered.
         hosts.fail = null;
         await eventually(() => hosts.requests.length === 1);
@@ -4162,7 +4218,7 @@ describe('wait for room', () => {
       } finally {
         await host.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('unknown', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('unknown', 'ada', 'codex', host.agentId)]);
       expect(hosts.requests).toHaveLength(1);
     });
 
@@ -4181,7 +4237,7 @@ describe('wait for room', () => {
       try {
         await host.stream.onEvent!(addressed(1, 'room'));
         await eventually(() => posts(calls).length === 1);
-        expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+        expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex', host.agentId)]);
         await new Promise((resolve) => setTimeout(resolve, 400));
         // No host started again on a fast clock while only a person can fix it.
         expect(vi.mocked(ensureSharedProcess)).toHaveBeenCalledTimes(1);
@@ -4195,7 +4251,7 @@ describe('wait for room', () => {
       } finally {
         await host.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex', host.agentId)]);
       expect(JSON.stringify(calls)).not.toContain('address me again');
       expect(hosts.requests).toHaveLength(1);
     });
@@ -4216,7 +4272,10 @@ describe('wait for room', () => {
       try {
         await host.stream.onEvent!(addressed(1, 'room'));
         await eventually(() => posts(calls).length === 2);
-        expect(posts(calls)).toEqual([keptLine('no_login', 'ada'), START_LET_GO_MESSAGE]);
+        expect(posts(calls)).toEqual([
+          keptLine('no_login', 'ada', 'codex', host.agentId),
+          START_LET_GO_MESSAGE,
+        ]);
         await eventually(() => settled(root));
         expect(await journalText(root)).toContain('no start in time (timed out)');
         // The login lands afterwards, and the session is started from Console:
@@ -4238,7 +4297,10 @@ describe('wait for room', () => {
       } finally {
         await host.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada'), START_LET_GO_MESSAGE]);
+      expect(posts(calls)).toEqual([
+        keptLine('no_login', 'ada', 'codex', host.agentId),
+        START_LET_GO_MESSAGE,
+      ]);
     });
 
     it('lets a kept message go with the session-closed line when Console deletes its session', async () => {
@@ -4257,7 +4319,10 @@ describe('wait for room', () => {
         const sessionId = placementsOf(published).room!;
         await host.control.forget(sessionId);
         await eventually(() => posts(calls).length === 2);
-        expect(posts(calls)).toEqual([keptLine('no_login', 'ada'), SESSION_CLOSED_MESSAGE]);
+        expect(posts(calls)).toEqual([
+          keptLine('no_login', 'ada', 'codex', host.agentId),
+          SESSION_CLOSED_MESSAGE,
+        ]);
         expect(waits.size).toBe(0);
         expect(await settled(root)).toBe(true);
         expect(await journalText(root)).toContain('session deleted');
@@ -4315,7 +4380,7 @@ describe('wait for room', () => {
       } finally {
         await second.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex', second.agentId)]);
       expect(hosts.requests).toHaveLength(1);
     });
 
@@ -4343,7 +4408,7 @@ describe('wait for room', () => {
       } finally {
         await second.stop();
       }
-      expect(posts(calls)).toEqual([keptLine('no_login', 'ada')]);
+      expect(posts(calls)).toEqual([keptLine('no_login', 'ada', 'codex', first.agentId)]);
       expect((await AgentHostAssignments.open(root, true)).pending()).toHaveLength(1);
     });
   });

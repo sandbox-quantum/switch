@@ -168,7 +168,7 @@ def test_the_email_says_when_and_why_and_names_no_box() -> None:
     text = message.get_body(("plain",)).get_content()
     html_part = message.get_body(("html",)).get_content()
     assert (
-        "critical update" in text
+        "needs an update" in text
         and "2026-12-02 15:30 UTC" in text
         and "files are kept" in text
     )

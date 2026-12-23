@@ -15,9 +15,9 @@ import {
 } from "@mui/material";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router";
-import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
+import { createTemplatesClient } from "@switch-console/switch-client/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
-import { fetchTemplateContent } from "../../data/api";
+import { templateLibrary } from "../../data/clients";
 import { useBridges } from "../../data/hooks";
 
 const templatesClient = createTemplatesClient({
@@ -106,7 +106,7 @@ export default function TemplateRunDialog({
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
 
   useEffect(() => {
-    fetchTemplateContent(templateId)
+    templateLibrary.content(templateId)
       .then((content) => {
         setTemplateContent(content);
         const parsedParams = parseTemplateParams(content);
@@ -173,7 +173,7 @@ export default function TemplateRunDialog({
       <DialogTitle>Use {templateName}</DialogTitle>
       <DialogContent>
         {loading ? (
-          <Stack alignItems="center" py={3}>
+          <Stack sx={{ alignItems: "center", py: 3 }}>
             <CircularProgress />
           </Stack>
         ) : (

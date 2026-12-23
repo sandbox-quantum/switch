@@ -40,8 +40,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function render(midTurnDelivery: 'steer' | 'queue' | undefined) {
-  workspaces.listAgents.mockResolvedValue([{ id: 'agent-1', midTurnDelivery }]);
+async function render(
+  midTurnDelivery: 'steer' | 'queue' | undefined,
+  steersMidTurn: boolean | null = true
+) {
+  workspaces.listAgents.mockResolvedValue([{ id: 'agent-1', midTurnDelivery, steersMidTurn }]);
   workspaces.updateMidTurnDelivery.mockResolvedValue({ id: 'agent-1' });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => {
@@ -75,4 +78,15 @@ it('shows the setting on, and saves "queue" when it is turned off', async () => 
 it('is not shown for a server that predates the setting', async () => {
   await render(undefined);
   expect(host.querySelector('[role="switch"]')).toBeNull();
+});
+
+it("shows the setting off and fixed for an agent whose CLI can't steer, and says why", async () => {
+  await render('steer', false);
+  const toggle = host.querySelector('[role="switch"]') as HTMLButtonElement;
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  expect(
+    toggle.hasAttribute('data-disabled') || toggle.getAttribute('aria-disabled') === 'true'
+  ).toBe(true);
+  expect(host.textContent).toContain("This agent's CLI can't take a message into a running turn");
+  expect(host.textContent).not.toContain('Claude Code after the tool call');
 });

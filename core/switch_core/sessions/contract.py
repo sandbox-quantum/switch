@@ -126,6 +126,12 @@ class Item(_Model):
     # For a user message sent while another turn ran: "steered" into that
     # turn, or "queued" behind it. None for every other item.
     delivery: Literal["steered", "queued"] | None = None
+    # For a tool call: what it is for, in the agent's own words, where the
+    # agent said ("Run the unit tests"). None where it did not.
+    description: str | None = None
+    # For a tool call: the name of the tool called ("Bash", "Read",
+    # "mcp__switch__post_message"), where the host said.
+    tool: str | None = None
 
 
 class ApprovalOption(_Model):
@@ -248,6 +254,31 @@ class SessionUpsert(_Model):
     session: Session
 
 
+class BackgroundTask(_Model):
+    """Work the agent left running in the background: a subagent or a shell."""
+
+    task_id: Id
+    description: str
+    kind: Literal["subagent", "shell", "other"]
+
+
+class TurnContext(_Model):
+    """How full the context was as a turn ended."""
+
+    used_tokens: int = Field(ge=0)
+    window_tokens: int | None = Field(gt=0)
+
+
+class TurnCompaction(_Model):
+    """A compaction the provider made during a turn: on its own (`auto`) or
+    asked to (`manual`), with the context's size before and after where the
+    provider says."""
+
+    trigger: Literal["auto", "manual", "early"]
+    tokens_before: int | None = Field(ge=0)
+    tokens_after: int | None = Field(ge=0)
+
+
 class TurnUpsert(_Model):
     type: Literal["turn.upsert"]
     turn_id: Id
@@ -255,6 +286,15 @@ class TurnUpsert(_Model):
         "queued", "running", "completed", "interrupted", "error", "cancelled"
     ]
     command_id: Id | None
+    # Tokens the agent has written so far in this turn, where its host counts
+    # them as they stream. None where it does not.
+    output_tokens: Counter | None = None
+    # The work the agent has running in the background. None where its host
+    # does not report it.
+    background: list[BackgroundTask] | None = None
+    # On an ended turn, where the provider said.
+    context: TurnContext | None = None
+    compactions: list[TurnCompaction] = Field(default_factory=list)
 
 
 TURN_ENDED = frozenset({"completed", "interrupted", "error", "cancelled"})

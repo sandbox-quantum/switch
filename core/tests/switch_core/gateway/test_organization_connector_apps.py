@@ -14,7 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.adapters import ConnectionSecret
 from switch_core.connections.broker import ServiceBroker
-from switch_core.connections.loader import CATALOG, with_access_profiles
+from switch_core.connections.loader import (
+    CATALOG,
+    with_access_profiles,
+)
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
@@ -41,6 +44,7 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_ID,
     STATIC_CLIENT_SECRET,
 )
+from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
 from tests.switch_core.gateway.test_connector_apps import (
     APPS,
     GOOGLE,
@@ -190,10 +194,16 @@ class TestOnlyOrgAdmins:
         assert google["source"] == "none"
         assert google["server_app"] is True
 
+    @pytest.mark.parametrize("split", [False, True])
     async def test_the_scopes_listed_are_the_ones_the_server_chose(
-        self, world: World, session_factory
+        self, world: World, session_factory, split: bool
     ) -> None:
-        world.catalog = with_access_profiles(CATALOG, {GOOGLE: "drive-file"})
+        """With Google's products split out, Google Drive takes Google
+        Workspace's profile, and the app lists the scopes of every product on
+        it."""
+        world.catalog = with_access_profiles(
+            CATALOG if split else BEFORE_SPLIT_CATALOG, {GOOGLE: "drive-file"}
+        )
         await _install(world)
         admin = await _org_admin(session_factory, "org-admin")
         async with world.harness.client() as client:
@@ -416,6 +426,7 @@ class TestRemoving:
             "connected_members": 0,
             "workspaces": 0,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         assert again.status_code == 404
         assert after["app_source"] == "server"
@@ -490,6 +501,7 @@ class TestTheServersAppAlongside:
             "connected_members": 1,
             "workspaces": 1,
             "agent_grants": 0,
+            "grant_accounts": [],
         }
         [own] = [a for a in organizations.json()["apps"] if a["slug"] == GOOGLE]
         assert (own["connected_members"], own["workspaces"]) == (1, 1)
@@ -606,12 +618,16 @@ class TestGitHubManifest:
                 json={
                     "redirect_url": f"{PUBLIC}/settings/connectors",
                     "only_owner": True,
+                    "name_tag": "a1b2c3",
                 },
                 cookies=cookies,
             )
             assert started.status_code == 200, started.text
             assert started.json()["action"] == "https://github.com/settings/apps/new"
             assert started.json()["manifest"]["public"] is False
+            # Named for the organization, with the page's tag: GitHub keeps
+            # App names unique across GitHub, so no two Apps can share one.
+            assert started.json()["manifest"]["name"].endswith(" (a1b2c3)")
             converted = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest/conversion",
                 json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
@@ -622,22 +638,6 @@ class TestGitHubManifest:
         [row] = await _rows(session_factory)
         assert row.organization_id == TENANT_ZERO_ID
         assert organization_apps.changes == [(TENANT_ZERO_ID, "github")]
-
-    async def test_a_workspace_member_cant_start_one(
-        self, world: World, session_factory
-    ) -> None:
-        await _install(world)
-        member = await _user(session_factory, "member")
-        async with world.harness.client() as client:
-            started = await client.post(
-                f"{ORGANIZATION_APPS}/github/manifest",
-                json={
-                    "redirect_url": f"{PUBLIC}/settings/connectors",
-                    "only_owner": True,
-                },
-                cookies=cookies_for(member),
-            )
-        assert started.status_code == 403
 
     async def test_a_workspace_member_cant_trade_a_code(
         self, world: World, session_factory

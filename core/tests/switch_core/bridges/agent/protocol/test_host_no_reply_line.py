@@ -26,7 +26,13 @@ def _bound_workspace() -> Iterator[None]:
 
 class _Passes:
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: object = None,
     ) -> TrustCheckResult:
         return TrustCheckResult("ok", "p", "policy")
 
@@ -34,7 +40,7 @@ class _Passes:
 class _Client:
     def __init__(self) -> None:
         self.sends: list[dict[str, Any]] = []
-        self.agent = SimpleNamespace(name="helper")
+        self.agent = SimpleNamespace(id="agent-1", name="helper", display_name=None)
 
     def admit_message(self, authored: str | None, room_id: str) -> None:
         return None

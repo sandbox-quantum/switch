@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,6 @@ vi.mock("../data/AuthContext", () => ({
     isOperator: false,
     capabilities: { features: {} },
     logout: vi.fn(),
-    logoutEverywhere: vi.fn(),
     canAdminTenant: false,
     staleError: null,
     workspaceMismatch: null,
@@ -34,10 +33,13 @@ vi.mock("../pages/chats/webChatClient", async (importOriginal) => {
   };
 });
 
-vi.mock("../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../data/api")>()),
-  fetchAvatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: false }),
-}));
+vi.mock("../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../data/clients")>();
+  Object.assign(actual.agentDirectory, {
+    avatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: false }),
+  });
+  return actual;
+});
 
 function chat(roomId: string, unreadCount: number, bridgeType: string | null = null): ChatSummary {
   return {
@@ -117,10 +119,10 @@ describe("NavRail in the page shell", () => {
     expect(await railLink("Chats")).toEqual({ href: "/chats", current: true });
   });
 
-  it("has no Rooms item, and lights Chats on a room's pages", async () => {
+  it("has a Rooms item, lit on a room's pages and not on Chats", async () => {
     renderShell("/rooms/r1/manage");
-    expect(await railLink("Rooms")).toBeNull();
-    expect(await railLink("Chats")).toEqual({ href: "/chats", current: true });
+    expect(await railLink("Rooms")).toEqual({ href: "/rooms", current: true });
+    expect(await railLink("Chats")).toEqual({ href: "/chats", current: false });
   });
 
   it("takes Chats back to the chat last open there", async () => {

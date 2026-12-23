@@ -24,6 +24,7 @@ vi.hoisted(() => {
 
 vi.mock('@renderer/lib/ipc', () => ({
   rpc: {
+    featureFlags: { get: async () => ({ success: false }) },
     managedAgents: {
       giveMachineLogin,
       machineLoginOutcome,
@@ -87,6 +88,7 @@ async function render(machine: OwnedMachine = MACHINE): Promise<HTMLElement> {
           machine={machine}
           provider="claude"
           onClose={() => {}}
+          ready={async () => {}}
         />
       </QueryClientProvider>
     )

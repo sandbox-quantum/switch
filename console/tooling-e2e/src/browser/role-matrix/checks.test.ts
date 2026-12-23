@@ -19,8 +19,8 @@ describe('landingOf', () => {
 
   it('expects New room open, and its parameter gone from the address', () => {
     expect(landingOf('member', '/rooms/new', none)).toEqual({
-      path: '/chats',
-      query: 'tab=rooms',
+      path: '/rooms',
+      query: null,
       state: 'page',
       dialog: { param: 'new', title: 'New room' },
     });
@@ -34,10 +34,12 @@ describe('fill', () => {
       agentId: 'a',
       referenceId: 'ref',
       documentId: 'd',
+      skillId: 's',
       packageId: 'p',
       templateId: 't',
       names: {},
     };
     expect(fill('/settings/devices/:deviceId', objects)).toBe('/settings/devices/no-such-device');
+    expect(fill('/resources/skills/:id', objects)).toBe('/resources/skills/s');
   });
 });

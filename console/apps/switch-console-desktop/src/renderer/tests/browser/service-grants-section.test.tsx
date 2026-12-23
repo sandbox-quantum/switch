@@ -23,6 +23,7 @@ const workspaces = vi.hoisted(() => ({
   updateAddressingPolicy: vi.fn(),
 }));
 
+const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
 const serverFlags = vi.hoisted(() => ({ service_connections: true }));
 const featureFlags = vi.hoisted(() => ({
   get: vi.fn(async () => ({ success: true, data: { flags: { ...serverFlags } } })),
@@ -31,6 +32,11 @@ const featureFlags = vi.hoisted(() => ({
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
   rpc: { agents, workspaces, featureFlags },
+}));
+
+vi.mock('@renderer/lib/layout/navigation-provider', () => ({
+  useNavigate: () => ({ navigate: navigation.navigate }),
+  useCurrentViewId: () => 'locations',
 }));
 
 import {
@@ -71,7 +77,8 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 beforeEach(() => {
-  for (const mock of [agents.getAgents, ...Object.values(workspaces)]) mock.mockReset();
+  for (const mock of [agents.getAgents, navigation.navigate, ...Object.values(workspaces)])
+    mock.mockReset();
   serverFlags.service_connections = true;
   agents.getAgents.mockResolvedValue([
     {
@@ -203,6 +210,8 @@ it("offers GitHub for reading only where the server's App can't write, saying wh
       slug: 'github',
       name: 'GitHub',
       pass_through: false,
+      grant_levels: false,
+      levels_from_vendor: false,
       read_only_reason: reason,
     }),
   ]);
@@ -312,6 +321,8 @@ function onOff(
     server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -325,8 +336,13 @@ function onOff(
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -345,8 +361,8 @@ it('turns a connected on/off service on with no level to choose', async () => {
 
   await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
   expect(el.textContent).toContain('Off');
-  expect(el.textContent).toContain('helper acts as you at Example');
-  expect(el.textContent).toContain('within a minute');
+  expect(el.textContent).toContain('When enabled, helper accesses Example on your behalf');
+  expect(el.textContent).toContain('within one minute');
   expect(el.textContent).not.toContain('stays valid at Example');
   await act(async () => exampleSwitch(el)!.click());
   await vi.waitFor(() =>
@@ -397,6 +413,58 @@ it('turns an on/off grant off, and says a longer-lived token outlasts it', async
   );
 });
 
+it('shows the level of a service that lists its tools, and changes it', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [
+      {
+        service: 'example',
+        name: 'Example',
+        access: 'read',
+        resources: {},
+        summary: 'helper can read Example.',
+      },
+    ],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected', { grant_levels: true })]);
+  const el = await render();
+
+  await vi.waitFor(() => expect(el.textContent).toContain('helper can read Example.'));
+  expect(el.textContent).toContain('With Read it is offered only the tools that look things up');
+  const level = el.querySelector('[aria-label="Example level for helper"]');
+  expect(level).not.toBeNull();
+  await act(async () => button(level!, 'Read and write')!.click());
+  await vi.waitFor(() =>
+    expect(workspaces.setServiceGrant).toHaveBeenCalledWith({
+      workspaceId: 'workspace',
+      agentId: 'agent',
+      service: 'example',
+      access: 'write',
+      resources: {},
+    })
+  );
+});
+
+it('offers no level for an on/off service that does not list its tools', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [
+      {
+        service: 'example',
+        name: 'Example',
+        access: 'write',
+        resources: {},
+        summary: 'helper reads and writes Example as you.',
+      },
+    ],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected')]);
+  const el = await render();
+
+  await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
+  expect(el.querySelector('[aria-label="Example level for helper"]')).toBeNull();
+});
+
 it('cannot turn on a service that is not connected, or not available, and says why', async () => {
   workspaces.getServiceGrants.mockResolvedValue({
     grants: [],
@@ -440,8 +508,34 @@ it('says a key service is used with the owner’s key, and nothing of tokens exp
 
   await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
   expect(el.textContent).toContain(
-    'On, helper uses Example with your key, as far as the key allows. Turning it off stops its sessions using Example within a minute.'
+    "When enabled, helper accesses Example using your key, within the key's permissions. Disabling access takes effect within one minute."
   );
   expect(el.textContent).not.toContain('token');
   expect(el.textContent).not.toContain('expires');
+});
+
+it('shows a Reconnect button for an on/off service whose sign-in expired or fails with connector_revoked', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected')]);
+  workspaces.setServiceGrant.mockRejectedValue(
+    Object.assign(new Error('Reconnect Example in Switch Console, under Connectors, first.'), {
+      code: 'connector_revoked',
+    })
+  );
+  const el = await render();
+
+  await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
+  await act(async () => exampleSwitch(el)!.click());
+  await vi.waitFor(() => expect(button(el, 'Reconnect Example')).toBeDefined());
+  expect(el.textContent).toContain('Your Example sign-in expired.');
+  expect(el.textContent).not.toContain('Could not change its access.');
+  await act(async () => button(el, 'Reconnect Example')!.click());
+  expect(navigation.navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'example',
+    back: { label: 'helper', view: 'locations' },
+  });
 });

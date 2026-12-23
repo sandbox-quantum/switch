@@ -27,6 +27,9 @@ Switch's key:
 - `DELETE {url}/v1/auth/tenants/invitations/{id}`;
 - `POST {url}/v1/auth/tenants/invitations/{id}/resend`.
 
+An invitation is answered as `{"id", "email", "state", "role", "created_at",
+"expires_at"}`, with `accept_invitation_url` too while it is pending.
+
 And one acting on no organization yet: `POST {url}/v1/auth/tenants` with
 `{"name": <name>}` creates the customer's account, a WorkOS organization with
 the caller its `org_admin` and one workspace recorded on it, and answers
@@ -43,7 +46,7 @@ import logging
 import time
 from datetime import datetime
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 import jwt
@@ -314,7 +317,22 @@ def _invitation(item: Any) -> DirectoryInvitation:
         role=fields["role"],
         created_at=created_at,
         expires_at=expires_at,
+        accept_url=_accept_url(item.get("accept_invitation_url")),
     )
+
+
+def _accept_url(value: Any) -> str | None:
+    """The invitation's accept link, where the service gives one (it does
+    only while the invitation is pending, and not at all before it served
+    the field). Anything but a web address is dropped rather than refused:
+    the link is an extra the dashboard offers to copy, and the invitation
+    stands without it."""
+    if not isinstance(value, str):
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return None
+    return value
 
 
 def _error_of(response: httpx.Response) -> str | None:

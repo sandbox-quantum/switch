@@ -1,8 +1,17 @@
 import type { ComponentType } from 'react';
+import type { MachineRest } from '../model/cloud-machine-state';
+import type { CloudUpdateOutcome, CloudUpdateRequest, CloudVersion } from '../model/cloud-update';
 import type { Tone } from '../primitives/tone-pill';
 
-/** What a device is to the app showing it: this computer, one of its SSH hosts, or neither. */
-export type DeviceLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHost: string } | null;
+/**
+ * What a device is to the app showing it: this computer, one of its SSH hosts,
+ * or neither. `cleanup`: a failed setup's device on that host, still being
+ * cleaned up.
+ */
+export type DeviceLocal =
+  | { kind: 'this-computer' }
+  | { kind: 'ssh-host'; sshHost: string; cleanup?: true }
+  | null;
 
 /** `DeviceProvider.problem` for a provider whose CLI the device did not find. */
 export const PROVIDER_NOT_INSTALLED = 'not installed';
@@ -43,6 +52,12 @@ export type DeviceDetail = {
   state: 'online' | 'offline' | 'unknown' | 'revoked';
   /** The owner's Switch Cloud device. */
   cloud: boolean;
+  /**
+   * Why a Switch Cloud device is not connected when that is no trouble
+   * (`deviceRest`): asleep, put away, stopped or waking. Null for any other
+   * device, one that is connected, and one whose cloud machine is not known.
+   */
+  rest: MachineRest | null;
   local: DeviceLocal;
   /** It can be given a provider login sealed to its key. */
   acceptsLogins: boolean;
@@ -57,8 +72,24 @@ export type DeviceDetail = {
     disconnectedAt: string | null;
     disconnectReason: string | null;
   } | null;
-  /** The controller release Switch names for it; null when it names none. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  /**
+   * The controller release Switch names for it; null when it names none.
+   * `behind`: it runs an older version than that (false for the same or a
+   * newer one, null when the two can't be ranked); absent from a server too
+   * old to say, when any difference reads as behind.
+   */
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /**
+   * The release Switch would name it but doesn't, because it runs a version on
+   * the other line (a development build against a stable release, or the
+   * reverse); null otherwise, and from a server too old to say.
+   */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** Who moves its controller onto another release; null when it has not said. */
   updatedBy: 'self' | 'console' | null;
   update: { target: string; state: string; problem: string | null } | null;
@@ -88,6 +119,8 @@ export type DeviceAgent = {
   folder: string | null;
   /** Its provider's name. */
   provider: string;
+  /** Its provider's id, as the device's provider reports name it. */
+  providerId: string;
 };
 
 /**
@@ -132,6 +165,19 @@ export type DeviceActions = {
 };
 
 /**
+ * A Switch Cloud device's version as its machine has it, and updating it:
+ * `start` asks the server, `onChanged` reads the machines list again.
+ */
+export type DeviceCloudUpdate = {
+  version: CloudVersion;
+  sleeping: boolean;
+  start: (request: CloudUpdateRequest) => Promise<CloudUpdateOutcome>;
+  onChanged: () => void;
+  /** Shows a short toast, as the app shows them: once an update is done. */
+  notify: (text: string) => void;
+};
+
+/**
  * What the devices list and a device's page ask of the app: its wording, the
  * actions on a device, opening a device or an agent, and the pieces of its own
  * UI they draw.
@@ -149,4 +195,10 @@ export type DevicesHost = {
   newAgent: ((machine: DeviceDetail) => void) | null;
   AgentAvatar: ComponentType<{ agent: DeviceAgent; size: number }>;
   Notice: ComponentType<{ notice: DeviceNotice }>;
+  /**
+   * A device's version and updating it, when it is the person's Switch Cloud
+   * device and its server says what version it runs; null otherwise. Where
+   * there is one, it stands in for the controller release's badge.
+   */
+  cloudUpdate: (machine: DeviceDetail) => DeviceCloudUpdate | null;
 };

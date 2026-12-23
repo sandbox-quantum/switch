@@ -54,6 +54,8 @@ function listed(ports: number[] | null): ConnectionCatalogEntry[] {
       server_setup_needed: false,
       read_only_reason: null,
       pass_through: true,
+      grant_levels: false,
+      levels_from_vendor: false,
       token_lifetime: 28_800,
       agent_access_note: null,
       loopback_ports: ports,
@@ -67,8 +69,13 @@ function listed(ports: number[] | null): ConnectionCatalogEntry[] {
       external_identity: null,
       choices: null,
       consent: null,
+      connect_levels: [],
+      replaced_by: [],
+      access_limit: null,
+      app: null,
       workspace_enabled: null,
       organization_locked: false,
+      custom: null,
     },
   ];
 }
@@ -92,9 +99,10 @@ async function start(service = 'example', choices: Record<string, string> = {}) 
     url: 'https://auth.example.test/authorize',
     mode: 'loopback',
     callback_url: null,
+    callback_service: null,
   }));
   const open = vi.fn().mockResolvedValue(undefined);
-  const { id, callbackUrl } = await startServiceBrowserFlow(server, service, choices, open);
+  const { id, callbackUrl } = await startServiceBrowserFlow(server, service, choices, null, open);
   expect(callbackUrl).toBeNull();
   flows.push([service, id]);
   const input = vi.mocked(startServiceConnection).mock.calls[0]![2];
@@ -104,6 +112,8 @@ async function start(service = 'example', choices: Record<string, string> = {}) 
 it('starts with what the person picked, and takes the code back past what the vendor adds', async () => {
   const { id, input, url } = await start('example', { site: 'eu.example.test' });
   expect(input.choices).toEqual({ site: 'eu.example.test' });
+  // The catalog's name, for a refusal that names the service.
+  expect(vi.mocked(startServiceConnection).mock.calls[0]![3]).toBe('Example');
   // Datadog sends its site, domain and organization beside the code.
   const extras = new URLSearchParams({
     code: 'SYNTHETIC',
@@ -341,11 +351,13 @@ it('hands on the server’s callback when the sign-in returns through it', async
     url: `https://switch.example.test/gateway/service-connections/example/flows/authorize?state=${input.state}`,
     mode: 'core',
     callback_url: callback,
+    callback_service: null,
   }));
   const started = await startServiceBrowserFlow(
     server,
     'example',
     {},
+    null,
     vi.fn().mockResolvedValue(undefined)
   );
   flows.push(['example', started.id]);
@@ -361,9 +373,10 @@ it('cancels the server flow if the browser cannot open', async () => {
     url: 'https://auth.example.test/authorize',
     mode: 'loopback',
     callback_url: null,
+    callback_service: null,
   }));
   await expect(
-    startServiceBrowserFlow(server, 'example', {}, async () => {
+    startServiceBrowserFlow(server, 'example', {}, null, async () => {
       throw new Error('Private shell detail');
     })
   ).rejects.toThrow('Could not open the sign-in page in your browser.');
@@ -405,7 +418,7 @@ it('says which ports to free when every one is taken, and starts nothing', async
   const busy = await occupy(43873);
   try {
     vi.mocked(getConnectionCatalog).mockResolvedValue(listed([43873]));
-    await expect(startServiceBrowserFlow(server, 'example', {}, vi.fn())).rejects.toThrow(
+    await expect(startServiceBrowserFlow(server, 'example', {}, null, vi.fn())).rejects.toThrow(
       'Example takes a sign-in back only on port 43873 of this computer, and all are in use.'
     );
     expect(startServiceConnection).not.toHaveBeenCalled();

@@ -42,7 +42,8 @@ HOSTED_SWEEP_EVERY_SECONDS = 15.0
 # session, which row-level security refuses to write through.
 AlsoSweep = Callable[[async_sessionmaker[AsyncSession], datetime], Awaitable[None]]
 # And work that holds no session of its own while it runs (it opens its own,
-# and may wait on a mail relay): the box image update sweep. Last in a pass.
+# and may wait on a mail relay): the box image update sweep, then the owners'
+# updates under way (`box_update_now`). Last in a pass.
 AfterSweep = Callable[[datetime], Awaitable[object]]
 
 
@@ -53,6 +54,7 @@ async def sweep_once(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     also: AlsoSweep | None = None,
     after: AfterSweep | None = None,
+    update_now: AfterSweep | None = None,
 ) -> bool:
     """One pass, on a session with no tenant bound, then `also`, with a box
     cluster only, then `after`. Nothing without a hosted controller config.
@@ -79,6 +81,8 @@ async def sweep_once(
         steps.append(("login checks", lambda: also(session_factory, now())))
     if after is not None:
         steps.append(("box image update", lambda: after(now())))
+    if update_now is not None:
+        steps.append(("update now", lambda: update_now(now())))
     with no_tenant():
         for name, step in steps:
             try:
@@ -98,12 +102,20 @@ async def hosted_sweep_loop(
     every_seconds: float = HOSTED_SWEEP_EVERY_SECONDS,
     also: AlsoSweep | None = None,
     after: AfterSweep | None = None,
+    update_now: AfterSweep | None = None,
 ) -> None:
     """The sweep about once a minute, for as long as this process holds it."""
     while True:
         await asyncio.sleep(every_seconds)
         try:
-            await sweep_once(session_factory, config, settings, also=also, after=after)
+            await sweep_once(
+                session_factory,
+                config,
+                settings,
+                also=also,
+                after=after,
+                update_now=update_now,
+            )
         except Exception as exc:
             # A fixed line: no request, machine or error text.
             logger.error("Hosted sweep pass failed (%s)", type(exc).__name__)
@@ -116,6 +128,7 @@ def own_hosted_sweep(
     settings: Callable[[], HostedControllerSettings | None],
     also: AlsoSweep | None = None,
     after: AfterSweep | None = None,
+    update_now: AfterSweep | None = None,
 ) -> OwnedKind:
     """Register the sweep as owned work, wanted by this process; it runs here
     only while it holds it. Call only on a server with cloud machines."""
@@ -124,7 +137,12 @@ def own_hosted_sweep(
     def launch(key: str) -> None:
         task = asyncio.create_task(
             hosted_sweep_loop(
-                session_factory, config, settings, also=also, after=after
+                session_factory,
+                config,
+                settings,
+                also=also,
+                after=after,
+                update_now=update_now,
             ),
             name="hosted-sweep",
         )
@@ -161,6 +179,7 @@ def start_hosted_sweep(
     settings: Callable[[], HostedControllerSettings | None],
     also: AlsoSweep | None = None,
     after: AfterSweep | None = None,
+    update_now: AfterSweep | None = None,
 ) -> OwnedKind | None:
     """What boot calls: the sweep registered on a server with cloud machines (a
     hosted controller config, or a box cluster), and nothing at all (no loop,
@@ -168,5 +187,11 @@ def start_hosted_sweep(
     if not hosted:
         return None
     return own_hosted_sweep(
-        ownership, session_factory, config, settings, also=also, after=after
+        ownership,
+        session_factory,
+        config,
+        settings,
+        also=also,
+        after=after,
+        update_now=update_now,
     )

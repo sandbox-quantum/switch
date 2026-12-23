@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { RoomGroupDetail, RoomSummary } from "../../data/api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
 import { buildGroupIndex } from "./groupTree";
 import {
   NO_GROUP,

@@ -22,6 +22,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
 
 import {
   administersWorkspaceInScope,
+  mayConnectMessagingApp,
   mayInviteToWorkspace,
 } from '@renderer/features/switch-servers/workspace-admin';
 
@@ -97,5 +98,48 @@ describe('mayInviteToWorkspace', () => {
     holding('member', 'member');
     expect(mayInviteToWorkspace('ws-1', false)).toBe(true);
     expect(mayInviteToWorkspace('ws-1', true)).toBe(false);
+  });
+});
+
+describe('mayConnectMessagingApp', () => {
+  function holding(
+    role: 'admin' | 'member' | null,
+    organizationRole: 'org_admin' | 'member' | null
+  ) {
+    held.workspaces = [{ id: 'ws-1', serverId: 'srv-1', tenantId: 't-1', role, organizationRole }];
+  }
+
+  beforeEach(() => {
+    statusFor.mockReset().mockReturnValue({ user: { id: 'u-1', role: 'user' } });
+  });
+
+  it('lets an admin of the workspace connect one', () => {
+    holding('admin', 'member');
+    expect(mayConnectMessagingApp('ws-1')).toBe(true);
+  });
+
+  it('lets an Org Admin of its organization connect one without a workspace admin role, as the server does', () => {
+    holding('member', 'org_admin');
+    expect(mayConnectMessagingApp('ws-1')).toBe(true);
+  });
+
+  it('lets the operator running the server connect one', () => {
+    statusFor.mockReturnValue({ user: { id: 'u-1', role: 'admin' } });
+    holding('member', 'member');
+    expect(mayConnectMessagingApp('ws-1')).toBe(true);
+  });
+
+  it('does not let a plain member connect one, nor an Org Admin whose membership was withdrawn', () => {
+    holding('member', 'member');
+    expect(mayConnectMessagingApp('ws-1')).toBe(false);
+    holding('member', null);
+    expect(mayConnectMessagingApp('ws-1')).toBe(false);
+    holding(null, 'org_admin');
+    expect(mayConnectMessagingApp('ws-1')).toBe(false);
+  });
+
+  it('says no for a workspace it does not hold', () => {
+    held.workspaces = [];
+    expect(mayConnectMessagingApp('ws-1')).toBe(false);
   });
 });

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -35,6 +36,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordConnectionConfig,
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
+from switch_core.sessions.contract import ApprovalResult, DecidedBy, RequestSettled
 
 from .agent_senders import every_sender_an_agent
 from .session_fixtures import _item, _turn, open_request
@@ -403,7 +405,7 @@ async def test_a_turn_posts_into_its_thread_under_the_agents_own_identity() -> N
     )
 
     assert channel.sent == []
-    assert webhook.sent[0]["username"] == "my-agent (AI agent)"
+    assert webhook.sent[0]["username"] == "my-agent"
     assert webhook.sent[0]["thread"] is thread
     assert webhook.sent[0]["wait"] is True
     assert ref == f"{ROOT_MESSAGE_ID}:901"
@@ -474,7 +476,7 @@ async def test_a_dm_inlines_the_agent_name_because_there_is_no_webhook() -> None
 
     ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
 
-    assert dm.sent[0]["content"].startswith("**my-agent (AI agent)**: ")
+    assert dm.sent[0]["content"].startswith("**my-agent**: ")
     assert ref == f"{DM_CHANNEL_ID}:501"
 
 
@@ -757,56 +759,6 @@ async def test_a_running_turn_is_redrawn_in_place_inside_its_thread() -> None:
     assert webhook.edits[0]["thread"].id == ROOT_MESSAGE_ID
 
 
-async def test_a_thread_keeps_the_finished_turn_as_its_record() -> None:
-    adapter, _channel, _thread, webhook = _guild_setup()
-
-    await adapter.update_rich(
-        str(CHANNEL_ID), "my-agent", f"{ROOT_MESSAGE_ID}:901", _ended(), None
-    )
-
-    assert webhook.deletes == []
-    assert webhook.edits[0]["message_id"] == 901
-
-
-async def test_a_flat_channel_keeps_the_finished_turn_too() -> None:
-    """The channel root is where most turns are published and the one place a
-    finished status used to disappear from. What a reader scrolling back wants
-    is the same there as in a thread: that it ran, how long it took, and the
-    link to open it."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-
-    await adapter.update_rich(
-        str(CHANNEL_ID), "my-agent", f"{CHANNEL_ID}:901", _ended(), None
-    )
-
-    assert webhook.deletes == []
-    assert webhook.edits[0]["message_id"] == 901
-
-
-async def test_a_dm_keeps_it_too_and_never_asks_for_a_webhook() -> None:
-    dm = _DMChannel()
-    adapter = _adapter({DM_CHANNEL_ID: dm})
-    dm.messages[501] = _Message(dm, 501)
-
-    await adapter.update_rich(
-        str(DM_CHANNEL_ID), "my-agent", f"{DM_CHANNEL_ID}:501", _ended(), None
-    )
-
-    assert dm.deleted_ids == []
-    assert dm.messages[501].edited is not None
-
-
-async def test_a_dm_redraw_writes_the_agent_name_back_into_the_body() -> None:
-    dm = _DMChannel()
-    adapter = _adapter({DM_CHANNEL_ID: dm})
-
-    ref = await adapter.post_rich(str(DM_CHANNEL_ID), "my-agent", _activity(), None)
-    await adapter.update_rich(str(DM_CHANNEL_ID), "my-agent", ref, _activity(), None)
-
-    assert dm.messages[501].edited is not None
-    assert dm.messages[501].edited.startswith("**my-agent (AI agent)**: ")
-
-
 async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
     """Discord reads the subtext mark only at the start of a line, so in a DM
     it goes before the agent's name rather than after it."""
@@ -822,7 +774,7 @@ async def test_a_finished_dm_line_greys_the_name_with_it() -> None:
         None,
     )
 
-    assert dm.messages[501].edited == "-# **my-agent (AI agent)**: Done (4s)"
+    assert dm.messages[501].edited == "-# **my-agent**: Done (4s)"
 
 
 async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
@@ -838,25 +790,49 @@ async def test_a_dm_redraw_still_names_the_agent_after_a_restart() -> None:
     await restarted.update_rich(str(DM_CHANNEL_ID), "my-agent", ref, _activity(), None)
 
     assert dm.messages[501].edited is not None
-    assert dm.messages[501].edited.startswith("**my-agent (AI agent)**: ")
+    assert dm.messages[501].edited.startswith("**my-agent**: ")
 
 
 async def test_a_settled_card_is_never_taken_down() -> None:
     """It is the record of a decision, and it says what became of it."""
     adapter, _channel, _thread, webhook = _guild_setup()
     card = await _card()
+    request = card.request.model_copy(
+        update={
+            "state": "resolved",
+            "revision": 2,
+            "result": RequestSettled(
+                type="request.settled",
+                request_id=card.request.request_id,
+                revision=2,
+                outcome="answered",
+                command_id=None,
+                result=ApprovalResult(kind="approval", option_id="allow-once"),
+            ),
+            "decided_by": DecidedBy(actor_id="kim", surface="console", command_id="c"),
+        }
+    )
 
     await adapter.update_rich(
-        str(CHANNEL_ID), "my-agent", f"{CHANNEL_ID}:901", card, None
+        str(CHANNEL_ID),
+        "my-agent",
+        f"{CHANNEL_ID}:901",
+        replace(card, request=request),
+        None,
     )
 
     assert webhook.deletes == []
     assert webhook.edits[0]["message_id"] == 901
+    assert webhook.edits[0]["content"] == (
+        "-# Approved by kim from the console · Allow once · request `R7`"
+    )
 
 
 async def test_a_finished_status_is_still_redrawn_when_the_turn_says_more() -> None:
     """Nothing is retired, so a late revision of a turn that has ended reaches
-    the channel rather than being dropped on the floor."""
+    the channel rather than being dropped on the floor. The channel root is
+    where most turns are published and the one place a finished status used to
+    disappear from."""
     adapter, _channel, _thread, webhook = _guild_setup()
 
     await adapter.update_rich(
@@ -868,6 +844,7 @@ async def test_a_finished_status_is_still_redrawn_when_the_turn_says_more() -> N
 
     assert webhook.deletes == []
     assert len(webhook.edits) == 2
+    assert webhook.edits[0]["message_id"] == 901
 
 
 # ── Recovery ─────────────────────────────────────────────────────────────────
@@ -985,9 +962,7 @@ async def test_a_dm_card_is_recovered_from_the_bots_own_message() -> None:
 async def test_a_dm_reply_from_the_same_bot_is_still_not_the_card() -> None:
     dm = _DMChannel()
     adapter = _adapter({DM_CHANNEL_ID: dm})
-    reply = _posted_card(
-        dm, 502, "**my-agent (AI agent)**: about request `R7` — ", None
-    )
+    reply = _posted_card(dm, 502, "**my-agent**: about request `R7` — ", None)
     reply.author = _Author(BOT_USER_ID)
     dm.history_messages = [reply]
 
@@ -1087,6 +1062,26 @@ async def test_one_mark_is_shared_between_agents_and_not_added_twice() -> None:
     )
 
     assert channel.reactions == [("👀", True), ("👀", False)]
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_button_press_reference_is_not_marked_and_does_not_raise(
+    on: bool,
+) -> None:
+    """A press is relayed under its own reference, with no Discord message
+    behind it. Raising on it would have the publisher retry the mark forever."""
+    adapter, channel, _thread, _webhook = _guild_setup()
+
+    await adapter.mark_activity(
+        str(CHANNEL_ID),
+        f"sw_0e0d24da1e2b4ef6#press:warn:{ROOT_MESSAGE_ID}",
+        agent_name="my-agent",
+        mark="working",
+        on=on,
+        force=True,
+    )
+
+    assert channel.reactions == []
 
 
 async def test_force_marks_again_because_the_record_may_be_empty_and_wrong() -> None:

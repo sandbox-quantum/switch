@@ -7,13 +7,13 @@ import {
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { useAuth } from "../../data/AuthContext";
-import {
-  fetchDecisionSettings,
-  fetchDefaultRouting,
-  testDecisionSettings,
-  updateDecisionSettings,
-  updateDefaultRouting,
-} from "../../data/api";
+import { workspaceClient } from "../../data/clients";
+
+const fetchDecisionSettings = (...args: Parameters<typeof workspaceClient.decisionSettings>) => workspaceClient.decisionSettings(...args);
+const fetchDefaultRouting = (...args: Parameters<typeof workspaceClient.defaultRouting>) => workspaceClient.defaultRouting(...args);
+const testDecisionSettings = (...args: Parameters<typeof workspaceClient.testDecisionSettings>) => workspaceClient.testDecisionSettings(...args);
+const updateDecisionSettings = (...args: Parameters<typeof workspaceClient.updateDecisionSettings>) => workspaceClient.updateDecisionSettings(...args);
+const updateDefaultRouting = (...args: Parameters<typeof workspaceClient.updateDefaultRouting>) => workspaceClient.updateDefaultRouting(...args);
 
 function describe(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
@@ -39,7 +39,7 @@ export default function MessageRoutingPage() {
   if (!capabilities.administersWorkspace) {
     return (
       <Box>
-        <Typography variant="h5" mb={3}>
+        <Typography variant="h5" sx={{ mb: 3 }}>
           Message routing
         </Typography>
         <Alert variant="warning">
@@ -51,7 +51,7 @@ export default function MessageRoutingPage() {
 
   return (
     <Box>
-      <Typography variant="h5" mb={1}>
+      <Typography variant="h5" sx={{ mb: 1 }}>
         Message routing
       </Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 3 }}>

@@ -136,7 +136,10 @@ describe('switch-buddy while the account is being deleted', () => {
     expect(rpc.managedAgents.list).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      request.resolve({ stopped: [], failed: [], unconfirmed: [], machine: false });
+      request.resolve({
+        finished: true,
+        stopped: { stopped: [], failed: [], unconfirmed: [], machine: false },
+      });
       await deleting;
     });
     await listChanged();

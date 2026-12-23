@@ -23,6 +23,7 @@ What these pin, each the reason the router exists:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
 from typing import Any
 
@@ -52,8 +53,9 @@ from switch_core.db.models import (
 from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery import router as router_module
-from switch_core.delivery.addressing import ADDRESSING_DENIED_MESSAGE
+from switch_core.delivery.conversation import ConversationSettings
 from switch_core.delivery.router import MessageRouter
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.transport.postgres import new_event_id
@@ -149,7 +151,11 @@ class TestTwoProcesses:
         refusals = await said_by(session_factory, room, strict_client)
         assert len(notices) == 1, [n.body for n in notices]
         assert len(refusals) == 1, [r.body for r in refusals]
-        assert ADDRESSING_DENIED_MESSAGE in (refusals[0].body or "")
+        # In a room no messaging app carries, the owner is asked by name.
+        assert "You can't talk to me in this room: my owner, @owner-" in (
+            refusals[0].body or ""
+        )
+        assert "do you want to let @" in (refusals[0].body or "")
         # The other process was asked nothing.
         assert asked_there == []
 
@@ -197,6 +203,53 @@ class TestTwoProcesses:
         assert len(greetings) == 1
         assert "@newcomer" in (greetings[0].body or "")
         assert asked_there == []
+
+    @pytest.mark.parametrize(
+        ("routing", "says"),
+        [
+            (
+                RoutingMode.FOLLOW_UPS,
+                "Hi! I'm newcomer. While it's just you and me here, write here "
+                "and I'll answer, no need to tag me. Once others join, tag "
+                "@newcomer.",
+            ),
+            (RoutingMode.MENTIONS_ONLY, None),
+        ],
+    )
+    async def test_an_arrival_s_greeting_says_whether_it_needs_a_tag(
+        self,
+        session_factory: SessionFactory,
+        routing: RoutingMode,
+        says: str | None,
+    ) -> None:
+        """Read as the arrival is written: the room's only agent, with nobody
+        else here, needs no tag unless the room is Mentions only."""
+        here = process_on(
+            session_factory,
+            conversation=ConversationSettings(
+                window_seconds=300, default_routing=routing
+            ),
+        )
+        room = await make_room(session_factory)
+        newcomer, newcomer_client = await make_agent(session_factory, "newcomer")
+        async with tenant_session(session_factory, room.tenant_id) as session:
+            await RoomStore().add_agents(session, room.id, [newcomer.id])
+            await session.commit()
+
+        await here.provisioning.invite_to_room(
+            room.transport_room_id, newcomer_client.transport_user_id
+        )
+        await here.idle()
+
+        greetings = [
+            g.body or "" for g in await said_by(session_factory, room, newcomer_client)
+        ]
+        assert len(greetings) == 1
+        if says is None:
+            assert "@newcomer" in greetings[0]
+            assert "no need to tag" not in greetings[0]
+        else:
+            assert greetings == [says]
 
     async def test_a_removal_written_by_one_process_is_let_go_of_in_the_other(
         self, session_factory: SessionFactory
@@ -277,7 +330,7 @@ class TestTwoProcesses:
                 running=True,
             )
         )
-        presence.set_rooms(agent.id, {first.id})
+        presence.rooms_read(agent.id, {first.id}, presence.room_mark())
 
         await here.provisioning.invite_to_room(
             second.transport_room_id, client.transport_user_id
@@ -288,6 +341,64 @@ class TestTwoProcesses:
         await add_member(session_factory, third, client, agent=agent)
         await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
         assert presence.rooms(agent.id) == {first.id, second.id, third.id}
+
+    async def test_a_recheck_that_read_before_a_leave_does_not_undo_it(
+        self, session_factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The re-check reads the agent's memberships; the agent leaves a
+        room and this process takes the room off its controller; then the
+        re-check applies what it read, which still has the room. The room
+        must stay off: no signal would come to take it off again."""
+        there = process_on(session_factory)
+        kept = await make_room(session_factory, "kept")
+        left = await make_room(session_factory, "left")
+        agent, client = await make_agent(session_factory, "managed")
+        for room in (kept, left):
+            await add_member(session_factory, room, client, agent=agent)
+        presence = there.connections.controllers
+        presence.bind(
+            Binding(
+                agent_id=agent.id,
+                controller_id="controller-1",
+                tenant_id=TENANT_ZERO_ID,
+                controller_name="machine",
+                running=True,
+            )
+        )
+        presence.rooms_read(agent.id, {kept.id, left.id}, presence.room_mark())
+        services = there.router.services
+        leaving: list[bool] = []
+
+        def read_then_leave() -> AsyncSession:
+            session = services.session_factory()
+            execute = session.execute
+
+            async def executed(*args: Any, **kwargs: Any) -> Any:
+                result = await execute(*args, **kwargs)
+                if not leaving:
+                    leaving.append(True)
+                    # As a removal here does once it has committed.
+                    async with tenant_session(
+                        services.session_factory, TENANT_ZERO_ID
+                    ) as other:
+                        await RoomStore().remove_client(other, client.id, left.id)
+                        await other.commit()
+                    presence.room_left(agent.id, left.id)
+                return result
+
+            session.execute = executed  # type: ignore[method-assign]
+            return session
+
+        monkeypatch.setattr(
+            there.router,
+            "services",
+            dataclasses.replace(services, session_factory=read_then_leave),
+        )
+
+        await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
+
+        assert leaving
+        assert presence.rooms(agent.id) == {kept.id}
 
     async def test_a_missed_signal_is_made_up_by_the_recheck(
         self, session_factory: SessionFactory
@@ -341,7 +452,8 @@ class TestTwoProcesses:
                 running=True,
             )
         )
-        there.connections.controllers.set_rooms(agent.id, {room.id})
+        presence = there.connections.controllers
+        presence.rooms_read(agent.id, {room.id}, presence.room_mark())
 
         with statement_counts.scope("recheck") as recheck:
             await there.router.recheck_agent_rooms(TENANT_ZERO_ID)

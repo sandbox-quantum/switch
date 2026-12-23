@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { knownPasteMethods, serviceConnectionsSchema } from './connection-catalog';
+import {
+  connectionAgentsSchema,
+  knownPasteMethods,
+  serviceConnectionsSchema,
+} from './connection-catalog';
 
 const entry = {
   slug: 'example',
@@ -14,6 +18,36 @@ const entry = {
 };
 
 describe('the service connections answer', () => {
+  it('reads a custom connector that takes no credentials, and none on a catalogue one', () => {
+    const custom = {
+      audience: 'workspace',
+      added_by: { id: 'u2', name: 'Grace' },
+      added_at: '2026-12-01T10:00:00Z',
+      url: 'https://mcp.acme.example/mcp',
+      header_name: null,
+      header_prefix: null,
+      icon_data_url: 'data:image/png;base64,AAAA',
+      can_edit: false,
+      can_change_audience: false,
+    };
+    const [added, catalogue] = serviceConnectionsSchema.parse({
+      connections: [
+        {
+          ...entry,
+          slug: 'custom-0a1b2c3d',
+          auth_type: 'none',
+          links: { documentation: 'https://docs.acme.example' },
+          custom,
+        },
+        entry,
+      ],
+    }).connections;
+    expect(added.auth_type).toBe('none');
+    expect(added.custom).toEqual(custom);
+    expect(added.links).toEqual({ documentation: 'https://docs.acme.example' });
+    expect(catalogue.custom).toBeNull();
+  });
+
   it('reads how a connection was made and what was picked to make it', () => {
     const [connection] = serviceConnectionsSchema.parse({
       connections: [{ ...entry, method: 'oauth', choices: { site: 'eu.example.com' } }],
@@ -131,5 +165,28 @@ describe('the paste methods this Console offers', () => {
         { ...keys, method: 'token', expires: 'vendor' },
       ])
     ).toEqual([{ ...keys, method: 'token', expires: 'vendor' }]);
+  });
+});
+
+describe('connectionAgentsSchema', () => {
+  it("keeps what an agent's grant went without, and where that is added", () => {
+    const withheld = {
+      permission: 'issues',
+      level: 'write',
+      given: null,
+      missing_from: 'app',
+      account: 'example-org',
+      url: 'https://github.com/organizations/example-org/settings/apps/switch',
+    };
+    const [agent] = connectionAgentsSchema.parse([
+      {
+        agent_id: 'a1',
+        name: 'helper',
+        granted: true,
+        grant: { access: 'write', resources: {}, withheld_permissions: [withheld] },
+        addressing_open: false,
+      },
+    ]);
+    expect(agent.grant?.withheld_permissions).toEqual([withheld]);
   });
 });

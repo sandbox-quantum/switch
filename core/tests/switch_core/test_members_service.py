@@ -295,6 +295,33 @@ class TestInvitations:
         assert len(invitations) == 150
         assert pages == ["100@0", "100@100"]
 
+    async def test_a_pending_invitation_carries_its_accept_link(self) -> None:
+        link = "https://rooms.example.test/invite?invitation_token=tok"
+        answered = {**_invitation(1), "accept_invitation_url": link}
+
+        invitation = await _service(
+            lambda request: httpx.Response(201, json=answered)
+        ).invite(TOKEN, "person1@example.test", "viewer")
+
+        assert invitation.accept_url == link
+
+    @pytest.mark.parametrize(
+        "link",
+        [None, "", 7, "javascript:alert(1)", "mailto:x@example.test", "https://"],
+    )
+    async def test_no_link_or_one_that_is_no_web_address_is_left_out(
+        self, link: object
+    ) -> None:
+        answered = _invitation(1)
+        if link is not None:
+            answered["accept_invitation_url"] = link
+
+        invitation = await _service(
+            lambda request: httpx.Response(201, json=answered)
+        ).invite(TOKEN, "person1@example.test", "viewer")
+
+        assert invitation.accept_url is None
+
     async def test_an_unreadable_invitation_is_unavailable(self) -> None:
         broken = _invitation(1)
         del broken["email"]

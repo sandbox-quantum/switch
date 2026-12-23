@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -10,12 +11,15 @@ from switch_core import room_service
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import ChannelCreationUnsupported
 from switch_core.room_service import RoomCreateConfig, RoomService
+from switch_core.tenant_context import tenant_scope
 
 
 @pytest.fixture(autouse=True)
-def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """These fakes bind no tenant; the room quota is tested in test_quotas."""
     monkeypatch.setattr(room_service, "require_room_room", AsyncMock())
+    with tenant_scope("room-tenant"):
+        yield
 
 
 # A DM room is a 1:1 "direct" room provisioned outbound onto a bridge (on Slack,
@@ -38,22 +42,28 @@ def _dm_config(*, agent_ids: list[str], user_names: list[str]) -> RoomCreateConf
 # ── 1:1 validation ───────────────────────────────────────────────────────────
 
 
-def test_validate_dm_room_rejects_multiple_agents() -> None:
-    cfg = _dm_config(agent_ids=["a1", "a2"], user_names=["u1"])
-    with pytest.raises(ValueError, match="exactly one agent"):
-        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ["a1", "a2"])
-
-
-def test_validate_dm_room_rejects_multiple_users() -> None:
-    cfg = _dm_config(agent_ids=["a1"], user_names=["u1", "u2"])
-    with pytest.raises(ValueError, match="exactly one user"):
-        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ["a1"])
-
-
-def test_validate_dm_room_rejects_zero_users() -> None:
-    cfg = _dm_config(agent_ids=["a1"], user_names=[])
-    with pytest.raises(ValueError, match="exactly one user"):
-        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ["a1"])
+@pytest.mark.parametrize(
+    ("agent_ids", "user_names", "ids", "match"),
+    [
+        pytest.param(
+            ["a1", "a2"],
+            ["u1"],
+            ["a1", "a2"],
+            "exactly one agent",
+            id="multiple-agents",
+        ),
+        pytest.param(
+            ["a1"], ["u1", "u2"], ["a1"], "exactly one user", id="multiple-users"
+        ),
+        pytest.param(["a1"], [], ["a1"], "exactly one user", id="zero-users"),
+    ],
+)
+def test_validate_dm_room_rejects(
+    agent_ids: list[str], user_names: list[str], ids: list[str], match: str
+) -> None:
+    cfg = _dm_config(agent_ids=agent_ids, user_names=user_names)
+    with pytest.raises(ValueError, match=match):
+        RoomService._validate_dm_room(object.__new__(RoomService), cfg, ids)
 
 
 def test_validate_dm_room_accepts_one_to_one() -> None:
@@ -139,6 +149,7 @@ class _FakeBridgeStore:
     async def get(self, session: Any, bridge_id: str) -> Any:
         return SimpleNamespace(
             id=bridge_id,
+            tenant_id="room-tenant",
             type="fake",
             display_name=bridge_id,
             channel_creation_enabled=self._enabled,

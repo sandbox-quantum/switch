@@ -1,7 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { Environment, SwitchEnv } from '../core/env.ts';
+import {
+  type Environment,
+  type HarnessAgentType,
+  stripTrailingSlash,
+  type SwitchEnv,
+} from '../core/env.ts';
 import { assertAllowed } from '../core/guard.ts';
 import type { IssuedSecrets } from '../core/secrets.ts';
 
@@ -75,6 +80,7 @@ export interface ManagedAgentDefinition {
 export interface AgentSummary {
   id: string;
   name: string;
+  displayName: string | null;
   createdAt: string;
 }
 
@@ -156,6 +162,61 @@ export function eventText(event: AgentEvent): string {
 }
 
 /** What a route answered to a probe: its status, and what it said its body was. */
+/** How a held-open stream ended: the server ended it, or this client did. */
+export interface StreamEnd {
+  by: 'server' | 'client';
+  /** A socket's close code; absent for a server-sent-events stream. */
+  code?: number;
+}
+
+/** A stream or socket held open by the harness. */
+export interface OpenStream {
+  ended: Promise<StreamEnd>;
+  close(): void;
+}
+
+/** A frame a held socket sent (`{event, data}`, with an `id` on an agent's events). */
+export interface SocketFrame {
+  event: string;
+  data: Record<string, unknown>;
+  id?: string | number;
+}
+
+/**
+ * A connection socket, an agent's or a controller's, held open and answering
+ * pings, so it stays connected until it is closed or the server ends it.
+ */
+export interface HeldSocket {
+  /** The `connection_state` frame the socket opened with. */
+  state: Record<string, unknown>;
+  /** Every frame received, the opening one included, in order. */
+  frames: SocketFrame[];
+  ended: Promise<StreamEnd>;
+  close(): void;
+}
+
+/** A socket the server refused with a `refused` frame. */
+export class SocketRefused extends Error {
+  readonly detail: Record<string, unknown>;
+
+  constructor(path: string, detail: Record<string, unknown>) {
+    super(`${path} refused: ${JSON.stringify(detail)}`);
+    this.detail = detail;
+  }
+}
+
+/** A controller enrolled by the harness, with its access token. */
+export interface EnrolledController {
+  id: string;
+  accessToken: string;
+}
+
+/** A controller connection opened, for its socket to attach to. */
+export interface ControllerConnection {
+  connectionId: string;
+  generation: number;
+}
+
 export interface RouteProbe {
   status: number;
   contentType: string;
@@ -327,6 +388,18 @@ export interface Erasure {
   error: string | null;
 }
 
+/** What the `invite_to_workspace` agent operation returns. */
+export interface WorkspaceInvite {
+  id: string;
+  link: string;
+  email: string | null;
+  email_delivery: 'sent' | 'not_configured' | 'failed' | 'not_requested';
+  role: string;
+  expires_at: string;
+  uses_remaining: number;
+  workspace: string;
+}
+
 export class SwitchClient {
   private readonly apiUrl: string;
   /** The deployment-wide registration key; agents it registers belong to a bootstrap account. */
@@ -428,6 +501,250 @@ export class SwitchClient {
     return this.probe(method, path, await this.gatewayLogin());
   }
 
+  /**
+   * A gateway server-sent-events stream, opened with this client's session
+   * and held open until the server ends it or `close` is called. Resolves
+   * once the stream says `ready`, so it is known to be serving.
+   */
+  async openEventStream(path: string): Promise<OpenStream> {
+    assertAllowed(this.environment, 'GET', path);
+    const abort = new AbortController();
+    const response = await fetch(`${this.apiUrl}${path}`, {
+      headers: {
+        Accept: 'text/event-stream',
+        Cookie: await this.gatewayLogin(),
+        ...this.requestId(),
+      },
+      redirect: 'manual',
+      signal: abort.signal,
+    });
+    if (!response.ok || response.body === null) {
+      throw new SwitchHttpError('GET', path, response.status, await response.text());
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let read = '';
+    while (!/^event: ready$/m.test(read)) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error(`${path} ended before it said it was ready`);
+      read += value;
+    }
+    const ended = (async (): Promise<StreamEnd> => {
+      try {
+        while (!(await reader.read()).done) {
+          // Frames after `ready` are not read: only the end matters here.
+        }
+        return { by: 'server' };
+      } catch (error) {
+        if (abort.signal.aborted) return { by: 'client' };
+        throw error;
+      }
+    })();
+    return { ended, close: () => abort.abort() };
+  }
+
+  /**
+   * The change socket (`WS /gateway/changes/ws`), opened with this client's
+   * session and answering its pings, so only the server ends it. Resolves
+   * once the socket says `hello`.
+   */
+  async openChangeSocket(): Promise<OpenStream> {
+    const path = '/gateway/changes/ws';
+    assertAllowed(this.environment, 'GET', path);
+    const url = new URL(`${this.apiUrl}${path}`);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    // Node's WebSocket (undici) takes request headers, which the DOM type
+    // does not declare: a cookie is how the gateway authenticates a socket.
+    const Socket = WebSocket as unknown as new (
+      url: string,
+      init: { headers: Record<string, string> }
+    ) => WebSocket;
+    const socket = new Socket(url.toString(), {
+      headers: { Cookie: await this.gatewayLogin(), ...this.requestId() },
+    });
+    let closedByClient = false;
+    const ended = new Promise<StreamEnd>((resolve) => {
+      socket.addEventListener('close', (event) =>
+        resolve({ by: closedByClient ? 'client' : 'server', code: event.code })
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('message', (event) => {
+        const frame = JSON.parse(String(event.data)) as { event: string };
+        if (frame.event === 'hello') resolve();
+        if (frame.event === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
+      });
+      socket.addEventListener('error', () => reject(new Error(`${path} would not open`)));
+      void ended.then((end) => reject(new Error(`${path} closed (${end.code}) before hello`)));
+    });
+    return {
+      ended,
+      close: () => {
+        closedByClient = true;
+        socket.close();
+      },
+    };
+  }
+
+  /**
+   * Open the agent's connection socket (`WS /agents/{id}/connection/ws`) with
+   * its API key, as connection `connectionId` (reused to reconnect), claiming
+   * `rooms` before its stream starts. Answers every ping, so only the server
+   * or `close` ends it. Resolves on the opening `connection_state` frame;
+   * rejects if the server refuses the socket or closes it first.
+   */
+  async openAgentSocket(
+    agent: RegisteredAgent,
+    connectionId: string,
+    rooms: readonly string[]
+  ): Promise<HeldSocket> {
+    const query: Record<string, string> = {
+      connection_id: connectionId,
+      scope: 'single',
+      filter: 'addressed',
+    };
+    if (rooms.length > 0) query.rooms = rooms.join(',');
+    return this.holdSocket(
+      `/agents/${agent.id}/connection/ws`,
+      query,
+      { Authorization: `Bearer ${agent.apiKey}` },
+      { type: 'pong' }
+    );
+  }
+
+  /**
+   * Enroll a Switch Console controller for the signed-in admin, as Console
+   * does, and exchange its credential for an access token.
+   */
+  async enrollController(name: string): Promise<EnrolledController> {
+    const enrolled = await this.gateway<{ controller_id: string; credential: string }>(
+      'POST',
+      '/management/controllers',
+      {
+        name,
+        kind: 'console',
+        platform: { os: 'linux', arch: 'x64', os_version: '6.1.0' },
+        version: '0.1.0',
+      }
+    );
+    const token = await this.request<{ access_token: string }>(
+      'POST',
+      `/v1/management/controllers/${enrolled.controller_id}/token`,
+      { body: { credential: enrolled.credential } }
+    );
+    return { id: enrolled.controller_id, accessToken: token.access_token };
+  }
+
+  /** `DELETE /gateway/management/controllers/{id}`: revoke the controller. */
+  async revokeController(controllerId: string): Promise<void> {
+    await this.gateway('DELETE', `/management/controllers/${controllerId}`);
+  }
+
+  /**
+   * The status `GET /v1/management/controllers/{id}/assignment` answers with,
+   * as the controller: 200 while its token stands, 401 once it is revoked.
+   */
+  async controllerAssignmentStatus(controller: EnrolledController): Promise<number> {
+    try {
+      await this.request('GET', `/v1/management/controllers/${controller.id}/assignment`, {
+        token: controller.accessToken,
+      });
+      return 200;
+    } catch (error) {
+      if (!(error instanceof SwitchHttpError)) throw error;
+      return error.status;
+    }
+  }
+
+  /** The admin's controllers as the gateway lists them: `state` is `online`, `offline`, `unknown` or `revoked`. */
+  async controllers(): Promise<{ id: string; state: string }[]> {
+    return this.gateway('GET', '/management/controllers');
+  }
+
+  /**
+   * `POST /v1/controllers/{id}/connection`: open the controller's connection,
+   * taking over any it had, wherever that is held.
+   */
+  async openControllerConnection(controller: EnrolledController): Promise<ControllerConnection> {
+    const opened = await this.request<{ connection_id: string; generation: number }>(
+      'POST',
+      `/v1/controllers/${controller.id}/connection`,
+      { token: controller.accessToken, body: { cursors: {} } }
+    );
+    return { connectionId: opened.connection_id, generation: opened.generation };
+  }
+
+  /**
+   * Attach the controller's socket (`WS /v1/controllers/{id}/connection/ws`)
+   * to an opened connection, answering every ping with its beat. Resolves on
+   * the opening `connection_state` frame; rejects if the attach is refused.
+   */
+  async openControllerSocket(
+    controller: EnrolledController,
+    connection: ControllerConnection
+  ): Promise<HeldSocket> {
+    return this.holdSocket(
+      `/v1/controllers/${controller.id}/connection/ws`,
+      { connection_id: connection.connectionId, generation: String(connection.generation) },
+      { Authorization: `Bearer ${controller.accessToken}` },
+      { type: 'pong', cursors: {} }
+    );
+  }
+
+  /**
+   * A WebSocket that answers each `ping` frame with `pong`, recording every
+   * frame. Resolves on its opening `connection_state` frame; rejects on a
+   * `refused` frame, or if it closes or fails first.
+   */
+  private async holdSocket(
+    path: string,
+    query: Record<string, string>,
+    headers: Record<string, string>,
+    pong: Record<string, unknown>
+  ): Promise<HeldSocket> {
+    assertAllowed(this.environment, 'GET', path);
+    const url = new URL(`${this.apiUrl}${path}`);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    const Socket = WebSocket as unknown as new (
+      url: string,
+      init: { headers: Record<string, string> }
+    ) => WebSocket;
+    const socket = new Socket(url.toString(), {
+      headers: { ...headers, ...this.requestId() },
+    });
+    const frames: SocketFrame[] = [];
+    let closedByClient = false;
+    const ended = new Promise<StreamEnd>((resolve) => {
+      socket.addEventListener('close', (event) =>
+        resolve({ by: closedByClient ? 'client' : 'server', code: event.code })
+      );
+    });
+    const state = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      socket.addEventListener('message', (event) => {
+        const frame = JSON.parse(String(event.data)) as SocketFrame;
+        frames.push(frame);
+        if (frame.event === 'ping') socket.send(JSON.stringify(pong));
+        if (frame.event === 'connection_state') resolve(frame.data);
+        if (frame.event === 'refused') {
+          reject(new SocketRefused(path, frame.data));
+        }
+      });
+      socket.addEventListener('error', () => reject(new Error(`${path} would not open`)));
+      void ended.then((end) =>
+        reject(new Error(`${path} closed (${end.code}) before its connection_state`))
+      );
+    });
+    return {
+      state,
+      frames,
+      ended,
+      close: () => {
+        closedByClient = true;
+        socket.close();
+      },
+    };
+  }
+
   private async probe(method: string, path: string, cookie: string | null): Promise<RouteProbe> {
     if (method === 'WS') return this.upgradeProbe(path, cookie);
     assertAllowed(this.environment, method, path);
@@ -513,6 +830,30 @@ export class SwitchClient {
       this.issued
     );
     other.tagging = this.tagging;
+    return other;
+  }
+
+  /**
+   * The same client, sending every request straight to replica `replica` of a
+   * two-replica stack, which serves on port `8000 + replica`
+   * (`scripts/replica.sh`), instead of through HAProxy. Shares the session,
+   * the record of issued credentials and the request tagging.
+   */
+  at(replica: 1 | 2): SwitchClient {
+    const url = new URL(this.apiUrl);
+    url.port = String(8000 + replica);
+    const other = new SwitchClient(
+      {
+        apiUrl: stripTrailingSlash(url.toString()),
+        agentRegistrationToken: this.registrationToken,
+        gatewayAdminEmail: this.adminEmail,
+        gatewayAdminPassword: this.adminPassword,
+      },
+      this.environment,
+      this.issued
+    );
+    other.tagging = this.tagging;
+    other.gatewayCookie = this.gatewayCookie;
     return other;
   }
 
@@ -797,6 +1138,45 @@ export class SwitchClient {
   }
 
   /**
+   * `GET /gateway/tenants/{tenant_id}/invitations` — the workspace's
+   * invitations, as Invite people lists them; its admins only.
+   */
+  async workspaceInvitations(tenantId: string): Promise<
+    {
+      id: string;
+      role: string;
+      email: string | null;
+      uses_remaining: number;
+      revoked_at: string | null;
+    }[]
+  > {
+    return this.gateway('GET', `/tenants/${encodeURIComponent(tenantId)}/invitations`);
+  }
+
+  /** `DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}` — revoke one; its admins only. */
+  async revokeInvitation(tenantId: string, invitationId: string): Promise<void> {
+    await this.gateway(
+      'DELETE',
+      `/tenants/${encodeURIComponent(tenantId)}/invitations/${encodeURIComponent(invitationId)}`
+    );
+  }
+
+  /**
+   * The `invite_to_workspace` agent operation. The link it returns carries
+   * the invitation's token, a bearer credential, so it goes to the run's
+   * issued secrets.
+   */
+  async inviteToWorkspace(
+    agent: RegisteredAgent,
+    args: { email?: string; expires_in_days?: number; uses?: number }
+  ): Promise<WorkspaceInvite> {
+    const invite = await this.callOperation<WorkspaceInvite>(agent, 'invite_to_workspace', args);
+    const token = new URL(invite.link).hash.replace(/^#token=/, '');
+    if (token) this.issued.record(token);
+    return invite;
+  }
+
+  /**
    * `POST /gateway/invitations/accept` — join the invitation's workspace. The
    * server re-mints the session into it, so from here on this client acts
    * there, and signing in again selects it.
@@ -988,6 +1368,14 @@ export class SwitchClient {
     return this.gateway('PUT', `/rooms/${roomId}/auto-route`, body);
   }
 
+  /** `PUT /gateway/rooms/{room_id}/routing`: set the room's message routing mode. */
+  async setRoomRouting(
+    roomId: string,
+    mode: 'auto_route' | 'follow_ups' | 'mentions_only' | 'default'
+  ): Promise<Record<string, unknown>> {
+    return this.gateway('PUT', `/rooms/${roomId}/routing`, { mode });
+  }
+
   /** `PATCH /gateway/rooms/{room_id}`: change who can read the room. */
   async setRoomReadVisibility(
     roomId: string,
@@ -1056,6 +1444,20 @@ export class SwitchClient {
 
   async deleteDocument(documentId: string): Promise<void> {
     await this.gateway('DELETE', `/documents/${documentId}`);
+  }
+
+  /** `POST /gateway/skills` — a private skill, owned by the signed-in user. */
+  async createSkill(params: {
+    title: string;
+    slug: string;
+    description: string;
+    content: string;
+  }): Promise<{ id: string }> {
+    return this.gateway<{ id: string }>('POST', '/skills', params);
+  }
+
+  async deleteSkill(skillId: string): Promise<void> {
+    await this.gateway('DELETE', `/skills/${skillId}`);
   }
 
   /** `POST /gateway/rooms/{room_id}/documents/{document_id}` — attach a library document to a room. */
@@ -1201,6 +1603,11 @@ export class SwitchClient {
     if (!statuses || typeof statuses !== 'object') return null;
     const status = (statuses as Record<string, unknown>)[agentId];
     return typeof status === 'string' ? status : null;
+  }
+
+  /** `DELETE /gateway/rooms/{room}/agents/{agent}`: take an agent out of a room. */
+  async removeAgentFromRoom(roomId: string, agentId: string): Promise<void> {
+    await this.gateway('DELETE', `/rooms/${roomId}/agents/${agentId}`);
   }
 
   /**
@@ -1374,6 +1781,78 @@ export class SwitchClient {
     return body.code;
   }
 
+  /**
+   * `POST /gateway/collaborations/setup/zulip/server` — what the Zulip at
+   * `serverUrl` says about itself, which the guided setup asks before anyone
+   * makes a bot. Stores nothing. Admin only.
+   */
+  async checkZulipServer(serverUrl: string): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/collaborations/setup/zulip/server', { server_url: serverUrl });
+  }
+
+  /**
+   * `POST /gateway/collaborations/setup/zulip/check` — whether a Zulip bot's
+   * email and key work, its owner and the turn mode. Stores nothing. Admin
+   * only.
+   */
+  async checkZulipBot(bot: {
+    serverUrl: string;
+    botEmail: string;
+    apiKey: string;
+  }): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/collaborations/setup/zulip/check', {
+      server_url: bot.serverUrl,
+      bot_email: bot.botEmail,
+      api_key: bot.apiKey,
+    });
+  }
+
+  /**
+   * `POST /gateway/collaborations/setup/zulip/account` — whether a person's
+   * Zulip account can make the Switch bot, their name and the turn mode.
+   * Stores nothing. Admin only.
+   */
+  async checkZulipAccount(account: {
+    serverUrl: string;
+    email: string;
+    apiKey: string;
+  }): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/collaborations/setup/zulip/account', {
+      server_url: account.serverUrl,
+      email: account.email,
+      api_key: account.apiKey,
+    });
+  }
+
+  /**
+   * `POST /gateway/collaborations` — connect a messaging app with the
+   * settings given, neither the default nor allowed to create channels.
+   * Admin only.
+   */
+  async connectMessagingApp(
+    bridgeType: string,
+    displayName: string,
+    connectionConfig: Record<string, unknown>
+  ): Promise<Record<string, unknown> & { bridge_id: string }> {
+    return this.gateway('POST', '/collaborations', {
+      bridge_type: bridgeType,
+      display_name: displayName,
+      connection_config: connectionConfig,
+      set_as_default: false,
+      channel_creation_enabled: false,
+    });
+  }
+
+  /** `DELETE /gateway/collaborations/{bridge_id}`, rooms on it and all. Admin only. */
+  async deleteMessagingApp(bridgeId: string): Promise<void> {
+    await this.gateway('DELETE', `/collaborations/${encodeURIComponent(bridgeId)}`);
+  }
+
+  /** `GET /gateway/collaborations`: every messaging app connected, by id and type. */
+  async messagingApps(): Promise<{ bridge_id: string; bridge_type: string }[]> {
+    return this.gateway('GET', '/collaborations');
+  }
+
   /** `GET /gateway/agents/{agent_id}`: the rooms the agent's detail lists. */
   async agentDetailRooms(agentId: string): Promise<AgentRoomMembership[]> {
     const detail = await this.gateway<{ rooms: RawAgentRoomMembership[] }>(
@@ -1399,13 +1878,13 @@ export class SwitchClient {
   }
 
   async listAgents(): Promise<AgentSummary[]> {
-    const rows = await this.gateway<{ id: string; name: string; created_at: string }[]>(
-      'GET',
-      '/agents'
-    );
+    const rows = await this.gateway<
+      { id: string; name: string; display_name?: string | null; created_at: string }[]
+    >('GET', '/agents');
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
+      displayName: row.display_name ?? null,
       createdAt: row.created_at,
     }));
   }
@@ -1650,6 +2129,70 @@ export class SwitchClient {
     return envelope.chat.roomId;
   }
 
+  /** `GET /gateway/chats` — chats the signed-in person is a member of. */
+  async listChats(): Promise<{ roomId: string; name: string }[]> {
+    const body = await this.gateway<{ chats: { roomId: string; name: string }[] }>('GET', '/chats');
+    return body.chats;
+  }
+
+  /** `GET /gateway/chats/{room_id}/messages` — messages of a chat the signed-in person is a member of. */
+  async chatMessages(roomId: string): Promise<{ body: string | null }[]> {
+    const body = await this.gateway<{ messages: { body: string | null }[] }>(
+      'GET',
+      `/chats/${encodeURIComponent(roomId)}/messages`
+    );
+    return body.messages;
+  }
+
+  /** `POST /gateway/chats/{room_id}/members` — admit a workspace member to a chat. */
+  async addChatMember(roomId: string, userId: string): Promise<void> {
+    await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/members`, {
+      userId,
+    });
+  }
+
+  /** `DELETE /gateway/chats/{room_id}/members/{member_user_id}` — remove a member from a chat. */
+  async removeChatMember(roomId: string, userId: string): Promise<void> {
+    await this.gateway<unknown>(
+      'DELETE',
+      `/chats/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`
+    );
+  }
+
+  /** `GET /gateway/chats/{room_id}/activity` — recorded session activity for a room. */
+  async roomActivity(roomId: string): Promise<{
+    items: {
+      turnId: string;
+      itemId: string;
+      kind: string;
+      revision: number;
+      status: string;
+      messageId: string | null;
+      delivery: string | null;
+    }[];
+  }> {
+    return this.gateway('GET', `/chats/${encodeURIComponent(roomId)}/activity`);
+  }
+
+  /** `GET /gateway/agent-sessions/approvals` — open approval requests for the signed-in owner. */
+  async openApprovals(): Promise<{ requestId: string; sessionId: string; state: string }[]> {
+    return this.gateway('GET', '/agent-sessions/approvals');
+  }
+
+  /** `POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer` */
+  async answerApproval(
+    agentId: string,
+    sessionId: string,
+    requestId: string,
+    answer: string
+  ): Promise<{ state: string; answer: string | null }> {
+    return this.gateway(
+      'POST',
+      `/agent-sessions/${encodeURIComponent(agentId)}/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(requestId)}/answer`,
+      { answer }
+    );
+  }
+
   /** `POST /gateway/chats/{room_id}/messages` — post into a chat as the signed-in person. */
   async sendChatMessage(roomId: string, body: string): Promise<void> {
     await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/messages`, {
@@ -1733,6 +2276,31 @@ export class SwitchClient {
     const id = row.bridge_id ?? row.id;
     if (!id) throw new Error(`The ${type} collaboration bridge came back without an id`);
     return { id, displayName: row.display_name };
+  }
+
+  /** Find the Slack collaboration bridge whose workspace matches `teamId` (via `home_url`). */
+  async slackBridgeForWorkspace(teamId: string): Promise<{ id: string; displayName: string }> {
+    const rows = await this.gateway<
+      {
+        bridge_id?: string;
+        id?: string;
+        bridge_type: string;
+        display_name: string;
+        home_url?: string | null;
+      }[]
+    >('GET', '/collaborations');
+    const expectedHomeUrl = `slack://open?team=${teamId}`;
+    const match = rows.find(
+      (row) => row.bridge_type === 'slack' && row.home_url === expectedHomeUrl
+    );
+    if (!match) {
+      throw new Error(
+        `No Slack collaboration bridge registered for workspace '${teamId}' (expected home_url '${expectedHomeUrl}')`
+      );
+    }
+    const id = match.bridge_id ?? match.id;
+    if (!id) throw new Error(`The Slack bridge for '${teamId}' came back without an id`);
+    return { id, displayName: match.display_name };
   }
 
   /**
@@ -1827,8 +2395,7 @@ export class SwitchClient {
 
   /**
    * Register a "known agent" (`POST /agents/register-known`, registration-token
-   * auth). `agentType` is one of the gateway's known types — `claude-code`,
-   * `codex`, `opencode`, `cursor`, `antigravity` or `deepseek-harness` — and
+   * auth). `agentType` is one of the harness's agent types (`AGENT_TYPES`), and
    * `options` is that type's option schema, which for OpenCode is `{ auto_session, repo_dir }`.
    *
    * Registration is also what mints the agent's Mattermost bot account: the
@@ -1838,7 +2405,7 @@ export class SwitchClient {
    * be added to a channel.
    */
   async registerKnownAgent(params: {
-    agentType: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | 'cursor' | 'deepseek-harness';
+    agentType: HarnessAgentType;
     name: string;
     description: string;
     options?: Record<string, unknown>;
@@ -1907,8 +2474,10 @@ export class SwitchClient {
 
   /**
    * Wait for a notification satisfying `predicate`, collecting everything seen
-   * along the way. Returns `{ match: null, seen }` on timeout rather than
-   * throwing, so a caller can report the stream it did see.
+   * along the way, the rest of the batch the match came in included: the
+   * server has handed those over, and no later poll returns them. Returns
+   * `{ match: null, seen }` on timeout rather than throwing, so a caller can
+   * report the stream it did see.
    */
   async waitForNotification(
     agent: RegisteredAgent,
@@ -1920,10 +2489,9 @@ export class SwitchClient {
     while (Date.now() < until) {
       const remaining = Math.max(1, Math.min(10, Math.ceil((until - Date.now()) / 1000)));
       const events = await this.pollNotifications(agent, remaining);
-      for (const event of events) {
-        seen.push(event);
-        if (predicate(event)) return { match: event, seen };
-      }
+      seen.push(...events);
+      const match = events.find(predicate);
+      if (match !== undefined) return { match, seen };
     }
     return { match: null, seen };
   }
@@ -2049,6 +2617,22 @@ export class SwitchClient {
     }
   }
 
+  /** Like `agentAttempt`, also returning the raw response body text on error. */
+  async agentAttemptRaw(
+    agent: RegisteredAgent,
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown
+  ): Promise<{ status: number; detail: string; rawBody: string }> {
+    try {
+      await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
+      return { status: 200, detail: '', rawBody: '' };
+    } catch (error) {
+      if (!(error instanceof SwitchHttpError)) throw error;
+      return { status: error.status, detail: errorDetail(error.body), rawBody: error.body };
+    }
+  }
+
   // ── agent bridge: the operations front door ───────────────────────────────
 
   /**
@@ -2081,6 +2665,32 @@ export class SwitchClient {
       body: args,
     });
     return body.result;
+  }
+
+  /** `PUT /gateway/agents/{agent_id}/service-grants/{service}` — set a service grant on an agent. */
+  async setServiceGrant(
+    agentId: string,
+    service: string,
+    body: { access?: string; resources: Record<string, unknown> } = {
+      access: 'read',
+      resources: {},
+    }
+  ): Promise<void> {
+    await this.gateway<unknown>(
+      'PUT',
+      `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}`,
+      body
+    );
+  }
+
+  /** `GET /agents/{agent_id}/service-grants` — the service grants held by an agent. */
+  async agentServiceGrants(agent: RegisteredAgent): Promise<unknown[]> {
+    const body = await this.request<{ grants: unknown[] }>(
+      'GET',
+      `/agents/${encodeURIComponent(agent.id)}/service-grants`,
+      { token: agent.apiKey }
+    );
+    return body.grants;
   }
 
   /**

@@ -13,7 +13,9 @@ import {
   TextField,
 } from "@mui/material";
 import { useState } from "react";
-import { type ServiceConnection, connectServiceWithKey } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
+import { sharesIntegrationIdentity } from "../agents/ServiceAccessSection";
 
 /**
  * Pasting a key-based connector's key: each field the catalog asks for, a
@@ -43,7 +45,7 @@ export default function KeyDialog({
     setBusy(true);
     setError(null);
     try {
-      const { warning } = await connectServiceWithKey(connection.slug, values);
+      const { warning } = await connectorsClient.connectServiceWithKey(connection.slug, values);
       onSaved(warning);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -59,7 +61,7 @@ export default function KeyDialog({
       <DialogContent>
         <Stack spacing={2}>
           <DialogContentText>
-            Switch checks them with {connection.publisher ?? connection.name} before saving, and
+            Switch checks them with {(connection.custom ? null : connection.publisher) ?? connection.name} before saving, and
             never shows them back.
             {form.help_url && (
               <>
@@ -70,6 +72,9 @@ export default function KeyDialog({
               </>
             )}
           </DialogContentText>
+          {sharesIntegrationIdentity(connection) && (
+            <Alert severity="info">{handedKeysNote(connection.name)}</Alert>
+          )}
           {form.fields.map((field) =>
             field.choices ? (
               <TextField
@@ -116,4 +121,9 @@ export default function KeyDialog({
       </DialogActions>
     </Dialog>
   );
+}
+
+/** What connecting keys that are handed to agents' devices means. */
+export function handedKeysNote(name: string): string {
+  return `${name} credentials do not expire. Switch passes them to the device running each granted agent, hidden from the agent. You can revoke them in ${name}.`;
 }

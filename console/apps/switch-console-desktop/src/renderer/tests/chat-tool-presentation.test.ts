@@ -1,6 +1,6 @@
-import type { ToolDetail } from '@switch-console/chat-ui/contracts/reasoning';
-import { presentTool, shortPath } from '@switch-console/chat-ui/model/tool-presentation';
 import type { Item } from '@switch-console/shared/session-v1';
+import type { ToolDetail } from '@switch-console/switch-client/contracts/reasoning';
+import { presentTool, shortPath } from '@switch-console/switch-client/model/tool-presentation';
 import { describe, expect, it } from 'vitest';
 
 function item(title: string, status: Item['status'] = 'completed'): Item {
@@ -159,6 +159,54 @@ describe('presentTool', () => {
   });
 });
 
+describe('presentTool on a call whose input is not known yet', () => {
+  it('says what the call is doing, not the name of its tool', () => {
+    const labels = (title: string, toolDetail: ToolDetail | null) =>
+      (['in-progress', 'completed'] as const).map((status) => {
+        const shown = presentTool(item(title, status), toolDetail);
+        return [shown.verb, shown.subject, shown.details];
+      });
+
+    for (const toolDetail of [null, detail({ type: 'command_execution', toolName: 'Bash' })])
+      expect(labels('Bash', toolDetail)).toEqual([
+        ['Running a command', null, null],
+        ['Ran a command', null, null],
+      ]);
+    for (const toolDetail of [null, detail({ type: 'file_change', toolName: 'Write' })])
+      expect(labels('Write', toolDetail)).toEqual([
+        ['Writing a file', null, null],
+        ['Wrote a file', null, null],
+      ]);
+    for (const toolDetail of [null, detail({ type: 'file_change', toolName: 'Edit' })])
+      expect(labels('Edit', toolDetail)).toEqual([
+        ['Editing a file', null, null],
+        ['Edited a file', null, null],
+      ]);
+    for (const toolDetail of [null, detail({ type: 'subagent', toolName: 'Agent' })])
+      expect(labels('Agent', toolDetail)).toEqual([
+        ['Running an agent', null, null],
+        ['Ran an agent', null, null],
+      ]);
+  });
+
+  it('opens to why a command that was never written stopped', () => {
+    const stopped = {
+      ...item('Bash', 'failed'),
+      text: 'The agent did not finish writing this call.',
+    };
+    expect(presentTool(stopped, null)).toMatchObject({
+      kind: 'shell',
+      verb: 'Ran a command',
+      subject: null,
+      details: {
+        kind: 'generic',
+        input: null,
+        output: 'The agent did not finish writing this call.',
+      },
+    });
+  });
+});
+
 it('reads Codex and OpenCode names for Switch tools as Claude Code ones', () => {
   for (const title of ['switch.post_message', 'switch_post_message'])
     expect(presentTool(item(title), null)).toMatchObject({
@@ -181,4 +229,162 @@ it('reads Codex and OpenCode names for Switch tools as Claude Code ones', () => 
 it('keeps the end of a long path, which is the part a reader looks for', () => {
   expect(shortPath('/Users/me/repo/src/stores/chat.ts')).toBe('…/src/stores/chat.ts');
   expect(shortPath('src/a.ts')).toBe('src/a.ts');
+});
+
+describe('presentTool on a custom connector', () => {
+  const call = item('mcp__custom-820e3bd1__ask_wiki_question');
+  it('names the connector, not its slug', () => {
+    expect(presentTool(call, null, 'Deepwiki').verb).toBe('Deepwiki: ask wiki question');
+  });
+  it('says so when the name is not known, never the hex', () => {
+    expect(presentTool(call, null, null).verb).toBe('Custom connector: ask wiki question');
+    expect(presentTool(call, null).verb).toBe('Custom connector: ask wiki question');
+  });
+  it('leaves a built-in connector as it was', () => {
+    expect(presentTool(item('mcp__linear__list_issues'), null, 'Deepwiki').verb).toBe(
+      'linear: list issues'
+    );
+  });
+});
+
+describe('presentTool on cross-room Switch posts', () => {
+  it('labels cross-room post_message, send_targeted_message, and send_attachment from targetRoomId without details', () => {
+    const post = {
+      ...item('mcp__switch__post_message'),
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(post, null, null, 'team-updates').verb).toBe(
+      'Switch: posted in team-updates'
+    );
+    expect(presentTool(post, null, null, null).verb).toBe('Switch: posted in another room');
+    expect(presentTool({ ...post, status: 'in-progress' }, null, null, 'team-updates').verb).toBe(
+      'Switch: posting in team-updates'
+    );
+
+    const targeted = {
+      ...item('mcp__switch__send_targeted_message'),
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(targeted, null, null, 'team-updates').verb).toBe(
+      'Switch: posted in team-updates'
+    );
+    expect(presentTool(targeted, null, null, null).verb).toBe('Switch: posted in another room');
+
+    const attachment = {
+      ...item('mcp__switch__send_attachment'),
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(attachment, null, null, 'team-updates').verb).toBe(
+      'Switch: sent an attachment to team-updates'
+    );
+    expect(
+      presentTool({ ...attachment, status: 'in-progress' }, null, null, 'team-updates').verb
+    ).toBe('Switch: sending an attachment to team-updates');
+    expect(presentTool(attachment, null, null, null).verb).toBe(
+      'Switch: sent an attachment to another room'
+    );
+  });
+
+  it('uses failure wording when a cross-room post or attachment fails', () => {
+    const failedPost = {
+      ...item('mcp__switch__post_message'),
+      status: 'failed',
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(failedPost, null, null, 'team-updates').verb).toBe(
+      "Switch: couldn't post in team-updates"
+    );
+    expect(presentTool(failedPost, null, null, null).verb).toBe(
+      "Switch: couldn't post in another room"
+    );
+
+    const failedAttachment = {
+      ...item('mcp__switch__send_attachment'),
+      status: 'failed',
+      roomId: 'room-a',
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(failedAttachment, null, null, 'team-updates').verb).toBe(
+      "Switch: couldn't send an attachment to team-updates"
+    );
+    expect(presentTool(failedAttachment, null, null, null).verb).toBe(
+      "Switch: couldn't send an attachment to another room"
+    );
+
+    // Failed cross-room call whose target room was redacted to "" by Core (non-member/unknown).
+    const failedRedactedPost = {
+      ...item('mcp__switch__post_message'),
+      status: 'failed',
+      roomId: 'room-a',
+      targetRoomId: '',
+    };
+    expect(presentTool(failedRedactedPost, null, null, null).verb).toBe(
+      "Switch: couldn't post in another room"
+    );
+    const failedRedactedAttachment = {
+      ...item('mcp__switch__send_attachment'),
+      status: 'failed',
+      roomId: 'room-a',
+      targetRoomId: '',
+    };
+    expect(presentTool(failedRedactedAttachment, null, null, null).verb).toBe(
+      "Switch: couldn't send an attachment to another room"
+    );
+  });
+
+  it('matches Switch tool names across every host prefix shape', () => {
+    const shapes = [
+      'mcp__switch__post_message',
+      'switch.post_message',
+      'switch_post_message',
+      'mcp_switch_post_message',
+      'Run mcp_switch_post_message',
+      'mcp__editor_switch_91b2f41f__post_message',
+      'mcp__editor_switch_91b2f41f__post_message: hi',
+    ];
+    for (const title of shapes) {
+      const post = {
+        ...item(title),
+        roomId: 'room-a',
+        targetRoomId: 'room-b',
+      };
+      expect(presentTool(post, null, null, 'team-updates').verb, title).toBe(
+        'Switch: posted in team-updates'
+      );
+    }
+  });
+
+  it('keeps in-room posts, text-only JSON, and unknown-room turns unchanged', () => {
+    const sameRoom = {
+      ...item('mcp__switch__post_message'),
+      roomId: 'room-a',
+      targetRoomId: 'room-a',
+    };
+    expect(presentTool(sameRoom, null, null, 'room-a-name').verb).toBe('Posted to the room');
+
+    const textOnly = {
+      ...item('mcp__switch__post_message'),
+      roomId: 'room-a',
+      text: '{"event_id":"e1","room_id":"room-b"}',
+    };
+    expect(presentTool(textOnly, null, null, 'team-updates').verb).toBe('Posted to the room');
+
+    const unknownOrigin = {
+      ...item('mcp__switch__post_message'),
+      roomId: null,
+      targetRoomId: 'room-b',
+    };
+    expect(presentTool(unknownOrigin, null, null, 'team-updates').verb).toBe('Posted to the room');
+
+    const sameAttachment = {
+      ...item('mcp__switch__send_attachment'),
+      roomId: 'room-a',
+      targetRoomId: 'room-a',
+    };
+    expect(presentTool(sameAttachment, null, null, 'room-a-name').verb).toBe('Sent an attachment');
+  });
 });

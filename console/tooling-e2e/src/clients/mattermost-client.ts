@@ -47,6 +47,7 @@ export interface MattermostPost {
   message: string;
   create_at: number;
   update_at: number;
+  delete_at?: number;
   root_id: string;
   type: string;
   props?: Record<string, unknown>;
@@ -336,7 +337,12 @@ export class MattermostClient {
    */
   async postsFrom(channelId: string, userId: string, sinceMs: number): Promise<MattermostPost[]> {
     const posts = await this.postsSince(channelId, sinceMs);
-    return posts.filter((post) => post.user_id === userId && !post.type?.startsWith('system_'));
+    return posts.filter(
+      (post) =>
+        post.user_id === userId &&
+        !post.type?.startsWith('system_') &&
+        (post.delete_at ?? 0) === 0
+    );
   }
 }
 

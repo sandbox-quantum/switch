@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.box_cluster import box_cluster_on
+from switch_core.box_cluster import box_cluster_on, require_box_cluster
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     AgentController,
@@ -18,6 +18,9 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_controller_operation_store import (
+    AgentControllerOperationStore,
+)
 from switch_core.db.stores.hosted_machine_store import (
     MACHINE_CONNECT_TIMEOUT,
     MACHINE_MIGRATING,
@@ -47,6 +50,7 @@ from switch_core.gateway.cloud_controllers import (
     start_stalled,
     start_summary,
     waiting_for_room,
+    wake_controller_machine,
     workspace_reported,
 )
 from switch_core.gateway.dependencies import (
@@ -77,10 +81,23 @@ from switch_core.visibility.box_provision import (
     provision_open,
     refill_after_claim,
 )
+from switch_core.visibility.box_update_now import (
+    NOT_FOUND,
+    TOO_MANY,
+    PressRefused,
+    busy_agents_on,
+    press,
+    too_many_presses,
+    version_view,
+)
+from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason_in
 from switch_core.visibility.reason_codes import StopReason
 
 logger = logging.getLogger(__name__)
+
+# The operations its owner's provider setup sends a machine, which wait for it.
+PROVIDER_SETUP_KINDS = ("provider.recheck", "provider.login", "provider.check_login")
 
 router = APIRouter(prefix="/hosted-machines")
 
@@ -200,6 +217,53 @@ def workspace_state(
     return "provisioning", None
 
 
+def state_here(
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    now: datetime,
+    controller: AgentController | None,
+    boxes: bool,
+) -> tuple[str, str | None]:
+    """`workspace_state`, and still starting while an operator moves the
+    machine to a box: the agents stay on the v1 controller until the copy is
+    verified, so the box isn't ready for them, whatever its first start
+    reports. `boxes` is whether the server runs a box cluster."""
+    state, error = workspace_state(machine, workspace, now, controller)
+    if boxes and workspace.moving_from_controller_id is not None and state == "ready":
+        return "provisioning", error
+    return state, error
+
+
+def machine_rest(
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    controller: AgentController,
+    now: datetime,
+) -> dict:
+    """What of the machine says whether the device it enrolled as rests
+    (asleep, put away, stopped, waking), as the bound workspace sees it: the
+    fields of `machine_summary` the apps' `cloudMachineRest` reads and nothing
+    more, so it may be shown to whoever sees the device. `controller` is the
+    device: the workspace's controller on the machine."""
+    boxes = box_cluster_on()
+    state, _error = state_here(
+        machine, workspace, now, controller if boxes else None, boxes
+    )
+    start = start_summary(machine) if boxes else None
+    return {
+        "state": state,
+        "desired_state": machine.desired_state,
+        "sleeping": idle_sleeping(machine),
+        "stopped_by_admin": admin_stopped(machine),
+        "error_code": machine.error_code,
+        "retain_until": None
+        if machine.retain_until is None
+        else machine.retain_until.isoformat(),
+        "backend": machine.backend,
+        "start": None if start is None else {"kind": start["kind"]},
+    }
+
+
 async def machine_summary(
     session: AsyncSession, machine: CloudMachine, workspace: MachineWorkspace
 ) -> dict:
@@ -216,13 +280,8 @@ async def machine_summary(
             AgentController, workspace.controller_id, populate_existing=True
         )
     )
-    state, error = workspace_state(machine, workspace, now, controller)
-    # While an operator moves the machine to a box, the agents stay on the v1
-    # controller until the copy is verified: the box isn't ready for them,
-    # whatever its first start reports.
+    state, error = state_here(machine, workspace, now, controller, boxes)
     held_on = workspace.moving_from_controller_id if boxes else None
-    if held_on is not None and state == "ready":
-        state = "provisioning"
     return {
         "machine_id": machine.id,
         "state": state,
@@ -465,6 +524,7 @@ async def warm_after_sign_in(
 async def owned_machines(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
@@ -493,7 +553,9 @@ async def owned_machines(
         return {"available": available, "machines": [], "box_elsewhere": box_elsewhere}
     return {
         "available": available,
-        "machines": [await machine_summary(session, machine, workspace)],
+        "machines": [
+            await _with_version(session, factory, machine, workspace, user.id)
+        ],
         "box_elsewhere": box_elsewhere,
     }
 
@@ -552,14 +614,156 @@ async def _ensure_for(
     return await machine_summary(session, machine, workspace)
 
 
+@router.post("/wake")
+async def wake(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """The owner came back to an app (a window took focus, a page loaded):
+    their machine in the bound workspace, woken if it was put to sleep when
+    idle and kept awake otherwise, as a message to one of its agents would
+    (`wake_controller_machine`). A machine they stopped, or one paused,
+    turned off, retained or on its way out, is left as it is. `machine` is
+    null when they have none here, or none enrolled yet."""
+    machine = await CloudMachineStore().live_for(session, user.id, require_tenant_id())
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if workspace is None or workspace.controller_id is None:
+        return {"machine": None}
+    woken = await wake_controller_machine(
+        session, workspace.controller_id, datetime.now(UTC), "returned"
+    )
+    await session.commit()
+    if woken is None:
+        return {"machine": None}
+    return {"machine": await machine_summary(session, woken, workspace)}
+
+
 @router.get("/{machine_id}")
 async def status(
     machine_id: str,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> dict:
     machine, workspace = await _owned(session, machine_id, user.id)
-    return await machine_summary(session, machine, workspace)
+    return await _with_version(session, factory, machine, workspace, user.id)
+
+
+async def _with_version(
+    session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    viewer_id: str,
+) -> dict:
+    """`machine_summary`, with the box's `version` (`box_update_now`) on a
+    server with a box cluster, its busy agents counted in every workspace the
+    box serves. Absent for a v1 machine and without a box cluster, so a
+    client from before reads what it always did."""
+    summary = await machine_summary(session, machine, workspace)
+    if box_cluster_on() and machine.backend == "box":
+        now = datetime.now(UTC)
+        version = await version_view(session, machine, workspace, viewer_id, now)
+        version["busy_agents"] = await busy_agents_on(factory, machine.id, now)
+        summary["version"] = version
+    return summary
+
+
+class MachineUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["when_idle", "now"]
+    # Whether the person's dialog showed agents busy: `now` stops running
+    # turns only when it did (the server decides from its own view).
+    seen_busy: bool
+    # With `when_idle` on an update that is `still_busy`: wait again.
+    keep_waiting: bool = False
+    # The release the person's page offered (its `version.target`), where the
+    # app says: a press for another is refused `target_changed`. Never an
+    # image or digest; optional, as an app from before doesn't send it.
+    target: str | None = Field(default=None, max_length=32)
+
+
+# A box route: without a box cluster it answers as a route that isn't there.
+@router.post(
+    "/{machine_id}/update",
+    status_code=202,
+    response_model=None,
+    dependencies=[Depends(require_box_cluster)],
+)
+async def update_now(
+    machine_id: str,
+    body: MachineUpdateRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> JSONResponse:
+    """Update the cloud device now, or once its agents are idle
+    (`box_update_now`): 202 with its `version` and whether `now` was taken
+    as `when_idle` (`downgraded`). Only its owner may; refusals answer a
+    plain `detail` and a fixed `code`: 429 `limit` (too many presses a
+    minute, counted first), 404 `not_found` (not a box in the caller's
+    workspace, or not theirs: as the lifecycle route answers, before any
+    lock or audit), 409 `not_available` or `target_changed`, 429
+    `daily_limit` or `busy`. A press while one is under way answers 202 with
+    it. Its cookie is held to the gateway's Origin check
+    (`origin_check.OriginCheckMiddleware`), as every change is."""
+    now = datetime.now(UTC)
+    if await too_many_presses(session, user.id, now):
+        record_route_refusal("update", "limit")
+        return JSONResponse(
+            status_code=429, content={"detail": TOO_MANY, "code": "limit"}
+        )
+    # Read without a lock: someone else's, or no box here, takes none.
+    found = await session.get(CloudMachine, machine_id)
+    if (
+        found is None
+        or found.backend != "box"
+        or found.tenant_id != require_tenant_id()
+        or found.owner_id != user.id
+    ):
+        record_route_refusal("update", "not_found")
+        return JSONResponse(
+            status_code=404, content={"detail": NOT_FOUND, "code": "not_found"}
+        )
+    machine = await CloudMachineStore().locked(session, machine_id)
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if machine is None or workspace is None:
+        record_route_refusal("update", "not_found")
+        return JSONResponse(
+            status_code=404, content={"detail": NOT_FOUND, "code": "not_found"}
+        )
+    try:
+        pressed = await press(
+            session,
+            machine,
+            workspace,
+            user.id,
+            body.mode,
+            body.seen_busy,
+            body.keep_waiting,
+            body.target,
+            bool(await busy_agents_on(factory, machine.id, now)),
+            process_keyed_id_key(),
+            now,
+        )
+    except PressRefused as refused:
+        await session.commit()
+        record_route_refusal("update", refused.code)
+        return JSONResponse(
+            status_code=refused.status,
+            content={"detail": refused.detail, "code": refused.code},
+        )
+    await session.commit()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "version": {
+                **await version_view(session, machine, workspace, user.id, now),
+                "busy_agents": await busy_agents_on(factory, machine.id, now),
+            },
+            "downgraded": pressed.downgraded,
+        },
+    )
 
 
 class MachineLifecycleRequest(BaseModel):
@@ -614,8 +818,14 @@ async def lifecycle(
         # was started over already, so there is nothing more to do.
         await session.commit()
         return {"machine": await machine_summary(session, machine, workspace)}
+    # One revision on from what the caller saw is taken in two cases: the
+    # sweep put it to sleep since, or (for Start) something started it since,
+    # as its owner coming back does (`wake`). That Start then has nothing left
+    # to do and says so, where a refusal would read as the box not starting.
+    one_on = machine.revision == body.revision + 1
+    started_since = body.action == "start" and machine.desired_state == "running"
     if machine.revision != body.revision and not (
-        idle_sleeping(machine) and machine.revision == body.revision + 1
+        one_on and (idle_sleeping(machine) or started_since)
     ):
         raise refusal(route, "revision_mismatch", 409, "revision mismatch")
     retrying_retire = (
@@ -639,9 +849,12 @@ async def lifecycle(
         if machine.backend == "box"
         else None
     )
-    if blocked is StopReason.PAUSED_BY_SWITCH:
+    if blocked is StopReason.PAUSED_BY_SWITCH or machine.stop_reason in (
+        "paused",
+        "suspended",
+    ):
         raise refusal(route, "paused", 409, MACHINE_PAUSED)
-    if blocked is StopReason.TURNED_OFF_BY_ADMIN:
+    if blocked is StopReason.TURNED_OFF_BY_ADMIN or machine.stop_reason == "turned_off":
         raise refusal(route, "turned_off", 409, MACHINE_TURNED_OFF)
     # Frozen for an operator's move to a v2 box: no owner action until the
     # move goes on or is rolled back.
@@ -652,6 +865,20 @@ async def lifecycle(
             emit_after_commit(session, current_telemetry(), "cloud_machine_stopped", {})
             record_machine_event(session, "stopped", "owner", machine.backend)
         machines.stop(machine, "owner", now)
+        if workspace.controller_id is not None:
+            # A sign-in or recheck still waiting for the machine would wait
+            # for a start nobody asked for: each says the machine stopped.
+            await AgentControllerOperationStore().cancel_open_kinds(
+                session,
+                workspace.tenant_id,
+                controller_id=workspace.controller_id,
+                kinds=PROVIDER_SETUP_KINDS,
+                error={
+                    "code": "machine_stopped",
+                    "message": "Switch Cloud was stopped before it got to this. "
+                    "Start it and try again.",
+                },
+            )
     elif body.action == "start":
         if machine.desired_state == "stopped":
             emit_after_commit(

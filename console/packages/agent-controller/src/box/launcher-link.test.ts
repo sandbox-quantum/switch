@@ -3,8 +3,10 @@ import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { dataLayout } from '../paths';
 import { LauncherLink, type LinkState, LOST_AFTER_MS, QUIET_AFTER_MS } from './launcher-link';
 import { encodeLine, type LauncherOrder } from './launcher-protocol';
+import { SplitRuntime } from './split-runtime';
 
 const AGENT = '0fa651dd-faa3-4dda-80b8-f784b1750c95';
 const BOOT1 = '1'.repeat(32);
@@ -254,6 +256,60 @@ describe('LauncherLink', () => {
     await expect(squatter.listen()).rejects.toMatchObject({ code: 'EADDRINUSE' });
     socket.destroy();
     await onLoopback.close();
+  });
+
+  describe('which launchers get skills as pieces: by the features they name, never their version', () => {
+    const features = (...names: string[]) => encodeLine({ kind: 'features', features: names });
+    const greeted = (version: string, bootId = BOOT1) =>
+      encodeLine({ kind: 'hello', version, bundle: 'b', bootId });
+    // The split runtime as the controller makes it, reading this real link.
+    const piecesFor = () =>
+      new SplitRuntime({
+        runner: { pieceStore: () => ({}) } as never,
+        link,
+        store: dataLayout(join(dir, 'controller')),
+        agents: dataLayout('/data/agents'),
+        workspaces: '/data/agents/workspaces',
+      }).skillStore(AGENT) !== null;
+
+    it.each([
+      ['a dev build that names skill-pieces', '0.33.5-dev.1030.gabc1234', ['skill-pieces'], true],
+      ['an unreadable version that names skill-pieces', 'garbage_version', ['skill-pieces'], true],
+      ['a release past any gate with no features line', '9.0.0', null, false],
+      ['only features this controller doesn’t know', '0.33.5', ['from-the-future'], false],
+    ])('%s: pieces %s', async (_, version, names, pieces) => {
+      const l = await launcher();
+      l.send(greeted(version) + (names ? features(...names) : '') + measure());
+      await tick();
+      expect(link.current).toBe('live');
+      expect(piecesFor()).toBe(pieces);
+    });
+
+    it('forgets the features at the next hello: a launcher rolled back gets skills inline again', async () => {
+      const first = await launcher();
+      first.send(greeted('0.33.5') + features('skill-pieces') + measure());
+      await tick();
+      expect(piecesFor()).toBe(true);
+      first.socket.destroy();
+      await first.closed;
+      await tick();
+      const older = await launcher();
+      older.send(greeted('0.33.4', BOOT2) + measure());
+      await tick();
+      expect(link.current).toBe('live');
+      expect(piecesFor()).toBe(false);
+    });
+
+    it('keeps a launcher whose line after hello it can’t read, as main does with a features line', async () => {
+      // Main's controller reads every line strictly and knows no `features`:
+      // a refused line after hello costs only itself, so it keeps the launcher.
+      const l = await launcher();
+      l.send(greeted('0.33.5') + encodeLine({ kind: 'features-v9', x: 1 } as never) + measure());
+      await tick();
+      expect(link.current).toBe('live');
+      expect(logged).toContainEqual(['launcher_line_refused', { reason: 'bad_shape' }]);
+      expect(piecesFor()).toBe(false);
+    });
   });
 });
 

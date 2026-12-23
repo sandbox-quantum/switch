@@ -30,19 +30,21 @@ import { useNavigate, useParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { TransferOwnershipDialog } from "../../components/TransferOwnershipSection";
 import { useAuth } from "../../data/AuthContext";
-import {
-  ApiError,
-  type TemplateDetail,
-  type TemplateUseCase,
-  deleteTemplate,
-  fetchTemplate,
-  fetchTemplateContent,
-  updateTemplate,
-} from "../../data/api";
+import type { TemplateDetail, TemplateUseCase } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 import { formatDateTime } from "../../theme/format";
 import { duplicateDraft } from "../templates/duplicate";
 import TemplateRunDialog from "../templates/TemplateRunDialog";
-import { FORMER_MEMBER, USE_CASES, createsLine, useCaseLabel } from "../templates/templateRows";
+import {
+  FORMER_MEMBER,
+  USE_CASES,
+  createsLine,
+  formerMember,
+  ownerHasLeft,
+  ownerLabel,
+  useCaseLabel,
+} from "../templates/templateRows";
 import CreateTemplateDialog, { type TemplateDraft } from "./CreateTemplateDialog";
 import { formatBytes, templateFilename } from "./templateFormat";
 import { useTemplateValidation } from "./useTemplateValidation";
@@ -60,9 +62,9 @@ function readOnlyReason(template: TemplateDetail): string {
   if (template.official) {
     return "Maintained by Switch, so nobody can change it. Copy or download it to make your own version.";
   }
-  return template.owner_name === null
-    ? "This template belongs to a former member. You can copy or download it; only a workspace admin can change it."
-    : `This template belongs to ${template.owner_name}. You can copy or download it; only they or a workspace admin can change it.`;
+  return ownerHasLeft(template)
+    ? `This template belongs to ${formerMember(template.owner_name)}. You can copy or download it; only the platform operator can change it.`
+    : `This template belongs to ${template.owner_name}. You can copy or download it; only they can change it.`;
 }
 
 /**
@@ -97,7 +99,7 @@ function TemplateDetail() {
     let cancelled = false;
     setTemplate(null);
     setFetchError(null);
-    fetchTemplate(id)
+    templateLibrary.get(id)
       .then((t) => {
         if (!cancelled) setTemplate(t);
       })
@@ -123,9 +125,9 @@ function TemplateDetail() {
   if (fetchError || !id) return <TemplateDetailError error={fetchError ?? "Template not found"} onBack={back} />;
   if (!template) return <TemplateDetailLoading />;
 
-  // The server says what this user may do. The user's global role would not:
-  // a workspace admin whose global role is plain "user" may still manage
-  // every template here, and an open template is edited by anyone.
+  // The server says what this user may do: only its owner (or the platform
+  // operator) may manage a template that isn't theirs, and an open template
+  // is edited by anyone.
   const canEdit = template.can_edit;
   // On an official template, managing it means only removing it from the workspace.
   const canManage = template.can_manage;
@@ -135,7 +137,7 @@ function TemplateDetail() {
     ? "Comes with Switch"
     : user !== null && template.owner_id === user.id
       ? "Yours"
-      : `Uploaded by ${template.owner_name ?? FORMER_MEMBER.toLowerCase()}`;
+      : `Uploaded by ${template.owner_name === null ? FORMER_MEMBER.toLowerCase() : ownerLabel(template)}`;
 
   const duplicate = async () => {
     setCopyError(null);
@@ -264,7 +266,7 @@ function TemplateDetail() {
         confirmLabel={official ? "Remove" : "Delete"}
         tone="destructive"
         onConfirm={async () => {
-          await deleteTemplate(id);
+          await templateLibrary.delete(id);
           navigate(LIST_URL);
         }}
         onClose={() => setDeleteOpen(false)}
@@ -310,7 +312,7 @@ function DocumentActions({ template }: { template: TemplateDetail }) {
     setError(null);
     setCopied(false);
     try {
-      await use(await fetchTemplateContent(template.id));
+      await use(await templateLibrary.content(template.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to fetch document");
     }
@@ -370,7 +372,7 @@ function EditTemplate({
   onCancel,
 }: {
   template: TemplateDetail;
-  /** Only the owner or an admin changes who may see or edit it. */
+  /** Only the owner (or the platform operator) changes who may see or edit it. */
   canManage: boolean;
   onSaved: (updated: TemplateDetail) => void;
   onCancel: () => void;
@@ -405,7 +407,7 @@ function EditTemplate({
       // Only what changed is sent, so an edit to the name or the access
       // cannot put back a document someone else saved meanwhile.
       onSaved(
-        await updateTemplate(template.id, {
+        await templateLibrary.update(template.id, {
           ...(name !== template.name ? { name } : {}),
           ...(description !== template.description ? { description } : {}),
           ...(kind !== template.kind ? { kind } : {}),

@@ -26,12 +26,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import Principal
 from switch_core.bridges.agent.auth import PUBLIC_PATH_PREFIXES
-from switch_core.bridges.collaboration.models import DirectoryUser
+from switch_core.bridges.collaboration.models import BridgeStartRefused, DirectoryUser
+from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
+    AuditEvent,
     Client,
     CollaborationBridge,
     ExternalUser,
@@ -44,14 +47,16 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import collaborations
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.collaborations import (
+    RESTART_COOLDOWN_SECONDS,
     _claimants,
     _require_directory_account,
     cancel_identity_link_request,
-    claim_bridge_identity,
     delete_bridge,
     release_bridge_identity,
+    restart_bridge,
     router,
     set_default_bridge,
     update_bridge,
@@ -59,7 +64,6 @@ from switch_core.gateway.collaborations import (
 )
 from switch_core.gateway.schemas import (
     BridgeUpdateRequest,
-    ClaimIdentityRequest,
     VerifyIdentitySessionRequest,
 )
 from switch_core.tenant_context import tenant_scope
@@ -143,65 +147,6 @@ def test_owner_scoped_exemptions_name_real_routes() -> None:
     silently excuse nothing, or worse, a renamed route."""
     paths = {route.path for route in router.routes}
     assert _OWNER_SCOPED_PATHS <= paths
-
-
-class TestIdentityRoutesAreSelfOrAdmin:
-    """The check the require_tenant_admin exemption trades away moved into the
-    handler; it did not disappear."""
-
-    async def test_claiming_for_another_user_is_refused(self) -> None:
-        with pytest.raises(HTTPException) as excinfo:
-            await claim_bridge_identity(
-                bridge_id="b1",
-                payload=ClaimIdentityRequest(
-                    external_user_id="U123",
-                    username="them",
-                    user_id="someone-else",
-                    expects_confirmation=True,
-                ),
-                session=object(),  # type: ignore[arg-type]
-                bridge_store=_StubGet(object()),  # type: ignore[arg-type]
-                external_user_store=_StubGet(None),  # type: ignore[arg-type]
-                user_store=_StubGet(None),  # type: ignore[arg-type]
-                collab_lifecycle=object(),  # type: ignore[arg-type]
-                user=_user(id="me", role="user"),
-                is_admin=False,
-            )
-        assert excinfo.value.status_code == 403
-
-    async def test_releasing_another_users_claim_is_refused(self) -> None:
-        # Releasing names the claimant to drop; anyone else's claim on the same
-        # account is not the caller's to touch.
-        theirs = SimpleNamespace(id="ext-1", bridge_id="b1", tenant_id="tenant-a")
-        with tenant_scope("tenant-a"), pytest.raises(HTTPException) as excinfo:
-            await release_bridge_identity(
-                bridge_id="b1",
-                external_user_row_id="ext-1",
-                session=object(),  # type: ignore[arg-type]
-                external_user_store=_StubGet(theirs),  # type: ignore[arg-type]
-                user_store=_StubGet(None),  # type: ignore[arg-type]
-                user=_user(id="me", role="user"),
-                is_admin=False,
-                bridge_store=_StubGet(object()),  # type: ignore[arg-type]
-                user_id="someone-else",
-            )
-        assert excinfo.value.status_code == 403
-
-    async def test_cancelling_another_users_request_is_refused(self) -> None:
-        theirs = SimpleNamespace(id="ext-1", bridge_id="b1", tenant_id="tenant-a")
-        with tenant_scope("tenant-a"), pytest.raises(HTTPException) as excinfo:
-            await cancel_identity_link_request(
-                bridge_id="b1",
-                external_user_row_id="ext-1",
-                session=object(),  # type: ignore[arg-type]
-                external_user_store=_StubGet(theirs),  # type: ignore[arg-type]
-                user_store=_StubGet(None),  # type: ignore[arg-type]
-                user=_user(id="me", role="user"),
-                is_admin=False,
-                bridge_store=_StubGet(object()),  # type: ignore[arg-type]
-                user_id="someone-else",
-            )
-        assert excinfo.value.status_code == 403
 
 
 class TestProvisioningNeedsARealAccount:
@@ -294,10 +239,11 @@ def _user(*, id: str, role: str) -> SimpleNamespace:
 
 def test_known_bridge_write_routes_are_present() -> None:
     """Guard against the check above passing vacuously if a route is renamed or
-    dropped: the four writes we know about must still exist."""
+    dropped: the writes we know about must still exist."""
     routes = {(frozenset(r.methods) & WRITE_METHODS, r.path) for r in router.routes}
     assert (frozenset({"POST"}), "") in routes  # create
     assert (frozenset({"POST"}), "/{bridge_id}/default") in routes  # set-default
+    assert (frozenset({"POST"}), "/{bridge_id}/restart") in routes  # restart
     assert (frozenset({"PATCH"}), "/{bridge_id}") in routes  # update
     assert (frozenset({"DELETE"}), "/{bridge_id}") in routes  # delete
 
@@ -381,6 +327,20 @@ class _NoRunningBridges:
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
 
 async def test_set_default_promotes_and_demotes(
     session_factory: async_sessionmaker[AsyncSession],
@@ -408,22 +368,6 @@ async def test_set_default_promotes_and_demotes(
         assert (await _BRIDGE_STORE.get(session, first)).is_default is False
 
 
-async def test_set_default_unknown_bridge_is_404(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(HTTPException) as exc:
-            await set_default_bridge(
-                "does-not-exist",
-                session,
-                _BRIDGE_STORE,
-                _ROOM_STORE,
-                _NoRunningBridges(),  # type: ignore[arg-type]
-                _admin(),
-            )
-        assert exc.value.status_code == 404
-
-
 async def test_set_default_cross_tenant_bridge_is_404(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -447,6 +391,165 @@ async def test_set_default_cross_tenant_bridge_is_404(
                 _admin(),
             )
         assert exc.value.status_code == 404
+
+
+class _Restarts(_NoRunningBridges):
+    def __init__(self, refusal: Exception | None = None) -> None:
+        self.restarted: list[str] = []
+        self._refusal = refusal
+
+    async def restart(self, bridge_id: str) -> None:
+        self.restarted.append(bridge_id)
+        if self._refusal is not None:
+            raise self._refusal
+
+
+async def test_restart_restarts_the_bridge_and_records_who_asked(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        detail = await restart_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            lifecycle,  # type: ignore[arg-type]
+            _admin(),
+        )
+    assert detail.bridge_id == bridge_id
+    assert lifecycle.restarted == [bridge_id]
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.BRIDGE_RESTARTED.value,
+                    AuditEvent.target_id == bridge_id,
+                )
+            )
+        ).all()
+    assert [e.actor_user_id for e in events] == ["admin-1"]
+
+
+async def test_restart_again_too_soon_is_refused_and_says_when(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        await restart_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            lifecycle,  # type: ignore[arg-type]
+            _admin(),
+        )
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 429
+    assert exc.value.headers is not None
+    assert 0 < int(exc.value.headers["Retry-After"]) <= RESTART_COOLDOWN_SECONDS
+    assert lifecycle.restarted == [bridge_id]
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.BRIDGE_RESTARTED.value,
+                    AuditEvent.target_id == bridge_id,
+                )
+            )
+        ).all()
+    assert len(events) == 1
+
+
+async def test_restart_is_allowed_again_once_the_cooldown_has_passed(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    monkeypatch.setattr(collaborations, "RESTART_COOLDOWN_SECONDS", 0)
+    lifecycle = _Restarts()
+    for _ in range(2):
+        async with session_factory() as session:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert lifecycle.restarted == [bridge_id, bridge_id]
+
+
+async def test_restart_refused_says_why(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts(BridgeStartRefused("The bot token was revoked."))
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "The bot token was revoked."
+
+
+async def test_restart_cross_tenant_bridge_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                other_bridge,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 404
+    assert lifecycle.restarted == []
 
 
 async def test_update_cross_tenant_bridge_is_404(
@@ -502,51 +605,7 @@ async def test_delete_cross_tenant_bridge_is_404(
                 _admin(),
             )
         assert exc.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_delete_cross_tenant_bridge_returns_404() -> None:
-    bridge_store = AsyncMock(spec=CollaborationBridgeStore)
-    bridge_store.get.return_value = None
-    mock_session = AsyncMock()
-    with pytest.raises(HTTPException) as exc:
-        await delete_bridge(
-            "bridge-other-tenant",
-            mock_session,
-            bridge_store,
-            AsyncMock(),
-            AsyncMock(),
-            AsyncMock(),
-            AsyncMock(),
-            _admin(),
-        )
-    assert exc.value.status_code == 404
-    assert exc.value.detail == "Bridge not found"
-
-
-@pytest.mark.asyncio
-async def test_verify_identity_with_session_cross_tenant_bridge_returns_404() -> None:
-    bridge_store = AsyncMock(spec=CollaborationBridgeStore)
-    bridge_store.get.return_value = None
-    external_user_store = AsyncMock(spec=ExternalUserStore)
-    mock_session = AsyncMock()
-    with tenant_scope("tenant-a"):
-        with pytest.raises(HTTPException) as exc:
-            await verify_identity_with_session(
-                bridge_id="bridge-tenant-b",
-                external_user_row_id="ext-user-tenant-b",
-                payload=VerifyIdentitySessionRequest(token="session-token"),
-                session=mock_session,
-                external_user_store=external_user_store,
-                user_store=AsyncMock(),
-                collab_lifecycle=AsyncMock(),
-                user=_admin(),
-                is_admin=False,
-                bridge_store=bridge_store,
-            )
-    assert exc.value.status_code == 404
-    assert exc.value.detail == "Bridge not found"
-    external_user_store.get.assert_not_called()
+        assert exc.value.detail == "Bridge not found"
 
 
 @pytest.mark.asyncio
@@ -631,31 +690,7 @@ async def test_verify_identity_with_session_cross_tenant_bridge_is_404(
                 _BRIDGE_STORE,
             )
         assert exc.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_release_bridge_identity_cross_tenant_bridge_returns_404() -> None:
-    bridge_store = AsyncMock(spec=CollaborationBridgeStore)
-    bridge_store.get.return_value = None
-    external_user_store = AsyncMock(spec=ExternalUserStore)
-    mock_session = AsyncMock()
-    with tenant_scope("tenant-a"):
-        with pytest.raises(HTTPException) as exc:
-            await release_bridge_identity(
-                bridge_id="bridge-tenant-b",
-                external_user_row_id="ext-user-tenant-b",
-                session=mock_session,
-                external_user_store=external_user_store,
-                user_store=AsyncMock(),
-                user=_admin(),
-                is_admin=True,
-                user_id="usr-tenant-b",
-                bridge_store=bridge_store,
-            )
-    assert exc.value.status_code == 404
-    assert exc.value.detail == "Bridge not found"
-    external_user_store.get.assert_not_called()
-    external_user_store.release.assert_not_called()
+        assert exc.value.detail == "Bridge not found"
 
 
 @pytest.mark.asyncio
@@ -689,35 +724,11 @@ async def test_release_bridge_identity_cross_tenant_external_user_returns_404() 
                 is_admin=True,
                 user_id="usr-tenant-b",
                 bridge_store=bridge_store,
+                room_service=AsyncMock(),
             )
     assert exc.value.status_code == 404
     assert exc.value.detail == "Identity not found"
     external_user_store.release.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_cancel_identity_link_request_cross_tenant_bridge_returns_404() -> None:
-    bridge_store = AsyncMock(spec=CollaborationBridgeStore)
-    bridge_store.get.return_value = None
-    external_user_store = AsyncMock(spec=ExternalUserStore)
-    mock_session = AsyncMock()
-    with tenant_scope("tenant-a"):
-        with pytest.raises(HTTPException) as exc:
-            await cancel_identity_link_request(
-                bridge_id="bridge-tenant-b",
-                external_user_row_id="ext-user-tenant-b",
-                session=mock_session,
-                external_user_store=external_user_store,
-                user_store=AsyncMock(),
-                user=_admin(),
-                is_admin=True,
-                user_id="usr-tenant-b",
-                bridge_store=bridge_store,
-            )
-    assert exc.value.status_code == 404
-    assert exc.value.detail == "Bridge not found"
-    external_user_store.get.assert_not_called()
-    external_user_store.cancel_link_request.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -839,6 +850,7 @@ async def test_cancel_identity_link_request_cross_tenant_bridge_is_404(
                 "usr-other",
             )
         assert exc.value.status_code == 404
+        assert exc.value.detail == "Bridge not found"
 
 
 async def test_release_bridge_identity_cross_tenant_bridge_is_404(
@@ -879,9 +891,11 @@ async def test_release_bridge_identity_cross_tenant_bridge_is_404(
                 _admin(),
                 True,
                 _BRIDGE_STORE,
+                AsyncMock(),
                 "usr-other",
             )
         assert exc.value.status_code == 404
+        assert exc.value.detail == "Bridge not found"
 
 
 class TestWhoMayUnlinkAClaim:
@@ -898,5 +912,11 @@ class TestWhoMayUnlinkAClaim:
                 for c in _claimants(claims, names, viewer)  # type: ignore[arg-type]
             }
 
-        assert unlinkable(Principal("me", False)) == {"me": True, "them": False}
-        assert unlinkable(Principal("me", True)) == {"me": True, "them": True}
+        assert unlinkable(Principal("me", is_admin=False, is_operator=False)) == {
+            "me": True,
+            "them": False,
+        }
+        assert unlinkable(Principal("me", is_admin=True, is_operator=False)) == {
+            "me": True,
+            "them": True,
+        }

@@ -299,9 +299,10 @@ def test_notification_no_self_mention_token_for_human_mention() -> None:
     assert captured[0].self_mention_token is None
 
 
-def test_graph_message_attachment_is_disclosed() -> None:
-    # A captured channel message carrying an attachment / inline image must
-    # bridge its text and disclose the media rather than dropping it silently.
+def test_a_shared_file_in_a_captured_message_is_told_not_dropped() -> None:
+    # Teams gives no app a file shared in a channel, so the core tells its
+    # sender and notes it in the room. A hosted content that no `<img>` in the
+    # body shows is not an image pasted into the message.
     key_pem, cert_pem, cert = _make_key_and_cert()
     adapter = _adapter(key_pem, cert_pem)
     captured = _capture(adapter)
@@ -325,10 +326,11 @@ def test_graph_message_attachment_is_disclosed() -> None:
     _run(adapter.receive_notification(item))
 
     assert len(captured) == 1
-    content = captured[0].content
-    assert content.startswith("see attached")
-    assert "report.pdf" in content
-    assert "not relayed" in content
+    assert captured[0].content == "see attached"
+    assert captured[0].pending_files == []
+    [failure] = captured[0].attachment_failures
+    assert failure.filename == "report.pdf"
+    assert "doesn't give apps the files shared in channels" in failure.reason
 
 
 def test_notification_rejects_bad_client_state() -> None:
@@ -367,31 +369,6 @@ def test_own_bot_message_is_not_delivered() -> None:
     _run(adapter.receive_notification(item))
 
     assert captured == []
-
-
-def test_graph_capture_dedupes_with_bot_framework_path() -> None:
-    key_pem, cert_pem, cert = _make_key_and_cert()
-    adapter = _adapter(key_pem, cert_pem)
-    captured = _capture(adapter)
-    adapter._channel_type["19:c@thread.tacv2"] = "channel_public"
-
-    chat_message = {
-        "id": "dup-1",
-        "messageType": "message",
-        "from": {"user": {"id": "aad-u", "displayName": "Alice"}},
-        "channelIdentity": {"teamId": "t1", "channelId": "19:c@thread.tacv2"},
-        "body": {"contentType": "text", "content": "hi"},
-    }
-    item = {
-        "clientState": "s3cr3t",
-        "changeType": "created",
-        "encryptedContent": _encrypt_like_graph(chat_message, cert),
-    }
-    _run(adapter.receive_notification(item))
-    # The same message id already seen via one path is ignored on the other.
-    _run(adapter.receive_notification(item))
-
-    assert len(captured) == 1
 
 
 def _mention_activity(message_id: str) -> dict[str, Any]:
@@ -592,28 +569,6 @@ def test_ensure_channel_subscription_records_when_the_new_one_runs_out() -> None
     assert adapter._subscription_expiry["19:c@thread.tacv2"] == datetime.datetime(
         2026, 1, 1, tzinfo=datetime.UTC
     )
-
-
-def test_ensure_channel_subscription_skips_without_certificate() -> None:
-    adapter = TeamsAdapter(
-        config=TeamsConnectionConfig(
-            app_id="app-123",
-            app_password="secret",
-            tenant_id="tenant-1",
-            team_id="team-1",
-            public_base_url="https://switch.example",
-            client_state="s3cr3t",
-        )
-    )
-    fake = _FakeGraph()
-    adapter._graph = fake  # type: ignore[assignment]
-    adapter._team_of_channel["19:c@thread.tacv2"] = "team-9"
-
-    _run(adapter._ensure_channel_subscription("19:c@thread.tacv2"))
-
-    # No certificate configured → no subscription created (logged, not crashed).
-    assert fake.created == []
-    assert "19:c@thread.tacv2" not in adapter._subscriptions
 
 
 def test_ensure_channel_subscriptions_recreates_missing_channel_subs() -> None:

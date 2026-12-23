@@ -18,7 +18,11 @@ from aiohttp import web
 from mattermostdriver import Driver
 from mattermostdriver.exceptions import ResourceNotFound
 
-from switch_core.bridges.collaboration import mattermost
+from switch_core.bridges.collaboration import agent_icons
+from switch_core.bridges.collaboration.discord.adapter import (
+    DiscordAdapter,
+    DiscordConnectionConfig,
+)
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -280,7 +284,7 @@ class TestTheMattermostIconFetch:
     async def test_an_icon_over_the_ceiling_is_dropped(
         self, icon_server: int, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(mattermost.adapter, "_MAX_BOT_ICON_BYTES", 1024)
+        monkeypatch.setattr(agent_icons, "MAX_AGENT_ICON_BYTES", 1024)
         adapter = _mattermost_adapter(OutboundPolicy.parse("127.0.0.1/32"))
         data = await adapter._fetch_icon(
             f"http://127.0.0.1:{icon_server}/icon.png?size=100000"
@@ -316,6 +320,10 @@ class TestSlackFileDownloads:
             "https://files.slack.com@attacker.com/file",
             "https://user:pass@files.slack.com/file",
             "https://user@files.slack.com/file",
+            "https://@files.slack.com/file",
+            "https://.slack.com/file",
+            "https://.slack-gov.com/file",
+            "https://files..slack.com/file",
             "https://files.slack.com:8443/file",
             "https://files.slack.com:80/file",
             "https://files.slack.com:badport/file",
@@ -378,3 +386,80 @@ class TestSlackFileDownloads:
         )
         assert downloaded.data == b"slack-file-content"
         assert captured_headers.get("authorization") == "Bearer xoxb-test-token"
+
+
+class TestDiscordFileDownloads:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://evil.example/attachments/1/2/f.bin",
+            "https://cdn.discordapp.com.evil.example/f.bin",
+            "http://cdn.discordapp.com/attachments/1/2/f.bin",
+            "https://attackerdiscordapp.com/payload.png",
+            "https://evil-discordapp.com/file",
+            "https://evil-discordapp.net/internal-probe",
+            "https://maliciousdiscordapp.net/file.png",
+            "https://discordapp.com.evil.com/x",
+            "https://cdn.discordapp.com@attacker.com/file",
+            "https://user:pass@cdn.discordapp.com/file",
+            "https://user@cdn.discordapp.com/file",
+            "https://@cdn.discordapp.com/file",
+            "https://.discordapp.com/file",
+            "https://.discordapp.net/file",
+            "https://cdn..discordapp.com/file",
+            "https://cdn.discordapp.com:8443/file",
+            "https://cdn.discordapp.com:80/file",
+            "https://cdn.discordapp.com:badport/file",
+            "https://..discordapp.com/file",
+            "https://attacker.com\\.discordapp.com/file",
+            "https://attacker.com%40.discordapp.com/file",
+            "https://evil\u3002discordapp.com/file",
+            "http://discordapp.com/file",
+            "ftp://cdn.discordapp.com/file",
+            "https:///file",
+            "",
+        ],
+    )
+    async def test_only_discord_file_hosts_are_fetched(self, url: str) -> None:
+        adapter = DiscordAdapter(
+            config=DiscordConnectionConfig(
+                bot_token="discord-test-token", guild_id="123456789"
+            )
+        )
+        with pytest.raises(ValueError, match="not a Discord file URL"):
+            await adapter.download_inbound_file(
+                PendingFile(filename="f", mimetype="image/png", size=None, source=url)
+            )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://cdn.discordapp.com/attachments/1/2/f.bin",
+            "https://media.discordapp.net/attachments/1/2/f.png",
+            "https://discordapp.com/attachments/1/2/f.bin",
+            "https://discordapp.net/attachments/1/2/f.bin",
+        ],
+    )
+    async def test_valid_discord_urls_are_accepted(
+        self, url: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"discord-file-content")
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.discord.adapter.httpx.AsyncClient",
+            lambda **kwargs: real_async_client(
+                transport=httpx.MockTransport(handler),
+                **{k: v for k, v in kwargs.items() if k != "transport"},
+            ),
+        )
+        adapter = DiscordAdapter(
+            config=DiscordConnectionConfig(
+                bot_token="discord-test-token", guild_id="123456789"
+            )
+        )
+        downloaded = await adapter.download_inbound_file(
+            PendingFile(filename="f", mimetype="image/png", size=None, source=url)
+        )
+        assert downloaded.data == b"discord-file-content"

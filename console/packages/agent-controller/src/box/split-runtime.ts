@@ -17,10 +17,14 @@ import {
   relayCredentialsBody,
   removeOptional,
   writeAtomic,
+  type ProbeOptions,
 } from '../runtime';
 import type { Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
+import type { PieceStore } from '../skill-delivery';
+import { keptLoginVariables } from './kept-logins';
 import type { LauncherLink } from './launcher-link';
+import { launcherTakesPieces } from './launcher-protocol';
 import { credentialsCrossing, type LauncherRunner } from './launcher-runner';
 
 /** Hub-refused tickets (`spent`, `wrong_agent`) that mark an agent failed, and over how long. */
@@ -122,6 +126,8 @@ export type ProbeEnv = (
 export class SplitRuntime implements AgentRuntime {
   /** The agents' folders are on the agents container's volume: the launcher writes their skills. */
   readonly skillsAtLaunch = true;
+  /** Each host ends its sessions with it, so the controller opens their secrets over the hub. */
+  readonly hubSecrets = true;
   /** Each agent's relay credentials, as last read or written: the launcher sends them at launch. */
   private readonly credentials = new Map<string, RelayCredentials>();
   private probeEnv: ProbeEnv | undefined;
@@ -129,7 +135,7 @@ export class SplitRuntime implements AgentRuntime {
   constructor(
     private readonly deps: {
       runner: LauncherRunner;
-      link: Pick<LauncherLink, 'order'>;
+      link: Pick<LauncherLink, 'order' | 'launcherFeatures'>;
       /** The controller's own data folder, where credentials are kept. */
       store: DataLayout;
       /** The agents' data folder as the agents container sees it. */
@@ -151,6 +157,17 @@ export class SplitRuntime implements AgentRuntime {
    */
   setProbeEnv(probeEnv: ProbeEnv | undefined): void {
     this.probeEnv = probeEnv;
+  }
+
+  /**
+   * The agent's pieces, on the agents' volume, written through the launcher:
+   * only a launcher that named `skill-pieces` after its `hello`, whose agent
+   * hosts read the index. An older one gets none: skills go in the template,
+   * as before.
+   */
+  skillStore(agentId: string): PieceStore | null {
+    if (!launcherTakesPieces(this.deps.link.launcherFeatures)) return null;
+    return this.deps.runner.pieceStore(agentId);
   }
 
   /** For the runner, at launch: the agent's relay credentials, or null. */
@@ -199,13 +216,14 @@ export class SplitRuntime implements AgentRuntime {
   }
 
   /**
-   * Nothing to remove: on a split box no given login reaches the agents
+   * Nothing to remove: on a split box no given login is written in the agents
    * container. The launcher writes each host's credentials with no login, a
    * given login goes only through the provider gateway (whose token stops
-   * working the moment the login is withdrawn), and a launch or probe that
-   * would carry one is refused (`credentialsCrossing`). Cursor's and
-   * Antigravity's browser sign-ins are kept in the agents' home instead
-   * (`kept-logins.ts`): no agent's own.
+   * working the moment the login is withdrawn) or, for a kept key, in the
+   * host's environment alone (gone with the host, which a withdrawn login
+   * restarts), and a launch or probe that would carry any other is refused
+   * (`credentialsCrossing`). Cursor's and Antigravity's browser sign-ins are
+   * kept in the agents' home instead (`kept-logins.ts`): no agent's own.
    */
   async forgetProviderLogin(_agentId: string): Promise<void> {}
 
@@ -242,7 +260,8 @@ export class SplitRuntime implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     _cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options: ProbeOptions = {}
   ): Promise<ProviderReadiness> {
     const unknown = (message: string): ProviderReadiness => ({
       status: 'unknown',
@@ -262,7 +281,7 @@ export class SplitRuntime implements AgentRuntime {
     try {
       // The same rule as a launch: only empty values or gateway tokens
       // in credential-carrying variables, or nothing is sent.
-      const crossing = credentialsCrossing(probe?.env ?? {});
+      const crossing = credentialsCrossing(probe?.env ?? {}, keptLoginVariables(provider));
       if (crossing.length > 0)
         return unknown(
           `Not checked: the probe would carry a credential (${crossing.join(', ')}) into the agents container.`
@@ -272,6 +291,7 @@ export class SplitRuntime implements AgentRuntime {
         provider,
         binaryPath,
         env: probe?.env ?? {},
+        ...(options.verify ? { verify: true } : {}),
       });
       if (!reply.ok) return unknown(`The sign-in check did not run (${reply.code ?? 'failed'}).`);
       const readiness = providerReadinessSchema.strict().safeParse(reply.readiness);

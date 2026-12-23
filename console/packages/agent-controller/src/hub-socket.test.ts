@@ -1,9 +1,18 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { HUB_CLOSE, HUB_PROTOCOL } from '@switch-console/agent-providers';
+import {
+  generateSealingKeyPair,
+  HUB_CLOSE,
+  HUB_PROTOCOL,
+  openAgentSecret,
+  type SealedLogin,
+  sealAgentSecret,
+  type SecretScope,
+} from '@switch-console/agent-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { AgentHub } from './agent-hub';
 import { AccessTokens } from './api';
+import { HostTickets } from './host-tickets';
 import { HubSocket, type HubValve, type HubValveLink } from './hub-socket';
 import { silentLogger } from './log';
 import { LocalRelay } from './relay';
@@ -20,7 +29,9 @@ import { hubAuthorization } from './testing/hub-authorization';
 let core: FakeCore;
 let relay: LocalRelay;
 
-async function start(options: { box?: boolean; valve?: HubValve } = {}): Promise<void> {
+async function start(
+  options: Omit<ConstructorParameters<typeof HubSocket>[0], 'hub' | 'log'> = {}
+): Promise<void> {
   core = new FakeCore();
   await core.start();
   const hub = new AgentHub({
@@ -155,5 +166,120 @@ describe('the hub socket with box mode on', () => {
     expect(stand.received).toEqual([]);
     expect(socket.readyState).toBe(WebSocket.OPEN);
     socket.close();
+  });
+});
+
+describe('opening a secret on the hub', () => {
+  const keys = generateSealingKeyPair();
+  const SCOPE: SecretScope = {
+    controllerId: 'controller-1',
+    agentId: 'agent-1',
+    secretId: 'secret-1',
+    name: 'EXAMPLE_API_KEY',
+    delivery: 'env',
+    expiresAt: null,
+  };
+  const VALUE = 'example-secret-value';
+  const ask = (id: number, scope: unknown = SCOPE, sealed?: unknown) =>
+    JSON.stringify({
+      type: 'open_secret',
+      id,
+      scope,
+      sealed:
+        sealed ??
+        sealAgentSecret({ publicKey: keys.publicKey, scope: scope as SecretScope, value: VALUE }),
+    });
+  /** The controller's opener: bound to its own id and to the agent the hub names. */
+  const asked: string[] = [];
+  const openSecret = async (
+    agentId: string,
+    grant: { scope: SecretScope; sealed: SealedLogin }
+  ) => {
+    asked.push(agentId);
+    return openAgentSecret({
+      keys,
+      expected: { controllerId: 'controller-1', agentId },
+      ...grant,
+      now: new Date(),
+    });
+  };
+  const answer = (socket: WebSocket, id: number) =>
+    new Promise<{ type: string; id: number; value?: string; error?: string }>((resolve) => {
+      const on = (raw: WebSocket.RawData) => {
+        const message = JSON.parse(String(raw)) as { type: string; id: number };
+        if (message.type === 'secret' && message.id === id) {
+          socket.off('message', on);
+          resolve(message);
+        }
+      };
+      socket.on('message', on);
+    });
+
+  afterEach(() => {
+    asked.length = 0;
+  });
+
+  it("opens the agent's own grant, and refuses another agent's or another controller's, keeping the socket open", async () => {
+    await start({ openSecret });
+    const socket = await connect();
+    socket.send(hello);
+    const own = answer(socket, 1);
+    socket.send(ask(1));
+    expect(await own).toEqual({ type: 'secret', id: 1, value: VALUE });
+    const otherAgent = answer(socket, 2);
+    socket.send(ask(2, { ...SCOPE, agentId: 'agent-2' }));
+    expect((await otherAgent).error).toMatch(/another agent \(agent-2\)/);
+    const otherController = answer(socket, 3);
+    socket.send(ask(3, { ...SCOPE, controllerId: 'controller-other' }));
+    expect((await otherController).error).toMatch(/another machine \(controller-other\)/);
+    // Opened for the agent the signed upgrade names, whatever the scope says.
+    expect(asked).toEqual(['agent-1', 'agent-1', 'agent-1']);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+    socket.close();
+  });
+
+  it('closes a socket that asks before its hello, opening nothing', async () => {
+    await start({ openSecret });
+    const socket = await connect();
+    const closed = closeCode(socket);
+    socket.send(ask(1));
+    expect(await closed).toBe(HUB_CLOSE.refused);
+    expect(asked).toEqual([]);
+  });
+
+  it('answers an error, and keeps the socket open, with no opener or a malformed ask', async () => {
+    await start();
+    const bare = await connect();
+    bare.send(hello);
+    const none = answer(bare, 1);
+    bare.send(ask(1));
+    expect((await none).error).toBe('this agent controller opens no secrets');
+    expect(bare.readyState).toBe(WebSocket.OPEN);
+    bare.close();
+    await relay.close();
+    await core.stop();
+
+    await start({ openSecret });
+    const socket = await connect();
+    socket.send(hello);
+    const badScope = answer(socket, 1);
+    socket.send(ask(1, { ...SCOPE, delivery: 'pigeon' }, { alg: 'none' }));
+    expect((await badScope).error).toBe('the secret it was asked to open is malformed');
+    const badSealed = answer(socket, 2);
+    socket.send(ask(2, SCOPE, { alg: 'none' }));
+    expect((await badSealed).error).toBe('the secret it was asked to open is malformed');
+    expect(asked).toEqual([]);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+    socket.close();
+  });
+
+  it('on a split box, opens nothing for a host whose hello had no good ticket', async () => {
+    await start({ openSecret, tickets: new HostTickets() });
+    const socket = await connect();
+    const closed = closeCode(socket);
+    socket.send(hello);
+    socket.send(ask(1));
+    expect(await closed).toBe(HUB_CLOSE.refused);
+    expect(asked).toEqual([]);
   });
 });

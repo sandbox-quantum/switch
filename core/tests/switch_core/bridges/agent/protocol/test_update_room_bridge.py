@@ -5,8 +5,10 @@ from typing import Any
 
 import pytest
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.tenant_context import tenant_scope
 
 
 class _FakeSession:
@@ -26,11 +28,16 @@ class _FakeRoomStore:
 
 
 class _FakeBridgeStore:
-    def __init__(self, found: bool) -> None:
+    def __init__(self, found: bool, *, tenant_id: str | None = None) -> None:
         self._found = found
+        self._tenant_id = tenant_id
 
     async def get(self, session: Any, bridge_id: str) -> Any:
-        return SimpleNamespace(id=bridge_id) if self._found else None
+        if not self._found:
+            return None
+        if self._tenant_id is not None:
+            return SimpleNamespace(id=bridge_id, tenant_id=self._tenant_id)
+        return SimpleNamespace(id=bridge_id)
 
 
 class _FakeRoomService:
@@ -45,7 +52,7 @@ class _FakeRoomService:
         channel_type: str | None,
         external_channel_id: str | None,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         self.change_bridge_calls.append(
             {
@@ -54,7 +61,7 @@ class _FakeRoomService:
                 "channel_type": channel_type,
                 "external_channel_id": external_channel_id,
                 "acting_user_id": acting_user_id,
-                "acting_is_admin": acting_is_admin,
+                "acting_is_operator": acting_is_operator,
             }
         )
 
@@ -82,7 +89,9 @@ def _build_service(*, bridge_found: bool = True) -> tuple[AgentCore, _FakeRoomSe
         return SimpleNamespace(room_id=room_id)
 
     async def _acting(session: Any, agent_id: str) -> Any:
-        return SimpleNamespace(id=agent_id), "owner-1", False
+        return SimpleNamespace(id=agent_id), Principal(
+            "owner-1", is_admin=False, is_operator=False
+        )
 
     svc.require_room_member = _no_member  # type: ignore[assignment]
     svc._resolve_acting_identity = _acting  # type: ignore[method-assign]
@@ -116,7 +125,7 @@ class TestUpdateRoomBridge:
                 "channel_type": "channel_private",
                 "external_channel_id": None,
                 "acting_user_id": "owner-1",
-                "acting_is_admin": False,
+                "acting_is_operator": False,
             }
         ]
 
@@ -125,6 +134,18 @@ class TestUpdateRoomBridge:
 
         with pytest.raises(ValueError, match="Bridge not found"):
             await svc.update_room("agent-1", "room-1", bridge_id="nope")
+
+        assert room_service.change_bridge_calls == []
+
+    async def test_foreign_tenant_bridge_raises_before_move(self) -> None:
+        svc, room_service = _build_service(bridge_found=True)
+        svc.bridge_store = _FakeBridgeStore(True, tenant_id="tenant-b")  # type: ignore[assignment]
+
+        with (
+            tenant_scope("tenant-a"),
+            pytest.raises(ValueError, match="Bridge not found"),
+        ):
+            await svc.update_room("agent-1", "room-1", bridge_id="bridge-b")
 
         assert room_service.change_bridge_calls == []
 
@@ -159,6 +180,6 @@ class TestUpdateRoomBridge:
                 "channel_type": None,
                 "external_channel_id": "C-PRIVATE",
                 "acting_user_id": "owner-1",
-                "acting_is_admin": False,
+                "acting_is_operator": False,
             }
         ]

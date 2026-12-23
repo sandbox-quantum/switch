@@ -68,13 +68,15 @@ const endpointAnswerSchema = z.union([
 
 /**
  * A token for `service` from the session's endpoint, telling it first of a
- * `rejected` token. With `repository` (`owner/name`), only if the agent's
- * grant reaches it. The endpoint is plain HTTP, so it is refused anywhere but
+ * `rejected` token, or an `insufficient` one the service said cannot do what
+ * was asked. With `repository` (`owner/name`), only if the agent's grant
+ * reaches it. The endpoint is plain HTTP, so it is refused anywhere but
  * loopback.
  */
 export async function sessionServiceToken(
   service: string,
   rejected: string | null,
+  insufficient: string | null,
   repository: string | null,
   env: NodeJS.ProcessEnv
 ): Promise<string> {
@@ -102,7 +104,7 @@ export async function sessionServiceToken(
     response = await fetch(`${url.origin}/services/${service}/token`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rejected, repository }),
+      body: JSON.stringify({ rejected, insufficient, repository }),
       redirect: 'error',
       signal: AbortSignal.timeout(100_000),
     });
@@ -130,7 +132,8 @@ async function githubToken(
   env: NodeJS.ProcessEnv,
   repository: string | null
 ): Promise<string | undefined> {
-  if (env.SWITCH_SERVICE_ENDPOINT) return sessionServiceToken('github', null, repository, env);
+  if (env.SWITCH_SERVICE_ENDPOINT)
+    return sessionServiceToken('github', null, null, repository, env);
   return undefined;
 }
 
@@ -215,7 +218,7 @@ export async function runGitCredentialHelper(
   const rejected = fields.get('password')?.[0];
   if (operation === 'erase' && rejected && io.env.SWITCH_SERVICE_ENDPOINT)
     try {
-      await sessionServiceToken('github', rejected, repository, io.env);
+      await sessionServiceToken('github', rejected, null, repository, io.env);
     } catch (error) {
       process.stderr.write(`switch: ${errorText(error)}\n`);
     }
@@ -350,6 +353,8 @@ function runMachineHelper(
 
 /** What `gh` prints when GitHub refuses its token. */
 const GH_UNAUTHORIZED = /HTTP 401|Bad credentials/;
+/** What `gh` prints when GitHub takes the token but it lacks a permission the command needs. */
+const GH_INSUFFICIENT = /Resource not accessible by integration/;
 
 /** What the helper adds when it answers nothing, and Git moves on to the machine's own helpers. */
 const FALLING_BACK = "Git uses this machine's own GitHub sign-in instead, if it has one.";
@@ -381,7 +386,11 @@ export async function findGitHubCli(path: string, own: string): Promise<string |
 /**
  * The `gh` wrapper: the real `gh` with the agent's token as `GH_TOKEN`. Its
  * stderr passes through, watched for GitHub refusing the token, which the
- * endpoint is told so the next command has another.
+ * endpoint is told so the next command has another, and for GitHub saying
+ * the token cannot do what was asked: Switch may have made it without a
+ * permission the App or its installation did not have yet, so the endpoint is
+ * told, and hands out another only where it was made with different
+ * permissions. Otherwise it hands out the same token and nothing is said.
  */
 export async function runGitHubCli(
   own: string,
@@ -439,12 +448,22 @@ export async function runGitHubCli(
   });
   if (code !== 0 && token && GH_UNAUTHORIZED.test(tail) && env.SWITCH_SERVICE_ENDPOINT) {
     try {
-      await sessionServiceToken('github', token, repository, env);
+      await sessionServiceToken('github', token, null, repository, env);
       process.stderr.write(
         "switch: GitHub refused this agent's token; the next git or gh command has a new one.\n"
       );
     } catch (error) {
       process.stderr.write(`switch: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  } else if (code !== 0 && token && GH_INSUFFICIENT.test(tail) && env.SWITCH_SERVICE_ENDPOINT) {
+    try {
+      const next = await sessionServiceToken('github', null, token, repository, env);
+      if (next !== token)
+        process.stderr.write(
+          "switch: GitHub said this agent's token can't do that; Switch issued a new one, which may reach more now. Run the command once more.\n"
+        );
+    } catch (error) {
+      process.stderr.write(`switch: ${errorText(error)}\n`);
     }
   }
   return code;

@@ -72,10 +72,13 @@ jobs:
       console: ${{ steps.filter.outputs.console }}
       gateway: ${{ steps.filter.outputs.gateway }}
       artifacts: ${{ steps.filter.outputs.artifacts }}
+      properties: ${{ steps.filter.outputs.properties }}
+      properties_specs: ${{ steps.filter.outputs.properties_specs }}
       migrations: ${{ steps.filter.outputs.migrations }}
       chart: ${{ steps.filter.outputs.chart }}
       deploy_hardening: ${{ steps.filter.outputs.deploy_hardening }}
       decision: ${{ steps.filter.outputs.decision }}
+      loadtest: ${{ steps.filter.outputs.loadtest }}
       hosted_controller: ${{ steps.filter.outputs.hosted_controller }}
       e2e: ${{ steps.filter.outputs.e2e }}
       e2e_browser: ${{ steps.filter.outputs.e2e_browser }}
@@ -109,13 +112,29 @@ jobs:
               # checked against the server below.
               - 'scripts/e2e_surface.py'
               - 'console/tooling-e2e/surface/**'
+              # The box services and the fake cluster the hosted cluster
+              # machine in core/tests runs them on.
+              - 'deploy/hosted/controller/src/**'
+              - 'deploy/hosted/controller/tests/fake_cluster.py'
+              - 'deploy/hosted/controller/tests/test_box_operator.py'
+              - 'deploy/hosted/contract/rbac.json'
               # A core test holds switch-core's OTLP log encoding equal to the
               # decision service's copy through this fixture.
               - 'decision/tests/fixtures/**'
+              # Backend property tests verify contracts, diff oracle, and trace replay.
+              - 'properties/contracts/**'
+              - 'properties/diff/**'
+              - 'properties/specs/replay/**'
             # The decision service: its own package, tested on its own.
             decision:
               - *shared
               - 'decision/**'
+            # The load test harness (loadtest/), run nightly against staging. Its
+            # tests need no server. They ran nowhere until a cleanup that read
+            # one page of a paged list went unnoticed.
+            loadtest:
+              - *shared
+              - 'loadtest/**'
             # The hosted agents v2 cluster services (the box operator, scaler,
             # placer and gates), tested on their own. Their tests read the
             # manifests and the box image's files beside them, so any change
@@ -123,6 +142,9 @@ jobs:
             hosted_controller:
               - *shared
               - 'deploy/hosted/**'
+              # The gateway's Bedrock and Vertex regions, which
+              # test_egress_lists.py holds the egress lists equal to.
+              - 'console/packages/agent-controller/src/box/cloud-regions.ts'
             console:
               - *shared
               - 'console/**'
@@ -133,13 +155,18 @@ jobs:
             gateway:
               - *shared
               - 'gateway/**'
-              # The chat UI the gateway compiles from Console's package, and
-              # the AI providers' icons it takes from Console's plugins.
+              # The chat UI and client library the gateway compiles from
+              # Console's packages, and the AI providers' icons it takes from
+              # Console's plugins.
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               # The dashboard pages Switch Console opens, which the gateway's
               # tests check it still routes.
               - 'console/apps/switch-console-desktop/src/shared/core/switch-servers/dashboard-pages.ts'
+              # What each provider can do, which the gateway's tests read
+              # from Console's registry.
+              - 'console/packages/agent-providers/src/providers/support.json'
             # The step of the local-server bundle that builds the gateway's
             # pages. The bundle itself is only built at release, so the console
             # jobs below run (with this step) when it, or what it installs,
@@ -155,6 +182,7 @@ jobs:
               - *shared
               - 'core/**'
               - 'console/tooling-e2e/**'
+              - 'properties/history/**'
               - 'console/pnpm-lock.yaml'
               - 'deploy/local/**'
               - '.env.example'
@@ -166,6 +194,7 @@ jobs:
               - *shared
               - 'gateway/**'
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               - 'core/**'
               - 'console/tooling-e2e/**'
@@ -178,6 +207,28 @@ jobs:
             # actually find a new head — not on every backend-touching push.
             migrations:
               - 'core/switch_core/migrations/versions/**'
+            # The property catalog and every checker that names a property in
+            # it, wherever the checker lives.
+            properties:
+              - *shared
+              - 'properties/**'
+              - '.github/actions/setup-quint/**'
+              # Its state-machines matrix, which the gate holds to the machines.
+              - '.github/workflows/properties-scheduled.yml'
+              - 'core/tests/switch_core/properties/**'
+              - 'console/tooling-e2e/src/explore/spec/**'
+              - 'console/tooling-e2e/src/fast/**'
+              - 'console/packages/*/src/**/*.test.ts'
+              # Server code carries Antithesis assertions (checked by the gate)
+              # and backs the Quint models in properties/specs.
+              - 'core/switch_core/**'
+            # Quint models in properties/specs: only model or Quint setup
+            # changes affect them (unlike `properties` above, which also
+            # covers the fast catalog gate over server/console code).
+            properties_specs:
+              - *shared
+              - 'properties/specs/**'
+              - '.github/actions/setup-quint/**'
             # The published Helm charts (switch, and the hosted controller's)
             # and what the release does to them before publishing (pins the
             # image digests into values.yaml).
@@ -189,7 +240,10 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
+              - 'scripts/check_chart_plugins.py'
               - 'scripts/check_chart_sign_in.py'
+              - 'scripts/check_chart_skill_storage.py'
+              - 'core/switch_core/config.py'
               - '.github/workflows/switch-release.yml'
             # What the deployment files promise about hardening (the gateway's
             # security headers, images pinned by digest, and the rest
@@ -222,7 +276,9 @@ jobs:
     name: Backend (core)
     needs: changes
     if: ${{ needs.changes.outputs.backend == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-latest
+    # ubuntu-latest is 26.04, which Playwright does not support yet (its
+    # `install --with-deps chromium` refuses it), so this job stays on 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -337,6 +393,46 @@ jobs:
           --splitting-algorithm least_duration
           --timeout 300
 
+  backend-test-selection-dry-run:
+    name: Backend (core) test selection (dry run)
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore core coverage map
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-suite/coverage-map.json.gz
+          key: core-coverage-map-v2-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            core-coverage-map-v2-
+
+      - name: Compute PR test selection (dry run)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          python3 scripts/test_suite/select_tests.py select
+          --map build/test-suite/coverage-map.json.gz
+          --base "$BASE_SHA"
+          --head "$HEAD_SHA"
+          --summary "$GITHUB_STEP_SUMMARY"
+          --json-out build/test-suite/selection-dry-run.json
+
+      - name: Upload dry-run selection report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: core-test-selection-dry-run
+          path: build/test-suite/selection-dry-run.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   decision:
     name: Decision service
     needs: changes
@@ -359,6 +455,30 @@ jobs:
       - name: pytest
         working-directory: decision
         run: uv run pytest -q
+
+  loadtest:
+    name: Load test harness
+    needs: changes
+    if: ${{ needs.changes.outputs.loadtest == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      # The harness has no project of its own: it runs with switch-core's
+      # dependencies, as the nightly job does.
+      - name: Sync dependencies
+        run: uv sync --project core
+
+      - name: pytest
+        run: uv run --project core pytest -c core/pyproject.toml -q loadtest
 
   hosted-controller:
     name: Hosted controller (deploy/hosted)
@@ -546,6 +666,59 @@ jobs:
       - name: Registry, generated modules and declared versions agree
         run: uv run --project core python scripts/gen_artifacts.py --check
 
+  properties:
+    name: Property catalog
+    # Reads the catalog and the checkers' tags and runs nothing, so it needs
+    # only Python with PyYAML and Pydantic and is its own small job. The checkers themselves run where
+    # their code does: the Quint models and the history checker, and the
+    # Hypothesis tests in the backend tests.
+    needs: changes
+    if: ${{ needs.changes.outputs.properties == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: The catalog and its checkers agree
+        run: uv run --no-project --with 'pyyaml>=6,<7' --with 'pydantic>=2,<3' python properties/gate/gate.py check
+
+      - name: Property coverage
+        run: |
+          {
+            echo '```'
+            uv run --no-project --with 'pyyaml>=6,<7' --with 'pydantic>=2,<3' python properties/gate/gate.py table
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  properties-model:
+    name: Property models (${{ matrix.shard }}/6)
+    # Quint models of the concurrent parts of Switch (properties/specs): TLC
+    # searches every state each model can reach in the bounds configs.qnt
+    # gives, and a second pass checks that each invariant fails on the bug it
+    # is there for. Sharded across 6 workers so each finishes under 10 minutes.
+    needs: changes
+    if: ${{ needs.changes.outputs.properties_specs == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Quint
+        uses: ./.github/actions/setup-quint
+
+      - name: Every invariant holds, and fails on its bug
+        run: python3 properties/specs/run.py --shard ${{ matrix.shard }}/6 --jobs 2
+
   chart:
     name: Helm chart
     # The release pins every first-party image in the chart by digest before
@@ -590,10 +763,21 @@ jobs:
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
 
+      - name: Plug-ins' pods reach switch-core and the apps address is passed
+        # plugins.ingressFrom reaches the API port, and plugins.appsUrl lands
+        # in PLUGIN_APPS_URL.
+        run: python3 scripts/check_chart_plugins.py
+
       - name: Sign-in settings render as configured
         # WorkOS mode signs in through AuthKit with the password form off by
         # default; each combination switch-core refuses fails the render.
         run: python3 scripts/check_chart_sign_in.py
+
+      - name: Skill S3 storage settings render as configured
+        # Off renders nothing; on wires SKILL_* / secretKeyRef AWS_*; bad
+        # combinations fail the render, and every emitted SKILL_* var matches
+        # a SwitchConfig field.
+        run: python3 scripts/check_chart_skill_storage.py
 
       - name: Hosted agents render only with what they need
         # Off sets no hosted setting; the example values give switch-core the

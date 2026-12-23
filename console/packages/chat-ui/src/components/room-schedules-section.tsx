@@ -1,13 +1,13 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
 import type {
   RoomPermissions,
   RoomSchedule,
   RoomScheduleDraft,
-  RoomSettingsHost,
   RoomSettingsRoom,
-} from '../contracts/room-settings';
+} from '@switch-console/switch-client/contracts/room-settings';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import type { RoomSettingsHost } from '../contracts/room-settings';
 import {
   describeTiming,
   knownTimezone,
@@ -48,8 +48,8 @@ export function SchedulesSection({
   agentNames: Map<string, string>;
   host: RoomSettingsHost;
 }) {
-  // The owner, a room admin or a workspace admin; a server that predates
-  // room admins took managing the room.
+  // The owner, a room admin, or the operator; a server that predates room
+  // admins took managing the room.
   const canChange = permissions.canManage || room.viewerIsRoomAdmin;
   const queryClient = useQueryClient();
   const key = schedulesKey(host.scope, room.id);
@@ -91,8 +91,7 @@ export function SchedulesSection({
           <h2 className="text-sm font-semibold text-foreground">Schedules</h2>
           <p className="text-xs text-foreground-muted">
             Messages Switch posts to agents here on a timer, on behalf of whoever set them up.
-            {!canChange &&
-              ' Only the room’s owner, a room admin or a workspace admin can change them.'}
+            {!canChange && ' Only the room’s owner or a room admin can change them.'}
           </p>
         </div>
         {canChange && (

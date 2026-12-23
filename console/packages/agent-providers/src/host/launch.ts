@@ -9,8 +9,10 @@ import { ensurePrivateDirectory } from './host-permissions';
 import { replaceOwner, withOwnershipLock } from './ownership-lock';
 import { commandLineNames, killProcessTree, processCommandLine } from './process-fence';
 import type { SessionLinks } from './session-channel';
+import { writeSessionOwner } from './session-owner';
 import { recordSessionStart, type HostStartSource } from './session-start';
 import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { splitSkillIndex, type StagedSkillIndex, stageSkillIndexFile } from './skill-index-file';
 import { requestStop } from './stop-request';
 import {
   AdoptUnsureError,
@@ -212,7 +214,28 @@ export async function ensureSharedProcess(input: LaunchInput): Promise<{ created
 
 async function launch(input: LaunchInput): Promise<{ created: boolean }> {
   await ensurePrivateDirectory(input.root);
+  if (!input.watcher) await writeSessionOwner(input.root, input.config);
   const path = join(input.root, 'config.json');
+  // Its skills by digest go beside it, never in it (`skill-index-file.ts`).
+  const { config: onDisk, skills } = splitSkillIndex(input.config);
+  // Written aside now, put in place only once the config is: the two change
+  // together or not at all.
+  const index = await stageSkillIndexFile(input.root, skills);
+  try {
+    const result = await commitLaunch(input, path, onDisk, index);
+    return result;
+  } finally {
+    await index.abandon();
+  }
+}
+
+/** `launch` once the skill index is staged: commits it right after the config. */
+async function commitLaunch(
+  input: LaunchInput,
+  path: string,
+  onDisk: SharedHostConfig,
+  index: StagedSkillIndex
+): Promise<{ created: boolean }> {
   let created = false;
   try {
     await readFile(path);
@@ -225,7 +248,7 @@ async function launch(input: LaunchInput): Promise<{ created: boolean }> {
     const temporary = `${path}.${randomUUID()}`;
     const file = await open(temporary, 'wx', 0o600);
     try {
-      await file.writeFile(JSON.stringify(input.config));
+      await file.writeFile(JSON.stringify(onDisk));
       await file.sync();
     } finally {
       await file.close();
@@ -233,6 +256,7 @@ async function launch(input: LaunchInput): Promise<{ created: boolean }> {
     try {
       await link(temporary, path);
       created = true;
+      await index.commit();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     } finally {
@@ -271,10 +295,11 @@ async function launch(input: LaunchInput): Promise<{ created: boolean }> {
   // run, so the caller's wins: an agent whose identity was re-resolved gets a
   // connection matching it instead of the one written at first launch.
   await replaceOwner(path, {
-    ...input.config,
+    ...onDisk,
     session: saved.session,
     resumeOperationId: input.restart ? randomUUID() : saved.resumeOperationId,
   });
+  await index.commit();
   const running = await liveSupervisor(input.root, input.supervision.box);
   if (running) {
     if (running.build === input.supervision.build) return { created };
@@ -336,7 +361,7 @@ async function stopOwnedProcess(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid SDK process owner.');
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid SDK process owner.');
   if (!isProcessAlive(pid, 'recorded')) return;
   if (box) {
     // Only an owner judged alive may be stopped (and then only if its command

@@ -12,7 +12,13 @@ class ApiKeyStore:
         await session.flush()
 
     async def get(self, session: AsyncSession, key_id: str) -> ApiKey | None:
-        return await session.get(ApiKey, key_id)
+        result = await session.execute(
+            select(ApiKey).where(
+                ApiKey.id == key_id,
+                ApiKey.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_hash(self, session: AsyncSession, key_hash: str) -> ApiKey | None:
         result = await session.execute(
@@ -85,8 +91,13 @@ class ApiKeyStore:
     async def get_by_user_and_type(
         self, session: AsyncSession, user_id: str, key_type: str
     ) -> list[ApiKey]:
+        """`user_id`'s keys of type `key_type` in the bound tenant."""
         result = await session.execute(
-            select(ApiKey).where(ApiKey.user_id == user_id, ApiKey.type == key_type)
+            select(ApiKey).where(
+                ApiKey.tenant_id == require_tenant_id(),
+                ApiKey.user_id == user_id,
+                ApiKey.type == key_type,
+            )
         )
         return list(result.scalars().all())
 
@@ -112,7 +123,7 @@ class ApiKeyStore:
         return list(result.scalars().all())
 
     async def delete(self, session: AsyncSession, key_id: str) -> None:
-        key = await session.get(ApiKey, key_id)
+        key = await self.get(session, key_id)
         if key:
             await session.delete(key)
             await session.flush()

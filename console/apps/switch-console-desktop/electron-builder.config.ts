@@ -205,6 +205,8 @@ const config: Configuration = {
   extraResources: [
     { from: 'dist-sidecar', to: 'dist-sidecar' },
     { from: 'dist-local-server', to: LOCAL_SERVER_RESOURCE },
+    { from: 'src/main/core/local-apps/blender-addon', to: 'local-apps/blender-addon' },
+    { from: 'src/main/core/local-apps/unreal-plugin', to: 'local-apps/unreal-plugin' },
   ],
   asarUnpack: ['node_modules/better-sqlite3/**', 'node_modules/@parcel/watcher/**', '**/*.node'],
   mac: {

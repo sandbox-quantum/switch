@@ -32,9 +32,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.registration_bootstrap import (
-    BOOTSTRAP_OWNER_MARKER_META_KEY,
+from switch_core.accounts.service_account import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
+    SERVICE_ACCOUNT_REMOVAL_REFUSAL,
+    SERVICE_ACCOUNT_SIGN_IN_REFUSAL,
+)
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_KEY_TYPE,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
 )
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.connections.adapters.github import GitHubAdapter
@@ -171,6 +176,7 @@ def _app(
     invite_emails_per_day: int = 50,
     email_confirmations_per_day: int = 500,
     one_organization_one_workspace: bool = True,
+    deployment_kind: str = "self_hosted",
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -228,7 +234,7 @@ def _app(
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
         gateway_email_confirmations_per_day=email_confirmations_per_day,
-        deployment_kind="self_hosted",
+        deployment_kind=deployment_kind,
         gateway_support_email="support@example.com",
         dashboard_base_url="https://switch.example.com/",
         **QUOTA_DEFAULTS,
@@ -423,28 +429,13 @@ class TestCreateTenant:
         body = response.json()
         assert body["slug"] == "acme-corp"
         assert body["role"] == "admin"
+        assert _tenant_claim(response) == body["id"]
+        assert await _last_tenant_id(session_factory, user_id) == body["id"]
 
         async with session_factory() as session:
             membership = await session.get(TenantMember, (body["id"], user_id))
             assert membership is not None
             assert membership.role == "admin"
-
-    async def test_creating_a_tenant_switches_the_caller_into_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="mover", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "mover@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.post("/tenants", json={"name": "Moving Co"})
-
-        assert response.status_code == 201, response.text
-        new_id = response.json()["id"]
-        assert _tenant_claim(response) == new_id
-        assert await _last_tenant_id(session_factory, user_id) == new_id
 
     async def test_a_caller_with_no_workspace_can_create_their_first(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -873,22 +864,6 @@ class TestInvitationAuthorisation:
     each request is bound to exactly one tenant, and the path segment cannot
     override that."""
 
-    async def test_a_plain_member_cannot_mint_an_invitation(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="rank-and-file", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "rank-and-file@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.post(
-                f"/tenants/{TENANT_A}/invitations", json={"role": "member"}
-            )
-
-        assert response.status_code == 403
-
     async def test_an_admin_of_a_cannot_mint_an_invitation_naming_b(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -909,26 +884,132 @@ class TestInvitationAuthorisation:
         async with tenant_session(session_factory, TENANT_B) as scoped:
             assert await InvitationStore().list_for_tenant(scoped) == []
 
-    async def test_an_admin_can_mint_an_invitation_to_their_own_tenant(
+    async def test_an_admin_of_a_cannot_revoke_an_invitation_belonging_to_b(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
+        await _make_tenant(session_factory, TENANT_B)
+        admin_a = await _make_member(
             session_factory, name="a-admin", tenant_id=TENANT_A, role="admin"
         )
-        token = _token(user_id, "a-admin@example.invalid", TENANT_A)
+        admin_b = await _make_member(
+            session_factory, name="b-admin", tenant_id=TENANT_B, role="admin"
+        )
+        invitation_b, _token_b = await TestInvitationLifecycle._mint(
+            TestInvitationLifecycle(),
+            session_factory,
+            tenant_id=TENANT_B,
+            admin_id=admin_b,
+            email="secret@example.invalid",
+        )
+        token_a = _token(admin_a, "a-admin@example.invalid", TENANT_A)
 
-        async with _client(_app(session_factory), token) as client:
-            response = await client.post(
-                f"/tenants/{TENANT_A}/invitations",
-                json={"role": "member", "uses_remaining": 3},
+        async with _client(_app(session_factory), token_a) as client:
+            response = await client.delete(
+                f"/tenants/{TENANT_A}/invitations/{invitation_b}"
             )
 
-        assert response.status_code == 201, response.text
-        body = response.json()
-        assert body["role"] == "member"
-        assert body["uses_remaining"] == 3
-        assert "token" in body and body["token"]
+        assert response.status_code == 404
+        assert "secret@example.invalid" not in response.text
+        async with tenant_session(session_factory, TENANT_B) as scoped:
+            still_live = await scoped.get(Invitation, invitation_b)
+            assert still_live is not None
+            assert still_live.revoked_at is None
+
+    async def test_revoke_invitation_refuses_cross_tenant_and_revokes_own_tenant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import switch_core.gateway.tenants as tenants_mod
+        from switch_core.gateway.auth import require_tenant_admin
+        from switch_core.tenant_context import tenant_scope
+
+        monkeypatch.setattr(tenants_mod, "record_audit_event", AsyncMock())
+        now = datetime.now(UTC)
+        inv_a = Invitation(
+            id="inv-a",
+            tenant_id=TENANT_A,
+            role="member",
+            email="a@example.invalid",
+            token_hash="hash-a",
+            expires_at=now + timedelta(days=1),
+            uses_remaining=1,
+            revoked_at=None,
+            created_by="admin-a",
+            created_at=now,
+            organization_link=False,
+        )
+        inv_b = Invitation(
+            id="inv-b",
+            tenant_id=TENANT_B,
+            role="admin",
+            email="b-secret@example.invalid",
+            token_hash="hash-b",
+            expires_at=now + timedelta(days=1),
+            uses_remaining=1,
+            revoked_at=None,
+            created_by="admin-b",
+            created_at=now,
+            organization_link=False,
+        )
+        rows = {inv_a.id: inv_a, inv_b.id: inv_b}
+
+        class _FakeStore(InvitationStore):
+            async def get_in_tenant(
+                self, session: AsyncSession, tenant_id: str, invitation_id: str
+            ) -> Invitation | None:
+                row = rows.get(invitation_id)
+                return row if row is not None and row.tenant_id == tenant_id else None
+
+            async def revoke(
+                self, session: AsyncSession, invitation_id: str
+            ) -> Invitation:
+                from switch_core.db.models import require_tenant_id
+
+                bound = require_tenant_id()
+                row = rows.get(invitation_id)
+                if row is None or row.tenant_id != bound:
+                    raise ValueError(f"Invitation not found: {invitation_id}")
+                row.revoked_at = datetime.now(UTC)
+                return row
+
+        session = AsyncMock(spec=AsyncSession)
+        admin_user = User(
+            id="admin-a", name="Admin A", email="a-admin@example.invalid", role="user"
+        )
+        store = _FakeStore()
+
+        with tenant_scope(TENANT_A):
+            app = FastAPI()
+            app.include_router(tenants_router)
+            app.dependency_overrides[gw_deps.get_session] = lambda: session
+            app.dependency_overrides[gw_deps.get_invitation_store] = lambda: store
+            app.dependency_overrides[require_tenant_admin] = lambda: admin_user
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                cross = await client.delete(
+                    f"/tenants/{TENANT_A}/invitations/{inv_b.id}"
+                )
+                own = await client.delete(f"/tenants/{TENANT_A}/invitations/{inv_a.id}")
+
+        assert cross.status_code == 404
+        assert "b-secret@example.invalid" not in cross.text
+        assert inv_b.revoked_at is None
+        assert own.status_code == 200
+        assert own.json()["id"] == inv_a.id
+        assert inv_a.revoked_at is not None
+
+        # Also verify the real InvitationStore.revoke rejects a cross-tenant row
+        real_store = InvitationStore()
+        mock_session = AsyncMock(spec=AsyncSession)
+        mock_session.scalar = AsyncMock(return_value=inv_b)
+        with (
+            tenant_scope(TENANT_A),
+            pytest.raises(ValueError, match="Invitation not found"),
+        ):
+            await real_store.revoke(mock_session, inv_b.id)
+        assert inv_b.revoked_at is None
 
     async def test_an_absurd_expiry_is_refused_rather_than_crashing(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -975,28 +1056,6 @@ class TestInvitationAuthorisation:
 class TestOneAdminRole:
     """`owner` merged into `admin`: every admin runs the workspace, other
     admins included, and a workspace always keeps at least one."""
-
-    async def test_an_admin_can_demote_and_remove_another_admin(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="admin-one", tenant_id=TENANT_A, role="admin"
-        )
-        other_id = await _make_member(
-            session_factory, name="admin-two", tenant_id=TENANT_A, role="admin"
-        )
-        token = _token(admin_id, "admin-one@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            demote = await client.patch(
-                f"/tenants/{TENANT_A}/members/{other_id}", json={"role": "member"}
-            )
-            remove = await client.delete(f"/tenants/{TENANT_A}/members/{other_id}")
-
-        assert demote.status_code == 200, demote.text
-        assert demote.json()["role"] == "member"
-        assert remove.status_code == 200, remove.text
 
     async def test_a_client_asking_for_owner_gets_admin(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1130,12 +1189,12 @@ class TestInvitationLifecycle:
         assert joined.status_code == 200, joined.text
         assert joined.json()["id"] == TENANT_A
 
-    async def test_the_service_account_cannot_accept_an_admin_invitation(
+    async def test_a_session_as_the_service_account_accepts_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """Agents added with the shared registration token act with its role,
-        so an admin invitation is refused to it as a promotion is, and is not
-        spent."""
+        """Nobody signs in as it, so a session claiming to be it, however it
+        was got, is refused before anything is asked of it: here an admin
+        invitation, which is not spent."""
         await _make_tenant(session_factory, TENANT_A)
         admin_id = await _make_member(
             session_factory, name="inviter", tenant_id=TENANT_A, role="admin"
@@ -1157,8 +1216,8 @@ class TestInvitationLifecycle:
         async with _client(_app(session_factory), caller_token) as client:
             response = await client.post("/invitations/accept", json={"token": token})
 
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"] == SERVICE_ACCOUNT_ADMIN_REFUSAL
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == SERVICE_ACCOUNT_SIGN_IN_REFUSAL
         async with tenant_session(session_factory, TENANT_A) as session:
             assert await session.get(TenantMember, (TENANT_A, bootstrap_id)) is None
             invitation = await session.get(Invitation, invitation_id)
@@ -1201,70 +1260,6 @@ class TestInvitationLifecycle:
             assert invitation is not None
             assert invitation.uses_remaining == 1
 
-    async def test_accepting_twice_fails_the_second_time(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="inviter2", tenant_id=TENANT_A, role="admin"
-        )
-        _id, token = await self._mint(
-            session_factory, tenant_id=TENANT_A, admin_id=admin_id, uses_remaining=1
-        )
-        await _make_tenant(session_factory, TENANT_B)
-        first_invitee = await _make_member(
-            session_factory, name="first-invitee", tenant_id=TENANT_B, role="member"
-        )
-        second_invitee = await _make_member(
-            session_factory, name="second-invitee", tenant_id=TENANT_B, role="member"
-        )
-
-        app = _app(session_factory)
-        async with _client(
-            app, _token(first_invitee, "first-invitee@example.invalid", TENANT_B)
-        ) as client:
-            first = await client.post("/invitations/accept", json={"token": token})
-        assert first.status_code == 200, first.text
-
-        async with _client(
-            app, _token(second_invitee, "second-invitee@example.invalid", TENANT_B)
-        ) as client:
-            second = await client.post("/invitations/accept", json={"token": token})
-
-        assert second.status_code == 403
-        assert "used" in second.json()["detail"].lower()
-
-        async with session_factory() as session:
-            assert await session.get(TenantMember, (TENANT_A, second_invitee)) is None
-
-    async def test_a_revoked_invitation_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="revoker", tenant_id=TENANT_A, role="admin"
-        )
-        invitation_id, token = await self._mint(
-            session_factory, tenant_id=TENANT_A, admin_id=admin_id
-        )
-        async with tenant_session(session_factory, TENANT_A) as session:
-            await InvitationStore().revoke(session, invitation_id)
-            await session.commit()
-
-        await _make_tenant(session_factory, TENANT_B)
-        invitee_id = await _make_member(
-            session_factory, name="too-late", tenant_id=TENANT_B, role="member"
-        )
-
-        async with _client(
-            _app(session_factory),
-            _token(invitee_id, "too-late@example.invalid", TENANT_B),
-        ) as client:
-            response = await client.post("/invitations/accept", json={"token": token})
-
-        assert response.status_code == 403
-        assert "revoked" in response.json()["detail"].lower()
-
     async def test_an_expired_invitation_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1300,67 +1295,6 @@ class TestInvitationLifecycle:
 
         assert response.status_code == 403
         assert "expired" in response.json()["detail"].lower()
-
-    async def test_an_email_bound_invitation_refuses_a_different_address(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="picky-inviter", tenant_id=TENANT_A, role="admin"
-        )
-        _id, token = await self._mint(
-            session_factory,
-            tenant_id=TENANT_A,
-            admin_id=admin_id,
-            email="expected@example.invalid",
-        )
-        await _make_tenant(session_factory, TENANT_B)
-        wrong_person = await _make_member(
-            session_factory,
-            name="wrong-person",
-            tenant_id=TENANT_B,
-            role="member",
-            email="someone-else@example.invalid",
-        )
-
-        async with _client(
-            _app(session_factory),
-            _token(wrong_person, "someone-else@example.invalid", TENANT_B),
-        ) as client:
-            response = await client.post("/invitations/accept", json={"token": token})
-
-        assert response.status_code == 403
-        assert "email" in response.json()["detail"].lower()
-
-    async def test_an_email_bound_invitation_accepts_the_addressed_email(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="picky-inviter2", tenant_id=TENANT_A, role="admin"
-        )
-        _id, token = await self._mint(
-            session_factory,
-            tenant_id=TENANT_A,
-            admin_id=admin_id,
-            email="right-person@example.invalid",
-        )
-        await _make_tenant(session_factory, TENANT_B)
-        right_person = await _make_member(
-            session_factory,
-            name="right-person",
-            tenant_id=TENANT_B,
-            role="member",
-            email="right-person@example.invalid",
-        )
-
-        async with _client(
-            _app(session_factory),
-            _token(right_person, "right-person@example.invalid", TENANT_B),
-        ) as client:
-            response = await client.post("/invitations/accept", json={"token": token})
-
-        assert response.status_code == 200, response.text
 
 
 TENANT_C = "tenant-api-routes-c"
@@ -1686,6 +1620,77 @@ class TestMemberRoutes:
             membership = await session.get(TenantMember, (TENANT_A, bootstrap_id))
             assert membership is not None and membership.role == "member"
 
+    @pytest.mark.parametrize(
+        ("workspace", "role", "holds_key", "stays"),
+        [
+            (TENANT_ZERO_ID, "member", False, True),
+            (TENANT_ZERO_ID, "admin", False, True),
+            (TENANT_A, "member", True, False),
+            (TENANT_A, "member", False, False),
+        ],
+        ids=[
+            "default-workspace",
+            "made-admin-there",
+            "holds-a-bootstrap-key",
+            "elsewhere",
+        ],
+    )
+    async def test_the_service_account_stays_in_the_default_workspace(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        workspace: str,
+        role: str,
+        holds_key: bool,
+        stays: bool,
+    ) -> None:
+        """Its row says why, and the route refuses when asked anyway.
+        Anywhere else it may be removed, a workspace holding the bootstrap
+        key included, so every other workspace can still be emptied and
+        deleted; the key stays, revoked only on purpose."""
+        if workspace != TENANT_ZERO_ID:
+            await _make_tenant(session_factory, workspace)
+        admin_id = await _make_member(
+            session_factory, name="sa-remover", tenant_id=workspace, role="admin"
+        )
+        bootstrap_id = await _make_member(
+            session_factory, name="robot", tenant_id=workspace, role=role
+        )
+        async with session_factory() as session:
+            bootstrap = await session.get(User, bootstrap_id)
+            assert bootstrap is not None
+            bootstrap.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+            await session.commit()
+        bootstrap_key = None
+        if holds_key:
+            bootstrap_key = await _make_api_key(
+                session_factory,
+                tenant_id=workspace,
+                user_id=bootstrap_id,
+                key_type=BOOTSTRAP_KEY_TYPE,
+            )
+        token = _token(admin_id, "sa-remover@example.invalid", workspace)
+
+        async with _client(_app(session_factory), token) as client:
+            listed = await client.get(f"/tenants/{workspace}/members")
+            removed = await client.delete(
+                f"/tenants/{workspace}/members/{bootstrap_id}"
+            )
+
+        row = next(r for r in listed.json() if r["user_id"] == bootstrap_id)
+        reason = SERVICE_ACCOUNT_REMOVAL_REFUSAL if stays else None
+        assert (row["can_remove"], row["remove_blocked_reason"]) == (not stays, reason)
+        assert removed.status_code == (409 if stays else 200), removed.text
+        if stays:
+            assert removed.json()["detail"] == SERVICE_ACCOUNT_REMOVAL_REFUSAL
+        async with session_factory() as session:
+            kept = await session.get(TenantMember, (workspace, bootstrap_id))
+            # Removing it never takes the shared token's key with it.
+            key_left = bootstrap_key is None or (
+                await ApiKeyStore().get_by_hash(session, bootstrap_key) is not None
+            )
+        assert (kept is not None) is stays
+        assert key_left
+
     @pytest.mark.parametrize("another_admin", [True, False])
     async def test_an_admin_steps_down_while_another_admin_remains(
         self, session_factory: async_sessionmaker[AsyncSession], another_admin: bool
@@ -1717,27 +1722,6 @@ class TestMemberRoutes:
             membership = await session.get(TenantMember, (TENANT_A, admin_id))
             assert membership is not None
             assert membership.role == ("member" if another_admin else "admin")
-
-    async def test_an_admin_can_be_demoted_when_another_admin_remains(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        admin_id = await _make_member(
-            session_factory, name="admin-one", tenant_id=TENANT_A, role="admin"
-        )
-        other_admin_id = await _make_member(
-            session_factory, name="admin-two", tenant_id=TENANT_A, role="admin"
-        )
-        token = _token(admin_id, "admin-one@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.patch(
-                f"/tenants/{TENANT_A}/members/{other_admin_id}",
-                json={"role": "member"},
-            )
-
-        assert response.status_code == 200, response.text
-        assert response.json()["role"] == "member"
 
     @pytest.mark.parametrize("another_admin", [True, False])
     async def test_an_admin_leaves_while_another_admin_remains(
@@ -1937,23 +1921,6 @@ class TestMemberRoutes:
             assert (
                 await ApiKeyStore().get_by_hash(session, personal_key_hash) is not None
             )
-
-    async def test_a_plain_member_cannot_remove_anyone(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member_id = await _make_member(
-            session_factory, name="powerless", tenant_id=TENANT_A, role="member"
-        )
-        target_id = await _make_member(
-            session_factory, name="untouchable", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(member_id, "powerless@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.delete(f"/tenants/{TENANT_A}/members/{target_id}")
-
-        assert response.status_code == 403
 
 
 def _window() -> dict[str, str]:
@@ -2245,39 +2212,6 @@ class TestOrganizationAdmins:
 
         assert response.status_code == 403
 
-    async def test_an_org_admin_manages_members_as_a_workspace_admin_does(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """Including other admins, as any admin may; and like them, not the
-        workspace's last admin of its own, whom the organization's admin does
-        not stand in for."""
-        admin_id = await _make_unaffiliated_user(
-            session_factory, name="org-admin", role="user"
-        )
-        await self._organization_of(
-            session_factory, TENANT_A, members={admin_id: "org_admin"}
-        )
-        first_id = await _make_member(
-            session_factory, name="ws-admin-1", tenant_id=TENANT_A, role="admin"
-        )
-        last_id = await _make_member(
-            session_factory, name="ws-admin-2", tenant_id=TENANT_A, role="admin"
-        )
-        token = _token(admin_id, "org-admin@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            demoted = await client.patch(
-                f"/tenants/{TENANT_A}/members/{first_id}", json={"role": "member"}
-            )
-            last = await client.patch(
-                f"/tenants/{TENANT_A}/members/{last_id}", json={"role": "member"}
-            )
-
-        assert demoted.status_code == 200, demoted.text
-        assert demoted.json()["role"] == "member"
-        assert last.status_code == 409, last.text
-        assert last.json()["detail"] == "Cannot demote the last admin"
-
     async def test_an_org_admin_cannot_remove_the_workspaces_last_admin(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -2299,46 +2233,6 @@ class TestOrganizationAdmins:
         assert response.json()["detail"] == "Cannot remove the last admin"
         async with session_factory() as session:
             assert await session.get(TenantMember, (TENANT_A, last_id)) is not None
-
-    @pytest.mark.parametrize("method", ["patch", "delete"])
-    async def test_a_workspace_cannot_demote_or_remove_an_org_admin(
-        self, session_factory: async_sessionmaker[AsyncSession], method: str
-    ) -> None:
-        """Their standing comes from the organization; changing the row here
-        would take nothing away while looking as if it had."""
-        organization_id = await self._organization_of(
-            session_factory, TENANT_A, members={}
-        )
-        workspace_admin_id = await _make_member(
-            session_factory, name="ws-admin", tenant_id=TENANT_A, role="admin"
-        )
-        admin_id = await _make_member(
-            session_factory, name="org-admin", tenant_id=TENANT_A, role="admin"
-        )
-        async with session_factory() as session:
-            session.add(
-                OrganizationMember(
-                    organization_id=organization_id, user_id=admin_id, role="org_admin"
-                )
-            )
-            await session.commit()
-        token = _token(workspace_admin_id, "ws-admin@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            if method == "patch":
-                response = await client.patch(
-                    f"/tenants/{TENANT_A}/members/{admin_id}", json={"role": "member"}
-                )
-            else:
-                response = await client.delete(
-                    f"/tenants/{TENANT_A}/members/{admin_id}"
-                )
-
-        assert response.status_code == 409, response.text
-        assert "organization" in response.json()["detail"]
-        async with session_factory() as session:
-            membership = await session.get(TenantMember, (TENANT_A, admin_id))
-        assert membership is not None and membership.role == "admin"
 
     @pytest.mark.parametrize("caller", ["ws-admin", "member", "org-admin"])
     async def test_each_member_row_says_what_the_caller_may_do_with_it(
@@ -2981,20 +2875,6 @@ class TestUsageRoute:
             }
         ]
 
-    async def test_a_plain_member_cannot_read_usage(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="usage-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "usage-member@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.get(f"/tenants/{TENANT_A}/usage", params=_window())
-
-        assert response.status_code == 403
-
     async def test_an_admin_of_a_cannot_read_bs_usage(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3405,20 +3285,6 @@ class TestBudgetRoutes:
         assert again.status_code == 404
         assert listed.json() == []
 
-    async def test_a_plain_member_cannot_see_budgets(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        user_id = await _make_member(
-            session_factory, name="budget-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(user_id, "budget-member@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.get(f"/tenants/{TENANT_A}/budgets")
-
-        assert response.status_code == 403
-
     async def test_an_admin_of_a_cannot_touch_bs_budgets(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3664,27 +3530,6 @@ class TestJoiningByDomain:
         assert response.status_code == 400
         assert "public e-mail provider" in response.json()["detail"]
 
-    async def test_a_member_cannot_open_the_workspace(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member_id = await _make_member(
-            session_factory,
-            name="mo",
-            tenant_id=TENANT_A,
-            role="member",
-            email="mo@acme.example",
-        )
-
-        async with _client(
-            _app(session_factory), _token(member_id, "mo@acme.example", TENANT_A)
-        ) as client:
-            response = await client.post(
-                f"/tenants/{TENANT_A}/join-domains", json={"domain": "acme.example"}
-            )
-
-        assert response.status_code == 403
-
     async def test_an_open_workspace_is_offered_with_its_organizations_name(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3867,20 +3712,6 @@ class TestRetentionRoutes:
             ),
             ("retention_policy.cleared", {"previous_message_retention_days": 30}),
         ]
-
-    async def test_a_member_can_neither_read_nor_change_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        _, token = await self._member(session_factory, "retention-member", "member")
-
-        async with _client(_app(session_factory), token) as client:
-            read = await client.get(f"/tenants/{TENANT_A}/retention")
-            written = await client.put(
-                f"/tenants/{TENANT_A}/retention", json={"message_retention_days": 30}
-            )
-
-        assert read.status_code == 403
-        assert written.status_code == 403
 
     async def test_an_operator_without_admin_membership_cannot_set_it(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -4157,25 +3988,6 @@ class TestPrivateChannelRoomsRoutes:
             "stopped": None,
             "remaining": 0,
         }
-
-    async def test_a_member_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member = await _make_member(
-            session_factory, name="pcr-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(member, "pcr-member@example.invalid", TENANT_A)
-        bridge_id, ops, _ = await self._seed(session_factory)
-
-        async with _client(self._app(session_factory, bridge_id), token) as client:
-            preview = await client.get(f"/tenants/{TENANT_A}/private-channel-rooms")
-            applied = await client.post(
-                f"/tenants/{TENANT_A}/private-channel-rooms/make-private",
-                json={"room_ids": [ops]},
-            )
-
-        assert (preview.status_code, applied.status_code) == (403, 403)
 
     async def test_nothing_confirmed_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]

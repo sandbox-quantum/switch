@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
@@ -14,6 +23,7 @@ import {
   type ProviderSessionStartInput,
   type ProviderTurnStartResult,
   type RuntimeMode,
+  SteerNotSentError,
 } from '../adapter';
 import type {
   ApprovalDecision,
@@ -26,6 +36,8 @@ import type {
   TurnOutcome,
 } from '../events';
 import { withinDirectory } from '../host/device-policy';
+import { noAskSkillsDir } from '../host/managed-skills';
+import { linkHomeAsset } from '../host/provider-home';
 import { mcpApprovalContent, toolInputDetail } from '../mcp-approval';
 import { noopLogger, type ProviderLogger } from '../transport/stdio-json-rpc';
 import { mergeUsage } from '../usage';
@@ -35,11 +47,13 @@ import {
   PI_EXTENSION_SOURCE,
   PI_SESSION_ENV,
   PI_TOOL_CALL_DIALOG,
+  piAgentDir,
   piMcpServers,
   piMcpToolPrefix,
 } from './extension';
-import { PiRpcClient, type PiRecord } from './rpc-client';
-import { PI_SIGN_IN_REQUIRED } from './sign-in';
+import { piNodeProblem } from './node-version';
+import { PiCommandError, PiRpcClient, type PiRecord } from './rpc-client';
+import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER, PI_SIGN_IN_REQUIRED } from './sign-in';
 
 const PROVIDER = 'pi';
 const TITLE_LIMIT = 200;
@@ -47,12 +61,15 @@ const TITLE_LIMIT = 200;
 /**
  * The only commands sent to Pi. Its queue, compaction and retry settings
  * commands save to the user's `settings.json`, and a Switch session must not
- * change Pi's configuration outside itself.
+ * change Pi's configuration outside itself. `steer` and `clear_queue` touch
+ * the session's own queue alone.
  */
 export const PI_COMMANDS = [
   'get_state',
   'get_session_stats',
   'prompt',
+  'steer',
+  'clear_queue',
   'abort',
   'compact',
   'set_model',
@@ -159,6 +176,21 @@ interface StreamedItem {
   text: string;
 }
 
+type PiImage = { type: 'image'; data: string; mimeType: string };
+
+/** A message as Pi's `prompt` and `steer` take it. */
+interface PiInput {
+  message: string;
+  images: PiImage[];
+}
+
+function piInputFields(content: PiInput): Record<string, unknown> {
+  return {
+    message: content.message,
+    ...(content.images.length ? { images: content.images } : {}),
+  };
+}
+
 interface State {
   id: string;
   nativeId: string;
@@ -171,12 +203,27 @@ interface State {
   cwd: string;
   /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
   attachmentRoots: string[];
+  /** The session's skills folder, which Pi reads without asking (`noAskSkillsDir`), or null for none. */
+  skillsDir: string | null;
   /** The variables naming the home and application data folders, which `pathScope` reads. */
   pathEnv: Record<string, string>;
   runtimeMode: RuntimeMode;
   servers: SessionServer[];
+  /**
+   * Pi's id of the model provider of the login given to the machine, put in
+   * front of a model named without one; undefined without such a login.
+   */
+  loginProvider: string | undefined;
   turn: string | null;
   queue: ProviderSendTurnInput[];
+  /**
+   * Messages steered into the running turn that Pi has not read yet, oldest
+   * first, as its `queue_update` events say: run in the same turn if Pi
+   * settles before reading them.
+   */
+  steered: PiInput[];
+  /** Steered messages taken back out unread as the turn stopped or failed. */
+  droppedSteered: number;
   interrupted: boolean;
   stopping: boolean;
   /** Why the session cannot go on, which ends it with an error. */
@@ -270,6 +317,26 @@ async function realpathOfNearest(path: string): Promise<string> {
 }
 
 /**
+ * The Pi agent directory of a session on a login given to the machine
+ * (`PI_LOGIN_PROVIDER`), under the session's directory `dir`. Pi reads a
+ * credential saved in its `auth.json` ahead of any variable, for every model
+ * provider, so the person's own would beat the given login. Everything else in
+ * their agent directory is linked in (settings, models, MCP servers,
+ * extensions, skills), and `sessions` is always theirs, made if need be, so a
+ * conversation is saved where it would be and resumes.
+ */
+async function loginAgentDir(dir: string, env: Record<string, string>): Promise<string> {
+  const own = piAgentDir(env);
+  const agentDir = join(dir, 'agent');
+  await mkdir(join(own, 'sessions'), { recursive: true });
+  await mkdir(agentDir, { mode: 0o700 });
+  for (const entry of await readdir(own))
+    if (!entry.startsWith('auth.json'))
+      await linkHomeAsset(join(own, entry), join(agentDir, entry));
+  return agentDir;
+}
+
+/**
  * Pi's own coding agent, driven over its RPC mode (`pi --mode rpc`) with a
  * Switch extension loaded for the session alone. Pi never asks before a tool
  * runs, so the extension asks this adapter about every call and the runtime
@@ -281,9 +348,9 @@ export class PiAdapter implements ProviderAdapter {
   readonly provider = PROVIDER;
   readonly capabilities: ProviderCapabilities = {
     modelSwitchInSession: true,
-    // A message sent mid-turn waits for the turn to settle, like the ACP
-    // agents', rather than joining Pi's own steering queue.
-    steering: false,
+    // A message sent mid-turn joins Pi's steering queue (`steer`): Pi reads
+    // it once the tool calls in progress finish, before its next model call.
+    steering: true,
     resume: true,
     approvals: true,
     userInput: false,
@@ -312,6 +379,7 @@ export class PiAdapter implements ProviderAdapter {
     const attachmentRoots = [cwd];
     if (input.attachmentRoot)
       attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    const skillsDir = await noAskSkillsDir(input.skillsDir);
     let mcpServers: ReturnType<typeof piMcpServers>;
     try {
       mcpServers = piMcpServers(input.mcpServers);
@@ -328,6 +396,9 @@ export class PiAdapter implements ProviderAdapter {
       await writeFile(extension, PI_EXTENSION_SOURCE, { mode: 0o600 });
       await writeFile(session, JSON.stringify({ mcpServers }), { mode: 0o600 });
       if (input.systemContext) await writeFile(context, input.systemContext, { mode: 0o600 });
+      const agentDir: Record<string, string> = input.env[PI_LOGIN_PROVIDER]
+        ? { PI_CODING_AGENT_DIR: await loginAgentDir(dir, input.env) }
+        : {};
       client = new PiRpcClient({
         command: this.options.binaryPath ?? 'pi',
         args: [
@@ -337,9 +408,12 @@ export class PiAdapter implements ProviderAdapter {
           '-e',
           extension,
           ...(input.systemContext ? ['--append-system-prompt', context] : []),
+          // Pi loads the session's Switch skills as its own, ahead of any
+          // other skill with the same name (`nativeSkillsDir`).
+          ...(skillsDir && input.nativeSkillsDir ? ['--skill', skillsDir] : []),
         ],
         cwd,
-        env: { ...input.env, [PI_SESSION_ENV]: session },
+        env: { ...input.env, ...agentDir, [PI_SESSION_ENV]: session },
         logger: this.logger,
         onRecord: (record) => this.record(input.sessionId, record),
         onExit: (reason) => this.exited(input.sessionId, reason),
@@ -358,6 +432,7 @@ export class PiAdapter implements ProviderAdapter {
       extension,
       cwd,
       attachmentRoots,
+      skillsDir,
       pathEnv: Object.fromEntries(
         PATH_ENV.flatMap((name) => (input.env[name] ? [[name, input.env[name]]] : []))
       ),
@@ -370,8 +445,11 @@ export class PiAdapter implements ProviderAdapter {
           connector: input.connectorMcpServers.includes(name),
         }))
         .sort((a, b) => b.prefix.length - a.prefix.length),
+      loginProvider: input.env[PI_LOGIN_PROVIDER] || undefined,
       turn: null,
       queue: [],
+      steered: [],
+      droppedSteered: 0,
       interrupted: false,
       stopping: false,
       fatal: undefined,
@@ -402,16 +480,22 @@ export class PiAdapter implements ProviderAdapter {
           `Pi has no saved conversation ${input.resume.nativeSessionId} for ${cwd}.`
         );
       state.nativeId = ready.sessionId;
-      if (input.model) await this.selectModel(state, input.model);
+      // The agent's model, else the one a login given to the machine names.
+      const model =
+        input.model ?? (input.env[PI_LOGIN_MODEL] ? { id: input.env[PI_LOGIN_MODEL] } : null);
+      if (model) await this.selectModel(state, model);
     } catch (cause) {
       this.sessions.delete(state.id);
       await client.dispose();
       await this.removeDir(state);
       if (cause instanceof ProviderSessionError) throw cause;
+      // A Node.js older than Pi needs crashes it with a stack of its bundled code.
+      const node = await piNodeProblem(this.options.binaryPath ?? 'pi', input.env);
       throw new ProviderSessionError(
         PROVIDER,
         state.id,
-        `Could not start Pi: ${messageOf(cause)}${client.stderr ? `\n${client.stderr}` : ''}`,
+        node ??
+          `Could not start Pi: ${messageOf(cause)}${client.stderr ? `\n${client.stderr}` : ''}`,
         { cause }
       );
     }
@@ -425,9 +509,44 @@ export class PiAdapter implements ProviderAdapter {
     for (const attachment of input.attachments ?? []) {
       await this.resolveAttachmentPath(state, attachment.path);
     }
+    if (input.expectedTurnId !== undefined) return this.steer(state, input, input.expectedTurnId);
     state.queue.push(input);
     if (!state.turn) this.drain(state);
     return { turnId: input.turnId };
+  }
+
+  /**
+   * Hands a message to the turn running as `expected` through Pi's steering
+   * queue. Refused with `SteerNotSentError` when that turn is not running or
+   * Pi declines it, so the host queues it as a turn of its own.
+   */
+  private async steer(
+    state: State,
+    input: ProviderSendTurnInput,
+    expected: string
+  ): Promise<ProviderTurnStartResult> {
+    if (state.turn !== expected)
+      throw new SteerNotSentError('The authorized turn is no longer running.');
+    const content = await this.content(state, input);
+    if (state.turn !== expected)
+      throw new SteerNotSentError('The turn ended before the message was sent.');
+    try {
+      await this.command(state, 'steer', piInputFields(content));
+    } catch (error) {
+      if (error instanceof PiCommandError)
+        throw new SteerNotSentError(`Pi did not take the message: ${error.message}`);
+      throw error;
+    }
+    if (state.turn === expected) {
+      state.steered.push(content);
+      return { turnId: input.turnId, steeredInto: expected };
+    }
+    // Pi settled before it took the message, so it waits in Pi's queue for a
+    // run that is not coming: taken back out, it was provably never read.
+    const { steering } = await this.command<{ steering?: string[] }>(state, 'clear_queue');
+    // Pi's queue holds only this message now: the settled turn's were taken out.
+    if (steering?.length) throw new SteerNotSentError('The turn ended before Pi read the message.');
+    throw new Error('Pi settled the turn as the message reached it; its outcome is unknown.');
   }
 
   async interruptTurn(id: string): Promise<void> {
@@ -531,21 +650,28 @@ export class PiAdapter implements ProviderAdapter {
   }
 
   /**
-   * Pi matches `provider/id` exactly. It records the choice in the session's
-   * own conversation, so a resume keeps it, and never in its `settings.json`.
+   * Pi matches `provider/id` exactly. A model named without its provider, as
+   * the sign-in forms take one, is the given login's provider's. Pi records
+   * the choice in the session's own conversation, so a resume keeps it, and
+   * never in its `settings.json`.
    */
   private async selectModel(state: State, model: ModelSelection): Promise<void> {
-    const slash = model.id.indexOf('/');
-    if (slash <= 0)
+    const id = model.id.trim();
+    const slash = id.indexOf('/');
+    const named = slash > 0 ? null : state.loginProvider;
+    if (slash <= 0 && !named)
       throw new ProviderSessionError(
         PROVIDER,
         state.id,
         `Pi names models provider/model; ${model.id} is not one.`
       );
-    await this.command(state, 'set_model', {
-      provider: model.id.slice(0, slash),
-      modelId: model.id.slice(slash + 1),
-    });
+    await this.command(
+      state,
+      'set_model',
+      named
+        ? { provider: named, modelId: id }
+        : { provider: id.slice(0, slash), modelId: id.slice(slash + 1) }
+    );
   }
 
   private drain(state: State): void {
@@ -598,9 +724,9 @@ export class PiAdapter implements ProviderAdapter {
     return real;
   }
 
-  private async prompt(state: State, input: ProviderSendTurnInput): Promise<void> {
-    if (input.model) await this.selectModel(state, input.model);
-    const images: Array<{ type: 'image'; data: string; mimeType: string }> = [];
+  /** A message as Pi takes it: its text, the paths of attached files, and its images inline. */
+  private async content(state: State, input: ProviderSendTurnInput): Promise<PiInput> {
+    const images: PiImage[] = [];
     const files: string[] = [];
     for (const attachment of input.attachments ?? []) {
       const path = await this.resolveAttachmentPath(state, attachment.path);
@@ -615,12 +741,72 @@ export class PiAdapter implements ProviderAdapter {
     const message = files.length
       ? `${input.text}\n\nAttached files:\n${files.map((path) => `- ${path}`).join('\n')}`
       : input.text;
-    const { disposition } = await this.command<{ disposition: string }>(state, 'prompt', {
-      message,
-      ...(images.length ? { images } : {}),
-    });
+    return { message, images };
+  }
+
+  private async prompt(state: State, input: ProviderSendTurnInput): Promise<void> {
+    if (input.model) await this.selectModel(state, input.model);
+    await this.run(state, input.turnId, await this.content(state, input));
+  }
+
+  /** Starts a Pi run for `turnId` on `content`. */
+  private async run(state: State, turnId: string, content: PiInput): Promise<void> {
+    const { disposition } = await this.command<{ disposition: string }>(
+      state,
+      'prompt',
+      piInputFields(content)
+    );
     // A prompt an extension handles itself starts no run, so nothing will settle it.
-    if (disposition === 'handled' && state.turn === input.turnId) this.complete(state, 'completed');
+    if (disposition === 'handled' && state.turn === turnId) this.complete(state, 'completed');
+  }
+
+  /** Ends the running turn as Pi settled it. */
+  private settled(state: State, aborted: boolean): void {
+    if (aborted) this.complete(state, 'interrupted', 'Interrupted.');
+    else this.complete(state, state.failure === undefined ? 'completed' : 'error', state.failure);
+  }
+
+  /** Pi read the steered messages its queue no longer holds; it reads them oldest first. */
+  private queueUpdated(state: State, record: PiRecord): void {
+    const waiting = Array.isArray(record.steering) ? record.steering.length : 0;
+    state.steered = state.steered.slice(Math.max(0, state.steered.length - waiting));
+  }
+
+  /**
+   * Pi settled with messages steered into the turn still unread. They are
+   * taken out of Pi's queue, so none waits there for an unrelated run, and,
+   * unless the turn was stopped or failed, run now as part of the same turn.
+   */
+  private async settleSteered(state: State, turnId: string, aborted: boolean): Promise<void> {
+    const unread = state.steered.splice(0);
+    let cleared: string[] = [];
+    try {
+      cleared = (await this.command<{ steering?: string[] }>(state, 'clear_queue')).steering ?? [];
+    } catch (error) {
+      this.logger.warn('Pi did not clear its steering queue', { error: messageOf(error) });
+    }
+    if (state.turn !== turnId) return;
+    if (aborted || state.failure !== undefined || !cleared.length) {
+      // Stopped or failed before Pi read them: the room is told they were not read.
+      if (aborted || state.failure !== undefined)
+        state.droppedSteered += cleared.length || unread.length;
+      this.settled(state, aborted);
+      return;
+    }
+    // Pi's words for them, as it expanded skill commands and prompt templates,
+    // so they are matched to what was sent by position, not by text: Pi's
+    // queue holds the newest of them, oldest first, as `unread` does.
+    const content: PiInput = {
+      message: cleared.join('\n\n'),
+      images: unread
+        .slice(Math.max(0, unread.length - cleared.length))
+        .flatMap((each) => each.images),
+    };
+    try {
+      await this.run(state, turnId, content);
+    } catch (error) {
+      if (state.turn === turnId) this.complete(state, 'error', messageOf(error));
+    }
   }
 
   private record(id: string, record: PiRecord): void {
@@ -641,11 +827,15 @@ export class PiAdapter implements ProviderAdapter {
       case 'agent_settled': {
         const aborted = record.aborted === true || state.interrupted;
         if (!state.turn) return;
-        if (aborted) this.complete(state, 'interrupted', 'Interrupted.');
-        else
-          this.complete(state, state.failure === undefined ? 'completed' : 'error', state.failure);
+        if (state.steered.length) {
+          void this.settleSteered(state, state.turn, aborted);
+          return;
+        }
+        this.settled(state, aborted);
         return;
       }
+      case 'queue_update':
+        return this.queueUpdated(state, record);
       case 'compaction_start':
         return this.compactionStarted(state, record);
       case 'compaction_end':
@@ -917,6 +1107,15 @@ export class PiAdapter implements ProviderAdapter {
               }
             : {}),
         },
+        ...(result
+          ? {
+              compaction: {
+                trigger: 'auto' as const,
+                tokensBefore: tokenCountOf(result.tokensBefore),
+                tokensAfter: tokenCountOf(result.estimatedTokensAfter),
+              },
+            }
+          : {}),
       },
     });
   }
@@ -995,6 +1194,7 @@ export class PiAdapter implements ProviderAdapter {
    * Pi enforces no workspace of its own, so that is decided here, on the
    * path's real location (`pathScope`, which counts a file with more than
    * one hard link as outside): reading outside the working directory asks,
+   * except in the session's skills folder,
    * and so does changing a file outside it or in a part of it where a change
    * runs code or widens the agent's own permissions (git's directory, the
    * home directory's dot entries, Switch's state), in every mode but full
@@ -1009,7 +1209,13 @@ export class PiAdapter implements ProviderAdapter {
       const path = text(input.path);
       if (!PATH_READ_TOOLS.has(toolName) || !path) return null;
       const { scope, real } = this.scopeOf(state, path);
-      if (scope !== 'outside' || state.allowed.has(`read:${real}`)) return null;
+      if (
+        scope !== 'outside' ||
+        state.allowed.has(`read:${real}`) ||
+        (state.skillsDir !== null &&
+          pathScope(real, { cwd: state.skillsDir, env: state.pathEnv }).scope === 'workspace')
+      )
+        return null;
       return {
         requestType: 'directory_access_approval',
         title: `Read outside ${state.cwd}`,
@@ -1167,6 +1373,15 @@ export class PiAdapter implements ProviderAdapter {
         this.emit(state, { type: 'item.completed', turnId, item: { ...item, status: 'failed' } });
     state.compaction = null;
     this.cancelApprovals(state);
+    const unreadSteered = state.droppedSteered + state.steered.length;
+    state.droppedSteered = 0;
+    if (state.steered.length && state.client.isAlive) {
+      // A stopped or failed turn's unread messages must not reach the next run.
+      state.steered = [];
+      this.command(state, 'clear_queue').catch((error: unknown) =>
+        this.logger.warn('Pi did not clear its steering queue', { error: messageOf(error) })
+      );
+    }
     state.turn = null;
     this.emit(state, {
       type: 'turn.completed',
@@ -1174,6 +1389,7 @@ export class PiAdapter implements ProviderAdapter {
       outcome,
       ...(message ? { message } : {}),
       usage: state.usage,
+      ...(unreadSteered > 0 ? { unreadSteered } : {}),
     });
     this.emit(state, {
       type: 'session.state.changed',
@@ -1259,4 +1475,11 @@ function resultText(result: PiToolResult | undefined): string {
 
 export function createPiAdapter(options: PiAdapterOptions = {}): PiAdapter {
   return new PiAdapter(options);
+}
+
+/** A token count Pi reported, or null where it gave none that reads as one. */
+function tokenCountOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : null;
 }

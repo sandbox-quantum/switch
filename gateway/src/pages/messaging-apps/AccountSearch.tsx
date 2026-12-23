@@ -1,14 +1,13 @@
 import { Alert, Box, Button, Chip, CircularProgress, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import {
-  type BridgeDetail,
-  claimBridgeIdentity,
-  type DirectoryPerson,
-  type DirectorySearch,
-  type LinkCode,
-  type PendingIdentity,
-  searchBridgeDirectory,
-} from "../../data/api";
+import type {
+  BridgeDetail,
+  DirectoryPerson,
+  DirectorySearch,
+  LinkCode,
+  PendingIdentity,
+} from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { pluralize } from "../../theme/format";
 import { afterClaim, type LinkTarget } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
@@ -88,7 +87,7 @@ export default function AccountSearch({
     }
     const timer = setTimeout(() => {
       setResult({ state: "searching", query });
-      searchBridgeDirectory(app.bridge_id, query).then(
+      messagingClient.searchBridgeDirectory(app.bridge_id, query).then(
         (search) => asked === latest.current && setResult({ state: "found", query, search }),
         (e: unknown) =>
           asked === latest.current &&
@@ -107,7 +106,7 @@ export default function AccountSearch({
     onBusy(true);
     setError(null);
     try {
-      const next = afterClaim(await claimBridgeIdentity(app.bridge_id, person));
+      const next = afterClaim(await messagingClient.claimBridgeIdentity(app.bridge_id, person));
       if (next.kind === "linked") onLinked(person.username, person.external_user_id);
       else onConfirm({ ...next.target, ...namedWithoutHandle(person) }, next.code);
     } catch (e) {
@@ -185,7 +184,7 @@ function Results({
 }) {
   if (result.state === "idle") {
     return (
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         {app.directory_search_supported
           ? `Type at least ${MIN_QUERY_LENGTH} characters to search ${app.display_name}'s directory.`
           : `Type at least ${MIN_QUERY_LENGTH} characters to search the people Switch has seen in ${app.display_name}. It has no directory, so you appear here once you have sent a message in a chat connected to Switch.`}
@@ -194,9 +193,9 @@ function Results({
   }
   if (result.state === "searching") {
     return (
-      <Stack direction="row" spacing={1} alignItems="center">
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
         <CircularProgress size={14} aria-label="Searching" />
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Searching…
         </Typography>
       </Stack>
@@ -222,7 +221,7 @@ function Results({
     return (
       <Stack spacing={1}>
         {narrowed}
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {search.source === "known"
             ? `Nobody Switch has seen in ${app.display_name} matches “${query}”.`
             : `Nobody in ${app.display_name} matches “${query}”.`}
@@ -263,20 +262,20 @@ function Results({
                   {person.display_name}
                 </Typography>
                 {(person.has_handle || person.email) && (
-                  <Typography variant="caption" color="text.secondary" noWrap component="div">
+                  <Typography variant="caption" noWrap component="div" sx={{ color: "text.secondary" }}>
                     {[person.has_handle ? `@${handleOf(person)}` : null, person.email]
                       .filter(Boolean)
                       .join(" · ")}
                   </Typography>
                 )}
                 {others.length > 0 && (
-                  <Typography variant="caption" color="text.secondary" noWrap component="div">
+                  <Typography variant="caption" noWrap component="div" sx={{ color: "text.secondary" }}>
                     Also linked to {others.map((c) => c.user_name).join(", ")}
                   </Typography>
                 )}
               </Box>
               {mine !== null ? (
-                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0 }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0 }}>
                   <Chip size="small" label={mine.verified ? "Linked to you" : "Linked, not confirmed"} />
                   {!mine.verified && rowId !== null && (
                     <Button
@@ -298,7 +297,7 @@ function Results({
                   )}
                 </Stack>
               ) : waiting !== null ? (
-                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0 }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0 }}>
                   <Chip size="small" label="Waiting for confirmation" />
                   <Button
                     size="small"

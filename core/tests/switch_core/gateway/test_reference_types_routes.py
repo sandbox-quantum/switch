@@ -311,7 +311,7 @@ class TestReferenceTypeCrudRoutes:
             assert exc.value.status_code == 400
             assert "already exists" in exc.value.detail
 
-    async def test_patch_updates_and_a_non_owner_is_403(
+    async def test_patch_updates_and_a_non_owner_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         svc = _resource_service(session_factory)
@@ -333,9 +333,31 @@ class TestReferenceTypeCrudRoutes:
             )
             assert updated.display_name == "Notion Workspace"
 
+            # A private type is not there for Bob, as an unknown slug is not.
             with pytest.raises(HTTPException) as exc:
                 await patch_reference_type(
                     "notion",
+                    ReferenceTypeUpdateRequest(display_name="Hijacked"),
+                    session,
+                    svc,
+                    _USER_STORE,
+                    bob,
+                    await _is_admin(session, bob),
+                )
+            assert exc.value.status_code == 404
+            assert exc.value.detail == "Reference type not found: notion"
+
+            # One he may read but not change is refused, saying so.
+            await create_reference_type(
+                _create_request("wiki_pages", read_visibility="public"),
+                session,
+                svc,
+                _USER_STORE,
+                alice,
+            )
+            with pytest.raises(HTTPException) as exc:
+                await patch_reference_type(
+                    "wiki_pages",
                     ReferenceTypeUpdateRequest(display_name="Hijacked"),
                     session,
                     svc,

@@ -80,7 +80,7 @@ async def list_organization_devices(
     archived ones included, each as its workspace's Devices page lists it to
     an admin, with `workspace_id` and `workspace_name`."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
-    viewer = Principal(user.id, True)
+    viewer = Principal(user.id, is_admin=True, is_operator=user.role == "admin")
     devices: list[dict[str, Any]] = []
     managed_agents: list[dict[str, Any]] = []
     for tenant in await organization_workspaces(
@@ -90,7 +90,12 @@ async def list_organization_devices(
             continue
         async with tenant_session(session_factory, tenant.id) as bound:
             found = await workspace_devices(
-                bound, management, user_store, tenant.id, viewer
+                bound,
+                management,
+                user_store,
+                tenant.id,
+                viewer,
+                everyones_devices=True,
             )
         where = {"workspace_id": tenant.id, "workspace_name": tenant.name}
         devices.extend({**device, **where} for device in found["devices"])

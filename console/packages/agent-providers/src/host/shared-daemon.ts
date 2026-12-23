@@ -1,8 +1,12 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
+import { runProviderCleanups, stopProvidersOnTermination } from '../provider-process';
+import { isProviderRuntime, providerRuntime, withSelfUpdateOff } from '../providers/registry';
+import { loginCommandOf } from '../readiness';
+import { startFailure } from '../sign-in-guidance';
 import { loadCredentialEnvironment } from './agent-env';
 import { openSwitchStream, runAgentHost } from './agent-host';
 import { AttachmentTransfers } from './attachment-transfers';
@@ -28,6 +32,7 @@ import { adapterFor } from './server';
 import { grantedSkills } from './service-access';
 import { runGitCredentialHelper, runGitHubCli } from './service-github';
 import { HOST_EXIT_GRACE_MS, SessionLinks } from './session-channel';
+import { sweepSessionSecrets } from './session-secret-files';
 import {
   recordedServicesShape,
   recordSessionServices,
@@ -36,10 +41,12 @@ import {
 import {
   readProviderLogin,
   readSharedCredentials,
+  sessionAgentSkills,
   sessionServiceGrants,
   sharedConfigSchema,
 } from './shared-config';
 import { hostSessionProcess } from './shared-host';
+import { withSkillIndexFile } from './skill-index-file';
 import { onStopRequest } from './stop-request';
 import { superviseSharedHost } from './supervisor';
 import { bundleIdentity, recordWatcherHealth } from './watcher-health-file';
@@ -48,6 +55,12 @@ import { WatcherControl } from './watcher-tools';
 const [root, configPath, mode] = process.argv.slice(2);
 /** Box mode once `main` has read it from the configuration; false until then. */
 let boxMode = false;
+/**
+ * The provider this process hosts and the command that signs it in, once
+ * `main` has read the configuration: what a failure to start for want of a
+ * sign-in tells the room to do. Null until then.
+ */
+let hosted: { provider: string; loginCommand: string | null } | null = null;
 // In a box, the supervisors and hosts that write supervisor.log and
 // worker.log put the time on every line; a helper whose output its caller
 // parses never does. Keyed on the image's marker, not box mode: this runs
@@ -61,6 +74,7 @@ async function main(): Promise<void> {
   if (!root || !configPath)
     throw new Error('Shared SDK host requires a state directory and configuration file.');
   if (root === '--models') {
+    stopProvidersOnTermination();
     const provider = sharedConfigSchema.shape.start.shape.provider.parse(configPath);
     const adapter = adapterFor(provider, process.argv[5], '', []);
     const sessionId = randomUUID();
@@ -74,9 +88,12 @@ async function main(): Promise<void> {
             runtimeMode: 'approval-required',
             mcpServers: {},
             connectorMcpServers: [],
-            env: Object.fromEntries(
-              Object.entries(process.env).filter(
-                (entry): entry is [string, string] => entry[1] !== undefined
+            env: withSelfUpdateOff(
+              provider,
+              Object.fromEntries(
+                Object.entries(process.env).filter(
+                  (entry): entry is [string, string] => entry[1] !== undefined
+                )
               )
             ),
           });
@@ -114,12 +131,14 @@ async function main(): Promise<void> {
     return;
   }
   if (root === '--probe') {
+    stopProvidersOnTermination();
     console.log(
       JSON.stringify(
         await checkProviderReadiness({
           provider: configPath,
           cwd: mode,
           binaryPath: process.argv[5],
+          verify: process.argv[6] === '--verify',
           env: Object.fromEntries(
             Object.entries(process.env).filter(
               (entry): entry is [string, string] => entry[1] !== undefined
@@ -130,15 +149,30 @@ async function main(): Promise<void> {
     );
     return;
   }
-  const config = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+  const read = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+  // A template to ensure is the whole truth, skills included; a root's saved
+  // config has its skills by digest beside it (`skill-index-file.ts`).
+  const ensuring = mode === '--ensure' || mode === '--ensure-watch' || mode === '--restart';
+  const savedConfig = resolve(configPath) === resolve(root, 'config.json');
+  const config =
+    ensuring && !savedConfig ? read : await withSkillIndexFile(dirname(configPath), read);
   await loadCredentialEnvironment(process.env);
   // Box mode, read once here and passed down (`box-mode.ts`). A host configured for a box outside one refuses.
   const box = hostBoxMode(config.box === true, insideBox());
   boxMode = box;
+  hosted = isProviderRuntime(config.start.provider)
+    ? {
+        provider: config.start.provider,
+        loginCommand: loginCommandOf(
+          providerRuntime(config.start.provider),
+          config.execution?.binaryPath ?? config.start.provider
+        ),
+      }
+    : null;
   // Box mode's own modules load here and only here, so Console's hosts never load them.
   const daemonBox = box ? await import('./box/daemon-box') : null;
   const splitBox = daemonBox !== null && daemonBox.launcherStartsHosts(process.env);
-  if (mode === '--ensure' || mode === '--ensure-watch' || mode === '--restart') {
+  if (ensuring) {
     console.log(
       JSON.stringify(
         await ensureSharedProcess({
@@ -248,9 +282,18 @@ async function main(): Promise<void> {
       });
     // An agent controller running this agent host in a process of its own
     // names its hub: the agent's events come from there, not from Switch.
-    const hub = config.execution
-      ? (await readSharedCredentials(config)).SWITCH_AGENT_HUB
-      : undefined;
+    const credentials = config.execution ? await readSharedCredentials(config) : undefined;
+    const hub = credentials?.SWITCH_AGENT_HUB;
+    // A controller that opens the agent's secrets over its hub names itself.
+    const controllerId = hub ? credentials?.SWITCH_CONTROLLER_ID : undefined;
+    // Run as the agent's own user, this host's sessions end with it and its
+    // home is the agent's own: no secret folder left there is a live session's.
+    if (controllerId && agentHasOwnUser())
+      await sweepSessionSecrets(controllerId, []).catch((error: unknown) =>
+        console.error(
+          `Could not remove the secret files of earlier sessions: ${(error as Error).message}`
+        )
+      );
     // Console reads the watcher's connection state from this file, with the
     // rest of the host's watcher state, rather than from the control port.
     const stopRecording = recordWatcherHealth(resolve(root), control, bundle);
@@ -278,7 +321,8 @@ async function main(): Promise<void> {
                         ? { ticket: () => tickets.takeHubTicket(30_000) }
                         : {}),
                     }
-                  : undefined
+                  : undefined,
+                controllerId ? { controllerId } : undefined
               )
             : openSwitchStream,
           { box }
@@ -313,6 +357,11 @@ async function main(): Promise<void> {
       );
     const stop = new AbortController();
     onStopRequest(() => stop.abort(), resolve(root));
+    // `onStopRequest` handles SIGTERM/SIGINT; catch SIGHUP too so graceful
+    // teardown runs, and flush any remaining sync cleanups (e.g. temp config
+    // homes) if `process.exit()` cuts shutdown short.
+    process.once('SIGHUP', () => stop.abort());
+    process.once('exit', runProviderCleanups);
     // Started by a parent that talks to it: it goes when the parent goes.
     process.on('disconnect', () => stop.abort());
     try {
@@ -338,7 +387,8 @@ async function main(): Promise<void> {
           config.start.provider,
           config.execution?.binaryPath,
           config.execution?.skill ?? '',
-          grantedSkills(services.grants)
+          grantedSkills(services.grants),
+          config.execution ? await sessionAgentSkills(root, config.execution) : []
         ),
         services,
         servicesChange,
@@ -360,7 +410,10 @@ async function main(): Promise<void> {
                     : new Error(readiness.message);
                 if (readiness.status === 'unknown') console.warn(readiness.message);
               }
-            : null,
+            : config.start.provider === 'opencode' && daemonBox
+              ? // On a box every login is Switch's: a session with none can't answer.
+                async (input) => daemonBox.requireOpenCodeLogin(input.env)
+              : null,
         signal: stop.signal,
       });
     } catch (error) {
@@ -406,6 +459,16 @@ function isCliConversationMode(value: string): value is CliConversationMode {
   return (CLI_CONVERSATION_MODES as readonly string[]).includes(value);
 }
 
+/** What `failure.json` records of why this host stopped (`startFailure`); in a box, with what the room is told. */
+async function failureRecord(
+  error: unknown
+): Promise<{ message: string; kind?: 'no_login' | 'setup' }> {
+  const { message, signedOut } = startFailure(error, hosted, boxMode);
+  if (!boxMode) return { message };
+  const kind = signedOut ? 'no_login' : (await import('./box/daemon-box')).recordedKindOf(error);
+  return { message, kind };
+}
+
 if (root === '--git-credential' || root === '--github-cli') await helper();
 else
   try {
@@ -420,11 +483,8 @@ else
       mode !== '--watch-supervise'
     ) {
       await mkdir(join(root, 'supervisor'), { recursive: true, mode: dirMode(0o700) });
-      await replaceOwner(join(root, 'supervisor', 'failure.json'), {
-        message: error instanceof Error ? error.message : String(error),
-        // In a box, what the room is told: no login, or another setup failure.
-        ...(boxMode ? { kind: (await import('./box/daemon-box')).recordedKindOf(error) } : {}),
-      });
+      const recorded = await failureRecord(error);
+      await replaceOwner(join(root, 'supervisor', 'failure.json'), recorded);
     }
     console.error(error);
     process.exitCode = 1;

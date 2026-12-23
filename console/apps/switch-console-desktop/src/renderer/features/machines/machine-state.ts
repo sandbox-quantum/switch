@@ -1,8 +1,13 @@
 import type { DeviceWords } from '@switch-console/chat-ui/contracts/devices';
+import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
 import { deviceState, type MachineCategory } from '@switch-console/chat-ui/model/device-state';
+import { type MoveTarget, moveTargetOn } from '@switch-console/chat-ui/model/provider-placement';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
-import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
-import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import {
+  isCloudMachine,
+  type MachineDetail,
+  type OwnedMachine,
+} from '@shared/core/managed-agents/managed-agents';
 import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import { runsOnThisComputer, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
@@ -18,48 +23,27 @@ export const CONSOLE_DEVICE_WORDS: DeviceWords = {
 export const { machineConnection, machineKindLabel, controllerRelease, machineNotices } =
   deviceState(CONSOLE_DEVICE_WORDS);
 
-/** Where a machine stands as a place to move an agent to, and the line saying so. */
-export type MoveTarget = { selectable: boolean; tone: Tone; line: string };
-
-/** The provider problems Switch refuses a placement for, as the machine reports them. */
-const REFUSED_PROBLEMS = new Set(['not installed', 'not logged in', 'login expired']);
+export type { MoveTarget };
 
 /**
- * Whether an agent running `provider` can be moved to `machine`, by the rules
- * Switch places it by: the machine is connected, and has the provider
- * installed and not signed out. A sign-in it has not checked yet is let
- * through, as Switch lets it through.
+ * Whether an agent running `provider` can be moved to `machine`
+ * (`moveTargetOn`), by what the machine last reported to the server. `rest`
+ * is why a Switch Cloud machine that is not connected rests
+ * (`agentMachineRest`), and `offered` the providers the server runs.
  */
-export function moveTarget(machine: OwnedMachine, provider: string): MoveTarget {
-  const name = providerDisplayName(provider) ?? provider;
-  if (machine.state === 'revoked')
-    return { selectable: false, tone: 'idle', line: 'Removed from Switch.' };
-  if (machine.state !== 'online')
-    return {
-      selectable: false,
-      tone: 'idle',
-      line: 'Offline. Bring it online to move agents here.',
-    };
-  const reported = machine.providers.find((p) => p.provider === provider);
-  if (!reported)
-    return { selectable: false, tone: 'warning', line: `${name} isn't installed here.` };
-  if (reported.ready) return { selectable: true, tone: 'ok', line: `Ready: ${name} signed in` };
-  if (reported.problem !== null && REFUSED_PROBLEMS.has(reported.problem))
-    return {
-      selectable: false,
-      tone: 'warning',
-      line:
-        reported.problem === 'not installed'
-          ? `${name} isn't installed here.`
-          : reported.problem === 'login expired'
-            ? `${name}'s sign-in has expired here. Sign in first.`
-            : `${name} isn't signed in here. Sign in first.`,
-    };
-  return {
-    selectable: true,
-    tone: 'warning',
-    line: `${name}: ${reported.problem ?? 'not checked yet'}`,
-  };
+export function moveTarget(
+  machine: OwnedMachine,
+  provider: string,
+  rest: MachineRest | null,
+  offered: readonly { id: string; name: string }[]
+): MoveTarget {
+  return moveTargetOn({
+    state: machine.state,
+    rest,
+    report: (id) => machine.providers.find((p) => p.provider === id),
+    provider: { id: provider, name: providerDisplayName(provider) ?? provider },
+    offered,
+  });
 }
 
 /**
@@ -118,4 +102,23 @@ export function namesakeLabel(
   ).length;
   if (namesakes < 2) return null;
   return machine.lastSeenAt ? `Last seen ${agoLabel(machine.lastSeenAt, now)}` : 'Never seen';
+}
+
+/** Which of the person's devices a list shows: Switch Cloud, or every other one. */
+export type DeviceGroup = 'cloud' | 'others';
+
+/**
+ * The machines of `group`, by name: never this computer, which the page shows
+ * with install and update, nor removed ones. Switch Cloud goes above this
+ * computer and the others below it, the order the web dashboard uses.
+ */
+export function devicesIn(machines: readonly MachineDetail[], group: DeviceGroup): MachineDetail[] {
+  return machines
+    .filter(
+      (machine) =>
+        machine.state !== 'revoked' &&
+        machine.local?.kind !== 'this-computer' &&
+        isCloudMachine(machine) === (group === 'cloud')
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
 }

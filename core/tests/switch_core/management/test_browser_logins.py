@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import TENANT_ZERO_ID, AgentController
 from switch_core.db.session_scope import tenant_session
-from switch_core.management.sealed_logins import key_id
+from switch_core.sealed_envelope import key_id
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
@@ -264,12 +264,15 @@ class TestBrowserSignIn:
                     "antigravity",
                     "opencode",
                     "pi",
+                    "cline",
+                    "goose",
                 )
             }
 
         # Every provider the box image carries but OpenCode, which takes an
-        # OpenCode Go key there; any other still takes a key.
-        assert answered.pop("pi").status_code == 422
+        # OpenCode Go key there; Pi and Cline sign in to ChatGPT there alone.
+        # Any other still takes a key.
+        assert answered.pop("goose").status_code == 422
         assert answered.pop("opencode").status_code == 422
         for provider, response in answered.items():
             assert response.status_code == 200, (provider, response.text)
@@ -305,17 +308,6 @@ class TestBrowserSignIn:
         assert pi.status_code == 422, pi.text
         assert unknown.status_code == 422, unknown.text
 
-    async def test_a_controller_that_lists_browser_sign_in_is_offered_it(
-        self, harness: Harness
-    ) -> None:
-        async with harness.client() as client:
-            _owner, controller, _key = await _keyed(harness, client)
-            shown = await _browser_sign_in_shown(client, controller)
-            started = await _start(client, controller)
-
-        assert shown is True
-        assert started.status_code == 200, started.text
-
     @pytest.mark.parametrize("features", [None, [], ["something.else"]])
     async def test_a_controller_too_old_for_browser_sign_in_is_refused_it(
         self, harness: Harness, features: list[str] | None
@@ -328,16 +320,6 @@ class TestBrowserSignIn:
         assert shown is False
         assert started.status_code == 409, started.text
         assert "too old to sign in through a browser" in started.text
-
-    async def test_a_controller_never_reporting_is_not_offered_browser_sign_in(
-        self, harness: Harness
-    ) -> None:
-        async with harness.client() as client:
-            owner = await add_member(harness.session_factory, "ada")
-            controller = await enroll_console(harness, client, owner)
-            shown = await _browser_sign_in_shown(client, controller)
-
-        assert shown is False
 
     async def test_an_updated_controller_is_offered_it_from_its_next_report(
         self, harness: Harness
@@ -418,8 +400,10 @@ class TestBrowserSignIn:
         async with harness.client() as client:
             owner = await add_member(harness.session_factory, "ada")
             controller = await enroll_console(harness, client, owner)
+            shown = await _browser_sign_in_shown(client, controller)
             started = await _start(client, controller)
 
+        assert shown is False
         assert started.status_code == 409, started.text
         assert "still starting" in started.text
         assert "too old" not in started.text

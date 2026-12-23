@@ -102,6 +102,17 @@ def media_content(
 #: written: when Switch replaced its words, in milliseconds since the epoch.
 EDITED_AT_KEY = "com.switch.edited_at"
 
+#: Content key stamped on a message posted into a room the calling session was
+#: not connected to (or from no connection). Advisory only: used for
+#: per-session unread counting and the reply `[Switch]` notice, never for
+#: access control.
+CROSS_ROOM_POST_KEY = "com.switch.cross_room_post"
+
+
+def cross_room_post_content(from_room_id: str | None) -> dict[str, object]:
+    """Marker payload for a post made from outside the target room."""
+    return {CROSS_ROOM_POST_KEY: {"from_room_id": from_room_id}}
+
 
 def edited_content(
     content: dict[str, object], body: str, *, edited_at_ms: int

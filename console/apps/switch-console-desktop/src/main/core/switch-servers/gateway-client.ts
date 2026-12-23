@@ -1,4 +1,4 @@
-import type { SealedLogin } from '@switch-console/agent-providers';
+import type { SealedLogin, SecretScope } from '@switch-console/agent-providers';
 import {
   decisionSettingsBody,
   decisionSettingsFromJson,
@@ -9,12 +9,22 @@ import {
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
 import {
-  roomRouting,
-  type RoomAutoRouteJson,
-  type RoomRoutingJson,
-  roomRoutingState,
-  roomTriageState,
-} from '@switch-console/chat-ui/client/room-settings-client';
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
+  zulipAgentBotsBody,
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from '@switch-console/chat-ui/client/zulip-setup-wire';
+import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  AgentSecretGrant,
+  AgentSecretRequest,
+  SecretDelivery,
+  SecretExpiryChange,
+} from '@switch-console/chat-ui/contracts/agent-secrets';
 import type {
   DecisionSettings,
   DecisionSettingsInput,
@@ -22,20 +32,54 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from '@switch-console/chat-ui/contracts/decision-routing';
+import type { BrowserSignInOptions } from '@switch-console/chat-ui/contracts/machine-logins';
+import type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
+import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
+import {
+  type CloudUpdateOutcome,
+  type CloudUpdateRequest,
+  refusalCode,
+  updateRefusal,
+} from '@switch-console/chat-ui/model/cloud-update';
+import {
+  type BridgeConfigSchema,
+  bridgeConfigFields,
+} from '@switch-console/chat-ui/model/connect-messaging-app';
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  CustomInspection,
+  CustomTestResult,
+  CustomTool,
+  NewCustomConnector,
+} from '@switch-console/chat-ui/model/custom-connectors';
+import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
+import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
+import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+import {
+  roomRouting,
+  type RoomAutoRouteJson,
+  type RoomRoutingJson,
+  roomRoutingState,
+  roomTriageState,
+} from '@switch-console/switch-client/client/room-settings-client';
 import type {
   DefaultRoutingMode,
   RoomRoutingChange,
   RoomRoutingState,
   RoomTriageState,
-} from '@switch-console/chat-ui/contracts/room-settings';
-import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
-import {
-  type BridgeConfigSchema,
-  bridgeConfigFields,
-} from '@switch-console/chat-ui/model/connect-messaging-app';
-import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
-import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
-import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
+} from '@switch-console/switch-client/contracts/room-settings';
+import type {
+  RoomAgentSettings,
+  RoomSettingField,
+} from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
 import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {
@@ -49,7 +93,11 @@ import {
 } from '@main/core/switch-servers/controller-provider-report';
 import { rememberBridgePlatforms } from '@main/core/telemetry/bridge-platform';
 import { assertedTenant } from '@main/core/workspaces/asserted-tenant';
-import { type CloudMachine, cloudMachineSchema } from '@shared/core/cloud-agents/cloud-agents';
+import {
+  type CloudMachine,
+  cloudMachineSchema,
+  cloudVersionSchema,
+} from '@shared/core/cloud-agents/cloud-agents';
 import type { RemoteFeatureFlag } from '@shared/core/feature-flags/feature-flags';
 import type { RemoteDevices } from '@shared/core/managed-agents/machine-enrollment';
 import type {
@@ -68,6 +116,11 @@ import {
   connectionCatalogSchema,
   knownPasteMethods,
   knownUnavailableCode,
+  type ServiceConnectionWire,
+  customInspectionSchema,
+  customTestResultSchema,
+  customToolSchema,
+  serviceConnectionWireSchema,
   serviceConnectionsSchema,
   workspaceServiceChangeSchema,
   workspaceServicesSchema,
@@ -98,6 +151,9 @@ import {
 } from '@shared/core/switch-servers/github-connection';
 import { isHttpsOrLoopback } from '@shared/core/switch-servers/loopback';
 import type {
+  LeaveOrganizationPreviewResult,
+  LeftOrganization,
+  MyOrganizations,
   OnboardingLicense,
   OrganizationsWithoutWorkspace,
   OrganizationWithoutWorkspace,
@@ -109,6 +165,7 @@ import type {
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
 import {
+  type ConnectLevel,
   SERVICE_CALLBACK_PATH,
   type ServiceFlowStart,
   type ServiceKeyConnected,
@@ -120,13 +177,16 @@ import {
   servicePasteConnectedSchema,
 } from '@shared/core/switch-servers/service-connection';
 import {
+  type ServiceGrant,
   type ServiceGrants,
+  serviceGrantSchema,
   serviceGrantWarningSchema,
   serviceGrantsSchema,
 } from '@shared/core/switch-servers/service-grants';
 import {
   type AddressingPolicy,
   type AddTeamsTeamResult,
+  type AgentAddressing,
   type AgentRenameOutcome,
   type BridgeDirectoryUser,
   type BridgePerson,
@@ -352,6 +412,12 @@ function parseErrorDetail(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
     if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+      const first = parsed.detail[0] as { msg?: unknown } | null | undefined;
+      if (typeof first?.msg === 'string' && first.msg.trim()) {
+        return first.msg.trim().replace(/^Value error,\s*/i, '');
+      }
+    }
     const structured = parsed.detail as { message?: unknown } | null | undefined;
     return typeof structured?.message === 'string' ? structured.message : undefined;
   } catch {
@@ -359,15 +425,19 @@ function parseErrorDetail(body: string): string | undefined {
   }
 }
 
-/** The `code` beside `detail` in a coded refusal, or the `error` inside a
+/** The `code` beside `detail` in a coded refusal, or the `error` / `error_code` inside a
  * structured `detail`; undefined without one. */
 function parseErrorCode(body: string): string | undefined {
   if (!body) return undefined;
   try {
     const parsed = JSON.parse(body) as { code?: unknown; detail?: unknown };
     if (typeof parsed.code === 'string') return parsed.code;
-    const structured = parsed.detail as { error?: unknown } | null | undefined;
-    return typeof structured?.error === 'string' ? structured.error : undefined;
+    const structured = parsed.detail as
+      | { error?: unknown; error_code?: unknown }
+      | null
+      | undefined;
+    if (typeof structured?.error === 'string') return structured.error;
+    return typeof structured?.error_code === 'string' ? structured.error_code : undefined;
   } catch {
     return undefined;
   }
@@ -618,6 +688,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     oidc_enabled: boolean;
     oidc_provider_label: string | null;
     signup_enabled?: boolean;
+    account_deletion_enabled?: boolean;
     test_account_reset_enabled?: boolean;
     oidc_login_options?: { id: string; label: string }[];
     oidc_browser_handoff?: boolean;
@@ -629,6 +700,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     oidcEnabled: json.oidc_enabled,
     oidcProviderLabel: json.oidc_provider_label,
     signupEnabled: json.signup_enabled === true,
+    accountDeletionEnabled: json.account_deletion_enabled === true,
     testAccountResetEnabled: json.test_account_reset_enabled === true,
     // Absent on servers predating them: one button, in the app's own window.
     oidcLoginOptions: (json.oidc_login_options ?? []).map(({ id, label }) => ({ id, label })),
@@ -829,10 +901,17 @@ export async function fetchFeatureFlags(server: SwitchServer): Promise<RemoteFea
 /**
  * Delete the signed-in account on this server, confirmed by its email. A
  * refusal (the only admin of a shared workspace, the server's own admin, …) is
- * raised with the server's own reason, which says what to do first.
+ * raised with the server's own reason, which says what to do first. While its
+ * cloud box is still being removed the server answers with what it waits on,
+ * having deleted nothing else yet, and asking again carries on, as the
+ * dashboard's deletion does; a server older than that answer finished whenever
+ * it answered at all.
  */
-export async function deleteMyAccount(server: SwitchServer, email: string): Promise<void> {
-  await confirmByEmail(server, '/auth/me', 'DELETE', email);
+export async function deleteMyAccount(
+  server: SwitchServer,
+  email: string
+): Promise<TestAccountResetProgress> {
+  return askWithProgress(server, '/auth/me?progress=1', 'DELETE', email);
 }
 
 /**
@@ -846,13 +925,19 @@ export async function resetMyTestAccount(
   server: SwitchServer,
   email: string
 ): Promise<TestAccountResetProgress> {
+  return askWithProgress(server, '/auth/me/reset-test-account', 'POST', email);
+}
+
+/** Ask for a deletion or reset confirmed by email, and read how far it got. */
+async function askWithProgress(
+  server: SwitchServer,
+  path: string,
+  method: 'DELETE' | 'POST',
+  email: string
+): Promise<TestAccountResetProgress> {
   let response: Response;
   try {
-    response = await gatewayFetch(server, '/auth/me/reset-test-account', {
-      authenticated: true,
-      method: 'POST',
-      body: { email },
-    });
+    response = await gatewayFetch(server, path, { authenticated: true, method, body: { email } });
   } catch (error) {
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
@@ -868,20 +953,6 @@ export async function resetMyTestAccount(
     };
   }
   return { finished: true, waiting: null };
-}
-
-async function confirmByEmail(
-  server: SwitchServer,
-  path: string,
-  method: 'DELETE' | 'POST',
-  email: string
-): Promise<void> {
-  try {
-    await gatewayFetch(server, path, { authenticated: true, method, body: { email } });
-  } catch (error) {
-    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
-    throw error;
-  }
 }
 
 /**
@@ -1149,20 +1220,146 @@ export async function fetchOrganizationsWithoutWorkspace(
   };
 }
 
+const organizationListSchema = z.array(z.object({ id: z.string(), name: z.string() }));
+
 /**
- * Leave an organization the signed-in account is in none of the workspaces
- * of. The server refuses with its reason, 409, while the account is in any of
- * its workspaces, is its `org_admin`, or a directory keeps its members; and
- * with 404 when the account is not its member.
+ * The organizations the signed-in account belongs to on `server`, as Settings
+ * → Account lists them: those of the workspaces it may enter, then those it is
+ * in none of the workspaces of, each once. Like `GET /organizations` it needs
+ * no workspace selected. A server older than organizations answers
+ * `unsupported`; one older than the second list contributes only the first.
+ */
+export async function fetchMyOrganizations(server: SwitchServer): Promise<MyOrganizations> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const entered = organizationListSchema.safeParse(await res.json());
+  if (!entered.success) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent a list of organizations Switch Console can't read.`
+    );
+  }
+  const withoutWorkspace = await fetchOrganizationsWithoutWorkspace(server);
+  const organizations = entered.data.map(({ id, name }) => ({ id, name, inWorkspace: true }));
+  const listed = new Set(organizations.map((organization) => organization.id));
+  if (withoutWorkspace.kind === 'listed') {
+    for (const { id, name } of withoutWorkspace.organizations) {
+      if (listed.has(id)) continue;
+      listed.add(id);
+      organizations.push({ id, name, inWorkspace: false });
+    }
+  }
+  return { kind: 'listed', organizations };
+}
+
+const leavePreviewSchema = z.object({
+  organization: z.object({ id: z.string(), name: z.string() }),
+  linked: z.boolean(),
+  workspaces: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      handed_over_to: z.object({ id: z.string(), name: z.string(), email: z.string() }).nullable(),
+    })
+  ),
+  belongings: z.object({
+    agents: z.array(z.string()),
+    machines: z.number(),
+    cloud_boxes: z.number(),
+    service_connections: z.number(),
+    rooms_kept: z.number(),
+    handed_over: z.record(z.string(), z.number()),
+  }),
+  refusal: z.string().nullable(),
+});
+
+/**
+ * What leaving `organizationId` would do, before anything changes
+ * (`GET /organizations/{id}/leave`): the workspaces left and who receives what
+ * the account owns in each, what would be deleted, whether it is left in
+ * Switch Trust too, and the refusal that would stop it now.
+ *
+ * A server older than the preview has only the `POST` on that path and
+ * answers 405, read as `unsupported`. A 404 is the server saying the account
+ * is not a member, and is raised like every other refusal.
+ */
+export async function fetchLeavePreview(
+  server: SwitchServer,
+  organizationId: string
+): Promise<LeaveOrganizationPreviewResult> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
+      authenticated: true,
+    });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 405) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const parsed = leavePreviewSchema.safeParse(await res.json());
+  if (!parsed.success) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent an answer about leaving the organization that Switch Console can't read.`
+    );
+  }
+  const json = parsed.data;
+  return {
+    kind: 'preview',
+    preview: {
+      organization: json.organization,
+      linked: json.linked,
+      workspaces: json.workspaces.map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name,
+        handedOverTo: workspace.handed_over_to,
+      })),
+      belongings: {
+        agents: json.belongings.agents,
+        machines: json.belongings.machines,
+        cloudBoxes: json.belongings.cloud_boxes,
+        serviceConnections: json.belongings.service_connections,
+        roomsKept: json.belongings.rooms_kept,
+        handedOver: json.belongings.handed_over,
+      },
+      refusal: json.refusal,
+    },
+  };
+}
+
+/**
+ * Leave an organization. `deleteOwned` confirms deleting the agents, devices
+ * and Cloud machine the account has in its workspaces, as the preview listed
+ * them; without it the server refuses, 409 `owns_agents`, while there are any.
+ * It also refuses, 409, with its reason (the last Org Admin, the last admin of
+ * a workspace with other people); 503 when it couldn't reach the account
+ * every Switch product shares, nothing changed; and 404 when the account is
+ * not a member. Leaving can tear down a Cloud machine, so it waits as long as
+ * the dashboard does.
+ *
+ * When the session's workspace was one of the organization's, the server
+ * re-mints the session onto another workspace or none, which is kept here so
+ * the next call is not made for a workspace the account has left.
  */
 export async function leaveOrganization(
   server: SwitchServer,
-  organizationId: string
-): Promise<void> {
-  await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
-    authenticated: true,
-    method: 'POST',
-  });
+  organizationId: string,
+  deleteOwned: boolean
+): Promise<LeftOrganization> {
+  const res = await gatewayFetch(
+    server,
+    `/organizations/${encodeURIComponent(organizationId)}/leave?delete_owned=${deleteOwned}`,
+    { authenticated: true, method: 'POST', long: true }
+  );
+  const cookie = extractAuthCookie(res.headers.getSetCookie());
+  if (cookie) await setSessionCookie(server.id, cookie);
+  const json = (await res.json().catch(() => null)) as { warning?: unknown } | null;
+  return { warning: typeof json?.warning === 'string' ? json.warning : null };
 }
 
 /**
@@ -2057,6 +2254,7 @@ type AgentSummaryJson = {
   known_agent_options?: Record<string, unknown> | null;
   addressing_policy?: AddressingPolicy | null;
   mid_turn_delivery?: 'steer' | 'queue';
+  steers_mid_turn?: boolean | null;
   icon_url?: string | null;
   created_at: string;
 };
@@ -2077,6 +2275,7 @@ function toRemoteAgentSummary(json: AgentSummaryJson): RemoteAgentSummary {
     knownAgentOptions: json.known_agent_options ?? null,
     addressingPolicy: json.addressing_policy ?? null,
     midTurnDelivery: json.mid_turn_delivery,
+    steersMidTurn: json.steers_mid_turn ?? null,
     iconUrl: json.icon_url ?? null,
     createdAt: json.created_at,
   };
@@ -2188,20 +2387,25 @@ export async function fetchRoomsOfAgents(
 }
 
 /**
- * Fetch an agent's scoped addressing policy (CHOO-1585) from `GET /agents/{id}`.
- * Returns null when the agent is open (no policy set).
+ * Fetch an agent's scoped addressing policy (CHOO-1585) from `GET /agents/{id}`,
+ * with whether the signed-in user may let more in.
  */
 export async function fetchAddressingPolicy(
   server: SwitchServer,
   agentId: string
-): Promise<AddressingPolicy | null> {
+): Promise<AgentAddressing> {
   const res = await gatewayFetch(server, `/agents/${encodeURIComponent(agentId)}`, {
     authenticated: true,
   });
   const json = (await res.json()) as {
     addressing_policy?: AddressingPolicy | null;
+    can_widen_addressing?: boolean;
   };
-  return json.addressing_policy ?? null;
+  return {
+    policy: json.addressing_policy ?? null,
+    // A server too old to say lets whoever may change the policy set any, which is what true says.
+    canWiden: json.can_widen_addressing ?? true,
+  };
 }
 
 /**
@@ -2226,7 +2430,7 @@ export async function ownsOwnerAddressedAgent(server: SwitchServer): Promise<boo
 
 /**
  * Set (or clear, with `policy = null`) an agent's addressing policy
- * (`PUT /agents/{id}/addressing-policy`). Only the agent's owner (or an admin)
+ * (`PUT /agents/{id}/addressing-policy`). Only the agent's owner (or the platform operator)
  * may change it; a non-owner request surfaces as a `GatewayError`.
  */
 export async function updateAddressingPolicy(
@@ -2362,7 +2566,7 @@ export async function fetchAgentIconChoices(
 
 /**
  * Set (or clear, with `iconUrl = null`) an agent's icon (`PUT /agents/{id}/icon`).
- * Only the agent's owner (or an admin) may change it; a non-owner request
+ * Only the agent's owner (or the platform operator) may change it; a non-owner request
  * surfaces as a `GatewayError`, as does a URL the gateway rejects — it accepts
  * public `https` only, so a link to a private address comes back as a 400.
  *
@@ -2415,7 +2619,7 @@ export async function updateAgentDescription(
 
 /**
  * Set (or clear, with `displayName = null`) an agent's display name
- * (`PUT /agents/{id}/display-name`). Only the agent's owner (or an admin) may
+ * (`PUT /agents/{id}/display-name`). Only the agent's owner (or the platform operator) may
  * change it; a refusal surfaces as a `GatewayError`.
  */
 export async function updateAgentDisplayName(
@@ -2434,7 +2638,7 @@ export async function updateAgentDisplayName(
 /**
  * Rename an agent and set its display name in one step
  * (`PUT /agents/{id}/name`). The display name is always sent: the current one
- * keeps it, null clears it. Only the agent's owner (or an admin) may; a
+ * keeps it, null clears it. Only the agent's owner (or the platform operator) may; a
  * refusal (a name in use, a clash in a room or on a chat platform) surfaces as
  * a `GatewayError` carrying the server's reason.
  */
@@ -2488,6 +2692,9 @@ type BridgeJson = {
   // could be asked to create a channel, and none had it withheld.
   channel_creation_supported?: boolean;
   channel_creation_enabled?: boolean;
+  // Absent on a server predating it, which said nothing about a Teams
+  // connection in no team until a room on it was refused.
+  channel_creation_blocker?: string | null;
   // Absent on a server predating Telegram, where every bridge had a directory.
   directory_search_supported?: boolean;
   // Absent on a server predating it; see `RemoteBridge.directorySearchHint`.
@@ -2497,6 +2704,8 @@ type BridgeJson = {
   // bridge behaved before either existed.
   attention?: string | null;
   team_placement_supported?: boolean;
+  // Absent on a server predating it, which never said.
+  agent_bots_owner?: string | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2524,9 +2733,11 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     homeUrl: b.home_url ?? null,
     channelCreationSupported,
     canCreateChannels: channelCreationSupported && channelCreationEnabled,
+    channelCreationBlocker: b.channel_creation_blocker ?? null,
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
+    agentBotsOwner: b.agent_bots_owner ?? null,
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,
@@ -2682,6 +2893,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docs_slug?: string | null;
     icon_svg?: string | null;
     receives_webhooks?: boolean;
+    public_address?: boolean | null;
     config_schema: BridgeConfigSchema;
     channel_creation_supported?: boolean;
     directory_search_supported?: boolean;
@@ -2695,6 +2907,7 @@ export async function fetchBridgeTypes(server: SwitchServer): Promise<RemoteBrid
     docsSlug: t.docs_slug ?? null,
     iconSvg: t.icon_svg ?? null,
     receivesWebhooks: t.receives_webhooks ?? false,
+    publicAddress: t.public_address ?? null,
     fields: bridgeConfigFields(t.config_schema ?? {}),
     // Absent on a server predating the capability — every platform could be
     // registered to create channels before it existed, so default true.
@@ -2737,10 +2950,12 @@ export async function checkSlackTokens(
   server: SwitchServer,
   tokens: { botToken: string; appToken: string }
 ): Promise<SlackTokensChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/slack/check', {
-    bot_token: tokens.botToken,
-    app_token: tokens.appToken,
-  });
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/slack/check',
+    { bot_token: tokens.botToken, app_token: tokens.appToken },
+    null
+  );
   const body = z
     .object({ workspace_id: z.string(), workspace_name: z.string(), bot_name: z.string() })
     .parse(await res.json());
@@ -2751,17 +2966,111 @@ export async function checkSlackTokens(
   };
 }
 
+/**
+ * What a server older than Zulip's guided setup is told. With its additional
+ * platforms on, such a server lists Zulip all the same, though it has none of
+ * the routes the guide asks.
+ */
+const ZULIP_SETUP_UNSUPPORTED =
+  'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.';
+
+/**
+ * A Zulip organization as its server describes itself: its own address, its
+ * name and version, and whether Switch works with it. A refusal (the address
+ * does not answer, or is not a Zulip) is raised with the server's own sentence,
+ * and a server without the route says it is too old.
+ */
+export async function checkZulipServer(
+  server: SwitchServer,
+  serverUrl: string
+): Promise<ZulipServerInfo> {
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/server',
+    zulipServerBody(serverUrl),
+    ZULIP_SETUP_UNSUPPORTED
+  );
+  return zulipServerInfoFromJson(await res.json());
+}
+
+/**
+ * Whether a person's Zulip account, from their zuliprc, can make the Switch
+ * bot, the name Zulip gives the person, and how Switch will show progress in
+ * the organization. A refusal is raised with the server's own sentence. The
+ * key is not logged nor quoted in errors.
+ */
+export async function checkZulipAccount(
+  server: SwitchServer,
+  account: ZulipAccountToCheck
+): Promise<ZulipAccountChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/account',
+    zulipAccountBody(account),
+    null
+  );
+  return zulipAccountCheckedFromJson(await res.json());
+}
+
+/**
+ * Whether a Zulip bot's email and key work, who owns the bot, and how Switch
+ * will show progress in its organization; with `bot.owner`, also whether that
+ * account can make the agents' bots, and its name. A refusal is raised with
+ * the server's own sentence, which says what is wrong with the bot or the
+ * account. The keys are not logged nor quoted in errors.
+ */
+export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/check',
+    zulipBotBody(bot),
+    null
+  );
+  return zulipBotCheckedFromJson(await res.json());
+}
+
+/**
+ * A check the server makes with the platform itself, which can take several
+ * of the platform's calls, each with a time limit of its own on the server.
+ * It waits as long as a long call does, so a platform that does not answer
+ * gets the server's sentence rather than a timeout here. A refusal is raised
+ * with that sentence; `missing`, where given, is said instead when the server
+ * is older than the route. Only a 404 without a sentence of its own (FastAPI's
+ * bare "Not Found", or a proxy's page) means the route is missing: a current
+ * server answers its own 404s with a sentence, such as that it doesn't offer
+ * the platform.
+ */
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string>,
+  missing: string | null
 ): Promise<Response> {
   try {
-    return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
+    return await gatewayFetch(server, path, {
+      authenticated: true,
+      method: 'POST',
+      body,
+      long: true,
+    });
   } catch (error) {
+    if (missing !== null && isMissingRoute(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
+}
+
+/** Whether `cause` is the 404 of a route the server doesn't have. */
+function isMissingRoute(cause: unknown): boolean {
+  return (
+    cause instanceof GatewayError &&
+    cause.status === 404 &&
+    (cause.detail === undefined || cause.detail === 'Not Found')
+  );
 }
 
 export async function createBridge(
@@ -2819,6 +3128,43 @@ export async function updateBridge(
         : {}),
     },
   });
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
+ * Name the account that makes a Zulip connection's agent bots, or with null
+ * turn agent bots off (admin-only `PATCH /collaborations/{id}`). The server
+ * signs in to Zulip as that account before saving, refusing a bot, a guest or
+ * a wrong key with a sentence of its own, then restarts the connection; it
+ * waits as long as a long call does, like the same check at setup. The key
+ * goes in the body alone: do not log it.
+ */
+export async function setZulipAgentBotsOwner(
+  server: SwitchServer,
+  bridgeId: string,
+  owner: ZulipAccount | null
+): Promise<RemoteBridge> {
+  const res = await gatewayFetch(server, `/collaborations/${encodeURIComponent(bridgeId)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: zulipAgentBotsBody(owner),
+    long: true,
+  });
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
+ * Stop and start a collaboration bridge on `server` (admin-only
+ * `POST /collaborations/{id}/restart`), in every server process. What the
+ * bridge learned about its platform at start is learned again: a Slack
+ * workspace that has since allowed user groups gets one per agent.
+ */
+export async function restartBridge(server: SwitchServer, bridgeId: string): Promise<RemoteBridge> {
+  const res = await gatewayFetch(
+    server,
+    `/collaborations/${encodeURIComponent(bridgeId)}/restart`,
+    { authenticated: true, method: 'POST' }
+  );
   return mapBridge((await res.json()) as BridgeJson);
 }
 
@@ -3893,11 +4239,14 @@ export type StoredTemplateSummary = {
   creator: string;
   /** The owner's user id, so the Console can mark the signed-in user's own templates. Null for one that comes with Switch. */
   ownerId: string | null;
+  /** False once the owner has left the workspace, when only the platform
+   * operator can change it. A server that does not say is read as true. */
+  ownerInWorkspace: boolean;
   /** Comes with Switch: served by the server itself, and nobody can change or delete it. */
   official: boolean;
   /** Starts at 1 and goes up by one each time the document is changed. */
   version: number;
-  /** `private` is seen by its owner and admins only. */
+  /** `private` is seen by its owner only (or the platform operator). */
   readVisibility: TemplateVisibility;
   /** `public` lets anyone who can read it change it. */
   writeVisibility: TemplateVisibility;
@@ -3905,7 +4254,7 @@ export type StoredTemplateSummary = {
    * it. Null when the server does not say. */
   canEdit: boolean | null;
   /** Whether the signed-in user may remove it or change who uses it: the
-   * owner, or an admin of the workspace. Null when the server does not say. */
+   * owner, or the platform operator. Null when the server does not say. */
   canManage: boolean | null;
 };
 
@@ -3919,6 +4268,7 @@ type RegistryTemplateSummary = {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  owner_in_workspace?: boolean;
   name: string;
   description: string;
   kind: string;
@@ -3938,11 +4288,12 @@ function toSummary(t: RegistryTemplateSummary): StoredTemplateSummary {
     kind: t.kind,
     creator: t.owner_name ?? t.owner_id ?? 'Switch',
     ownerId: t.owner_id,
+    ownerInWorkspace: t.owner_in_workspace ?? true,
     official: t.official ?? false,
     // A server that does not report versions is read as being on the first.
     version: t.version ?? 1,
-    // A server without visibility fields shares every template and lets its
-    // owner or an admin change it, which is what these defaults say.
+    // A server without visibility fields shares every template and lets only
+    // its owner change it, which is what these defaults say.
     readVisibility: t.read_visibility ?? 'public',
     writeVisibility: t.write_visibility ?? 'private',
     canEdit: t.can_edit ?? null,
@@ -4283,6 +4634,11 @@ type RoomDetailJson = RoomSummaryJson & {
   owner_name?: string | null;
   bridge_id?: string | null;
   agent_statuses?: Record<string, string>;
+  agent_room_settings?: Record<string, RoomAgentSettings>;
+  can_attach_skills?: boolean | null;
+  freeze?: object | null;
+  agent_settings_editable?: string[];
+  agent_settings_fields?: Record<string, RoomSettingField[]>;
   roles?: RoomRoleJson[];
   join_event_listeners?: string[];
   external_channel_id?: string | null;
@@ -4340,11 +4696,17 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     ownerName: r.owner_name ?? null,
     bridgeId: r.bridge_id ?? null,
     agentStatuses: r.agent_statuses ?? {},
+    agentRoomSettings: r.agent_room_settings ?? {},
+    // Absent or null where the server has no skills on rooms.
+    ...(typeof r.can_attach_skills === 'boolean' ? { canAttachSkills: r.can_attach_skills } : {}),
+    agentSettingsEditable: r.agent_settings_editable ?? [],
+    agentSettingsFields: r.agent_settings_fields ?? {},
     roles: (r.roles ?? []).map(mapRoomRole),
     joinEventListeners: r.join_event_listeners ?? [],
     externalChannelId: r.external_channel_id ?? null,
     transportRoomId: r.transport_room_id ?? null,
     archivedAt: r.archived_at ?? null,
+    frozen: r.freeze !== undefined && r.freeze !== null,
     ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
   };
 }
@@ -4450,6 +4812,26 @@ export async function setRoomGroup(
 }
 
 /**
+ * Replace what a managed agent runs with in one room in place of its own
+ * settings (`PUT /rooms/{id}/agents/{agentId}/settings`); empty settings have
+ * it run there as it does everywhere. The room's owner or a room admin, or the
+ * agent's own owner.
+ */
+export async function setRoomAgentSettings(
+  server: SwitchServer,
+  roomId: string,
+  agentId: string,
+  settings: RoomAgentSettings
+): Promise<RemoteRoomDetail> {
+  const res = await gatewayFetch(
+    server,
+    `/rooms/${encodeURIComponent(roomId)}/agents/${encodeURIComponent(agentId)}/settings`,
+    { authenticated: true, method: 'PUT', body: settings }
+  );
+  return mapRoomDetail((await res.json()) as RoomDetailJson);
+}
+
+/**
  * Whether one member agent is told when someone joins the room
  * (`PATCH /rooms/{id}/agents/{agentId}`). Requires write access; an agent not
  * in the room is refused.
@@ -4508,7 +4890,7 @@ export async function setRoomArchived(
 /**
  * Make a person in the room one of its room admins, or take them off
  * (`PUT|DELETE /rooms/{id}/admins/{userId}`). Choosing them takes the room's
- * owner or a workspace admin; a room admin may take themselves off. The
+ * owner or the platform operator; a room admin may take themselves off. The
  * server refuses someone who cannot be one (an agent, or someone not in the
  * room) in its own words.
  */
@@ -4788,9 +5170,10 @@ export async function deleteRoomSchedule(
  * needs removing by hand. Null when the room had no channel, the channel was
  * kept, or the server predates the report.
  *
- * The gateway decides who may: its owner, or an admin. Switch Console hides the
- * action from anyone else, but that is a courtesy — a refusal here is the
- * authoritative answer and is surfaced rather than swallowed.
+ * The gateway decides who may: its owner, or the platform operator. Switch
+ * Console hides the action from anyone else, but that is a courtesy — a
+ * refusal here is the authoritative answer and is surfaced rather than
+ * swallowed.
  */
 export async function deleteRoom(
   server: SwitchServer,
@@ -4889,6 +5272,32 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
 }
 
 /**
+ * Tell the server its person is back (a window took focus, the app opened):
+ * their sleeping cloud machine in the workspace wakes, and an awake one is
+ * kept from sleeping. Answers the machine as it now stands, or null when they
+ * have none there, or the server is from before it took this: 405 there, where
+ * the path reads as a machine's id and only a GET is known, or 404.
+ */
+export async function wakeCloudMachine(server: SwitchServer): Promise<CloudMachine | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/hosted-machines/wake', {
+      authenticated: true,
+      method: 'POST',
+    });
+  } catch (error) {
+    if (
+      error instanceof GatewayError &&
+      error.kind === 'http' &&
+      (error.status === 404 || error.status === 405)
+    )
+      return null;
+    throw error;
+  }
+  return z.object({ machine: cloudMachineSchema.nullable() }).parse(await response.json()).machine;
+}
+
+/**
  * How a server from before a slow start could be started over refuses Retry
  * on a box that is not in error. The refusal carries no code, so its words are
  * what tell it apart.
@@ -4934,6 +5343,61 @@ async function postMachineLifecycle(
       })
     ).json()
   ).machine;
+}
+
+/** The refusals an update route answers with: not the owner (a 404, as the lifecycle route
+ * answers), nothing to install, already under way, and too many today or across Switch Cloud
+ * at once. */
+const UPDATE_REFUSAL_STATUSES = new Set([403, 404, 409, 429]);
+
+/**
+ * Ask for a cloud device to be updated now, or once its agents finish. A
+ * refusal comes back as one, by name, for the person to be told in a
+ * sentence; anything else (the server unreachable, a reply out of shape)
+ * is thrown.
+ */
+export async function updateCloudMachine(
+  server: SwitchServer,
+  machineId: string,
+  request: CloudUpdateRequest
+): Promise<CloudUpdateOutcome> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(
+      server,
+      `/hosted-machines/${encodeURIComponent(machineId)}/update`,
+      {
+        authenticated: true,
+        method: 'POST',
+        body: request,
+      }
+    );
+  } catch (error) {
+    if (
+      error instanceof GatewayError &&
+      error.kind === 'http' &&
+      error.status !== undefined &&
+      UPDATE_REFUSAL_STATUSES.has(error.status)
+    )
+      return {
+        kind: 'refused',
+        refusal: updateRefusal(error.status, error.code ?? refusalCode(parsedBody(error.body))),
+      };
+    throw error;
+  }
+  const answer = z
+    .object({ version: cloudVersionSchema, downgraded: z.boolean() })
+    .parse(await response.json());
+  return { kind: 'started', version: answer.version, downgraded: answer.downgraded };
+}
+
+function parsedBody(body: string | undefined): unknown {
+  if (!body) return null;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -5022,7 +5486,12 @@ export async function getConnectionCatalog(
     if (error instanceof GatewayError && error.status === 404) return getOlderCatalog(server);
     throw error;
   }
-  return serviceConnectionsSchema.parse(await response.json()).connections.map((entry) => ({
+  return serviceConnectionsSchema.parse(await response.json()).connections.map(catalogEntry);
+}
+
+/** One `/service-connections` entry as the screens take it. */
+function catalogEntry(entry: ServiceConnectionWire): ConnectionCatalogEntry {
+  return {
     slug: entry.slug,
     name: entry.name,
     category: entry.category,
@@ -5030,6 +5499,7 @@ export async function getConnectionCatalog(
     publisher: entry.publisher,
     links: entry.links,
     enabled: entry.enabled,
+    beta: entry.beta,
     auth_type: entry.auth_type,
     connectable: entry.connectable,
     status: !entry.enabled ? 'coming_soon' : entry.status === 'active' ? 'connected' : entry.status,
@@ -5039,8 +5509,12 @@ export async function getConnectionCatalog(
     server_setup_needed: entry.enabled && entry.server_setup_needed,
     app_source: entry.app_source,
     github_app_slug: entry.github_app_slug,
+    sign_in_app: entry.sign_in_app,
+    app_in_review: entry.enabled && entry.app_in_review,
     read_only_reason: entry.enabled ? entry.read_only_reason : null,
     pass_through: entry.pass_through,
+    grant_levels: entry.grant_levels,
+    levels_from_vendor: entry.levels_from_vendor,
     token_lifetime: entry.token_lifetime,
     agent_access_note: entry.agent_access_note,
     loopback_ports: entry.loopback_ports,
@@ -5054,9 +5528,14 @@ export async function getConnectionCatalog(
     reconnect_reason: entry.reconnect_reason,
     choices: entry.choices,
     consent: entry.consent,
+    connect_levels: entry.connect_levels,
+    replaced_by: entry.replaced_by,
+    access_limit: entry.access_limit,
+    app: entry.app,
     workspace_enabled: entry.workspace_enabled,
     organization_locked: entry.organization_locked,
-  }));
+    custom: entry.custom,
+  };
 }
 
 async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogEntry[]> {
@@ -5078,8 +5557,12 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         server_setup_needed: false,
         app_source: null,
         github_app_slug: null,
+        sign_in_app: null,
+        app_in_review: false,
         read_only_reason: null,
         pass_through: false,
+        grant_levels: false,
+        levels_from_vendor: false,
         token_lifetime: null,
         agent_access_note: null,
         loopback_ports: null,
@@ -5093,8 +5576,13 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         reconnect_reason: null,
         choices: null,
         consent: null,
+        connect_levels: [],
+        replaced_by: [],
+        access_limit: null,
+        app: null,
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
       }))
   );
 }
@@ -5274,13 +5762,17 @@ export async function checkConnectorApp(
   return connectorAppCheckResultSchema.parse(await response.json());
 }
 
-/** Who would have to reconnect if the app `clientId` names replaced the one in use. */
+/**
+ * Who would have to reconnect if the app `clientId` names replaced the one in
+ * use, or, with `newPins`, if it pinned another account: everyone connected.
+ */
 export async function fetchConnectorAppImpact(
   server: SwitchServer,
   service: string,
-  clientId: string
+  clientId: string,
+  newPins: boolean
 ): Promise<ConnectorAppImpact> {
-  const query = new URLSearchParams({ client_id: clientId });
+  const query = new URLSearchParams({ client_id: clientId, new_pins: String(newPins) });
   const response = await gatewayFetch(server, connectorAppPath(service, `/impact?${query}`), {
     authenticated: true,
   });
@@ -5325,16 +5817,55 @@ export async function setServiceGrant(
   server: SwitchServer,
   agentId: string,
   service: string,
-  grant: { access: 'read' | 'write' | null; resources: Record<string, unknown> }
+  grant: {
+    access: 'read' | 'write' | null;
+    resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'allow';
+    allowed_destructive_tools?: string[];
+  }
 ): Promise<string | null> {
   // An on/off grant names no level: Switch gives it the connection's.
-  const body = grant.access === null ? { resources: grant.resources } : grant;
+  const body =
+    grant.access === null
+      ? { resources: grant.resources }
+      : {
+          access: grant.access,
+          resources: grant.resources,
+          ...(grant.destructive_mode !== undefined
+            ? { destructive_mode: grant.destructive_mode }
+            : {}),
+          ...(grant.allowed_destructive_tools !== undefined
+            ? { allowed_destructive_tools: grant.allowed_destructive_tools }
+            : {}),
+        };
   const response = await gatewayFetch(
     server,
     `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}`,
     { authenticated: true, method: 'PUT', body }
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
+}
+
+const toolLevelsSchema = z.object({
+  read: z.array(z.string()),
+  write: z.array(z.string()),
+  destructive: z.array(z.string()).default([]),
+  never: z.array(z.string()),
+});
+
+/** What each level of `service` offers, by its vendor's own tool labels. */
+export async function getToolLevels(server: SwitchServer, service: string) {
+  return toolLevelsSchema.parse(
+    await (
+      await gatewayFetch(
+        server,
+        `/service-connections/${encodeURIComponent(service)}/tool-levels`,
+        {
+          authenticated: true,
+        }
+      )
+    ).json()
+  );
 }
 
 export async function removeServiceGrant(
@@ -5348,6 +5879,183 @@ export async function removeServiceGrant(
     { authenticated: true, method: 'DELETE' }
   );
   return serviceGrantWarningSchema.parse(await response.json()).warning;
+}
+
+/**
+ * The signed-in person's own secrets, each with its grants, never a value;
+ * null when the server keeps no agent secrets (a 404: it predates them).
+ */
+export async function fetchAgentSecrets(server: SwitchServer): Promise<AgentSecret[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { secrets: AgentSecret[] }).secrets;
+}
+
+/** The newest deliveries of the signed-in person's secrets into agent sessions, newest first. */
+export async function fetchAgentSecretDeliveries(
+  server: SwitchServer
+): Promise<AgentSecretDelivery[]> {
+  const response = await gatewayFetch(server, '/agent-secrets/deliveries?limit=200', {
+    authenticated: true,
+  });
+  return ((await response.json()) as { deliveries: AgentSecretDelivery[] }).deliveries;
+}
+
+/**
+ * The secrets the signed-in person's agents asked for, waiting for an answer;
+ * null when the server takes no such requests (a 404: it predates them).
+ */
+export async function fetchAgentSecretRequests(
+  server: SwitchServer
+): Promise<AgentSecretRequest[] | null> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/agent-secrets/requests', { authenticated: true });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 404) return null;
+    throw cause;
+  }
+  return ((await response.json()) as { requests: AgentSecretRequest[] }).requests;
+}
+
+/** Declines a secret one of the signed-in person's agents asked for; Switch tells the agent. */
+export async function declineAgentSecretRequest(
+  server: SwitchServer,
+  requestId: string
+): Promise<{ agent_told: boolean }> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`,
+    { authenticated: true, method: 'POST' }
+  );
+  return (await response.json()) as { agent_told: boolean };
+}
+
+/** Names a new secret; its value goes with each grant, sealed. */
+export async function createAgentSecret(
+  server: SwitchServer,
+  secret: { name: string; note: string; expires_at: string | null }
+): Promise<AgentSecret> {
+  const response = await gatewayFetch(server, '/agent-secrets', {
+    authenticated: true,
+    method: 'POST',
+    body: secret,
+  });
+  return ((await response.json()) as { secret: AgentSecret }).secret;
+}
+
+/** Gives a secret to an agent, sealed to its machine's key for `scope`; replaces any grant of it the agent has. */
+export async function putAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string,
+  grant: { delivery: SecretDelivery; scope: SecretScope; sealed: SealedLogin }
+): Promise<{
+  grant: AgentSecretGrant;
+  /** The agent's request this grant answered, and whether Switch told it; absent from older servers. */
+  answered_request?: { request_id: string; agent_told: boolean } | null;
+}> {
+  // The value is sealed, but the key it was sealed to came from this server.
+  if (!isHttpsOrLoopback(new URL(server.url)))
+    throw new Error('Giving an agent a secret requires HTTPS.');
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'PUT', body: grant }
+  );
+  return (await response.json()) as {
+    grant: AgentSecretGrant;
+    answered_request?: { request_id: string; agent_told: boolean } | null;
+  };
+}
+
+/** Takes a secret back from an agent. */
+export async function deleteAgentSecretGrant(
+  server: SwitchServer,
+  secretId: string,
+  agentId: string
+): Promise<void> {
+  await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    { authenticated: true, method: 'DELETE' }
+  );
+}
+
+export async function setAgentSecretNote(
+  server: SwitchServer,
+  secretId: string,
+  note: string
+): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}/note`, {
+    authenticated: true,
+    method: 'PUT',
+    body: { note },
+  });
+}
+
+/** Changes when a secret expires, which revokes every grant of it: each sealed the old expiry. */
+export async function setAgentSecretExpiry(
+  server: SwitchServer,
+  secretId: string,
+  expiresAt: string | null
+): Promise<SecretExpiryChange> {
+  const response = await gatewayFetch(
+    server,
+    `/agent-secrets/${encodeURIComponent(secretId)}/expiry`,
+    {
+      authenticated: true,
+      method: 'PUT',
+      body: { expires_at: expiresAt },
+    }
+  );
+  const { revoked_grants, message } = (await response.json()) as SecretExpiryChange;
+  return { revoked_grants, message };
+}
+
+/** Deletes a secret and every grant of it. */
+export async function deleteAgentSecret(server: SwitchServer, secretId: string): Promise<void> {
+  await gatewayFetch(server, `/agent-secrets/${encodeURIComponent(secretId)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+}
+
+/**
+ * Check an agent's GitHub grant with GitHub again: which of the repositories
+ * it chose the App reaches now. Switch asks GitHub at most every 30 seconds.
+ */
+export async function checkServiceGrant(
+  server: SwitchServer,
+  agentId: string,
+  service: string
+): Promise<ServiceGrant> {
+  const response = await gatewayFetch(
+    server,
+    `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}/check`,
+    { authenticated: true, method: 'POST' }
+  );
+  return z.object({ grant: serviceGrantSchema }).parse(await response.json()).grant;
+}
+
+/** Drop repositories a GitHub grant no longer reaches from it, and answer the grant as it is then. */
+export async function dropServiceGrantRepositories(
+  server: SwitchServer,
+  agentId: string,
+  service: string,
+  repositoryIds: number[]
+): Promise<ServiceGrant> {
+  const response = await gatewayFetch(
+    server,
+    `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}/drop`,
+    { authenticated: true, method: 'POST', body: { repository_ids: repositoryIds } }
+  );
+  return z.object({ grant: serviceGrantSchema }).parse(await response.json()).grant;
 }
 export async function getGitHubConnection(server: SwitchServer) {
   return gitHubConnectionSchema.parse(
@@ -5372,20 +6080,41 @@ export async function startGitHubConnection(
     ).json()
   );
   const url = new URL(value.url);
-  // Core names its public address, which on an older server whose dashboard
-  // has a host of its own is not where Console opens dashboard pages.
   if (
     !isHttpsOrLoopback(url) ||
-    ![server.url, server.dashboardUrl].some(
-      (own) => own !== null && new URL(own).origin === url.origin
-    ) ||
     url.pathname !== '/gateway/provider-connections/github/authorize' ||
     url.searchParams.get('state') !== value.id ||
     url.username ||
     url.password
   )
     throw new Error('The server returned an invalid GitHub authorization URL.');
+  // A GitHub App set up in a file keeps the address it was set up with, which
+  // can be neither of the server's.
+  if (!onServer(server, url)) throw signInsReturnElsewhere(server, url, 'GitHub');
   return value;
+}
+
+/**
+ * Whether Core's sign-in step at `url` is on this server. Core names its public
+ * address, which on an older server whose dashboard has a host of its own is
+ * not where Console opens dashboard pages, so either is accepted.
+ */
+function onServer(server: SwitchServer, url: URL): boolean {
+  return [server.url, server.dashboardUrl].some(
+    (own) => own !== null && new URL(own).origin === url.origin
+  );
+}
+
+/**
+ * A well-formed sign-in step on another address than Console reaches the
+ * server at: a setting for whoever runs Switch to change, not a broken link.
+ */
+function signInsReturnElsewhere(server: SwitchServer, url: URL, name: string): Error {
+  const here = new URL(server.url).origin;
+  return new Error(
+    `Console reaches this server at ${here}, but ${name} returns its sign-ins to ${url.origin}. ` +
+      `Ask whoever runs Switch to have ${name} return sign-ins to ${here}.`
+  );
 }
 export async function getGitHubFlow(server: SwitchServer, id: string) {
   return gitHubFlowSchema.parse(
@@ -5443,11 +6172,13 @@ const serviceFlows = (service: string) =>
  * host the vendor returns the browser to and whose cookie ties that return to
  * the browser. That is normally the server's own address; an older server that
  * still keeps its dashboard on a host of its own may name that host instead, so
- * either is accepted, over HTTPS.
+ * either is accepted, over HTTPS. A well-formed step on any other address is
+ * refused with a message naming both addresses and the service as `name`.
  *
  * `choices` are what the person picked before signing in (a vendor's site),
  * sent only where there are some: a server from before choices refuses a start
- * that names them.
+ * that names them. `level` is the level the person picked, sent only where
+ * they picked one, for the same reason; null asks for the highest.
  */
 export async function startServiceConnection(
   server: SwitchServer,
@@ -5457,17 +6188,23 @@ export async function startServiceConnection(
     state: string;
     completion_secret: string;
     choices: Record<string, string>;
-  }
+    level: ConnectLevel | null;
+  },
+  name: string
 ): Promise<ServiceFlowStart> {
   if (!isHttpsOrLoopback(new URL(server.url)))
     throw new Error('Service connections require HTTPS, unless the server is on this computer.');
-  const { choices, ...start } = input;
+  const { choices, level, ...start } = input;
   const value = serviceFlowStartSchema.parse(
     await (
       await gatewayFetch(server, serviceFlows(service), {
         authenticated: true,
         method: 'POST',
-        body: Object.keys(choices).length > 0 ? { ...start, choices } : start,
+        body: {
+          ...start,
+          ...(Object.keys(choices).length > 0 ? { choices } : {}),
+          ...(level === null ? {} : { level }),
+        },
       })
     ).json()
   );
@@ -5478,25 +6215,25 @@ export async function startServiceConnection(
     !url.password &&
     (value.mode === 'core'
       ? isHttpsOrLoopback(url) &&
-        [server.url, server.dashboardUrl].some(
-          (own) => own !== null && new URL(own).origin === url.origin
-        ) &&
         url.pathname === `/gateway${serviceFlows(service)}/authorize` &&
         url.searchParams.get('state') === value.id &&
-        (value.callback_url === null || isOwnCallback(value.callback_url, url, service))
+        (value.callback_url === null ||
+          isOwnCallback(value.callback_url, url, value.callback_service ?? service))
       : url.protocol === 'https:' &&
         url.searchParams.get('state') === value.id &&
         url.searchParams.get('redirect_uri') ===
           `http://127.0.0.1:${input.port}${SERVICE_CALLBACK_PATH}` &&
         value.callback_url === null);
   if (!valid) throw new Error('The server returned an invalid sign-in URL.');
+  if (value.mode === 'core' && !onServer(server, url))
+    throw signInsReturnElsewhere(server, url, name);
   return value;
 }
 
 /**
  * Whether `callback` is the callback beside Core's authorize step at
  * `authorize`, as an admin would allow-list it at the vendor: same origin, the
- * service's own path, nothing else.
+ * path of the service whose app it signs in through, nothing else.
  */
 function isOwnCallback(callback: string, authorize: URL, service: string): boolean {
   let url: URL;
@@ -5602,6 +6339,101 @@ export async function connectServiceWithPaste(
     { authenticated: true, method: 'PUT', body: paste }
   );
   return servicePasteConnectedSchema.parse(await response.json());
+}
+/** Connect a custom connector that takes no credentials (`auth_type: none`) for the signed-in person. */
+export async function connectCustomConnector(server: SwitchServer, service: string) {
+  await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}/connect`, {
+    authenticated: true,
+    method: 'POST',
+  });
+}
+/** What a custom connector's address answers before anything is saved. */
+export async function inspectCustomConnector(
+  server: SwitchServer,
+  url: string
+): Promise<CustomInspection> {
+  const response = await gatewayFetch(server, '/custom-connectors/inspect', {
+    authenticated: true,
+    method: 'POST',
+    body: { url },
+  });
+  return customInspectionSchema.parse(await response.json());
+}
+/** Try a custom connector's server: its tools, or for a sign-in whether it can start. The key is never kept. */
+export async function testCustomConnector(
+  server: SwitchServer,
+  auth: CustomConnectorAuth
+): Promise<CustomTestResult> {
+  const response = await gatewayFetch(server, '/custom-connectors/test', {
+    authenticated: true,
+    method: 'POST',
+    body: auth,
+  });
+  return customTestResultSchema.parse(await response.json());
+}
+/** A server's own icon, fetched by Switch (never a third party), as a `data:` URL; null for none. */
+export async function fetchCustomConnectorIcon(
+  server: SwitchServer,
+  url: string
+): Promise<string | null> {
+  const response = await gatewayFetch(server, '/custom-connectors/icon', {
+    authenticated: true,
+    method: 'POST',
+    body: { url },
+  });
+  return z.object({ icon_data_url: z.string().nullable() }).parse(await response.json())
+    .icon_data_url;
+}
+/** Add a custom connector; with a key or no credentials the person adding it is connected. */
+export async function createCustomConnector(
+  server: SwitchServer,
+  connector: NewCustomConnector
+): Promise<ConnectionCatalogEntry> {
+  const response = await gatewayFetch(server, '/custom-connectors', {
+    authenticated: true,
+    method: 'POST',
+    body: connector,
+  });
+  return catalogEntry(serviceConnectionWireSchema.parse(await response.json()));
+}
+/** Change how a custom connector reads, or (a workspace admin) who can use it. */
+export async function updateCustomConnector(
+  server: SwitchServer,
+  service: string,
+  edit: CustomConnectorEdit
+): Promise<ConnectionCatalogEntry> {
+  const response = await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: edit,
+  });
+  return catalogEntry(serviceConnectionWireSchema.parse(await response.json()));
+}
+/**
+ * Remove a custom connector: everyone's connection and every agent's grant on
+ * it go too. Resolves to what Switch could not revoke at the server.
+ */
+export async function removeCustomConnector(
+  server: SwitchServer,
+  service: string
+): Promise<string[]> {
+  const response = await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+  return z.object({ warnings: z.array(z.string()) }).parse(await response.json()).warnings;
+}
+/** A custom connector's tools, listed live with the signed-in person's own connection. */
+export async function fetchCustomConnectorTools(
+  server: SwitchServer,
+  service: string
+): Promise<CustomTool[]> {
+  const response = await gatewayFetch(
+    server,
+    `/custom-connectors/${encodeURIComponent(service)}/tools`,
+    { authenticated: true }
+  );
+  return z.object({ tools: z.array(customToolSchema) }).parse(await response.json()).tools;
 }
 /** Disconnect `service`: its grants go with it, and what was issued is revoked. */
 export async function disconnectService(server: SwitchServer, service: string) {
@@ -5710,10 +6542,30 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /** Its controller's last report lists `agent.secrets`: it can deliver agent secrets. */
+  deliversSecrets: boolean;
+  /**
+   * It is a Switch Cloud box whose controller takes box model logins (the
+   * server's `model_logins`); null, or absent, from a server too old to say.
+   */
+  modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /** The release Switch would name it but doesn't, being on the other line; null otherwise, and from older servers. */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** The rest of its last status report; null before it has reported. */
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
@@ -5782,6 +6634,10 @@ export type ManagedAgent = {
   machine?: ManagedMachine | null;
   desiredState: 'running' | 'stopped';
   revision: number;
+  canEdit?: boolean;
+  controllerSupportsSkills?: boolean;
+  /** What its machine says of its skills as a whole (`skills_note`); absent when nothing. */
+  skillsNote?: string;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and
@@ -5826,12 +6682,26 @@ type ManagementControllerJson = {
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
   browser_sign_in?: boolean;
+  model_logins?: boolean;
+  antigravity_vertex?: boolean;
+  /**
+   * Whether its controller restarts itself when asked: true from one listing
+   * `controller.restart`, false from one listing `controller.unsupervised`,
+   * null from one listing neither (older). Console doesn't ask, so unread.
+   */
+  can_restart?: boolean | null;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;
     disconnect_reason: string | null;
   } | null;
-  release?: { wanted: string; running: string | null; current: boolean } | null;
+  release?: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  release_withheld?: { reason: string; named: string; running: string } | null;
   created_at?: string;
 };
 
@@ -5845,9 +6715,12 @@ type ManagedAgentJson = {
   controller_name?: string | null;
   controller_kind?: string | null;
   controller_state?: 'online' | 'offline' | 'unknown' | 'revoked' | null;
+  controller_supports_skills?: boolean;
+  skills_note?: string | null;
   desired_state: 'running' | 'stopped';
   description?: string;
   revision?: number;
+  can_edit?: boolean;
   /** Absent from servers older than template installs. */
   template?: { id: string; key: string; revision: number } | null;
   definition: {
@@ -5937,6 +6810,29 @@ export async function issueEnrollmentCode(server: SwitchServer): Promise<string>
   return (await issueMachineEnrollment(server)).code;
 }
 
+/**
+ * The release the server names for the standard install on an SSH host
+ * (`GET /gateway/management/controller-release`): null when it names none
+ * (no release is configured there), and from a server without the route.
+ */
+export async function fetchControllerRelease(
+  server: SwitchServer
+): Promise<{ version: string; url: string; sha256: string } | null> {
+  let res: Response;
+  try {
+    res = await managementFetch(server, '/controller-release', { authenticated: true });
+  } catch (error) {
+    // An older server has no such route: it names no release for this.
+    if (error instanceof AgentManagementUnavailableError) return null;
+    if (error instanceof GatewayError && error.status === 404) return null;
+    throw error;
+  }
+  const json = (await res.json()) as {
+    controller_release?: { version: string; url: string; sha256: string } | null;
+  };
+  return json.controller_release ?? null;
+}
+
 /** The signed-in user's controllers (`GET /gateway/management/controllers`). */
 export async function fetchManagementControllers(
   server: SwitchServer
@@ -5966,6 +6862,10 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    deliversSecrets: reportsFeature(json.status, 'agent.secrets'),
+    modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
+    antigravityVertex:
+      typeof json.antigravity_vertex === 'boolean' ? json.antigravity_vertex : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -5974,6 +6874,7 @@ export async function fetchManagementControllers(
         }
       : null,
     release: json.release ?? null,
+    releaseWithheld: json.release_withheld ?? null,
     report: controllerReport(json.status),
     createdAt: json.created_at ?? null,
   }));
@@ -6002,6 +6903,51 @@ export async function giveMachineLogin(
   );
   const body = (await res.json()) as { login: { revision: number }; operation: { id: string } };
   return { operationId: body.operation.id, revision: body.login.revision };
+}
+
+/**
+ * The providers a machine holds a login for that Switch gave it
+ * (`GET /controllers/{id}/provider-logins`): which ones only, never what the
+ * logins hold.
+ */
+export async function fetchMachineGivenLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<string[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as { provider: string }[];
+  return body.map((login) => login.provider);
+}
+
+/**
+ * The logins Switch holds for a machine (`GET /controllers/{id}/provider-logins`):
+ * each provider's own and, on a Switch Cloud box, its box model logins
+ * (`model:<model provider>`), with each one's revision and when it was last
+ * given; never what they hold.
+ */
+export async function fetchMachineListedLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<{ provider: string; revision: number; updatedAt: string | null }[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as {
+    provider: string;
+    revision: number;
+    updated_at?: string | null;
+  }[];
+  return body.map((login) => ({
+    provider: login.provider,
+    revision: login.revision,
+    updatedAt: login.updated_at ?? null,
+  }));
 }
 
 /** Takes back the provider login given to a machine. */
@@ -6070,12 +7016,18 @@ export async function fetchMachineOperation(
 export async function startMachineBrowserSignIn(
   server: SwitchServer,
   controllerId: string,
-  provider: string
+  provider: string,
+  options: BrowserSignInOptions = {}
 ): Promise<{ operationId: string }> {
   const res = await managementFetch(
     server,
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: 'POST', authenticated: true }
+    {
+      method: 'POST',
+      authenticated: true,
+      // Kiro's account choice; a body only where there is one, as before it.
+      ...(options.kiro ? { body: { kiro: options.kiro } } : {}),
+    }
   );
   const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
   return { operationId: body.operation.id };
@@ -6163,6 +7115,11 @@ function jsonCount(value: unknown): number {
  * defensively: the report is the controller's own JSON, stored as it sent it,
  * so an older controller can leave any part out. Null before it has reported.
  */
+function reportsFeature(status: unknown, feature: string): boolean {
+  const features = jsonRecord(jsonRecord(status)?.controller)?.features;
+  return Array.isArray(features) && features.includes(feature);
+}
+
 function controllerReport(status: unknown): ControllerReport | null {
   const report = jsonRecord(status);
   if (!report) return null;
@@ -6286,6 +7243,11 @@ function toManagedAgent(json: ManagedAgentJson): ManagedAgent {
     machine: machineOf(json),
     desiredState: json.desired_state,
     revision: json.revision ?? 0,
+    ...(json.can_edit !== undefined ? { canEdit: json.can_edit } : {}),
+    ...(json.controller_supports_skills !== undefined
+      ? { controllerSupportsSkills: json.controller_supports_skills }
+      : {}),
+    ...(typeof json.skills_note === 'string' ? { skillsNote: json.skills_note } : {}),
     ...(json.template !== undefined ? { template: json.template } : {}),
     provider: typeof json.definition?.provider === 'string' ? json.definition.provider : 'unknown',
     model: typeof json.definition?.model === 'string' ? json.definition.model : null,
@@ -6523,8 +7485,8 @@ type ApiKeyDetailJson = ApiKeyJson & {
 
 /**
  * The signed-in person's own API keys (`GET /api-keys`): the registration
- * keys they made, their agents' keys, and the deployment's bootstrap key when
- * it was issued to them. Nobody else's.
+ * keys they made and their agents' keys. Nobody else's: the deployment's
+ * bootstrap key belongs to the agent-registration service account.
  */
 export async function fetchMyApiKeys(server: SwitchServer): Promise<SwitchApiKey[]> {
   const res = await gatewayFetch(server, '/api-keys', { authenticated: true });

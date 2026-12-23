@@ -202,9 +202,15 @@ def _bridge(
         _bridge_id=bridge_id,
         _bridge_tenant_id=tenant_id,
         _bridge_type="slack",
+        _bridge_display_name="Test workspace",
+        _channel_to_room={},
         _session_factory=session_factory,
         _adapter=adapter,
         _channel_connection_notice_store=ChannelConnectionNoticeStore(),
+    )
+    bridge.log_scope = lambda channel_id=None: CollaborationCore.log_scope(
+        bridge,  # type: ignore[arg-type]
+        channel_id,
     )
     bridge._post_connection_notice = lambda session, channel_id: (
         CollaborationCore._post_connection_notice(

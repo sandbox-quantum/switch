@@ -34,8 +34,11 @@ from .box_operator import (
     MACHINE_ID_RE,
     NAMESPACE_RE,
     POOL_MAP_SECRET,
+    PRESS_HELD_DATA,
     ROLLOUT_CONFIGMAP,
     ROLLOUT_KEY,
+    ROLLOUT_PROGRESS_KEY,
+    UPDATE_FAILURES,
     BoxMapConflict,
     BoxOperator,
     Refused,
@@ -262,15 +265,54 @@ class OperatorKubeApi:
         state = (cm.get("data") or {}).get(ROLLOUT_KEY)
         return (state if isinstance(state, str) else None), cm["metadata"]["resourceVersion"]
 
-    def write_rollout_state(self, state: str, resource_version: str | None) -> str:
-        """Saves the update pass's progress: made the first time, then replaced at the version read (a 409 means
-        another operator wrote meanwhile: BoxMapConflict, read again). Returns the new resourceVersion."""
+    def rollout_progress(self) -> str | None:
+        """The rest of the update pass's progress (`ROLLOUT_PROGRESS_KEY` in `box-rollout`), or None when there is
+        none (never saved, or saved last by an operator from before, which writes `state` alone)."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        progress = (cm.get("data") or {}).get(ROLLOUT_PROGRESS_KEY)
+        return progress if isinstance(progress, str) else None
+
+    def rollout_press_held(self) -> str | None:
+        """The boxes a press moved back (`press_held` in `box-rollout`), or None when there are none saved."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        held = (cm.get("data") or {}).get(PRESS_HELD_DATA)
+        return held if isinstance(held, str) else None
+
+    def write_rollout_state(
+        self,
+        state: str,
+        resource_version: str | None,
+        progress: str | None,
+        press_held: str | None = None,
+    ) -> str:
+        """Saves the update pass's progress, `state` and (when given) `progress` and the boxes a press moved back
+        (`press_held`) beside it: made the first time, then replaced at the version read (a 409 means another
+        operator wrote meanwhile: BoxMapConflict, read again). Returns the new resourceVersion."""
         path = f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps"
+        data = {ROLLOUT_KEY: state}
+        if progress is not None:
+            data[ROLLOUT_PROGRESS_KEY] = progress
+        if press_held:
+            data[PRESS_HELD_DATA] = press_held
         body: dict[str, Any] = {
             "apiVersion": "v1",
             "kind": "ConfigMap",
             "metadata": {"name": ROLLOUT_CONFIGMAP, "namespace": HOME_NAMESPACE},
-            "data": {ROLLOUT_KEY: state},
+            "data": data,
         }
         try:
             if resource_version is None:
@@ -291,13 +333,18 @@ class OperatorKubeApi:
             raise ValueError("the saved progress went missing")
         return read
 
-    def volumes_left(self, namespace: str) -> int:
-        """How many persistent volumes still name a claim in `namespace` (read only: `list` on volumes)."""
+    def volumes_left(self, namespace: str) -> list[str]:
+        """The persistent volumes that still name a claim in `namespace`, each as `name (phase, reclaim policy)`, so a
+        removal stuck on a kept volume says which (read only: `list` on volumes)."""
         if not NAMESPACE_RE.fullmatch(namespace):
             raise ValueError("not a box namespace")
         listed = self._call("GET", "/api/v1/persistentvolumes") or {}
-        return sum(
-            1
+        return sorted(
+            "{} ({}, {})".format(
+                (pv.get("metadata") or {}).get("name") or "unnamed",
+                (pv.get("status") or {}).get("phase") or "unknown",
+                (pv.get("spec") or {}).get("persistentVolumeReclaimPolicy") or "unknown",
+            )
             for pv in listed.get("items") or []
             if ((pv.get("spec") or {}).get("claimRef") or {}).get("namespace") == namespace
         )
@@ -349,13 +396,12 @@ class OperatorCoreApi:
             raw = r.read()
             return json.loads(raw) if raw else None
 
-    def claim(self, report: dict | None = None) -> dict | None:
+    def claim(self, report: dict | None = None, wait: bool = True) -> dict | None:
         """Core's next action, telling it this build's template revision and capabilities, waiting up to
         `CLAIM_WAIT_S` for one (a Core from before answers at once). Unknown keys in the answer are ignored
         (`ProvisionAction.parse`)."""
-        return self._call(
-            f"/claim?wait_s={CLAIM_WAIT_S}", report, timeout=CLAIM_WAIT_S + CALL_TIMEOUT_S
-        )
+        wait_s = CLAIM_WAIT_S if wait else 0
+        return self._call(f"/claim?wait_s={wait_s}", report, timeout=wait_s + CALL_TIMEOUT_S)
 
     def _checked(self, action_id: str, claim_token: str) -> str:
         if not ACTION_ID_RE.fullmatch(action_id) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
@@ -386,6 +432,12 @@ class OperatorCoreApi:
                 return False
             raise
 
+    def rollout_health(self, report: dict) -> dict | None:
+        """Core's word on the health of the boxes the update pass is checking (box namespaces, never a person).
+        HTTPError 404 from a Core from before."""
+        answer = self._call("/rollout/health", report)
+        return answer if isinstance(answer, dict) else None
+
     def removal_claim(self) -> dict | None:
         """The next box named for removal, claimed for its lease, or None (204)."""
         answer = self._call("/removals/claim", {})
@@ -415,7 +467,7 @@ class OperatorCoreApi:
         if not ACTION_ID_RE.fullmatch(action_id) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
             raise ValueError("an action id or claim token out of form")
         if result not in ("done", "failed") or (
-            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES
+            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES + UPDATE_FAILURES
         ):
             raise ValueError("a result or failure code out of form")
         self._call(

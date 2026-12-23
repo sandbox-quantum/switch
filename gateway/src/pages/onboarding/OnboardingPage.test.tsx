@@ -97,7 +97,7 @@ describe("OnboardingPage", () => {
         [200, [{ id: "o1", name: "Acme Inc" }]],
         [200, []],
       ],
-      "POST /organizations/o1/leave": [200, { ok: true }],
+      "POST /organizations/o1/leave?delete_owned=false": [200, { ok: true, warning: null, deleted: null }],
       ...NO_OFFERS,
     });
     signedIn(false);
@@ -112,7 +112,7 @@ describe("OnboardingPage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Leave" }));
 
     expect(await screen.findByText("You left Acme Inc.")).toBeTruthy();
-    expect(asked).toContain("POST /organizations/o1/leave");
+    expect(asked).toContain("POST /organizations/o1/leave?delete_owned=false");
     expect(screen.queryByText(/You're still in Acme Inc/)).toBeNull();
   });
 

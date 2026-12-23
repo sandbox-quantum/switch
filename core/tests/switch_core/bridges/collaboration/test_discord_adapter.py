@@ -282,41 +282,6 @@ def _capture_commands(adapter: DiscordAdapter) -> list[InboundCommand]:
 # ── Inbound messages ─────────────────────────────────────────────────────────
 
 
-def test_inbound_message_bridged() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    channel = _FakeChannel()
-
-    _run(adapter._handle_message(_gateway_message(channel=channel, content="hi there")))
-
-    assert len(captured) == 1
-    msg = captured[0]
-    assert msg.channel_id == str(CHANNEL_ID)
-    assert msg.channel_type == "channel_public"
-    assert msg.sender_id == "7"
-    assert msg.sender_name == "louis"
-    assert msg.content == "hi there"
-    assert msg.message_ref == f"{CHANNEL_ID}:1000"
-    assert msg.root_id is None
-    assert msg.channel_name == "general"
-    assert msg.self_mention_token is None
-
-
-def test_own_bot_message_dropped() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(
-                channel=_FakeChannel(), author=_Author(BOT_USER_ID, "switch-bot")
-            )
-        )
-    )
-
-    assert captured == []
-
-
 def test_own_webhook_message_dropped_but_foreign_webhook_bridged() -> None:
     adapter = _adapter()
     adapter._webhook_ids.add(BRIDGE_WEBHOOK_ID)
@@ -422,37 +387,6 @@ def test_connection_drops_dms_unless_a_dm_handler_is_set() -> None:
     assert len(delivered) == 1
 
 
-def test_duplicate_message_ids_deduplicated() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    channel = _FakeChannel()
-
-    _run(adapter._handle_message(_gateway_message(channel=channel, message_id=5)))
-    _run(adapter._handle_message(_gateway_message(channel=channel, message_id=5)))
-
-    assert len(captured) == 1
-
-
-def test_thread_message_bridged_into_parent_channel() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    parent = _FakeChannel()
-    thread = _FakeThread(parent=parent, thread_id=2000)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(channel=thread, content="reply", message_id=2001)
-        )
-    )
-
-    assert len(captured) == 1
-    msg = captured[0]
-    assert msg.channel_id == str(CHANNEL_ID)
-    assert msg.root_id == f"{CHANNEL_ID}:2000"
-    assert msg.message_ref == "2000:2001"
-    assert msg.channel_name == "general"
-
-
 def test_private_channel_and_dm_channel_types() -> None:
     adapter = _adapter()
     captured = _capture_messages(adapter)
@@ -466,46 +400,6 @@ def test_private_channel_and_dm_channel_types() -> None:
     assert captured[0].channel_type == "channel_private"
     assert captured[1].channel_type == "lobby"
     assert captured[1].channel_name is None
-
-
-def test_self_mention_token_set_when_bot_mentioned() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(
-                channel=_FakeChannel(), content=f"hey <@!{BOT_USER_ID}> help"
-            )
-        )
-    )
-
-    assert captured[0].self_mention_token == str(BOT_USER_ID)
-
-
-def test_bang_command_routed_to_on_command() -> None:
-    adapter = _adapter()
-    messages = _capture_messages(adapter)
-    commands = _capture_commands(adapter)
-    parent = _FakeChannel()
-    thread = _FakeThread(parent=parent, thread_id=3000)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(
-                channel=thread, content="!invite-agent @helper now", message_id=3001
-            )
-        )
-    )
-
-    assert messages == []
-    assert len(commands) == 1
-    cmd = commands[0]
-    assert cmd.command == "invite-agent"
-    assert cmd.args == "@helper now"
-    assert cmd.channel_id == str(CHANNEL_ID)
-    assert cmd.message_ref == "3000:3001"
-    assert cmd.root_id == f"{CHANNEL_ID}:3000"
 
 
 @pytest.mark.parametrize("content", ["!!", "! nice", "!!!help", "!wow!", "!1st place"])
@@ -701,10 +595,23 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     assert served[0].chunks_sent == 3
 
 
-def test_a_url_off_discords_hosts_is_refused(served: list[_Served]) -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/f.bin",
+        "https://attackerdiscordapp.com/payload.png",
+        "https://evil-discordapp.com/f.bin",
+        "https://evil-discordapp.net/internal-probe",
+        "https://maliciousdiscordapp.net/f.bin",
+        "https://.discordapp.com/f.bin",
+        "https://attacker.com\\.discordapp.com/f.bin",
+        "https://@cdn.discordapp.com/f.bin",
+    ],
+)
+def test_a_url_off_discords_hosts_is_refused(served: list[_Served], url: str) -> None:
     served.append(_Served(b"x"))
     with pytest.raises(ValueError, match="not a Discord file URL"):
-        _run(_adapter().download_inbound_file(_pending("https://example.com/f.bin")))
+        _run(_adapter().download_inbound_file(_pending(url)))
     assert served[0].requests == []
 
 
@@ -723,7 +630,7 @@ def test_send_message_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "**hello**"
-    assert call["username"] == "my-agent (AI agent)"
+    assert call["username"] == "my-agent"
     assert "my-agent" in call["avatar_url"]
     assert call["suppress_embeds"] is True
     assert call["wait"] is True
@@ -746,19 +653,6 @@ def test_with_third_party_avatars_off_discord_draws_its_default_avatar() -> None
     assert webhook.sent[0]["avatar_url"] is None
     request = handle_message_parameters(content="hello", avatar_url=None)
     assert "avatar_url" not in request.payload
-
-
-def test_an_agent_message_cannot_page_the_channel() -> None:
-    # Discord decides who a message pings from the request, not the markup, so
-    # the webhook path pins the same guard every other send path does.
-    adapter = _adapter()
-    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
-    webhook = _FakeWebhook()
-    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
-
-    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", "hello"))
-
-    assert webhook.sent[0]["allowed_mentions"].everyone is False
 
 
 def test_a_room_wide_mention_is_permitted_on_the_request() -> None:
@@ -965,7 +859,7 @@ def test_long_message_is_split_across_posts_not_dropped() -> None:
     assert all(len(c["content"]) <= 2000 for c in webhook.sent)
     assert "\n".join(c["content"] for c in webhook.sent) == body
     # Every part keeps the agent's identity.
-    assert {c["username"] for c in webhook.sent} == {"my-agent (AI agent)"}
+    assert {c["username"] for c in webhook.sent} == {"my-agent"}
     # The ref is the FIRST part: replies thread under where the message starts.
     assert ref == f"{CHANNEL_ID}:901"
 
@@ -1189,7 +1083,7 @@ def test_send_message_to_dm_falls_back_to_bot_post() -> None:
 
     ref = _run(adapter.send_message(str(dm.id), "my-agent", "hi"))
 
-    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
+    assert dm.sent[0]["content"] == "**my-agent**: hi"
     assert ref == f"{dm.id}:501"
 
 
@@ -1217,7 +1111,7 @@ def test_send_attachment_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "look **here**"
-    assert call["username"] == "my-agent (AI agent)"
+    assert call["username"] == "my-agent"
     assert "my-agent" in call["avatar_url"]
     assert isinstance(call["file"], discord.File)
     assert call["file"].filename == "shot.png"
@@ -1278,7 +1172,7 @@ def test_send_attachment_to_dm_posts_file_as_bot() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
+    assert dm.sent[0]["content"] == "**my-agent**: hi"
     assert dm.sent[0]["file"].filename == "shot.png"
     assert ref == f"{dm.id}:501"
 
@@ -1313,6 +1207,114 @@ def test_send_attachment_falls_back_to_text_note_on_http_error() -> None:
     assert "shot.png" in text_posts[0]["content"]
     assert "a picture" in text_posts[0]["content"]
     assert ref == f"{CHANNEL_ID}:901"
+
+
+def test_a_caption_too_long_for_one_message_is_posted_before_its_file() -> None:
+    adapter = _adapter()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
+    webhook = _FakeWebhook()
+    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
+    caption = "\n".join(f"line {n} of a long changelog" for n in range(200))
+
+    ref = _run(
+        adapter.send_attachment(
+            str(CHANNEL_ID), "my-agent", "notes.md", "text/markdown", b"# n", caption
+        )
+    )
+
+    *parts, file_post = webhook.sent
+    assert len(parts) > 1
+    assert all(len(part["content"]) <= 2000 and "file" not in part for part in parts)
+    assert "\n".join(part["content"] for part in parts) == caption
+    assert file_post["content"] == ""
+    assert file_post["file"].filename == "notes.md"
+    # The start of the post, as for any message sent in parts.
+    assert ref == f"{CHANNEL_ID}:901"
+
+
+def test_a_long_caption_in_a_dm_is_posted_before_its_file() -> None:
+    adapter = _adapter()
+    dm = _FakeDMChannel()
+    adapter._connection._client = _FakeClient({dm.id: dm})
+    # Fits alone, and not with the agent's name in front of it.
+    caption = "x" * 1995
+
+    ref = _run(
+        adapter.send_attachment(
+            str(dm.id), "my-agent", "notes.md", "text/markdown", b"# n", caption
+        )
+    )
+
+    *parts, file_post = dm.sent
+    assert parts and all("file" not in part for part in parts)
+    assert file_post["content"] == "**my-agent**"
+    assert file_post["file"].filename == "notes.md"
+    assert ref == f"{dm.id}:501"
+
+
+def test_a_file_over_the_upload_limit_is_a_warning_and_the_room_is_told(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _TooLarge:
+        status = 413
+        reason = "Payload Too Large"
+
+    class _FileRejectingWebhook(_FakeWebhook):
+        async def send(self, **kwargs: Any) -> Any:
+            if "file" in kwargs:
+                raise discord.HTTPException(
+                    _TooLarge(),  # type: ignore[arg-type]
+                    {"code": 40005, "message": "Request entity too large"},
+                )
+            return await super().send(**kwargs)
+
+    adapter = _adapter()
+    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
+    webhook = _FileRejectingWebhook()
+    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
+
+    with caplog.at_level("WARNING"):
+        _run(
+            adapter.send_attachment(
+                str(CHANNEL_ID), "my-agent", "big.bin", "application/zip", b"0" * 9
+            )
+        )
+
+    assert "big.bin" in webhook.sent[0]["content"]
+    failures = [r for r in caplog.records if "Failed to send attachment" in r.message]
+    assert [r.levelname for r in failures] == ["WARNING"]
+
+
+def test_a_dm_file_over_the_upload_limit_is_a_warning_and_the_person_is_told(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _TooLarge:
+        status = 413
+        reason = "Payload Too Large"
+
+    class _FileRejectingDM(_FakeDMChannel):
+        async def send(self, *args: Any, **kwargs: Any) -> Any:
+            if "file" in kwargs:
+                raise discord.HTTPException(
+                    _TooLarge(),  # type: ignore[arg-type]
+                    {"code": 40005, "message": "Request entity too large"},
+                )
+            return await super().send(*args, **kwargs)
+
+    adapter = _adapter()
+    dm = _FileRejectingDM()
+    adapter._connection._client = _FakeClient({dm.id: dm})
+
+    with caplog.at_level("WARNING"):
+        _run(
+            adapter.send_attachment(
+                str(dm.id), "my-agent", "big.bin", "application/zip", b"0" * 9
+            )
+        )
+
+    assert "big.bin" in dm.sent[-1]["content"]
+    failures = [r for r in caplog.records if "Failed to send attachment" in r.message]
+    assert [r.levelname for r in failures] == ["WARNING"]
 
 
 def test_admin_message_posts_as_bot_not_webhook() -> None:

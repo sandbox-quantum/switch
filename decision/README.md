@@ -39,8 +39,9 @@ sat at 0.51–0.61 confidence, just under the threshold.
   deploys it. Nothing is baked into the image: the weights download from
   Hugging Face at deploy time into the deployment's own volume, and Switch does
   not redistribute them.
-- **Hardware.** A GPU with 24 GB (an L4), an NVIDIA driver for CUDA 13.0 (580
-  or later), and 32 GiB of RAM on the host: the 16 GB of bf16 weights pass
+- **Hardware.** A GPU with 24 GB (an L4), an NVIDIA driver for CUDA 13.3 (on
+  a data-centre GPU such as the L4, the 580 branch or later through CUDA
+  forward compatibility), and 32 GiB of RAM on the host: the 16 GB of bf16 weights pass
   through memory while loading. With 16 GiB, start-up took about 10.5 minutes;
   the server's port opens only once the model is loaded.
 - **Switching to Qwen:** `decision.modelServer.kind: llamacpp` in the chart.
@@ -659,7 +660,7 @@ naming, and licence scanners flag the second:
   agreement for CUDA, which allows them to be redistributed as part of an
   application that uses them. Their package metadata says "Other/Proprietary
   License", which is what the scanners report. The base image,
-  `nvidia/cuda:13.0.3-base-ubuntu24.04`, comes under NVIDIA's terms too.
+  `nvidia/cuda:13.3.1-base-ubuntu26.04`, comes under NVIDIA's terms too.
 
 **The decision: ship them.** The model server needs CUDA to run on a GPU, and
 these are NVIDIA's own runtime packages, used unmodified and in the way the

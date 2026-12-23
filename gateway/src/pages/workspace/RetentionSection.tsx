@@ -17,13 +17,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
-import {
-  MAX_MESSAGE_RETENTION_DAYS,
-  clearRetentionPolicy,
-  fetchRetentionPolicy,
-  previewRetentionPolicy,
-  setRetentionPolicy,
-} from "../../data/api";
+import { MAX_MESSAGE_RETENTION_DAYS } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { parseBound } from "../usage/usageFormat";
 import { useLoad } from "./useLoad";
 
@@ -49,7 +44,7 @@ export default function RetentionSection({
   tenantId: string;
   canSetWindow: boolean;
 }) {
-  const load = useCallback(() => fetchRetentionPolicy(tenantId), [tenantId]);
+  const load = useCallback(() => workspaceClient.retentionPolicy(tenantId), [tenantId]);
   const { data: policy, error, loading, refetch } = useLoad(load);
   const current = policy?.message_retention_days ?? null;
 
@@ -91,10 +86,10 @@ export default function RetentionSection({
     setSaving(true);
     try {
       if (chosenDays === null) {
-        await clearRetentionPolicy(tenantId);
+        await workspaceClient.clearRetentionPolicy(tenantId);
         await refetch();
       } else {
-        const preview = await previewRetentionPolicy(tenantId, chosenDays);
+        const preview = await workspaceClient.previewRetentionPolicy(tenantId, chosenDays);
         setConfirm({ days: chosenDays, count: preview.messages_to_delete });
       }
     } catch (err) {
@@ -109,7 +104,7 @@ export default function RetentionSection({
     setActionError(null);
     setSaving(true);
     try {
-      await setRetentionPolicy(tenantId, confirm.days);
+      await workspaceClient.setRetentionPolicy(tenantId, confirm.days);
       setConfirm(null);
       await refetch();
     } catch (err) {
@@ -145,7 +140,7 @@ export default function RetentionSection({
               onChange={(event) => setMode(event.target.value as Mode)}
             >
               <FormControlLabel value="forever" control={<Radio />} label="Keep forever" />
-              <Stack direction="row" alignItems="center" spacing={1.5} useFlexGap flexWrap="wrap">
+              <Stack direction="row" spacing={1.5} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                 <FormControlLabel
                   value="window"
                   control={<Radio />}
@@ -161,7 +156,9 @@ export default function RetentionSection({
                   disabled={mode !== "window" || !canSetWindow}
                   onChange={(event) => setPreset(event.target.value)}
                   sx={{ minWidth: 140 }}
-                  inputProps={{ "aria-label": "Retention window" }}
+                  slotProps={{
+                    htmlInput: { "aria-label": "Retention window" },
+                  }}
                 >
                   {PRESET_DAYS.map((days) => (
                     <MenuItem key={days} value={String(days)}>
@@ -191,7 +188,7 @@ export default function RetentionSection({
                 window. You can turn it off.
               </Typography>
             )}
-            <Stack direction="row" spacing={1} justifyContent="flex-end">
+            <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}>
               <Button disabled={unchanged || saving} onClick={resetToCurrent}>
                 Cancel
               </Button>

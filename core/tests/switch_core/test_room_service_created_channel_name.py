@@ -237,7 +237,11 @@ async def test_attaching_a_bridge_that_makes_a_channel_records_it(
         await session.commit()
         room_id = room.id
     await svc.link_bridge_to_room(
-        room_id, bridge_id, "channel_public", acting_user_id=None, acting_is_admin=True
+        room_id,
+        bridge_id,
+        "channel_public",
+        acting_user_id=None,
+        acting_is_operator=True,
     )
     assert await _naming(session_factory, room_id) == (
         "Payments Team",
@@ -268,7 +272,7 @@ async def test_attaching_an_existing_channel_records_nothing(
         "channel_public",
         external_channel_id="C-EXISTING",
         acting_user_id=None,
-        acting_is_admin=True,
+        acting_is_operator=True,
     )
     assert await _naming(session_factory, room_id) == ("Payments Team", None, None)
 

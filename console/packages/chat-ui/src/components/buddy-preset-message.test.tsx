@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatHostProvider } from '../host';
@@ -8,7 +12,6 @@ import {
   HOW_TO_USE_PRESET_COPY,
   buddyPresetChatGreeting,
 } from '../model/buddy-welcome-message';
-import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { stubChatHost } from '../testing';
 import { BuddyPresetMessage } from './buddy-preset-message';
 import { NO_ENTRANCE } from './chat-entrance';
@@ -187,6 +190,7 @@ describe('BuddyPresetMessage', () => {
         throw new Error('No uploads in this test.');
       },
       send,
+      press: async () => [],
       newId: () => 'req-fallback',
     };
     const timeline = new ChatTimeline('room-1', api);
@@ -216,6 +220,10 @@ describe('BuddyPresetMessage', () => {
       kickoff: null,
       agentChange: null,
       agentChangeSettled: null,
+      secretRequest: null,
+      ui: null,
+      uiAnswer: null,
+      uiPress: null,
     });
 
     const host = stubChatHost({
@@ -243,6 +251,7 @@ describe('BuddyPresetMessage', () => {
           activities={[]}
           onReply={() => {}}
           entrance={NO_ENTRANCE}
+          direct={false}
         />
       </ChatHostProvider>
     );

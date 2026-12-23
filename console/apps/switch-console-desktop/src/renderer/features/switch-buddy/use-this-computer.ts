@@ -50,21 +50,21 @@ const NO_PROVIDERS: MachineProvider[] = [];
 export const PROVIDER_CHECK_PATIENCE_MS = 45_000;
 
 /** Where Console's own check of this computer's providers is kept, provider by provider. */
-const PRECHECK_KEY = ['provider-precheck'];
+export const PRECHECK_KEY = ['provider-precheck'];
 
 /**
  * What Console's own check has found, over what it found before: a provider
  * stays as it was last found until a check says otherwise, as checking again
  * writes its results one by one.
  */
-async function readPrecheck(queryClient: QueryClient): Promise<MachineProvider[]> {
+export async function readPrecheck(queryClient: QueryClient): Promise<MachineProvider[]> {
   const found = (await rpc.embeddedController.precheckedProviders()) ?? [];
   const before = queryClient.getQueryData<MachineProvider[]>(PRECHECK_KEY) ?? [];
   return [...before.filter((old) => !found.some((now) => now.provider === old.provider)), ...found];
 }
 
 /** A provider whose check has not come back. */
-function unchecked(provider: MachineProvider): boolean {
+export function unchecked(provider: MachineProvider): boolean {
   return provider.problem === 'login not checked yet';
 }
 

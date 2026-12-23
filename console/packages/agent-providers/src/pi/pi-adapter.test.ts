@@ -18,6 +18,7 @@ import {
   ProviderSessionError,
   type ProviderSessionStartInput,
   type RuntimeMode,
+  SteerNotSentError,
 } from '../adapter';
 import type { ProviderRuntimeEvent, ProviderRuntimeEventType } from '../events';
 import { FAKE_PI_SESSION_ID, FakePi, type FakePiRecord } from './fake-pi';
@@ -159,6 +160,8 @@ describe('starting a session', () => {
   it('runs Pi in RPC mode with the Switch extension, its MCP servers and its context, from a directory of its own', async () => {
     const { pi, session, events } = await start({
       systemContext: 'Use the Switch tools.',
+      skillsDir: work,
+      nativeSkillsDir: true,
       model: { id: `${MODEL.provider}/${MODEL.model}` },
       mcpServers: {
         switch: {
@@ -179,6 +182,8 @@ describe('starting a session', () => {
       join(dir, 'switch.js'),
       '--append-system-prompt',
       join(dir, 'context.md'),
+      '--skill',
+      work,
     ]);
     expect(pi.env).toEqual({ HOME: home, SWITCH_PI_SESSION: join(dir, 'session.json') });
     expect(await readFile(extension, 'utf8')).toBe(PI_EXTENSION_SOURCE);
@@ -278,6 +283,110 @@ describe('starting a session', () => {
     await expect(start({ model: { id: 'mistral/no-such-model' } })).rejects.toThrow(
       'Model not found: mistral/no-such-model'
     );
+  });
+
+  it('takes a model named without its provider as the given login’s, as the forms take one', async () => {
+    const env = {
+      HOME: home,
+      SWITCH_PI_LOGIN_MODEL: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
+      SWITCH_PI_LOGIN_PROVIDER: 'amazon-bedrock',
+    };
+    const { adapter, pi } = await start({ env, model: { id: 'eu.anthropic.claude-opus-5' } });
+    expect(pi.commands('set_model')[0]).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-opus-5',
+    });
+    // A model that names its provider is used as it is.
+    await adapter.setModel('s', { id: 'amazon-bedrock/eu.anthropic.claude-sonnet-5' });
+    expect(pi.commands('set_model').at(-1)).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-sonnet-5',
+    });
+    // And so on each turn that names one.
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't1',
+      text: 'go',
+      model: { id: 'eu.anthropic.claude-haiku-4-5-20251001-v1:0' },
+    });
+    await flush();
+    expect(pi.commands('set_model').at(-1)).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+    });
+  });
+
+  it('starts on the model of an OpenAI-compatible endpoint a login names', async () => {
+    const { pi } = await start({
+      env: {
+        HOME: home,
+        SWITCH_PI_OPENAI_BASE_URL: 'https://llm.example.test/v1',
+        SWITCH_PI_OPENAI_COMPATIBLE_MODEL: 'qwen3-coder',
+        SWITCH_PI_LOGIN_MODEL: 'openai/qwen3-coder',
+        SWITCH_PI_LOGIN_PROVIDER: 'openai',
+      },
+    });
+    // The extension reads these from Pi's environment and registers the model.
+    expect(pi.env).toMatchObject({
+      SWITCH_PI_OPENAI_BASE_URL: 'https://llm.example.test/v1',
+      SWITCH_PI_OPENAI_COMPATIBLE_MODEL: 'qwen3-coder',
+    });
+    expect(pi.commands('set_model')).toEqual([
+      expect.objectContaining({ provider: 'openai', modelId: 'qwen3-coder' }),
+    ]);
+  });
+
+  it('still refuses a model without its provider where no login names one', async () => {
+    await expect(start({ model: { id: 'eu.anthropic.claude-opus-5' } })).rejects.toThrow(
+      'Pi names models provider/model; eu.anthropic.claude-opus-5 is not one.'
+    );
+  });
+
+  it('on a given login, runs Pi on an agent directory without the person’s auth.json, keeping the rest', async () => {
+    const own = join(home, '.pi', 'agent');
+    await mkdir(join(own, 'extensions'), { recursive: true });
+    await writeFile(join(own, 'auth.json'), JSON.stringify({ anthropic: { type: 'oauth' } }));
+    await writeFile(join(own, 'settings.json'), '{"theme":"dark"}');
+    await writeFile(join(own, 'models.json'), '{"providers":{}}');
+    const { adapter, pi } = await start({
+      env: { HOME: home, SWITCH_PI_LOGIN_MODEL: '', SWITCH_PI_LOGIN_PROVIDER: 'openai' },
+    });
+    const agentDir = pi.env.PI_CODING_AGENT_DIR!;
+    expect(agentDir).toBe(join(sessionDir(pi), 'agent'));
+    expect((await readdir(agentDir)).sort()).toEqual([
+      'extensions',
+      'models.json',
+      'sessions',
+      'settings.json',
+    ]);
+    expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}');
+    // Conversations are saved in the person's own sessions folder, so a session resumes.
+    expect(await realpath(join(agentDir, 'sessions'))).toBe(await realpath(join(own, 'sessions')));
+    await adapter.stopSession('s');
+    expect((await readdir(own)).sort()).toEqual([
+      'auth.json',
+      'extensions',
+      'models.json',
+      'sessions',
+      'settings.json',
+    ]);
+  });
+
+  it('takes the person’s agent directory from PI_CODING_AGENT_DIR, and leaves it alone without a login', async () => {
+    const own = join(home, 'pi-profile');
+    await mkdir(own, { recursive: true });
+    await writeFile(join(own, 'auth.json'), '{}');
+    await writeFile(join(own, 'settings.json'), '{}');
+    const given = await start({
+      env: { HOME: home, PI_CODING_AGENT_DIR: '~/pi-profile', SWITCH_PI_LOGIN_PROVIDER: 'openai' },
+    });
+    expect((await readdir(given.pi.env.PI_CODING_AGENT_DIR!)).sort()).toEqual([
+      'sessions',
+      'settings.json',
+    ]);
+    await given.adapter.stopSession('s');
+    const own2 = await start({ env: { HOME: home, PI_CODING_AGENT_DIR: '~/pi-profile' } });
+    expect(own2.pi.env.PI_CODING_AGENT_DIR).toBe('~/pi-profile');
   });
 
   it("refuses an MCP server that the user's Pi configuration would take for the session's", async () => {
@@ -647,6 +756,152 @@ describe('a turn', () => {
   });
 });
 
+describe('a message sent while a turn runs', () => {
+  const steer = (adapter: ReturnType<typeof createPiAdapter>, text = 'also say hello to john') =>
+    adapter.sendTurn({ sessionId: 's', turnId: 't2', expectedTurnId: 't1', text });
+
+  it('joins the running turn through Pi’s steering queue, which ends once', async () => {
+    const { adapter, events, pi } = await startTurn();
+    expect(adapter.capabilities.steering).toBe(true);
+    expect(await steer(adapter)).toEqual({ turnId: 't2', steeredInto: 't1' });
+    expect(pi.commands('steer')).toMatchObject([{ message: 'also say hello to john' }]);
+    pi.readSteered();
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(eventsOf(events, 'turn.started').map((event) => event.turnId)).toEqual(['t1']);
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'completed' },
+    ]);
+    expect(pi.commands('prompt')).toHaveLength(1);
+    expect(pi.commands('clear_queue')).toEqual([]);
+  });
+
+  it('is not sent into another turn, or when none runs', async () => {
+    const { adapter, pi } = await start();
+    await expect(steer(adapter)).rejects.toBeInstanceOf(SteerNotSentError);
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+    await flush();
+    await expect(
+      adapter.sendTurn({ sessionId: 's', turnId: 't2', expectedTurnId: 't0', text: 'late' })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(pi.commands('steer')).toEqual([]);
+  });
+
+  it('is not sent when Pi refuses it, so the host queues it', async () => {
+    prepare = (pi) =>
+      pi.answer('steer', () => ({ error: 'Extension commands are not allowed with steer' }));
+    const { adapter } = await startTurn();
+    await expect(steer(adapter)).rejects.toThrow(
+      new SteerNotSentError(
+        'Pi did not take the message: Extension commands are not allowed with steer'
+      )
+    );
+  });
+
+  it('runs in the same turn when Pi settles before reading it', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(pi.commands('clear_queue')).toHaveLength(1);
+    expect(pi.commands('prompt').map((record) => record.message)).toEqual([
+      'go',
+      'also say hello to john',
+    ]);
+    expect(eventsOf(events, 'turn.completed')).toEqual([]);
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'completed' },
+    ]);
+  });
+
+  it('is dropped from Pi’s queue when the turn is interrupted, so the next turn never reads it', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    await adapter.interruptTurn('s');
+    await flush();
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { outcome: 'interrupted', unreadSteered: 1 },
+    ]);
+    expect(pi.commands('clear_queue')).toHaveLength(1);
+    expect(pi.steering).toEqual([]);
+    expect(pi.commands('prompt')).toHaveLength(1);
+  });
+
+  it('says how many went unread when Pi settles aborted before reading them', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    await steer(adapter, 'and to ada');
+    pi.emitRecord({ type: 'agent_settled', aborted: true });
+    await flush();
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'interrupted', unreadSteered: 2 },
+    ]);
+    expect(pi.commands('prompt')).toHaveLength(1);
+  });
+
+  it('claims none unread once Pi read what was steered', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    pi.readSteered();
+    pi.emitRecord({ type: 'agent_settled', aborted: true });
+    await flush();
+    const [completed] = eventsOf(events, 'turn.completed');
+    expect(completed).toMatchObject({ outcome: 'interrupted' });
+    expect(completed).not.toHaveProperty('unreadSteered');
+  });
+
+  it('keeps a late-read message’s images when Pi rewrote its text', async () => {
+    const { adapter, pi } = await startTurn();
+    const image = join(work, 'shot.png');
+    await writeFile(image, Buffer.from([137, 80, 78, 71]));
+    // Pi expands a skill command into its own words in the queue.
+    pi.answer('steer', () => {
+      pi.steering.push('Expanded skill instructions');
+      return { data: { disposition: 'queued' } };
+    });
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't2',
+      expectedTurnId: 't1',
+      text: '/skill:review',
+      attachments: [{ path: image, mimeType: 'image/png' }],
+    });
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(pi.commands('prompt').at(-1)).toMatchObject({
+      message: 'Expanded skill instructions',
+      images: [{ type: 'image', data: 'iVBORw==', mimeType: 'image/png' }],
+    });
+  });
+
+  it('is taken back and refused when Pi settled as it arrived', async () => {
+    const { adapter, events, pi } = await startTurn();
+    pi.answer('steer', (command) => {
+      pi.emitRecord({ type: 'agent_settled', aborted: false });
+      pi.steering.push(String(command.message));
+      return { data: { disposition: 'queued' } };
+    });
+    await expect(steer(adapter)).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(pi.steering).toEqual([]);
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'completed' },
+    ]);
+  });
+
+  it('never answers a permission the turn is waiting on', async () => {
+    const { adapter, events, pi } = await startTurn();
+    askAbout(pi, 'd1', 'bash', { command: 'sleep 5' });
+    await flush();
+    await steer(adapter);
+    await flush();
+    expect(answers(pi)).toEqual([]);
+    expect(eventsOf(events, 'request.opened')).toHaveLength(1);
+    expect(eventsOf(events, 'request.resolved')).toEqual([]);
+  });
+});
+
 describe('tool calls', () => {
   it('replays a turn Pi 1.5.0 ran with the Switch extension: a command it asks about, an MCP tool it does not', async () => {
     const { adapter, events, pi } = await startTurn({
@@ -937,11 +1192,12 @@ describe('tool calls', () => {
     /** What each call does in each mode: the request it opens, or `allow`. */
     async function outcomesIn(
       cwd: string,
-      calls: Array<[string, Record<string, unknown>]>
+      calls: Array<[string, Record<string, unknown>]>,
+      input: Partial<ProviderSessionStartInput> = {}
     ): Promise<string[][]> {
       const byMode: string[][] = [];
       for (const mode of MODES) {
-        const { events, pi } = await startTurn({ runtimeMode: mode, cwd });
+        const { events, pi } = await startTurn({ ...input, runtimeMode: mode, cwd });
         const outcomes: string[] = [];
         for (const [call, [toolName, input]] of calls.entries()) {
           const asked = eventsOf(events, 'request.opened').length;
@@ -1019,6 +1275,24 @@ describe('tool calls', () => {
           ['edit', { path: 'notes.txt', edits: [] }],
         ])
       ).toEqual([ASK_READ, ASK_EDIT, ASK_EDIT]);
+    });
+
+    it('reads the session’s skills folder without asking, and asks before changing it', async () => {
+      const skills = join(home, 'session', 'switch-skills');
+      await mkdir(join(skills, 'zebra-facts'), { recursive: true });
+      await writeFile(join(skills, 'zebra-facts', 'SKILL.md'), '# Zebras');
+      await writeFile(join(home, 'session', 'secret.txt'), 'x');
+      expect(
+        await outcomesIn(
+          work,
+          [
+            ['read', { path: join(skills, 'zebra-facts', 'SKILL.md') }],
+            ['read', { path: join(skills, 'zebra-facts', '..', '..', 'secret.txt') }],
+            ['write', { path: join(skills, 'zebra-facts', 'SKILL.md'), content: 'x' }],
+          ],
+          { skillsDir: skills }
+        )
+      ).toEqual([['allow', 'allow', 'allow', 'allow'], ASK_READ, ASK_EDIT]);
     });
 
     it("asks before the agent changes its watcher's configuration, even with home as its workspace", async () => {

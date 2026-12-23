@@ -41,6 +41,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.delivery import router as router_module
 from switch_core.delivery.recipient import AgentRecipient
+from switch_core.telemetry.attribution import SYSTEM
 from switch_core.tenant_context import no_tenant
 from tests.routing import (
     Process,
@@ -419,6 +420,29 @@ async def test_the_timer_decides_a_post_whose_wait_is_over(
     assert "incomplete attachment group: 1 of 2" in _payload(events[0]).body
 
 
+@pytest.mark.timeout(2, func_only=True)
+async def test_idle_returns_when_flush_task_finishes_before_its_done_callback(
+    monkeypatch: pytest.MonkeyPatch,
+    scene: _Scene,
+) -> None:
+    """Calling router.idle() in the tick after _flush_logged returns and before
+    its add_done_callback runs must not busy-spin in asyncio.gather."""
+    finished = asyncio.Event()
+
+    async def fast_flush(_tenant_id: str) -> int:
+        # Waking `finished` queues this test on the event loop BEFORE
+        # _flush_logged returns and queues task's done_callback, so idle()
+        # enters with task.done() == True while the done_callback is still
+        # pending in loop._ready.
+        finished.set()
+        return 0
+
+    monkeypatch.setattr(scene.process.router, "flush_due_groups", fast_flush)
+    scene.process.router.flush_groups_after(TENANT_ZERO_ID, 0.0)
+    await finished.wait()
+    await scene.process.router.idle()
+
+
 class TestAddressingSurvivesCoalescing:
     """Two screenshots in one Slack message reached nobody (CHOO-2173).
 
@@ -538,6 +562,7 @@ async def test_a_grouped_post_addressed_to_the_agent_is_reported_once(
             "agent_metadata": None,
             "agent_live": True,
             "has_attachment": True,
+            "attribution": SYSTEM,
         }
     ]
 

@@ -66,6 +66,8 @@ export class GatewayUi {
   private readonly problems: string[] = [];
   /** Each `/gateway` request still in flight, with the page that made it. */
   private readonly inFlight = new Map<Request, string>();
+  /** Every request the page has not seen finish, of any kind, with when it was sent. */
+  private readonly unfinished = new Map<Request, number>();
   private lastActivityMs = Date.now();
   private signedIn = false;
 
@@ -84,6 +86,7 @@ export class GatewayUi {
     page.on('pageerror', (error) => this.problems.push(`page error: ${error.message}`));
     page.on('console', (entry) => this.onConsole(entry));
     page.on('request', (request) => {
+      this.unfinished.set(request, Date.now());
       if (!this.isGatewayApi(request.url()) || this.isStream(request)) return;
       this.inFlight.set(request, this.path());
       this.lastActivityMs = Date.now();
@@ -103,9 +106,27 @@ export class GatewayUi {
 
   /** The request is done: forget it, and return the page that made it. */
   private settle(request: Request): string {
+    this.unfinished.delete(request);
     const from = this.inFlight.get(request) ?? this.path();
     if (this.inFlight.delete(request)) this.lastActivityMs = Date.now();
     return from;
+  }
+
+  /**
+   * What the page is stuck on, for a scenario that failed: the requests it
+   * sent and never saw finish, and what the app has drawn.
+   */
+  async diagnose(): Promise<string[]> {
+    const now = Date.now();
+    const lines = [...this.unfinished].map(
+      ([request, sent]) =>
+        `unfinished ${request.resourceType()} ${request.method()} ${this.pathOf(request.url())}, sent ${now - sent} ms ago`
+    );
+    const drawn = await this.page.evaluate(() => {
+      const root = document.getElementById('root');
+      return `document ${document.readyState}, #root has ${root?.childElementCount ?? 'no'} children: ${(root?.innerHTML ?? '').slice(0, 400)}`;
+    });
+    return [...lines, drawn];
   }
 
   /** Every problem recorded on the pages so far. */
@@ -267,14 +288,18 @@ export class GatewayUi {
             ? 'app'
             : null;
     await expect.poll(step, { timeout: 30_000 }).not.toBeNull();
-    for (const done = new Set<string>(); ; ) {
+    for (const done = new Set<string>(); ;) {
       const now = await step();
       if (now !== 'survey' && now !== 'license') return;
       if (done.has(now)) throw new Error(`The ${now} step came back after it was done.`);
       done.add(now);
       if (now === 'survey') {
         for (const question of ['Company size', 'Your role']) {
-          await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
+          await this.page
+            .getByRole('radiogroup', { name: question })
+            .getByRole('radio')
+            .first()
+            .click();
         }
         await this.page.getByRole('button', { name: 'Next', exact: true }).click();
         await this.page
@@ -318,12 +343,18 @@ export class GatewayUi {
   async open(path: string): Promise<void> {
     await this.quiet();
     await this.goto(path);
-    // The page's own surface; the rail is not on every page.
+    // The page's own surface; the rail is not on every page, and a modal dialog
+    // opened on arrival (such as `/rooms/new`) hides `main` from the a11y tree.
     await expect
-      .poll(() => this.page.getByRole('main').isVisible(), {
-        timeout: 15_000,
-        message: `the dashboard did not open ${path}`,
-      })
+      .poll(
+        async () =>
+          (await this.page.getByRole('main').isVisible()) ||
+          (await this.page.getByRole('dialog').isVisible()),
+        {
+          timeout: 15_000,
+          message: `the dashboard did not open ${path}`,
+        }
+      )
       .toBe(true);
     await this.settled();
   }

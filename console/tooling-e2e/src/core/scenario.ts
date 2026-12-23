@@ -40,16 +40,19 @@ export interface ScenarioHeader {
  * `gateway-ui`: the address of a gateway UI served against this Switch server.
  * `agentic-models`: the driver and judge models, and the spending limit.
  * `controller`: an agent controller that runs the agents Switch manages.
+ * `replicas`: two switch-core replicas the harness may fault (`Replicas`).
  */
 export type Prerequisite =
   | 'mattermost'
+  | 'slack-sim'
   | 'agent-dir'
   | 'gateway-ui'
   | 'agentic-models'
-  | 'controller';
+  | 'controller'
+  | 'replicas';
 
 const OPERATION = /^[a-z][a-z0-9_]*$/;
-const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) \/\S*$/;
+const ROUTE = /^(GET|POST|PUT|PATCH|DELETE|WS) \/\S*$/;
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /** Every problem with a header, so a bad one is fixed in one pass. Empty when it is valid. */
@@ -117,7 +120,7 @@ export function admit(header: ScenarioHeader, env: HarnessEnv): Admission {
       run: false,
       reason:
         `needs ${missing.map(describePrerequisite).join(' and ')}` +
-        (byDesign ? `, which '${env.environment}' does not deploy (SWITCH_E2E_NO_MATTERMOST)` : ''),
+        (byDesign ? `, which '${env.environment}' ${describeAbsence(missing)}` : ''),
       failure: env.strict && !byDesign,
     };
   }
@@ -125,13 +128,18 @@ export function admit(header: ScenarioHeader, env: HarnessEnv): Admission {
 }
 
 function absentByDesign(prerequisite: Prerequisite, env: HarnessEnv): boolean {
-  return prerequisite === 'mattermost' && env.noMattermost;
+  return (
+    (prerequisite === 'mattermost' && env.noMattermost) ||
+    (prerequisite === 'replicas' && env.noReplicas)
+  );
 }
 
 function satisfied(prerequisite: Prerequisite, env: HarnessEnv): boolean {
   switch (prerequisite) {
     case 'mattermost':
       return env.mattermost !== null;
+    case 'slack-sim':
+      return env.slackSimUrl !== null;
     case 'agent-dir':
       return env.provider.agentRepoDir !== null;
     case 'gateway-ui':
@@ -144,6 +152,8 @@ function satisfied(prerequisite: Prerequisite, env: HarnessEnv): boolean {
       );
     case 'controller':
       return env.provider.controllerId !== null;
+    case 'replicas':
+      return env.replicas !== null;
   }
 }
 
@@ -151,6 +161,8 @@ function describePrerequisite(prerequisite: Prerequisite): string {
   switch (prerequisite) {
     case 'mattermost':
       return 'Mattermost (MATTERMOST_URL, MATTERMOST_TOKEN, MATTERMOST_TEAM)';
+    case 'slack-sim':
+      return 'Fake Slack simulator (SLACK_SIM_URL)';
     case 'agent-dir':
       return 'the session working directory (SWITCH_E2E_AGENT_DIR)';
     case 'gateway-ui':
@@ -159,5 +171,17 @@ function describePrerequisite(prerequisite: Prerequisite): string {
       return 'the driver and judge models and a spending limit (SWITCH_E2E_DRIVER_MODEL, SWITCH_E2E_JUDGE_MODEL, SWITCH_E2E_AGENTIC_BUDGET_USD)';
     case 'controller':
       return 'an agent controller (SWITCH_E2E_CONTROLLER_ID)';
+    case 'replicas':
+      return 'two switch-core replicas the harness may fault (SWITCH_E2E_HAPROXY_ADMIN)';
   }
+}
+
+function describeAbsence(missing: readonly Prerequisite[]): string {
+  return missing
+    .map((prerequisite) =>
+      prerequisite === 'replicas'
+        ? 'runs as one server (SWITCH_E2E_NO_REPLICAS)'
+        : 'does not deploy (SWITCH_E2E_NO_MATTERMOST)'
+    )
+    .join(' and ');
 }

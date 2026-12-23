@@ -31,9 +31,13 @@ CONNECTOR_NOT_CONNECTED = "connector_not_connected"
 CONNECTOR_REVOKED = "connector_revoked"
 GRANT_MISSING = "grant_missing"
 GRANT_ACCOUNT_CHANGED = "grant_account_changed"
+GRANT_NO_ACCESS = "grant_no_access"
 DEFINITION_INVALID = "definition_invalid"
 REPO_CLONE_FAILED = "repo_clone_failed"
 CRASH_LOOP = "crash_loop"
+# The config an agent's host would read is too large for it (1 MiB): the
+# controller doesn't write it, and the agent runs as it was.
+CONFIG_TOO_LARGE = "config_too_large"
 OUT_OF_MEMORY = "out_of_memory"
 DISK_FULL = "disk_full"
 CAPACITY_EXCEEDED = "capacity_exceeded"
@@ -41,6 +45,9 @@ CONTROLLER_OFFLINE = "controller_offline"
 # A placement on a Switch Cloud box that is still starting or coming back, whose
 # controller hasn't reported yet: retry shortly (Console waits up to 2 minutes).
 MACHINE_STARTING = "machine_starting"
+# A provider sign-in or check on a Switch Cloud machine its owner stopped, or
+# one an administrator holds stopped: nothing waits for it to start again.
+MACHINE_STOPPED = "machine_stopped"
 INTERNAL = "internal"
 
 FORBIDDEN = "forbidden"
@@ -101,11 +108,13 @@ ALL_REASON_CODES = frozenset(
         DEFINITION_INVALID,
         REPO_CLONE_FAILED,
         CRASH_LOOP,
+        CONFIG_TOO_LARGE,
         OUT_OF_MEMORY,
         DISK_FULL,
         CAPACITY_EXCEEDED,
         CONTROLLER_OFFLINE,
         MACHINE_STARTING,
+        MACHINE_STOPPED,
         INTERNAL,
         FORBIDDEN,
         INVALID_CREDENTIAL,

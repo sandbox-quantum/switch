@@ -58,7 +58,8 @@ const {
   setDashboardUrl,
   updateServer,
 } = await import('./servers-store');
-const { getActiveWorkspaceId } = await import('@main/core/workspaces/workspaces-store');
+const { getActiveWorkspaceId, setActiveWorkspaceId } =
+  await import('@main/core/workspaces/workspaces-store');
 const { deleteSessionCookie } = await import('./servers-store');
 const { recordServerDeploymentKind, resetServerDeploymentKindsForTest } =
   await import('./server-deployment-kind');
@@ -660,14 +661,38 @@ describe('selecting a server', () => {
     expect(await getActiveWorkspaceId()).toBe('ws-1');
   });
 
-  // Nothing else to fall back to, and refusing here takes a healthy managed
-  // stack start down; the seam says why on the first call instead.
-  it('still picks one when every workspace on the server is withdrawn', async () => {
+  /**
+   * What leaving the only organization the account had here leaves. Selecting
+   * it opened a Home refused on every read, with no way back out; refusing
+   * would take a healthy managed stack start down. The selection stays put.
+   */
+  it('selects none when every workspace on the server is withdrawn', async () => {
     await seedWorkspace('ws-1', 't-gone', null);
 
     await setActiveServerId('srv-1');
 
-    expect(await getActiveWorkspaceId()).toBe('ws-1');
+    expect(await getActiveWorkspaceId()).toBeNull();
+  });
+
+  it('leaves the selection on another server when every workspace here is withdrawn', async () => {
+    await fixture.db.insert(switchServers).values({
+      id: 'srv-2',
+      name: 'Cloud',
+      url: 'https://srv-2.example.com',
+    });
+    await fixture.db.insert(workspaces).values({
+      id: 'ws-home',
+      serverId: 'srv-2',
+      name: 'Home',
+      tenantId: 't-home',
+      role: 'member',
+    });
+    await setActiveWorkspaceId('ws-home');
+    await seedWorkspace('ws-1', 't-gone', null);
+
+    await setActiveServerId('srv-1');
+
+    expect(await getActiveWorkspaceId()).toBe('ws-home');
   });
 
   it('refuses a server with no workspace at all', async () => {

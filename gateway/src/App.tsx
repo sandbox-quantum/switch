@@ -20,6 +20,7 @@ import {
 } from "./data/sessionState";
 import { DevRoleCorner } from "./layout/DevRoleSlot";
 import PageShell from "./layout/PageShell";
+import { OpenConsoleLink } from "./routes/OpenConsoleLink";
 import { renderRoutes } from "./routes/renderRoutes";
 import { NotFoundPage } from "./routes/StatusPages";
 import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
@@ -163,6 +164,8 @@ export function AppRoutes() {
       <Routes>
         <Route element={<PageShell />}>
           {renderRoutes()}
+          {/* A link to a Switch Console page, sent here from a chat app. */}
+          <Route path="/open/*" element={<OpenConsoleLink />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
         <Route path="/invite" element={<InviteCapture />} />

@@ -23,7 +23,11 @@ import pytest_asyncio
 from sqlalchemy import insert, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
+from switch_core.bridges.agent.protocol.agent_connections import (
+    PROTOCOL_VERSION,
+    AgentConnectionRegistry,
+    ClientDeclaration,
+)
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import (
     Binding,
@@ -32,6 +36,7 @@ from switch_core.bridges.agent.protocol.controller_presence import (
     UnknownControllerConnectionError,
 )
 from switch_core.bridges.agent.protocol.liveness import HEARTBEAT_TTL_SECONDS
+from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.bridges.agent.protocol.presence import (
     agents_present_in,
     rooms_occupied,
@@ -111,7 +116,7 @@ def _go_live(
     )
     presence.attach_stream(conn)
     for agent_id, rooms in agent_rooms:
-        presence.set_rooms(agent_id, rooms)
+        presence.rooms_read(agent_id, rooms, presence.room_mark())
     return conn
 
 
@@ -276,9 +281,20 @@ class TestTheRegistryAsksTheController:
 
     def test_an_unbound_agent_is_the_registrys_as_before(self) -> None:
         registry = AgentConnectionRegistry()
-        assert not registry.controllers.is_bound("direct")
         assert not registry.is_live("direct")
-        assert registry.live_connection_count() == 0
+        registry.open(
+            agent_id="direct",
+            connection_id="c1",
+            scope="single",
+            delivery_filter="all",
+            spawn_capable=False,
+            position={OWN_EVENTS: 0},
+            declaration=ClientDeclaration(speaks=PROTOCOL_VERSION),
+            expected_generation=None,
+        )
+        assert not registry.controllers.is_bound("direct")
+        assert registry.is_live("direct")
+        assert registry.live_connection_count() == 1
 
 
 class TestAMachineMoving:
@@ -445,7 +461,6 @@ def _client(
     )
     ns._agent_settings_url = AgentRecipient._agent_settings_url.__get__(ns)
     ns._is_available = AgentRecipient._is_available.__get__(ns)
-    ns._wake_for_follow_up = AgentRecipient._wake_for_follow_up.__get__(ns)
     ns._reply_when_unavailable_here = (
         AgentRecipient._reply_when_unavailable_here.__get__(ns)
     )
@@ -584,6 +599,32 @@ class TestTheAgentClientsReplies:
         assert (
             await client._reply_when_unavailable_here(object(), agent, meta, "u")
             is None
+        )
+
+    async def test_a_sleeping_box_says_it_is_back_within_seconds(self) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        agent = _agent("auto", "auto_session")
+        client = _client(
+            registry,
+            "auto",
+            CloudMachineState(
+                state="stopped",
+                revision=4,
+                owner_stopped=False,
+                admin_stopped=False,
+                box=True,
+            ),
+        )
+
+        assert await client._reply_when_unavailable_here(
+            object(), agent, meta, "u"
+        ) == (
+            "My device, **machine**, was asleep and is starting now. I'll pick "
+            "this up as soon as it's back, within a few seconds."
         )
 
     async def test_a_sleeping_cloud_machine_is_woken_and_says_so_once(self) -> None:
@@ -870,26 +911,6 @@ class TestTheAgentClientsReplies:
             "I can't answer until they release it."
         )
 
-    async def test_a_follow_up_wakes_a_revoked_controllers_box_too(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        registry.controllers.revoke_controller(CONTROLLER)
-        client = _client(registry, "auto")
-        await client._wake_for_follow_up()
-        assert (client.woken_lifted, client.woken) == ([CONTROLLER], [])
-        # A controller that isn't revoked takes the ordinary wake.
-        live = AgentConnectionRegistry()
-        _bind(live, "auto")
-        asleep = _client(live, "auto")
-        await asleep._wake_for_follow_up()
-        assert (asleep.woken_lifted, asleep.woken) == ([], [CONTROLLER])
-        # A stopped agent's box is still left alone.
-        stopped = AgentConnectionRegistry()
-        _bind(stopped, "auto", running=False)
-        idle = _client(stopped, "auto")
-        await idle._wake_for_follow_up()
-        assert (idle.woken_lifted, idle.woken) == ([], [])
-
     async def test_an_always_on_agent_is_available_while_its_controller_is(
         self,
     ) -> None:
@@ -927,6 +948,7 @@ def _addressing_client(
         name="Room",
         bridge_id=None,
         channel_type="channel_private",
+        platform=None,
         agent_greeting=None,
     )
     sent = _Sent()
@@ -961,10 +983,11 @@ def _addressing_client(
     ns._sender_role = _sender_role
     ns._mid_turn_delivery = lambda: "steer"
 
-    async def _no_notice(*_args: Any) -> None:
+    async def _no_notice(*_args: Any, **_kwargs: Any) -> None:
         return None
 
     ns._switch_notice = _no_notice
+    ns._message_switch_notice = _no_notice
 
     async def _still_here(_row: object) -> bool:
         return True  # still a member of ROOM, so its replies are posted
@@ -979,6 +1002,8 @@ def _addressing_client(
     ns._sender_handle = AgentRecipient._sender_handle.__get__(ns)
     ns._post_auto_reply = AgentRecipient._post_auto_reply.__get__(ns)
     ns._after_message = AgentRecipient._after_message.__get__(ns)
+    ns._unavailable_now = AgentRecipient._unavailable_now.__get__(ns)
+    ns._post_unavailable = AgentRecipient._post_unavailable.__get__(ns)
     return ns, sent, enqueued
 
 
@@ -1093,6 +1118,58 @@ class TestMembership:
         presence.unbind("agent", "unassigned")
         assert presence.rooms("agent") == set()
         assert presence.live_rooms("agent") == set()
+
+    def test_rooms_read_keep_what_a_join_or_leave_since_made_them(self) -> None:
+        """Rooms read from the memberships before a join or a leave here
+        are older than it: the room it changed keeps what it made it."""
+        registry = AgentConnectionRegistry()
+        presence = registry.controllers
+        _bind(registry, "agent")
+        _go_live(registry, ("agent", {ROOM}))
+        mark = presence.room_mark()
+        presence.room_left("agent", ROOM)
+        presence.room_joined("agent", ELSEWHERE)
+
+        presence.rooms_read("agent", {ROOM, "third"}, mark)
+
+        assert presence.rooms("agent") == {ELSEWHERE, "third"}
+
+    def test_the_read_that_began_last_wins_whichever_finishes_first(
+        self,
+    ) -> None:
+        """Two reads of the agent's memberships: the older found it in the
+        room, the newer did not. In either order of finishing, the newer
+        read's answer is kept."""
+        for older_first in (True, False):
+            registry = AgentConnectionRegistry()
+            presence = registry.controllers
+            _bind(registry, "agent")
+            _go_live(registry, ("agent", set()))
+            older = presence.room_mark()
+            newer = presence.room_mark()
+            reads = [(older, True), (newer, False)]
+            for mark, member in reads if older_first else reversed(reads):
+                presence.room_read("agent", ROOM, member=member, mark=mark)
+
+            assert presence.rooms("agent") == set(), older_first
+
+    def test_a_join_or_leave_while_the_rooms_are_read_at_attach_is_kept(
+        self,
+    ) -> None:
+        """The attach reads the agent's rooms before any are kept for it. A
+        join and a leave committed here meanwhile are newer than that read,
+        and settle their rooms whether or not the read saw them."""
+        registry = AgentConnectionRegistry()
+        presence = registry.controllers
+        _bind(registry, "agent")
+        mark = presence.room_mark()
+        presence.room_joined("agent", ROOM)
+        presence.room_joined("agent", "unread")
+        presence.room_left("agent", ELSEWHERE)
+
+        presence.rooms_read("agent", {ROOM, ELSEWHERE, "third"}, mark)
+
+        assert presence.rooms("agent") == {ROOM, "unread", "third"}
 
     def test_lapse_detach_and_revoke_take_it_out_of_every_room(self) -> None:
         registry = AgentConnectionRegistry()
@@ -1209,47 +1286,3 @@ def test_only_a_failed_host_counts_as_given_up_not_a_crashed_one() -> None:
     for process in ("crashed", "running", "starting", "pending", "stopped", "stopping"):
         assert _host_failure_reason({**gave_up, "process": process}) is None
     assert _host_failure_reason(None) is None
-
-
-class TestV1Machines:
-    """A v1 machine's message path answers as it did before boxes."""
-
-    @staticmethod
-    def _meta() -> SimpleNamespace:
-        return SimpleNamespace(
-            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
-        )
-
-    async def test_a_machine_in_error_reads_offline_as_before(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        client = _client(
-            registry,
-            "auto",
-            CloudMachineState(
-                state="error", revision=4, owner_stopped=False, admin_stopped=False
-            ),
-        )
-        reply = await client._reply_when_unavailable_here(
-            object(), _agent("auto", "auto_session"), self._meta(), "u"
-        )
-        assert reply is not None
-        assert reply.startswith("My device, **machine**, is offline or reconnecting")
-
-    async def test_a_v1_machine_still_wakes_with_its_line(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        client = _client(
-            registry,
-            "auto",
-            CloudMachineState(
-                state="stopped", revision=4, owner_stopped=False, admin_stopped=False
-            ),
-        )
-        reply = await client._reply_when_unavailable_here(
-            object(), _agent("auto", "auto_session"), self._meta(), "u"
-        )
-        assert reply == (
-            "My device, **machine**, was asleep and is starting now. I'll pick "
-            "this up as soon as it's back, usually within a few minutes."
-        )

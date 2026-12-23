@@ -1,7 +1,7 @@
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { Box, Button, Card, CardContent, Chip, CircularProgress, Stack, Typography } from "@mui/material";
 import type { ReactNode } from "react";
-import type { ServiceConnection } from "../../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 import { CONNECT_CHOICES, type ConnectChoice } from "./connectorProfile";
 
 function Choice({
@@ -40,10 +40,10 @@ function Choice({
         >
           {choice.points.map((point) => (
             <Stack component="li" key={point} direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
-              <Typography variant="body2" color="text.secondary" aria-hidden>
+              <Typography variant="body2" aria-hidden sx={{ color: "text.secondary" }}>
                 •
               </Typography>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {point}
               </Typography>
             </Stack>
@@ -98,7 +98,7 @@ export default function ConnectChoices({
             muted
             action={
               setUp ?? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   {signInBlocked}
                 </Typography>
               )

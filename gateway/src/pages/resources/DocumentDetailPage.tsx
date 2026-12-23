@@ -13,11 +13,8 @@ import {
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import {
-  type DocumentDetail,
-  loadDocument,
-  updateDocument,
-} from "../../data/api";
+import type { DocumentDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { AccessChip, AccessSelect } from "../../components/AccessControls";
 import {
   LISTED_RESOURCE_HELPERS,
@@ -42,13 +39,15 @@ import {
   useResourceDetail,
 } from "./detailParts";
 
+const readDocument = (id: string) => resourcesClient.getDocument(id);
+
 const LIST_PATH = "/resources?tab=documents";
 
 export default function DocumentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { data: doc, setData: setDoc, error, errorStatus, loading, reload } = useResourceDetail(id, loadDocument);
-  const { afterTransfer, refreshNotice } = useAfterTransfer(id, loadDocument, setDoc, LIST_PATH);
+  const { data: doc, setData: setDoc, error, errorStatus, loading, reload } = useResourceDetail(id, readDocument);
+  const { afterTransfer, refreshNotice } = useAfterTransfer(id, readDocument, setDoc, LIST_PATH);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   if (doc === null && loading) return <DetailLoading />;
@@ -59,7 +58,7 @@ export default function DocumentDetailPage() {
   return (
     <Box>
       {refreshNotice}
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton
           onClick={() => navigate(LIST_PATH)}
           size="small"
@@ -77,7 +76,7 @@ export default function DocumentDetailPage() {
           whose={
             doc.scope === "room"
               ? "This is a room's own document, so it is changed in its room, not here."
-              : ownerCanChange("document", doc.owner_id, doc.owner_name)
+              : ownerCanChange("document", doc.owner_id, doc.owner_name, doc.owner_in_workspace)
           }
         />
       )}
@@ -190,7 +189,7 @@ function EditFieldsSection({
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateDocument(doc.id, {
+      const updated = await resourcesClient.updateDocument(doc.id, {
         name,
         description,
         instructions,

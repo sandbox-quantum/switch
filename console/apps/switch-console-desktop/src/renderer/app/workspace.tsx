@@ -2,6 +2,7 @@ import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState, type ReactNode } from 'react';
+import { useWakeOnReturn } from '@renderer/features/cloud-agents/use-wake-on-return';
 import { FreeBetaProvider } from '@renderer/features/free-beta/free-beta-dialog';
 import {
   setUpThisComputerAfterCloudFirstRun,
@@ -63,6 +64,10 @@ export const Workspace = observer(function Workspace() {
   useEffect(() => {
     void switchServersStore.init();
   }, []);
+
+  // Here rather than in the sidebar's agent list, which is not always drawn.
+  const serverId = switchServersStore.activeServerId;
+  useWakeOnReturn(serverId, workspacesStore.idOnServerInScope(serverId));
 
   useEffect(
     () =>

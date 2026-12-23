@@ -1,4 +1,4 @@
-import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import { LOGIN_NOT_CONFIRMED, type OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { AgentProviderDefinition } from '@shared/core/providers/agent-provider-registry';
 
 /**
@@ -7,9 +7,10 @@ import type { AgentProviderDefinition } from '@shared/core/providers/agent-provi
  * with it, so the one answer the buddy pages go by.
  *
  * `checking`: no report on it yet — the controller is still starting, or has
- * not checked it.
+ * not checked it. `unconfirmed`: signed in, perhaps, with a login kept where
+ * the check can't read it (an OS keychain); Check again tries it.
  */
-export type BuddyProviderState = 'ready' | 'sign-in' | 'install' | 'checking';
+export type BuddyProviderState = 'ready' | 'sign-in' | 'unconfirmed' | 'install' | 'checking';
 
 export type BuddyProvider = {
   id: string;
@@ -35,7 +36,9 @@ export function buddyProviders(
           ? 'install'
           : reported.problem === 'login not checked yet'
             ? 'checking'
-            : 'sign-in';
+            : reported.problem === LOGIN_NOT_CONFIRMED
+              ? 'unconfirmed'
+              : 'sign-in';
     return {
       id: provider.id,
       name: provider.name,
@@ -83,4 +86,20 @@ export function startButtons(
     0,
     START_BUTTONS
   );
+}
+
+/**
+ * Whether a provider is ready on this computer, for which place the location
+ * switch starts on: yes as soon as one is; no once the preferred ones
+ * (Claude Code, Codex) are known and neither is, or every check is back, or
+ * `outOfPatience`. The others' checks are slow and rarely change the answer,
+ * so the page does not wait on them to offer the cloud box. Null meanwhile.
+ */
+export function readyHere(providers: BuddyProvider[], outOfPatience: boolean): boolean | null {
+  if (providers.some((provider) => provider.state === 'ready')) return true;
+  const known = (provider: BuddyProvider) => provider.state !== 'checking';
+  const preferred = providers.filter((provider) => PREFERRED.includes(provider.id));
+  if (outOfPatience || providers.every(known) || (preferred.length > 0 && preferred.every(known)))
+    return false;
+  return null;
 }

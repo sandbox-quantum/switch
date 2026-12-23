@@ -146,12 +146,14 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'droid',
       'cline',
       'junie',
+      'hermes',
+      'muse',
       'none',
     ]),
     rehearsal: z.boolean(),
   }),
   home_action: z.object({
-    action: z.enum(['chip', 'connect_ai', 'message']),
+    action: z.enum(['chip', 'connect_ai', 'start_buddy', 'message']),
     chip: z.enum([
       'connect_chat_app',
       'first_agent',

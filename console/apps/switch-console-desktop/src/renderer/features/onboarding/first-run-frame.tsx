@@ -23,7 +23,7 @@ import { useWizardExit, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 export function FirstRunFrame({
   actions,
   ...props
-}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'intro' | 'children'> & {
+}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'intro' | 'children' | 'wide'> & {
   /** Buttons for the step, such as Back, above the foot of the page; null for none. */
   actions: ReactNode;
 }) {

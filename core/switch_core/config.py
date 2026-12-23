@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import ssl
@@ -5,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -19,12 +20,13 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
     DEFAULT_FILES_PER_MESSAGE,
 )
+from switch_core.bridges.collaboration.slack.api_base import is_loopback_host
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
@@ -35,8 +37,18 @@ from switch_core.feature_flags import (
     KNOWN_FEATURE_FLAGS,
     SWITCH_CLOUD,
 )
+from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.piece_digests import (
+    DEFAULT_MAX_ENTRIES as PIECE_DIGEST_CACHE_DEFAULT_ENTRIES,
+)
+from switch_core.plugins.apps_address import check_apps_url
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
+from switch_core.skill_storage import (
+    DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
+    SkillStorageSettings,
+)
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
 
@@ -112,7 +124,9 @@ _RedirectMode = Literal["loopback", "core"]
 # The version shape the controller's package script accepts: a release's
 # x.y.z, or a dev build's x.y.z-<prerelease> (0.31.1-dev.412.gabc1234).
 _CONTROLLER_RELEASE_VERSION_RE = re.compile(
-    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?"
+    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?",
+    # ASCII digits only, as the controller's own pattern reads them.
+    re.ASCII,
 )
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -124,6 +138,61 @@ class ControllerRelease:
     version: str
     url: str
     sha256: str
+
+
+ReleaseLine = Literal["stable", "prerelease"]
+
+
+def _identifier_order(a: str, b: str) -> int:
+    """Semver precedence of two prerelease identifiers: numeric ones by value
+    and below alphanumeric ones, alphanumeric ones in ASCII order."""
+    numeric_a, numeric_b = a.isdigit(), b.isdigit()
+    if numeric_a and numeric_b:
+        return (int(a) > int(b)) - (int(a) < int(b))
+    if numeric_a != numeric_b:
+        return -1 if numeric_a else 1
+    return (a > b) - (a < b)
+
+
+def compare_release_versions(a: str, b: str) -> int | None:
+    """How controller version `a` ranks against `b` by semver precedence:
+    negative when older, zero when the same release, positive when newer.
+    None when either is not `x.y.z` or `x.y.z-<prerelease>`. Mirrors the
+    controller's `compareVersions` (`update.ts`); both read the shared vectors
+    in `properties/contracts/controller-release-vectors.json`."""
+    if not (
+        _CONTROLLER_RELEASE_VERSION_RE.fullmatch(a)
+        and _CONTROLLER_RELEASE_VERSION_RE.fullmatch(b)
+    ):
+        return None
+    core_a, _, pre_a = a.partition("-")
+    core_b, _, pre_b = b.partition("-")
+    numbers_a = [int(part) for part in core_a.split(".")]
+    numbers_b = [int(part) for part in core_b.split(".")]
+    if numbers_a != numbers_b:
+        return -1 if numbers_a < numbers_b else 1
+    if not pre_a or not pre_b:
+        # A release ranks above its own prereleases.
+        return (not pre_a) - (not pre_b)
+    ids_a, ids_b = pre_a.split("."), pre_b.split(".")
+    for x, y in zip(ids_a, ids_b, strict=False):
+        order = _identifier_order(x, y)
+        if order:
+            return order
+    return (len(ids_a) > len(ids_b)) - (len(ids_a) < len(ids_b))
+
+
+def release_line(version: str | None) -> ReleaseLine | None:
+    """Which line a controller version is on: a release's `x.y.z` is stable,
+    a dev build's `x.y.z-<prerelease>` is not. None for no version, or one in
+    neither shape.
+
+    The lines don't mix: dev builds made after 0.33.4 are `0.33.4-dev.N`, which
+    semver ranks below 0.33.4 although they are newer code, so a controller is
+    only ever named a release on its own line."""
+    if version is None or not _CONTROLLER_RELEASE_VERSION_RE.fullmatch(version):
+        return None
+    return "prerelease" if "-" in version else "stable"
 
 
 # Authorization parameters a login option may not set: the gateway's OIDC
@@ -149,20 +218,24 @@ _RESERVED_OIDC_PARAMS = frozenset(
 # application's client and changes when an environment adds a custom auth
 # domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
 # them for good.
-# Switch Trust's public web app (`SwitchConfig.trust_app_url`'s default).
+# Switch Trust's public web app and API (`SwitchConfig.trust_app_url` and
+# `SwitchConfig.trust_api_url`'s defaults).
 PUBLIC_TRUST_APP_URL = "https://app.switchagents.ai"
+PUBLIC_TRUST_API_URL = "https://api.switchagents.ai"
 
 WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
 
 class HostedBoxUpdate(BaseModel):
     """The box image update now rolling out, as `HOSTED_BOX_UPDATE` (JSON):
-    the operator's target `image` (pinned by digest), how urgent it is, and
-    when it was published, which its deadline counts from
-    (`visibility/box_updates.py`). Set beside the operator's own `image`."""
+    the operator's target `image` (pinned by digest), how urgently a box
+    that never goes quiet is made to take it (`critical` at once, `high`
+    within 4 hours, `low` within 2 days), and when it was published, which
+    that counts from (`visibility/box_updates.py`). Set beside the
+    operator's own `image`; it applies to that image only."""
 
     image: str = Field(pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$")
-    severity: Literal["critical", "high", "medium", "low"]
+    urgency: Literal["critical", "high", "low"]
     published_at: AwareDatetime
 
 
@@ -513,7 +586,7 @@ class SwitchConfig(BaseSettings):
     # `hosted_launch_capacity` and `hosted_box_ceiling`, and Core refuses to
     # start if the pool would leave fewer than 2 of either for people.
     hosted_pool_size: int = Field(default=0, ge=0)
-    hosted_idle_stop_minutes: int = Field(default=30, ge=0, le=1440)
+    hosted_idle_stop_minutes: int = Field(default=120, ge=0, le=1440)
     # How long a message may wait for room on a full box before it's let go and the agent shows
     # `waiting_too_long`. Sent to each box controller in Core's answer to its status report.
     # Separate from the box's 3-minute start timeout.
@@ -528,12 +601,25 @@ class SwitchConfig(BaseSettings):
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
     hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
-    # The box image update now rolling out (`HostedBoxUpdate`), or none. With
-    # one, boxes still awake on an older image past its deadline are flagged,
-    # and for a critical one stopped at the deadline, their owners told first.
+    # The box image update now rolling out (`HostedBoxUpdate`), or none: its
+    # urgency, for the operator's target image. Without one, the operator's
+    # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
+    # The most boxes one hosted sweep (every 15 seconds) puts to sleep for an
+    # update at a quiet spell, and at a deadline (a budget of its own, so
+    # quiet stops never starve deadline ones): a gate opening or a critical
+    # update doesn't stop, and then wake, every box at once.
+    hosted_box_update_stops_per_sweep: int = Field(default=20, ge=1, le=10_000)
+    hosted_box_update_deadline_stops_per_sweep: int = Field(default=50, ge=1, le=10_000)
+    # Boxes behind on a critical update put to sleep per sweep, any reason:
+    # unset (the default) means no limit, as a critical update puts speed
+    # first, at the cost of every node pulling the new image at once.
+    hosted_box_update_critical_stops_per_sweep: int | None = Field(
+        default=None, ge=1, le=100_000
+    )
     # How long a record of each service token Core issued is kept: which agent,
-    # on whose connection, through which controller, with what reach.
+    # on whose connection, through which controller, with what reach. Records
+    # of agent secrets delivered into sessions are kept as long.
     service_token_retention_days: int = Field(default=30, ge=1)
     hosted_controller_config_path: str | None = None
     # Visibility. The keyed-id key: a file only Core's user can
@@ -580,6 +666,15 @@ class SwitchConfig(BaseSettings):
     # ask for some scopes, e.g. {"google-workspace": "drive-file"}. Unknown
     # services or profiles stop the server.
     service_access_profiles: dict[str, str] = Field(default_factory=dict)
+    # Catalog services whose app this server registered at the vendor is
+    # still waiting on the vendor's review, as JSON: ["<slug>", ...]. Until the
+    # vendor passes it, its consent page warns that the app is unverified, so
+    # a person about to sign in through the server's app is told what they
+    # will see and how to go on. An organization's own app is never marked.
+    # Take a service out once the vendor passes the app. A malformed name
+    # stops the server; a service that does not sign in through an app the
+    # server registers is ignored with a warning.
+    service_apps_in_review: list[str] = Field(default_factory=list)
     # Where a service's sign-ins come back, for a catalog entry that lists more
     # than one way (Atlassian's, Datadog's), as JSON:
     # {"<slug>": "loopback" | "core"}.
@@ -591,12 +686,21 @@ class SwitchConfig(BaseSettings):
     # lists. A slug not in the catalog, or a way its entry does not list, stops
     # the server; `core` without GATEWAY_PUBLIC_URL is a warning at startup,
     # and that service signs in through loopback where its entry lists it.
-    # Core's callback is registered with a vendor only where sign-ins use it,
-    # so naming `core` for a service whose client Core registers itself, or no
-    # longer naming it, registers a new client, and every connection to that
-    # service on this server must be reconnected once. Set the same value on
-    # every replica: they share one registered client per service.
+    # This names the way back for Switch Console's sign-ins only: one started
+    # in the gateway always comes back to Core's callback, which is registered
+    # wherever the entry lists `core` and GATEWAY_PUBLIC_URL is set. Set the
+    # same value on every replica: they share one registered client per
+    # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
+    # Where the dashboard offers to sign in to a connector whose vendor
+    # admits this server's callback only once its admin approves it (Atlassian,
+    # Datadog) with a manual step: the vendor sends the browser to a loopback
+    # address, which the person pastes back. `auto` offers it except on a
+    # server whose GATEWAY_PUBLIC_URL is a loopback address (local
+    # development), whose own callback a vendor takes without approval. A
+    # server with no GATEWAY_PUBLIC_URL offers it, as its only web sign-in.
+    # `always` offers it everywhere, to try it.
+    service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says
     # `expires: never`, such as API and application keys), and hands it to
@@ -605,9 +709,32 @@ class SwitchConfig(BaseSettings):
     # way; a pasted credential its vendor ends (`expires: vendor`, a token
     # made with an end date) is offered either way. A never-expiring key can
     # only be revoked at the vendor: disconnecting or removing a grant
-    # forgets it in Switch but leaves it working. An `api_key` catalog entry
-    # stays refused either way.
-    allow_non_expiring_keys: bool = False
+    # forgets it in Switch but leaves it working. The same goes for an
+    # `api_key` catalog entry whose key its entry lets agents be handed (its
+    # token names a max_lifetime, as Marketo's does): off, it cannot be
+    # connected or granted. `true` allows them for every connector; a
+    # comma-separated list of connectors (`marketo`) only for those.
+    allow_non_expiring_keys: Annotated[bool | frozenset[str], NoDecode] = False
+
+    @field_validator("allow_non_expiring_keys", mode="before")
+    @classmethod
+    def _parse_allow_non_expiring_keys(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        text = value.strip().lower()
+        if text in ("true", "1", "yes", "on"):
+            return True
+        if text in ("false", "0", "no", "off", ""):
+            return False
+        slugs = frozenset(part.strip() for part in text.split(",") if part.strip())
+        for slug in sorted(slugs):
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS is true, false, or a comma-separated "
+                    f"list of connectors, not {slug!r}"
+                )
+        return slugs
+
     # Sets the Secure flag on the gateway's cookies (the switch_auth session
     # and the OIDC sign-in cookie), so they are never sent over plain HTTP.
     # Only a local stack served over http:// should turn it off.
@@ -685,6 +812,13 @@ class SwitchConfig(BaseSettings):
     # deployment: on for Switch Cloud, off otherwise. Read it through
     # `one_organization_one_workspace`.
     gateway_one_organization_one_workspace: bool | None = None
+
+    # Self-service account deletion (`DELETE /auth/me` and `GET /auth/me/deletion`
+    # with `mode=delete`). Off by default while Switch Rooms and Switch Trust
+    # share one WorkOS environment: deleting an account with its organizations
+    # can remove the shared WorkOS organization and user without notifying
+    # Switch Trust. Re-enable once cross-product deletion is coordinated.
+    gateway_allow_account_deletion: bool = False
 
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
@@ -855,10 +989,11 @@ class SwitchConfig(BaseSettings):
     # already this late is not worth finishing.
     telemetry_timeout_seconds: float = 10.0
 
-    # How often the daily usage snapshot is collected and sent. Hours rather
-    # than a fixed clock time so a deployment does not have to care which
-    # timezone it is in; the schedule is anchored to what was last sent, not
-    # to how long this process has been up.
+    # How often the daily telemetry pass runs (the rooms that became active,
+    # `telemetry/reporter.py`). Hours rather than a fixed clock time so a
+    # deployment does not have to care which timezone it is in; the schedule
+    # is anchored to the last pass, not to how long this process has been up.
+    # The name is kept from when the pass sent a usage snapshot.
     telemetry_snapshot_interval_hours: float = 24.0
 
     # Which Amplitude project this deployment's usage lands in, sent as
@@ -879,6 +1014,16 @@ class SwitchConfig(BaseSettings):
     # deployment never sets it. Within a deployment, staff accounts are counted
     # separately by email domain whether or not this is set.
     telemetry_internal: bool = False
+
+    # Workspaces whose events are never sent, by name: a JSON list of
+    # shell-style patterns, matched whatever the case
+    # (`["prod-loadtest-*"]`). For a load test on a live deployment, whose
+    # thousands of agents and messages are nobody's usage and whose message
+    # events carry nothing to take them out by afterwards. The daily counts
+    # leave these workspaces out too. Anyone who can rename a workspace can
+    # name it to match, so pick a pattern customers would not
+    # (`telemetry/excluded.py`). Empty leaves nothing out.
+    telemetry_excluded_workspaces: list[str] = []
 
     # Whether agents and people may be drawn by outside avatar services. An
     # agent with no icon of its own wears a face from api.dicebear.com seeded
@@ -925,6 +1070,11 @@ class SwitchConfig(BaseSettings):
     # Trust, say).
     trust_app_url: str = PUBLIC_TRUST_APP_URL
 
+    # Switch Trust's API endpoint, where organizations' guardrails policies
+    # are checked and their agent inventories sent: the public one unless
+    # this deployment pairs with another (dev or staging Trust, say).
+    trust_api_url: str = PUBLIC_TRUST_API_URL
+
     @field_validator("trust_app_url", mode="before")
     @classmethod
     def _check_trust_app_url(cls, value: object) -> object:
@@ -937,6 +1087,21 @@ class SwitchConfig(BaseSettings):
         if parts.scheme != "https" or not parts.netloc:
             raise ValueError(
                 f"TRUST_APP_URL must be an https:// address, not {value!r}"
+            )
+        return value.strip().rstrip("/")
+
+    @field_validator("trust_api_url", mode="before")
+    @classmethod
+    def _check_trust_api_url(cls, value: object) -> object:
+        # `TRUST_API_URL=` is how an env file leaves it to the default.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return PUBLIC_TRUST_API_URL
+        if not isinstance(value, str):
+            return value
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise ValueError(
+                f"TRUST_API_URL must be an https:// address, not {value!r}"
             )
         return value.strip().rstrip("/")
 
@@ -971,11 +1136,66 @@ class SwitchConfig(BaseSettings):
     @field_validator("gateway_extra_origins")
     @classmethod
     def _check_extra_origins(cls, value: list[str]) -> list[str]:
-        from switch_core.gateway.origin_check import check_extra_origin
-
         if len(value) > 20:
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
+
+    # The largest body an agent may send a plug-in's store through Switch's
+    # relay (`plugins/relay.py`), and the largest answer it passes back: a
+    # design's upload, say. Checked before anything reads the body.
+    plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+
+    # The public address, on a host that is not the dashboard's, at which
+    # Switch serves to browsers the screens of plug-ins it hosts
+    # (`plugins/hosted.py`) and the items of plug-ins whose store it keeps
+    # (`plugins/kept_store.py`): scheme, host and optional port only, https
+    # except on a loopback host, e.g. https://apps.example.com. A host of its
+    # own, because what is served there is code a workspace uploaded, and a
+    # page's reach in a browser is its host. Unset, installing a plug-in with
+    # hosted screens or a kept store is refused. Ignored with the `plugins`
+    # feature flag off.
+    plugin_apps_url: str | None = None
+
+    @field_validator("plugin_apps_url", mode="before")
+    @classmethod
+    def _check_plugin_apps_url(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str):
+            raise ValueError("PLUGIN_APPS_URL is an address")
+        return check_apps_url(value)
+
+    # Hosts callers reach Switch at over TLS that is ended in front of it by
+    # something that sends no forwarded headers Switch trusts (a load
+    # balancer passing plain TCP, a private link, a tailnet proxy): a request
+    # on one looks like plain http here. An address Switch builds for a caller
+    # from the address it reached Switch at (`plugins/relay.py`) uses https on
+    # these hosts. GATEWAY_PUBLIC_URL's host counts when that address is
+    # https. Host names only, e.g. ["switch.private.example.com"].
+    tls_terminated_hosts: list[str] = []
+
+    @field_validator("tls_terminated_hosts")
+    @classmethod
+    def _tls_hosts_are_host_names(cls, value: list[str]) -> list[str]:
+        for host in value:
+            if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+                raise ValueError(
+                    "TLS_TERMINATED_HOSTS lists host names only, such as "
+                    f"switch.example.com; got {host!r}"
+                )
+        return [host.lower() for host in value]
+
+    @property
+    def https_hosts(self) -> frozenset[str]:
+        """The hosts a caller reaches Switch at over https, whatever the
+        request looks like here: TLS_TERMINATED_HOSTS, and GATEWAY_PUBLIC_URL's
+        host when that address is https."""
+        hosts = set(self.tls_terminated_hosts)
+        if self.gateway_public_url:
+            public = urlsplit(self.gateway_public_url)
+            if public.scheme == "https" and public.hostname:
+                hosts.add(public.hostname.lower())
+        return frozenset(hosts)
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own
@@ -1144,6 +1364,94 @@ class SwitchConfig(BaseSettings):
         validation_alias=AliasChoices("request_max_bytes", "request_body_max_bytes"),
     )
 
+    # Central configurable limits for Switch skills (`skill_limits.py`).
+    skill_upload_max_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.upload_max_bytes, ge=1024
+    )
+    skill_max_bytes: int = Field(default=DEFAULT_SKILL_LIMITS.max_skill_bytes, ge=1024)
+    skill_max_file_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_file_bytes, ge=1024
+    )
+    skill_max_total_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_total_bytes, ge=1024
+    )
+    skill_max_extra_files: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_extra_files, ge=0
+    )
+    skill_max_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skills_per_agent, ge=1
+    )
+    skill_max_per_room: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skills_per_room, ge=1
+    )
+    skill_max_room_skills_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_room_skills_per_agent, ge=1
+    )
+    skill_max_skill_rooms_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skill_rooms_per_agent, ge=1
+    )
+    # How many room-skill digests a process keeps (`piece_digests`), so a
+    # skill download reads only the skill asked for. 0 keeps none.
+    skill_piece_digest_cache_entries: int = Field(
+        default=PIECE_DIGEST_CACHE_DEFAULT_ENTRIES, ge=0
+    )
+
+    @property
+    def skill_limits(self) -> SkillLimits:
+        return SkillLimits(
+            upload_max_bytes=self.skill_upload_max_bytes,
+            max_skill_bytes=self.skill_max_bytes,
+            max_file_bytes=self.skill_max_file_bytes,
+            max_total_bytes=self.skill_max_total_bytes,
+            max_extra_files=self.skill_max_extra_files,
+            max_skills_per_agent=self.skill_max_per_agent,
+            max_skills_per_room=self.skill_max_per_room,
+            max_room_skills_per_agent=self.skill_max_room_skills_per_agent,
+            max_skill_rooms_per_agent=self.skill_max_skill_rooms_per_agent,
+        )
+
+    @model_validator(mode="after")
+    def _validate_skill_limits(self) -> "SwitchConfig":
+        check_request_cap = (
+            "skills" in self.feature_flags and self.feature_flags["skills"]
+        ) or "skill_max_total_bytes" in self.model_fields_set
+        self.skill_limits.validate(
+            request_max_bytes=self.request_max_bytes if check_request_cap else None
+        )
+        return self
+
+    # Optional S3 storage for skill file bytes (`skill_storage.py`).
+    skill_storage: Literal["database", "s3"] = "database"
+    skill_s3_bucket: str | None = None
+    skill_s3_prefix: str = ""
+    skill_s3_region: str | None = None
+    skill_s3_endpoint_url: str | None = None
+    skill_s3_allow_insecure_endpoint: bool = False
+    skill_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    skill_s3_kms_key_id: str | None = None
+    skill_s3_cache_max_bytes: int = Field(
+        default=DEFAULT_SKILL_S3_CACHE_MAX_BYTES, ge=0
+    )
+
+    @property
+    def skill_storage_settings(self) -> SkillStorageSettings:
+        return SkillStorageSettings(
+            storage=self.skill_storage,
+            bucket=(self.skill_s3_bucket or "").strip() or None,
+            prefix=(self.skill_s3_prefix or "").strip(),
+            region=(self.skill_s3_region or "").strip() or None,
+            endpoint_url=(self.skill_s3_endpoint_url or "").strip() or None,
+            allow_insecure_endpoint=self.skill_s3_allow_insecure_endpoint,
+            addressing_style=self.skill_s3_addressing_style,
+            kms_key_id=(self.skill_s3_kms_key_id or "").strip() or None,
+            cache_max_bytes=self.skill_s3_cache_max_bytes,
+        )
+
+    @model_validator(mode="after")
+    def _validate_skill_storage(self) -> "SwitchConfig":
+        self.skill_storage_settings.validate()
+        return self
+
     @property
     def upload_max_bytes(self) -> int:
         """The body cap of the two upload routes: the most one post may carry,
@@ -1307,6 +1615,11 @@ class SwitchConfig(BaseSettings):
     # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
     # sends one per agent, which queue.
     gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # While no other caller is waiting, one may run more than its share, up to
+    # this share of the gateway's requests at once (`gateway_requests_at_once`),
+    # so a caller alone on a process isn't slowed for nothing. Well under 1, so
+    # a caller that arrives still finds a turn free: 0.5 of 30 is 15.
+    gateway_caller_burst_share: float = Field(default=0.5, gt=0, le=1)
     # The part of the gateway's share (`gateway_pool_share`) requests with no
     # valid session or cloud controller's bearer may hold at once, however
     # many addresses they come from. Past it they wait their turn and then
@@ -2118,6 +2431,14 @@ class SwitchConfig(BaseSettings):
         return max(1, int(pool * self.gateway_pool_share))
 
     @property
+    def gateway_requests_per_caller_burst(self) -> int:
+        """The most one caller may run while nobody else is waiting."""
+        return max(
+            self.gateway_requests_per_caller,
+            int(self.gateway_requests_at_once * self.gateway_caller_burst_share),
+        )
+
+    @property
     def gateway_anonymous_requests_at_once(self) -> int:
         """Gateway requests without a session a process runs at once
         (`gateway_anonymous_share`)."""
@@ -2164,6 +2485,15 @@ class SwitchConfig(BaseSettings):
                 raise ValueError(
                     f"SERVICE_ACCESS_PROFILES names an invalid profile for {slug}: "
                     f"{profile!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_service_apps_in_review(self) -> "SwitchConfig":
+        for slug in self.service_apps_in_review:
+            if not _SERVICE_SLUG_RE.fullmatch(slug):
+                raise ValueError(
+                    f"SERVICE_APPS_IN_REVIEW names an invalid service: {slug!r}"
                 )
         return self
 
@@ -2246,11 +2576,19 @@ class SwitchConfig(BaseSettings):
                     f"got {self.messaging_public_url!r}."
                 )
             if parts.scheme != "https":
-                raise ValueError(
-                    "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
-                    "register an http redirect or event URL, so an http origin "
-                    f"cannot work, got {self.messaging_public_url!r}."
-                )
+                host = parts.hostname or ""
+                if parts.scheme == "http" and is_loopback_host(host):
+                    logging.getLogger(__name__).warning(
+                        "MESSAGING_PUBLIC_URL is plain HTTP on loopback (%s); "
+                        "intended only for local E2E simulators.",
+                        self.messaging_public_url,
+                    )
+                else:
+                    raise ValueError(
+                        "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
+                        "register an http redirect or event URL, so an http origin "
+                        f"cannot work, got {self.messaging_public_url!r}."
+                    )
         return self
 
     @model_validator(mode="after")

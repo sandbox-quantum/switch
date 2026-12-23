@@ -1,4 +1,6 @@
-import { ApiError, type TenantMembership, fetchSession, login, switchTenant } from "../data/api";
+import type { TenantMembership } from "@switch-console/switch-client/contracts/workspace";
+import { accountClient } from "../data/clients";
+import { ApiError } from "../data/gatewayCall";
 import { clearPendingInvite } from "../data/sessionState";
 
 /** One of the accounts `just seed-dev-roles` makes, one per permission level. */
@@ -40,11 +42,11 @@ export async function signInAs(
 ): Promise<Note | null> {
   // As on signing out: the next account must not inherit an invitation.
   clearPendingInvite();
-  await login(account.email, account.password);
+  await accountClient.login(account.email, account.password);
   if (workspace === null) return null;
   try {
-    const session = await fetchSession();
-    if (session?.tenant?.id !== workspace.id) await switchTenant(workspace.id);
+    const session = await accountClient.session();
+    if (session?.tenant?.id !== workspace.id) await accountClient.switchTenant(workspace.id);
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) {
       return { severity: "info", text: `${account.label} can't open ${workspace.name}.` };

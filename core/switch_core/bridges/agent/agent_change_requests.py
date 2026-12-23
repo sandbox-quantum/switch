@@ -10,7 +10,14 @@ moving its working folder, machine or provider, opening who may address it,
 or new instructions for an agent that skips every permission check once the
 change is made; a new agent with bypass on or a folder other than its
 machine's own workspace for it; and giving another agent its owner's
-connection to a service (`set_agent_service`). It is posted in the room the
+connection to a service (`set_agent_service`); and a rule letting more
+people or agents talk to an agent (`request_agent_rule`), which an agent may
+also ask for itself, as it may ask for settings of its own in one room
+(`request_room_settings`) or everywhere (`request_own_settings`: its model,
+advanced settings and instructions, never what it may do); and making a
+version of a plug-in Switch hosts live (`request_plugin_version_live`),
+which installs or changes a plug-in for the whole workspace and is held
+under the plug-in's name (`plugin_target`), not an agent's. It is posted in the room the
 asking agent is connected to and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
@@ -45,7 +52,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import owner_is_suspended
-from switch_core.addressing import ANY, AddressingPolicy, parse_policy
+from switch_core.addressing import (
+    ANY,
+    AddressingPolicy,
+    AddressingRule,
+    parse_policy,
+)
 from switch_core.agent_display_name import agent_label_with_identifier
 from switch_core.bridges.agent.protocol.agent_core import VALID_AGENT_NAME_RE
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
@@ -68,14 +80,31 @@ from switch_core.clients.agent_admin import (
 )
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
+from switch_core.platform_access import administers_on_record
+from switch_core.plugins.manifest import PluginError
 from switch_core.room_read_only import read_only_state, require_postable
+from switch_core.skill_access import can_read_skill
+from switch_core.skills_service import (
+    AttachAgentNotFound,
+    AttachNotAgentOwner,
+    SharedSkillChangedError,
+    SkillNotReadable,
+    attach_skill_for_user,
+    notify_agent_skills_changed,
+    nudge_after_commit,
+    skill_attach_digest,
+)
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.ui_spec import UI_CONTENT_KEY
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
     from switch_core.ownership import Fence, OwnedKind, Ownership
+    from switch_core.plugins.packages import Brings, GoingLive, PluginPackages
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +118,12 @@ CONFIRM_COMMAND = "agent-change"
 PERMISSION_MODE = "permissionMode"
 BYPASS_PERMISSION_MODE = "bypassPermissions"
 AUTO_PERMISSION_MODE = "auto"
+
+# What a request to make a plug-in's version live is held, and answered,
+# under: `plugin:<slug>`. No agent's name has a colon, so it never takes the
+# place of a change waiting for an agent, the asking one included.
+PLUGIN_TARGET_PREFIX = "plugin:"
+PLUGIN_VERSION_LIVE = "plugin_version_live"
 
 # How much of an agent's text the owner is shown in a request.
 _SHOWN_CHARS = 200
@@ -147,6 +182,12 @@ def again_card(nonce: str) -> dict[str, Any]:
     return _card(nonce, (("again", "Ask again", "primary"),))
 
 
+def plugin_target(slug: str) -> str:
+    """What the request about plug-in `slug` is held under, and what its
+    owner names to answer it: `!agent-change plugin:<slug> confirm`."""
+    return f"{PLUGIN_TARGET_PREFIX}{slug}"
+
+
 def _code(value: object) -> str:
     """`value` as a code span, where no platform resolves a mention or link."""
     return "`" + str(value).replace("`", "'") + "`"
@@ -162,6 +203,15 @@ def _shown(text: object) -> str:
     it can add a line the owner reads as Switch's."""
     line = " ".join(str(text).split())
     return _code(line if len(line) <= _SHOWN_CHARS else line[: _SHOWN_CHARS - 1] + "…")
+
+
+def _shown_path(path: str) -> str:
+    """Like `_shown`, but keeps the tail of long paths so the file name and
+    extension stay visible."""
+    line = " ".join(path.split())
+    return _code(
+        line if len(line) <= _SHOWN_CHARS else "…" + line[-(_SHOWN_CHARS - 1) :]
+    )
 
 
 def _format_resources(resources: Mapping[str, Any]) -> str:
@@ -297,6 +347,30 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
         return
+    if kind == "skill_attach":
+        await _apply_skill_attach(protocol, request, action, tenant_id=tenant_id)
+        return
+    if kind == "addressing_rule":
+        await add_addressing_rule(
+            protocol,
+            agent_id=str(action["agent_id"]),
+            owner_id=request.owner_id,
+            rule=AddressingRule.model_validate(action["rule"]),
+        )
+        return
+    if kind == PLUGIN_VERSION_LIVE:
+        await _apply_plugin_version_live(protocol, request, action, tenant_id=tenant_id)
+        return
+    if kind == "room_settings":
+        agent_id = str(action["agent_id"])
+        async with protocol.session_factory() as session:
+            target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != request.owner_id:
+            raise ValueError(f"Agent not found: {agent_id}")
+        await _room_settings_port(protocol).set_room_settings(
+            tenant_id, agent_id, str(action["room_id"]), action["settings"]
+        )
+        return
     if kind == "agent_change":
         agent_id = str(action["agent_id"])
         changes_data = action.get("changes")
@@ -359,6 +433,63 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
     raise RuntimeError(f"Unknown confirmed change request action kind: {kind!r}")
 
 
+def _room_settings_port(protocol: AgentCore) -> AgentManagementPort:
+    """Agent management, which keeps an agent's settings for one room.
+
+    Raises ValueError, said to the owner, when it is turned off."""
+    port = protocol.management_port() if protocol.management_port is not None else None
+    if port is None:
+        raise ValueError("Nothing was changed: agent management is turned off here.")
+    return port
+
+
+def room_settings_lines(settings: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """What an agent runs with in one room, a line per setting, as a person
+    is shown it; `settings` None is none of its own there."""
+    if not settings:
+        return ("no settings of its own in this room: it runs as it does everywhere",)
+    lines = []
+    if settings.get("model"):
+        lines.append(f"model {_shown(settings['model'])}")
+    if settings.get("advanced_config"):
+        lines.append(_advanced_line(settings["advanced_config"]))
+    if settings.get("instructions"):
+        lines.append(
+            f"instructions added for this room {_shown(settings['instructions'])}"
+        )
+    return tuple(lines)
+
+
+async def add_addressing_rule(
+    protocol: AgentCore, *, agent_id: str, owner_id: str, rule: AddressingRule
+) -> None:
+    """Add `rule` to the rules the agent `agent_id` has now, keeping every
+    one of them; a rule it already has is not added twice.
+
+    Raises ValueError when the agent is no longer `owner_id`'s, or answers
+    anyone already: a rule there would shut out everyone it does not name."""
+    async with protocol.session_factory() as session:
+        target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != owner_id:
+            raise ValueError(f"Agent not found: {agent_id}")
+        policy = parse_policy(target.addressing_policy)
+        if policy.is_open():
+            raise ValueError(
+                f"Nothing was changed: anyone in {target.name}'s rooms can "
+                "already talk to it."
+            )
+        if rule in policy.rules:
+            return
+        await protocol.agent_store.update(
+            session,
+            agent_id,
+            addressing_policy=AddressingPolicy(
+                rules=[*policy.rules, rule]
+            ).model_dump(),
+        )
+        await session.commit()
+
+
 def changed_fields(changes: ManagedAgentChanges) -> tuple[str, ...]:
     """Every field `changes` sets, in a stable order."""
     fields = list(changes.definition_changes())
@@ -397,6 +528,16 @@ def _bypasses_once_made(
         else changes.advanced_config
     )
     return bool(auto_approve) or advanced.get(PERMISSION_MODE) == BYPASS_PERMISSION_MODE
+
+
+def skips_permission_checks(current: Mapping[str, Any]) -> bool:
+    """Whether the agent `current` shows (as
+    `AgentManagementPort.managed_agent` does) skips every permission check:
+    bypass mode on, or the provider's permission mode set to bypass."""
+    return bool(current.get("auto_approve")) or (
+        (current.get("advanced_config") or {}).get(PERMISSION_MODE)
+        == BYPASS_PERMISSION_MODE
+    )
 
 
 def fields_to_confirm(
@@ -472,7 +613,11 @@ def addressing_widens(current: dict[str, Any] | None, choice: str) -> bool:
 def _own_workspace(placement: CheckedPlacement, name: str) -> set[str]:
     """The folder the machine makes for an agent named `name`, written either
     way round, or nothing when the machine has not said where it keeps them."""
-    if placement.workspaces_dir is None:
+    if (
+        placement.workspaces_dir is None
+        or not VALID_AGENT_NAME_RE.match(name)
+        or ".." in name
+    ):
         return set()
     root = placement.workspaces_dir.rstrip("/\\")
     return {f"{root}/{name}", f"{root}\\{name}"}
@@ -718,6 +863,18 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "was created"
     elif kind == "service_grant":
         made = "was given access"
+    elif kind == "skill_attach":
+        made = "has the skill attached"
+    elif kind == "addressing_rule":
+        made = "has the new rule"
+    elif kind == "room_settings":
+        made = "runs with these settings in this room"
+    elif kind == PLUGIN_VERSION_LIVE:
+        action = request.action or {}
+        return (
+            f"✅ **Approved by {approver}** · version {action['version']} of "
+            f"plug-in {_code(action['slug'])} is live"
+        )
     else:
         made = "was changed"
     return f"✅ **Approved by {approver}** · {request.agent_name} {made}"
@@ -909,7 +1066,9 @@ async def hold_change(
             agent_name=target.name,
             agent_id=agent_id,
             asks_to=(
-                "change "
+                "change its own settings everywhere"
+                if caller.id == agent_id
+                else "change "
                 f"**{agent_label_with_identifier(target.display_name, target.name)}**"
             ),
             fields=fields,
@@ -1032,7 +1191,10 @@ async def hold_service_grant(
             agent_name=agent.name,
             agent_id=agent.id,
             asks_to=(
-                f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
+                "use a service itself"
+                if caller.id == agent.id
+                else "give "
+                f"**{agent_label_with_identifier(agent.display_name, agent.name)}** "
                 "access to a service"
             ),
             fields=("service",),
@@ -1049,6 +1211,483 @@ async def hold_service_grant(
             },
         ),
     )
+
+
+async def _apply_skill_attach(
+    protocol: AgentCore,
+    request: ChangeRequest,
+    action: Mapping[str, Any],
+    *,
+    tenant_id: str,
+) -> None:
+    """Confirm and apply a held shared-skill attachment after re-checking
+    ownership, readability, attachment state, and the extra-files digest."""
+    agent_id = str(action["agent_id"])
+    skill_id = str(action["skill_id"])
+    expected_digest = str(action["attach_digest"])
+    expected_files = [str(p) for p in (action.get("files") or ())]
+    skill_store = SkillStore()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != request.owner_id:
+            raise ValueError(
+                f"{_code(request.agent_name)} is no longer {request.owner_name}'s "
+                "agent; nothing was changed."
+            )
+        try:
+            with attributed("agent", person=None):
+                skill, added = await attach_skill_for_user(
+                    session,
+                    user_id=request.owner_id,
+                    agent_id=agent_id,
+                    skill_id=skill_id,
+                    attached_by_kind="agent",
+                    telemetry=protocol.telemetry,
+                    store=skill_store,
+                    expected_digest=expected_digest,
+                )
+        except AttachAgentNotFound as exc:
+            raise ValueError(
+                f"Agent {_code(request.agent_name)} was not found; nothing was changed."
+            ) from exc
+        except AttachNotAgentOwner as exc:
+            raise ValueError(
+                f"{_code(request.agent_name)} is no longer {request.owner_name}'s "
+                "agent; nothing was changed."
+            ) from exc
+        except SkillNotReadable as exc:
+            raise ValueError(
+                "This skill is no longer available to attach; nothing was changed."
+            ) from exc
+        except (KeptCopyNotAttachable, SharedSkillChangedError) as exc:
+            raise ValueError(str(exc)) from exc
+
+        if not added:
+            raise ValueError(
+                f"{_code(target.name)} already has {_shown(skill.slug)} attached; "
+                "nothing was changed."
+            )
+
+        revisions = await notify_agent_skills_changed(session, [target.id])
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=request.owner_id,
+            action=AuditAction.SKILL_ATTACHED_BY_AGENT,
+            target_type="skill",
+            target_id=skill.id,
+            details={
+                "actor_agent_id": request.requested_by_id,
+                "actor_agent_name": str(
+                    action.get("actor_agent_name") or request.requested_by
+                ),
+                "target_agent_id": target.id,
+                "target_agent_name": target.name,
+                "slug": skill.slug,
+                "skill_owner_id": skill.owner_id,
+                "confirmed": True,
+                "files": expected_files,
+            },
+        )
+        await session.commit()
+    if revisions:
+        nudge_after_commit(revisions, tenant_id=tenant_id)
+
+
+async def hold_skill_attach(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    skill_id: str,
+    skill_slug: str,
+    skill_title: str,
+    skill_owner_label: str,
+    has_scripts: bool,
+    files: Sequence[str],
+    attach_digest: str,
+    url: str | None,
+    warning: str | None = None,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, attaching another member's
+    shared skill that has files besides `SKILL.md` to `agent`."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    scripts_note = " (includes scripts)" if has_scripts else ""
+    shown_owner = _shown(skill_owner_label)
+    summary = [
+        f"attach shared skill {_shown(skill_title or skill_slug)} "
+        f"({_shown(skill_slug)}), shared by {shown_owner}{scripts_note} "
+        "(title and file names are another member's text)",
+        f"files besides SKILL.md: {', '.join(_shown_path(p) for p in files)}",
+    ]
+    if url is not None:
+        summary.append(f"review at {url}")
+    if warning is not None:
+        summary.append(warning)
+    summary.append(
+        f"later changes {shown_owner} or their agents save, scripts included, reach "
+        f"{_code(agent.name)} automatically"
+    )
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("skill",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "attach a shared skill to itself"
+                if caller.id == agent.id
+                else "attach a shared skill to "
+                f"**{agent_label_with_identifier(agent.display_name, agent.name)}**"
+            ),
+            fields=("skill",),
+            summary=tuple(summary),
+            before={},
+            apply=None,
+            action={
+                "kind": "skill_attach",
+                "tenant_id": require_tenant_id(),
+                "actor_agent_name": caller.display_name or caller.name,
+                "agent_id": agent.id,
+                "skill_id": skill_id,
+                "files": list(files),
+                "attach_digest": attach_digest,
+            },
+        ),
+    )
+
+
+async def hold_addressing_rule(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    rule: AddressingRule,
+    who: Sequence[str],
+    where: str,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, adding `rule` to who may
+    talk to `agent`, and return what the asking agent is told. `who` names
+    the people and agents it lets in (empty for anyone) and `where` says the
+    rooms, both in words for the notice."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    itself = caller.id == agent.id
+    label = agent_label_with_identifier(agent.display_name, agent.name)
+    subjects = ", ".join(_shown(name) for name in who) if who else "anyone"
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("addressing_rule",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "let more people or agents talk to it"
+                if itself
+                else f"let more people or agents talk to **{label}**"
+            ),
+            fields=("addressing_rule",),
+            summary=(
+                f"let {subjects} talk to it {where}",
+                "its other rules stay as they are",
+            ),
+            before={},
+            apply=None,
+            action={
+                "kind": "addressing_rule",
+                "tenant_id": require_tenant_id(),
+                "agent_id": agent.id,
+                "rule": rule.model_dump(),
+            },
+        ),
+    )
+
+
+async def hold_room_settings(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    settings: Mapping[str, Any] | None,
+    was: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, `agent` running in that
+    room with `settings` (None: as it does everywhere) in place of `was`, the
+    ones it has there now, and return what the asking agent is told."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    label = agent_label_with_identifier(agent.display_name, agent.name)
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("room_settings",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "change its own settings in this room"
+                if caller.id == agent.id
+                else f"change **{label}**'s settings in this room"
+            ),
+            fields=("room_settings",),
+            summary=(
+                *room_settings_lines(settings),
+                "only in this room; its settings everywhere else stay as they are",
+            ),
+            before={},
+            apply=None,
+            action={
+                "kind": "room_settings",
+                "tenant_id": require_tenant_id(),
+                "agent_id": agent.id,
+                "room_id": room_id,
+                "settings": dict(settings) if settings is not None else None,
+                "was": dict(was) if was is not None else None,
+            },
+        ),
+    )
+
+
+def _packages(protocol: AgentCore) -> PluginPackages:
+    """The packages of plug-ins Switch hosts.
+
+    Raises ValueError, said to the owner, when plug-ins are not set up."""
+    if protocol.plugin_packages is None or protocol.plugins is None:
+        raise ValueError("Nothing was changed: plug-ins are not set up on this server.")
+    return protocol.plugin_packages
+
+
+def _names(names: Sequence[str]) -> str:
+    return ", ".join(_shown(name) for name in names)
+
+
+def _added_and_removed(what: str, new: Sequence[str], was: Sequence[str]) -> list[str]:
+    added = [name for name in new if name not in was]
+    removed = [name for name in was if name not in new]
+    lines = []
+    if added:
+        lines.append(f"adds {what} {_names(added)}")
+    if removed:
+        lines.append(f"removes {what} {_names(removed)}")
+    return lines
+
+
+def _store_line(brings: Brings) -> str:
+    if brings.kept:
+        return "Switch keeps its items"
+    if brings.store_url is not None:
+        return f"its items are kept in its own store at {_shown(brings.store_url)}"
+    return "it keeps no items"
+
+
+def _screens_line(brings: Brings) -> str:
+    return (
+        "Switch hosts its screens"
+        if brings.hosted
+        else "its screens are not hosted by Switch"
+    )
+
+
+def plugin_change_lines(brings: Brings, installed: Brings | None) -> tuple[str, ...]:
+    """What a version's manifest changes against the installed plug-in, a
+    line per change, as the owner is shown it; against no plug-in
+    (`installed` None), what it brings."""
+    if installed is None:
+        lines = [
+            f"{what} {_names(names)}"
+            for what, names in (
+                ("item types", brings.item_types),
+                ("room kinds", brings.room_kinds),
+                ("actions", brings.actions),
+            )
+            if names
+        ]
+        return (*lines, _screens_line(brings), _store_line(brings))
+    lines = [
+        *_added_and_removed("item types", brings.item_types, installed.item_types),
+        *_added_and_removed("room kinds", brings.room_kinds, installed.room_kinds),
+        *_added_and_removed("actions", brings.actions, installed.actions),
+    ]
+    if brings.hosted != installed.hosted:
+        lines.append(_screens_line(brings))
+    if (brings.kept, brings.store_url) != (installed.kept, installed.store_url):
+        lines.append(f"{_store_line(brings)} (was: {_store_line(installed)})")
+    if not lines:
+        lines.append(
+            "its item types, room kinds, actions and store stay as they are; "
+            "names, instructions or settings in its manifest may differ"
+        )
+    return tuple(lines)
+
+
+def _plugin_live_lines(going: GoingLive) -> tuple[str, ...]:
+    version = going.version
+    lines = [
+        f"version {version.version}, published by {_shown(version.published_by_name)}"
+        + (f": {_shown(version.note)}" if version.note else ", with no note"),
+        "installs the plug-in for the whole workspace: it is not installed yet"
+        if going.installed is None
+        else f"takes over from version {going.live_version}, the one live"
+        if going.live_version is not None
+        else "the plug-in is installed with no version live",
+        *plugin_change_lines(going.brings, going.installed),
+    ]
+    had_store = going.installed is not None and (
+        going.installed.kept or going.installed.store_url is not None
+    )
+    if going.brings.store_url is not None and not had_store:
+        lines.append(
+            "its store gets a secret, which is not shown in this room: an "
+            "admin gets a new one from the plug-in's page in the dashboard"
+        )
+    return tuple(lines)
+
+
+async def _plugin_live_refusal(
+    session: AsyncSession,
+    packages: PluginPackages,
+    action: Mapping[str, Any],
+) -> str | None:
+    """Why the held request to make a plug-in's version live would no longer
+    do what its owner was shown, or None: the version is gone, or the plug-in
+    was installed, removed or given another live version since."""
+    slug, version = str(action["slug"]), int(action["version"])
+    try:
+        going = await packages.going_live(session, slug, version)
+    except PluginError as error:
+        return error.message.rstrip(".")
+    if (going.installed is not None, going.live_version) != (
+        bool(action["installed_was"]),
+        action["live_was"],
+    ):
+        return (
+            f"plug-in {_code(slug)} has changed since this was asked for, so "
+            "it would not do what you were shown"
+        )
+    return None
+
+
+async def _apply_plugin_version_live(
+    protocol: AgentCore,
+    request: ChangeRequest,
+    action: Mapping[str, Any],
+    *,
+    tenant_id: str,
+) -> None:
+    """Make the held version live once its owner confirmed, if the owner
+    still administers the workspace and the plug-in is as they were shown
+    it. A secret an install makes is not posted anywhere."""
+    packages = _packages(protocol)
+    slug, version = str(action["slug"]), int(action["version"])
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        owner = await session.get(User, request.owner_id)
+        if owner is None or not await administers_on_record(
+            session,
+            protocol.session_factory,
+            protocol.user_store,
+            owner,
+            target_type="plugin",
+            target_id=slug,
+            details={"event": PLUGIN_VERSION_LIVE, "version": version},
+        ):
+            raise ValueError(
+                f"Nothing was changed: {request.owner_name} no longer "
+                "administers this workspace, and only a workspace admin makes "
+                "a plug-in's version live."
+            )
+        stale = await _plugin_live_refusal(session, packages, action)
+        if stale is not None:
+            raise ValueError(f"Nothing was changed: {stale}. Ask the agent again.")
+        try:
+            await packages.make_live(session, slug, version, changed_by=owner.id)
+        except PluginError as error:
+            raise ValueError(f"Nothing was changed: {error.message}") from error
+        await session.commit()
+    assert protocol.plugins is not None
+    protocol.plugins.written()
+
+
+async def hold_plugin_version_live(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    going: GoingLive,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, making the version
+    `going` describes live, and return what the asking agent is told. It is
+    held under the plug-in (`plugin_target`), so it waits beside any change
+    to the asking agent itself."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    version = going.version
+    result = await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=(PLUGIN_VERSION_LIVE,),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=plugin_target(version.slug),
+            agent_id=caller.id,
+            asks_to=(
+                f"install plug-in {_code(version.slug)} for this workspace"
+                if going.installed is None
+                else f"make version {version.version} of plug-in "
+                f"{_code(version.slug)} live"
+            ),
+            fields=(PLUGIN_VERSION_LIVE,),
+            summary=_plugin_live_lines(going),
+            before={},
+            apply=None,
+            action={
+                "kind": PLUGIN_VERSION_LIVE,
+                "tenant_id": require_tenant_id(),
+                "slug": version.slug,
+                "version": version.version,
+                "installed_was": going.installed is not None,
+                "live_was": going.live_version,
+            },
+        ),
+    )
+    return {**result, "plugin": version.slug, "version": version.version}
 
 
 def _admin(protocol: AgentCore, tenant_id: str) -> SystemActor | None:
@@ -1184,7 +1823,7 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
     owner, the agent that asked or the agent it changes is suspended or gone,
     an agent it would create has a taken name, an agent it changes or gives
     a service to is no longer the owner's, or one it changes no longer has
-    the values it was asked about (`before`)."""
+    the values it was asked about (`before`, or the room settings it had)."""
     action = request.action or {}
     kind = action.get("kind")
     async with protocol.session_factory() as session:
@@ -1206,8 +1845,64 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
             if request.agent_id is not None
             else None
         )
+    if kind == PLUGIN_VERSION_LIVE:
+        if target is None or target.owner_id != request.owner_id:
+            return (
+                f"{_code(request.requested_by)}, which asked for it, is no "
+                f"longer {request.owner_name}'s agent"
+            )
+        if protocol.plugin_packages is None:
+            return "plug-ins are not set up on this server"
+        async with protocol.session_factory() as session:
+            return await _plugin_live_refusal(session, protocol.plugin_packages, action)
     if target is None or target.owner_id != request.owner_id:
         return f"{_code(request.agent_name)} is no longer {request.owner_name}'s agent"
+    if kind == "room_settings":
+        port = (
+            protocol.management_port() if protocol.management_port is not None else None
+        )
+        if port is None:
+            return "agent management is turned off"
+        now_in_room = await port.room_settings(
+            require_tenant_id(), target.id, str(action["room_id"])
+        )
+        if now_in_room != action.get("was"):
+            return (
+                f"{_code(request.agent_name)}'s settings in this room have changed "
+                "since it was asked for, so it would not do what you were shown"
+            )
+        return None
+    if kind == "skill_attach":
+        skill_id = str(action["skill_id"])
+        expected_digest = str(action["attach_digest"])
+        skill_tenant_id = str(action.get("tenant_id") or require_tenant_id())
+        skill_store = SkillStore()
+        async with tenant_session(protocol.session_factory, skill_tenant_id) as session:
+            sharing_on = await skill_store.sharing_on(session)
+            skill = await skill_store.get(session, skill_id)
+            if skill is None or not can_read_skill(
+                skill, request.owner_id, sharing_on=sharing_on
+            ):
+                return "this skill is no longer available to attach"
+            existing = await skill_store.list_agent_skills(
+                session, target.id, sharing_on=True
+            )
+            if any(s.id == skill.id for s in existing):
+                return f"{_code(request.agent_name)} already has this skill attached"
+            bundle = await skill_store.load_bundle(session, skill)
+            current_digest = skill_attach_digest(
+                slug=skill.slug,
+                title=skill.title,
+                description=skill.description,
+                content=bundle.content,
+                files=bundle.files,
+            )
+            if current_digest != expected_digest:
+                return (
+                    "this shared skill has changed since it was asked for, "
+                    "so it would not attach what you were shown"
+                )
+        return None
     if kind != "agent_change":
         return None
     changes = (

@@ -33,6 +33,8 @@ export { ClaudeAdapter, createClaudeAdapter } from './claude/claude-adapter';
 export type {
   ApprovalDecision,
   ApprovalOption,
+  Compaction,
+  ContextFill,
   ItemStatus,
   ItemType,
   ProviderItem,
@@ -51,6 +53,9 @@ export { createOpencodeAdapter, OpencodeAdapter } from './opencode/opencode-adap
 export type { OpencodeSkill } from './opencode/server';
 export type { CodexAdapterOptions } from './codex/codex-adapter';
 export { CodexAdapter, createCodexAdapter } from './codex/codex-adapter';
+export type { MuseAdapterOptions } from './muse/muse-adapter';
+export { createMuseAdapter, MUSE_BASE_URL_ENV, MuseAdapter } from './muse/muse-adapter';
+export { checkMuseSignIn, MUSE_LOGIN, museAuthFilePath, museConfigDir } from './muse/sign-in';
 export type { PiAdapterOptions } from './pi/pi-adapter';
 export { createPiAdapter, PiAdapter } from './pi/pi-adapter';
 export { AcpAdapter, createAcpAdapter } from './acp/acp-adapter';
@@ -66,21 +71,65 @@ export type {
   AcpSignInInput,
 } from './acp/hooks';
 export { antigravityAcp, createAntigravityAdapter } from './antigravity/antigravity-adapter';
+export {
+  ANTIGRAVITY_GATEWAY_CHECKED_WITH,
+  ANTIGRAVITY_GATEWAY_MODELS,
+  ANTIGRAVITY_GATEWAY_TIERS,
+  antigravityGatewayEnvironment,
+  onAntigravityGateway,
+} from './antigravity/gateway';
 export { cursorAcp, createCursorAdapter } from './cursor/cursor-adapter';
 export {
   createDeepseekHarnessAdapter,
   deepseekHarnessAcp,
   DSH_GATE_VERSIONS,
 } from './deepseek-harness/deepseek-harness-acp';
+export { dshGatewayEnvironment } from './deepseek-harness/login-route';
 export { droidAcp, createDroidAdapter } from './droid/droid-adapter';
 export { gooseAcp, createGooseAdapter } from './goose/goose-adapter';
 export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';
-export { qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
+export { QWEN_KEPT_SUBSCRIPTION_ENV, qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
 export { clineAcp, createClineAdapter } from './cline/cline-adapter';
 export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
+export { createHermesAdapter, hermesAcp } from './hermes/hermes-acp';
 export { ChatProjector } from './session-v1/chat-projector';
 export { EventOutbox } from './session-v1/event-outbox';
 export { HostConnection } from './host/client';
+export {
+  buildFallbackSkillsContext,
+  isSafeSkillFilePath,
+  managedSkillSchema,
+  parseSkillDescription,
+  prepareClaudeSkillsPlugin,
+  removeClaudeSkillsPlugin,
+  writeSkillBundle,
+} from './host/managed-skills';
+export type { ManagedSkill } from './host/managed-skills';
+export {
+  isPieceDigest,
+  pieceDigest,
+  pieceOf,
+  pieceSize,
+  prunePieces,
+  readPiece,
+  SKILL_PIECE_MAX_BYTES,
+  SKILL_PIECES_DIR,
+  skillIndexSchema,
+  skillOfPiece,
+  verifiedPieces,
+  writePiece,
+} from './host/skill-pieces';
+export type { SkillIndex, SkillPiece, SkillRef } from './host/skill-pieces';
+export {
+  readSkillIndexFile,
+  SKILL_INDEX_FILE,
+  skillIndexFileState,
+  splitSkillIndex,
+  stageSkillIndexFile,
+  withSkillIndexFile,
+  writeSkillIndexFile,
+} from './host/skill-index-file';
+export type { SkillIndexFile, StagedSkillIndex } from './host/skill-index-file';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';
@@ -95,6 +144,7 @@ export {
   sessionsBaseIn,
   sharedSessionRoot,
 } from './host/launch';
+export { SESSION_OWNER_FILE, writeSessionOwner } from './host/session-owner';
 export type { Supervision } from './host/launch';
 export { commandLineNames, killProcessTree, processCommandLine } from './host/process-fence';
 export { execProvider, findOnPath, spawnProvider, stopProvider } from './provider-process';
@@ -154,6 +204,7 @@ export {
   openSwitchStream,
   runAgentHost,
 } from './host/agent-host';
+export { type SecretOpener, secretScopeSchema } from './host/agent-secrets';
 export {
   HUB_CLOSE,
   HUB_PATH,
@@ -165,7 +216,7 @@ export {
   REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
-export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';
+export { FileTooLargeError, parseUntrustedJson, readUntrusted } from './host/untrusted-file';
 export {
   bundleIdentity,
   recordWatcherHealth,
@@ -195,6 +246,12 @@ export {
 } from './host/provider-login';
 export { clearHostedProvider, materializeHostedProvider } from './host/hosted-provider';
 export {
+  copilotLoginCredential,
+  type CopilotLogin,
+  gheHost,
+  parseCopilotLogin,
+} from './copilot/ghe-host';
+export {
   generateSealingKeyPair,
   openProviderLogin,
   type ProviderLogin,
@@ -208,6 +265,31 @@ export {
   type SealingKeyPair,
 } from './sealed-login';
 export {
+  MAX_SECRET_CIPHERTEXT_BYTES,
+  MAX_SECRET_VALUE_BYTES,
+  openAgentSecret,
+  recordSecretCheck,
+  SECRET_OFFLINE_GRACE_MS,
+  type SecretDelivery,
+  type SecretInstant,
+  secretInstantNow,
+  type SecretLease,
+  secretLeaseEnded,
+  type SecretScope,
+  sealAgentSecret,
+  secretNameProblem,
+  validateSecretScope,
+} from './sealed-secret';
+export {
+  createSessionSecretsDir,
+  removeSessionSecretFile,
+  removeSessionSecrets,
+  sessionSecretsBase,
+  sessionSecretsDir,
+  sweepSessionSecrets,
+  writeSessionSecretFile,
+} from './host/session-secret-files';
+export {
   type GoogleCredentials,
   googleCredentialsSchema,
   parseGoogleCredentials,
@@ -219,6 +301,25 @@ export {
   vertexLoginCredential,
   vertexLoginSchema,
 } from './vertex-login';
+export {
+  type BedrockLogin,
+  bedrockLoginCredential,
+  bedrockLoginSchema,
+  bedrockModelBoxRefusal,
+  isApplicationProfileArn,
+  parseBedrockLogin,
+} from './bedrock-login';
+export { expiryWords, givenLoginExpiry } from './login-expiry';
+export {
+  MODEL_PROVIDERS,
+  type ModelKeyLogin,
+  modelKeyLoginCredential,
+  modelKeyRefusal,
+  type ModelKeySupport,
+  type ModelProvider,
+  modelProviderLabel,
+  parseModelKeyLogin,
+} from './model-key-login';
 export { cliToolsBase, readCliToolStatuses } from './host/cli-binaries';
 export {
   SessionHostFailedError,
@@ -236,9 +337,14 @@ export {
 
 export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
-export type { SharedHostConfig } from './host/shared-config';
+export type { RoomDefinition, SharedHostConfig } from './host/shared-config';
 
-export { loginCommandOf, providerReadinessSchema } from './readiness';
+export {
+  consoleLoginCommandOf,
+  loginCommandOf,
+  providerReadinessSchema,
+  worthTrying,
+} from './readiness';
 export { isSafeId, safeId } from './safe-id';
 export {
   cliConversationListSchema,
@@ -253,16 +359,62 @@ export {
   MAX_SESSIONS_PER_REQUEST,
 } from './host/cli-conversations';
 export { verifyClaudeSignIn } from './claude/sign-in';
+export {
+  AI_PROVIDERS_LINK,
+  AI_PROVIDERS_PAGE,
+  notSignedInForRoom,
+  notSignedInOnCloud,
+  providerName,
+  SIGN_IN_ON_CLOUD,
+  withoutTerminalCodes,
+} from './sign-in-guidance';
 export type { ProviderReadiness, SignInCheckInput } from './readiness';
 export {
   acpProviderRuntime,
   isProviderRuntime,
   PROVIDER_RUNTIMES,
+  providerAgentEnvironment,
   providerRuntime,
   providerRuntimeIds,
   providerUnsupportedReason,
+  withSelfUpdateOff,
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
+export {
+  boxLoginMode,
+  boxLoginRefusal,
+  claudeBedrockEnvironment,
+  gooseCallsMantle,
+  FLAGGED_LOGIN_KINDS,
+  type FlaggedLoginKinds,
+  piChatgptGatewayEnvironment,
+  piOpenCodeGoEnvironment,
+  flaggedLogin,
+  keepsSignInFiles,
+  loginVariables,
+  mantleModelId,
+  qwenMantleModel,
+  supportWire,
+  GIVEN_LOGIN_KINDS,
+  GIVEN_LOGIN_VARIABLES,
+  type GatewayModelKey,
+  type GivenLoginKind,
+  type ProviderBox,
+  type ProviderSupport,
+} from './providers/support';
+export { bedrockGeography, defaultModel } from './providers/default-models';
+export { openCodeModelKeyAuth, openCodeModelKeyProviderOf } from './opencode/model-key';
+export {
+  CLINE_GATEWAY_SETTINGS,
+  clineChatgptGatewayEnvironment,
+  writeClineGatewaySettings,
+} from './cline/gateway-settings';
+export { prepareJunieGatewayHome } from './junie/gateway-profile';
+export {
+  JUNIE_SERVICE_ACCOUNT_VARIABLES,
+  junieServiceAccountCredential,
+  parseJunieServiceAccount,
+} from './junie/service-account';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

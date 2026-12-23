@@ -290,6 +290,14 @@ class _RecordingObserver:
         self.observed.append(message)
 
 
+class _NoPlatforms:
+    """The collaboration lifecycle with no messaging platform registered, so
+    no chat on any bridge is carried here."""
+
+    def adapter_class(self, bridge_type: str) -> None:
+        return None
+
+
 def _chat_service(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -316,7 +324,7 @@ def _chat_service(
         room_store=room_store,
         agent_store=AgentStore(),
         client_lifecycle=lifecycle,  # type: ignore[arg-type]
-        collab_lifecycle=None,  # type: ignore[arg-type]
+        collab_lifecycle=_NoPlatforms(),  # type: ignore[arg-type]
         collab_bridge_store=CollaborationBridgeStore(),
         resource_service=None,  # type: ignore[arg-type]
         session_factory=session_factory,
@@ -333,6 +341,7 @@ def _chat_service(
         user_store=UserStore(),
         message_store=_MESSAGE_STORE,
         router=message_router,
+        collab_lifecycle=None,  # type: ignore[arg-type]
         media_store=MediaStore(),
         usage_store=UsageStore(),
         id_server_name="switch.test",

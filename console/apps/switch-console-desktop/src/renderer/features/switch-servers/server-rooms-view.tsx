@@ -38,7 +38,11 @@ import {
 import { ServerSectionTitlebar } from './server-section-titlebar';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
-import { useListedRoomsInWorkspace, useReadableRoomsInWorkspace } from './use-listed-rooms';
+import {
+  isYourRoom,
+  useListedRoomsInWorkspace,
+  useReadableRoomsInWorkspace,
+} from './use-listed-rooms';
 
 function useServerId(): string {
   return useParams('serverRooms').params.serverId;
@@ -89,14 +93,18 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
   // On a server Console runs, the sidebar lists every room, so only the
   // server's word says which are yours. Elsewhere what the sidebar lists as
   // yours counts too, for a server that does not say.
-  const listedIds = server?.managed ? undefined : new Set(listed.map((room) => room.id));
+  const listedIds = server?.managed
+    ? undefined
+    : new Set(listed.filter((room) => isYourRoom(room.id)).map((room) => room.id));
 
   // Archived rooms in a messaging app come from the server; archived group
   // chats from the chats list, which follows the active workspace.
   const archivedRoomsQuery = useQuery({
     queryKey: ['archived-rooms', workspaceId],
     queryFn: async () => {
-      const found = await rpc.workspaces.listArchivedRooms({ workspaceId: workspaceId as string });
+      const found = await rpc.workspaces.listArchivedRooms({
+        workspaceId: workspaceId as string,
+      });
       switchRoomsStore.noteRooms(workspaceId as string, found);
       return found.filter((room) => !room.isConsoleChat);
     },
@@ -167,7 +175,9 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
         });
         // The room's page reads its detail from the cache: give it the answer, as its own Archive does.
         queryClient.setQueryData(roomDetailKey(workspaceId, card.id), updated);
-        await queryClient.invalidateQueries({ queryKey: ['archived-rooms', workspaceId] });
+        await queryClient.invalidateQueries({
+          queryKey: ['archived-rooms', workspaceId],
+        });
         await switchRoomsStore.refreshRoomState();
       }
       void refreshSidebarRoomState(true);
@@ -251,7 +261,10 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
                   label="Group"
                   anyLabel="Any group"
                   value={filter.groupId}
-                  options={groups.map((group) => ({ value: group.id, label: group.name }))}
+                  options={groups.map((group) => ({
+                    value: group.id,
+                    label: group.name,
+                  }))}
                   onChange={(groupId) => setFilter({ ...filter, groupId })}
                 />
                 <SegmentedControl
@@ -276,7 +289,12 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
               <p className="py-2 text-sm text-foreground-muted">Loading archived rooms…</p>
             ) : archivedError ? null : (
               <p className="py-2 text-sm text-foreground-muted">
-                {emptyText({ rooms: cards.length, scope, state, query: filter.query })}
+                {emptyText({
+                  rooms: cards.length,
+                  scope,
+                  state,
+                  query: filter.query,
+                })}
               </p>
             )
           ) : (

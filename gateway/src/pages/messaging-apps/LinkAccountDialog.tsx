@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SCREEN_READER_ONLY } from "../../components/screenReaderOnly";
-import type { BridgeDetail, LinkCode } from "../../data/api";
+import type { BridgeDetail, LinkCode } from "@switch-console/switch-client/contracts/messaging";
 import { platformLabel } from "../../theme/format";
 import AccountSearch from "./AccountSearch";
 import BuddyInAppButton, { useBuddyInApp } from "./BuddyInAppButton";
@@ -310,7 +310,7 @@ function LinkSucceeded({
     lead.current?.focus();
   }, []);
   return (
-    <Stack spacing={2} alignItems="center" sx={{ py: 2, textAlign: "center" }} data-testid="link-succeeded">
+    <Stack spacing={2} data-testid="link-succeeded" sx={{ alignItems: "center", py: 2, textAlign: "center" }}>
       <Box
         sx={{
           display: "flex",
@@ -328,7 +328,7 @@ function LinkSucceeded({
       <Typography ref={lead} tabIndex={-1} variant="body1" sx={{ outline: "none", fontWeight: 600 }}>
         {text}
       </Typography>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         {detail}
       </Typography>
       {/* The buddy is the way on where it can go to the app; the dialog's corner still closes it. */}

@@ -2,10 +2,9 @@ import { Alert, Box, CircularProgress, Tab, Tabs, Typography } from "@mui/materi
 import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
-import { fetchCurrentOrganization, fetchOrganizationServices } from "../../../data/api";
+import { workspaceClient } from "../../../data/clients";
 import { useConnectorApps } from "../../../data/hooks";
 import { useLoad } from "../../workspace/useLoad";
-import { GitHubManifestReturn } from "../../connector-apps/GitHubManifest";
 import AppsTab from "./AppsTab";
 import ConnectorsTab from "./ConnectorsTab";
 
@@ -33,9 +32,9 @@ export default function OrganizationConnectorsSettings() {
   const openApp = params.get("app");
   const setupFor = params.get("setup");
 
-  const loadServices = useCallback(() => fetchOrganizationServices(), []);
+  const loadServices = useCallback(() => workspaceClient.organizationServices(), []);
   const services = useLoad(loadServices);
-  const loadOrganization = useCallback(() => fetchCurrentOrganization(), []);
+  const loadOrganization = useCallback(() => workspaceClient.currentOrganization(), []);
   const organization = useLoad(loadOrganization);
   const apps = useConnectorApps("organization");
   const [toast, setToast] = useState<string | null>(null);
@@ -50,8 +49,6 @@ export default function OrganizationConnectorsSettings() {
     },
     [refetchServices, refetchApps],
   );
-
-  const reread = useCallback(() => changed(null), [changed]);
 
   const setupOpened = useCallback(
     () =>
@@ -114,7 +111,6 @@ export default function OrganizationConnectorsSettings() {
           onChanged={changed}
         />
       )}
-      <GitHubManifestReturn scope="organization" onSaved={reread} />
       <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
     </Box>
   );

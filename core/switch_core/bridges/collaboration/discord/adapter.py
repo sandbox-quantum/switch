@@ -15,6 +15,7 @@ from collections.abc import (
     Coroutine,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextvars import ContextVar
 from dataclasses import replace
@@ -27,10 +28,10 @@ import discord
 import httpx
 from discord import app_commands
 from discord.http import Route
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, SecretStr, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from switch_core.agent_display_name import AI_AGENT_LABEL, with_ai_agent_label
+from switch_core.agent_secrets.forms import ANSWER_ACTION
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
@@ -73,7 +74,6 @@ from switch_core.bridges.collaboration.discord.slash import (
     slash_forms_in,
 )
 from switch_core.bridges.collaboration.discord.ui_embeds import (
-    parse_card_custom_id,
     settled_notice,
     ui_spec_to_message,
 )
@@ -97,22 +97,28 @@ from switch_core.bridges.collaboration.models import (
     InboundCommand,
     InboundInteraction,
     InboundMessage,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    SecretForm,
     error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
+    OPTION_PRESS_PREFIX,
     PICKS_ACTION,
     Control,
     Drawn,
+    numbered_label,
     offered_controls,
     offered_picks,
+    option_press_id,
+    parse_option_press_id,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
@@ -135,12 +141,44 @@ from switch_core.room_wide_mention import (
     defuse_mass_mention_words_in_prose,
 )
 from switch_core.sessions.contract import TURN_ENDED
-from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
+from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec, parse_button_press_id
 
 logger = logging.getLogger(__name__)
 
 # Where Discord serves a message's files from.
 _DISCORD_FILE_DOMAINS = ("discordapp.com", "discordapp.net")
+_DISCORD_FILE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+
+
+def _is_discord_file_url(url: str) -> bool:
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    raw_host = (parts.hostname or "").lower()
+    host = raw_host.rstrip(".")
+    if (
+        parts.scheme != "https"
+        or not host
+        or raw_host.startswith(".")
+        or ".." in raw_host
+        or port not in (None, 443)
+        or "@" in parts.netloc
+        or parts.username is not None
+        or parts.password is not None
+        or not _DISCORD_FILE_HOST_RE.fullmatch(host)
+    ):
+        return False
+    return any(
+        host == domain or host.endswith(f".{domain}")
+        for domain in _DISCORD_FILE_DOMAINS
+    )
+
 
 # Webhook minted by the bridge in each channel it posts to; agents share it
 # via per-message username/avatar overrides.
@@ -199,6 +237,11 @@ _UNKNOWN_MESSAGE_CODE = 10008
 # other two say the conversation could not be found, which is the bot's problem
 # and not the reader's.
 _UNKNOWN_MEMBER_CODE = 10007
+# A press Discord no longer holds open: it expired, or was already answered.
+_PRESS_GONE_CODES = frozenset({10062, 40060})
+_ACK_WINDOW_SECONDS = 3.0
+# Discord's code for a file over the server's upload limit.
+_FILE_TOO_LARGE_CODE = 40005
 
 # Lining a room up with its channel. A guild bigger than this is never read
 # whole: only the people its rooms already have are checked, as without the
@@ -248,10 +291,10 @@ _ZERO_WIDTH_SPACE = "\u200b"
 # for; the limit stops a busy channel turning one lookup into a history crawl.
 _RECOVERY_SKEW = timedelta(seconds=30)
 
-# What a press hands back, and what it may cost. Discord allows 100 characters
-# in a component's id and 80 on its label; the label's budget is what is left
-# once the option's number and its separator are in front of it.
-_CUSTOM_ID_PREFIX = "sw"
+# What a press may cost. Discord allows 100 characters in a component's id
+# (`option_press_id` for a card's option) and 80 on its label; the label's
+# budget is what is left once the option's number and its separator are in
+# front of it.
 _MAX_CUSTOM_ID = 100
 _MAX_BUTTON_LABEL = 76
 
@@ -366,6 +409,32 @@ def _quiet(content: RichContent) -> bool:
 _PROMPT_PREFIX = "swlnk"
 
 
+# How long after a channel appears to the bot Switch takes it as added there.
+# A channel Switch creates for a room appears to the bot before the room is
+# recorded against it; by the time this has passed it is, and the join finds
+# the room there rather than making a second one.
+SWITCH_ADDED_GRACE_SECONDS = 10.0
+
+
+def bot_can_post(channel: Any) -> bool:
+    """Whether the bot can see and post in this guild text channel, as its
+    roles and the channel's overwrites have it."""
+    guild = getattr(channel, "guild", None)
+    me = getattr(guild, "me", None)
+    if me is None or not isinstance(channel, discord.TextChannel):
+        return False
+    permissions = channel.permissions_for(me)
+    return bool(permissions.view_channel and permissions.send_messages)
+
+
+def opened_to_bot(
+    before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
+) -> bool:
+    """Whether a change to a channel let the bot into it: a private channel
+    someone added Switch to."""
+    return not bot_can_post(before) and bot_can_post(after)
+
+
 def _channel_creation_refused(
     error: discord.HTTPException, channel_name: str
 ) -> BridgeOperationError:
@@ -426,23 +495,19 @@ def _private_chat_member_refused(
     return BridgeOperationError(f"{prefix}.")
 
 
-def _custom_id(token: str, position: int) -> str:
-    return f"{_CUSTOM_ID_PREFIX}:{token}:{position}"
-
-
 # A menu's id ends in a word where a button's ends in its position, so neither
 # reads as the other.
 _PICKS_SUFFIX = "picks"
 
 
 def _picks_id(token: str) -> str:
-    return f"{_CUSTOM_ID_PREFIX}:{token}:{_PICKS_SUFFIX}"
+    return f"{OPTION_PRESS_PREFIX}:{token}:{_PICKS_SUFFIX}"
 
 
 def _parse_picks_id(custom_id: str) -> str | None:
     """The card a menu's answer names, or None if it is not one of ours."""
     parts = custom_id.split(":")
-    if len(parts) != 3 or parts[0] != _CUSTOM_ID_PREFIX:
+    if len(parts) != 3 or parts[0] != OPTION_PRESS_PREFIX:
         return None
     if parts[2] != _PICKS_SUFFIX or not parts[1]:
         return None
@@ -457,7 +522,7 @@ def _parse_prompt_id(custom_id: str) -> tuple[int, str, int] | None:
     """The server, prompt and button a press on a link prompt names, or None
     if it is not one.
 
-    Read as strictly as `_parse_custom_id`, and trusted no further: the server
+    Read as strictly as `parse_option_press_id`, and trusted no further: the server
     only decides which bridge is asked, and the token is resolved against the
     stored request there, from the account Discord says pressed it.
     """
@@ -480,6 +545,29 @@ def prompt_guild(custom_id: str) -> int | None:
     return None if prompt is None else prompt[0]
 
 
+def edit_author_id(payload: discord.RawMessageUpdateEvent) -> int | None:
+    """The author id of a raw message update, from its updated message, cached
+    message, or raw gateway payload, or None when the update carries none."""
+    for candidate in (
+        getattr(payload, "message", None),
+        getattr(payload, "cached_message", None),
+    ):
+        author = getattr(candidate, "author", None)
+        author_id = getattr(author, "id", None)
+        if isinstance(author_id, int):
+            return author_id
+    data = getattr(payload, "data", None)
+    if isinstance(data, Mapping):
+        raw_author = data.get("author")
+        if isinstance(raw_author, Mapping):
+            raw_id = raw_author.get("id")
+            if isinstance(raw_id, int):
+                return raw_id
+            if isinstance(raw_id, str) and raw_id.isdigit():
+                return int(raw_id)
+    return None
+
+
 def _interrupt_id(turn_id: str) -> str:
     return f"{_INTERRUPT_PREFIX}:{turn_id}"
 
@@ -491,7 +579,7 @@ def _refresh_id(ref: str) -> str:
 def _parse_refresh_id(custom_id: str) -> str | None:
     """The public status message a refresh is about, or None if it is not one.
 
-    Read as strictly as `_parse_custom_id`, and trusted no further: what comes
+    Read as strictly as `parse_option_press_id`, and trusted no further: what comes
     back is an address, and every check the first view passed is made again
     against it. A reference to a message showing nothing, or to one this reader
     may not read, answers exactly as it would have on the way in.
@@ -518,24 +606,6 @@ def _conversation_in(ref: str) -> int | None:
     if not location.isdigit() or not message.isdigit():
         return None
     return int(location)
-
-
-def _parse_custom_id(custom_id: str) -> tuple[str, int] | None:
-    """The card and the option a press names, or None if it is not ours.
-
-    Read as strictly as it is written. Discord hands back whatever was put in
-    the button and nothing else, so neither half is trusted past its shape: the
-    token is resolved against the stored card and the position against the form
-    that card was drawn from.
-    """
-    parts = custom_id.split(":")
-    if len(parts) != 3 or parts[0] != _CUSTOM_ID_PREFIX:
-        return None
-    token, digits = parts[1], parts[2]
-    if not token or not digits.isascii() or not digits.isdecimal():
-        return None
-    position = int(digits)
-    return (token, position) if position > 0 else None
 
 
 def _parse_interrupt_id(custom_id: str) -> str | None:
@@ -576,6 +646,68 @@ def _card_refusals() -> Iterator[None]:
         raise
 
 
+# The modal an agent's owner answers its secret request in, its custom id
+# naming the request. Discord caps a text input at 4000 characters; a longer
+# value is given in Console. Discord forgets a modal nobody submits; this is
+# how long discord.py keeps its copy.
+SECRET_FORM_PREFIX = "swsecret:"
+SECRET_VALUE_MAX = 4000
+SECRET_FORM_SECONDS = 15 * 60
+
+
+def secret_modal(form: SecretForm) -> discord.ui.Modal:
+    """`form` as a Discord modal: a paragraph input for the value."""
+    modal: discord.ui.Modal = discord.ui.Modal(
+        title="Give a secret",
+        custom_id=f"{SECRET_FORM_PREFIX}{form.request_id}",
+        timeout=SECRET_FORM_SECONDS,
+    )
+    modal.add_item(
+        discord.ui.TextDisplay(
+            f"**{discord.utils.escape_markdown(form.agent_name)}** asks for "
+            f"`{form.name}`:\n{discord.utils.escape_markdown(form.purpose)}"
+        )
+    )
+    modal.add_item(
+        discord.ui.Label(
+            text="Value",
+            description=(
+                f"Up to {SECRET_VALUE_MAX} characters. Give a longer one in "
+                "Switch Console."
+            ),
+            component=discord.ui.TextInput(
+                custom_id="value",
+                style=discord.TextStyle.paragraph,
+                max_length=SECRET_VALUE_MAX,
+            ),
+        )
+    )
+    return modal
+
+
+def submitted_fields(components: list[Any]) -> dict[str, str]:
+    """Each input's custom id and what was submitted in it, from a modal
+    submission's components, labels and rows unwrapped."""
+    fields: dict[str, str] = {}
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        if "component" in component:
+            fields |= submitted_fields([component["component"]])
+        elif "components" in component:
+            fields |= submitted_fields(list(component["components"]))
+        elif "custom_id" in component:
+            values = component.get("values") or [component.get("value") or ""]
+            fields[str(component["custom_id"])] = str(values[0])
+    return fields
+
+
+def _press_age(interaction: discord.Interaction) -> float:
+    """Seconds since Discord created the interaction, by this process's clock."""
+    created = discord.utils.snowflake_time(int(interaction.id))
+    return (discord.utils.utcnow() - created).total_seconds()
+
+
 def _press_action(custom_id: str) -> tuple[str, str] | None:
     """The Switch action a press carries and what it names, or None if not ours.
 
@@ -588,7 +720,7 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     prompt's button reads back as a request card option's does, its position
     and its token, so the shared path tells the two apart by the token alone.
     """
-    card_button = parse_card_custom_id(custom_id)
+    card_button = parse_button_press_id(custom_id)
     if card_button is not None:
         return card_button
     turn_id = _parse_interrupt_id(custom_id)
@@ -601,7 +733,7 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     menu = _parse_picks_id(custom_id)
     if menu is not None:
         return PICKS_ACTION, menu
-    press = _parse_custom_id(custom_id)
+    press = parse_option_press_id(custom_id)
     if press is None:
         return None
     token, position = press
@@ -615,20 +747,6 @@ def _menu_label(control: Control) -> str:
     if len(text) > _MAX_MENU_LABEL:
         text = text[: _MAX_MENU_LABEL - 1].rstrip() + "…"
     return text
-
-
-def _button_label(control: Control) -> str:
-    """What the button says: the option's number, and as much of it as fits.
-
-    Numbered because the body numbers it. A card is answerable by typing
-    whether or not it has buttons, and a reader looking at "2" in the text and
-    "Decline" on a button should not have to work out that they are the same
-    thing.
-    """
-    label = control.label.strip() or f"Option {control.position}"
-    if len(label) > _MAX_BUTTON_LABEL:
-        label = label[: _MAX_BUTTON_LABEL - 1].rstrip() + "…"
-    return f"{control.position}. {label}"
 
 
 _RECOVERY_LIMIT = 100
@@ -709,11 +827,10 @@ _NAME_LIMIT = 80
 class _WebhookIdentity:
     """Keep one accepted identity across chunks and attachment retries."""
 
-    def __init__(self, label: str, identifier: str, is_agent: bool) -> None:
+    def __init__(self, label: str, identifier: str) -> None:
         self._label = label
         self._identifier = identifier
-        self._is_agent = is_agent
-        self._fallback = self._fallback_name(label, identifier, is_agent)
+        self._fallback = self._fallback_name(label, identifier)
         self._refused = not self._valid_name(label)
         if self._refused:
             logger.warning(
@@ -740,20 +857,8 @@ class _WebhookIdentity:
             cleaned = cleaned[: _NAME_LIMIT - 1].rstrip() + "…"
         return cleaned
 
-    @staticmethod
-    def _bare(label: str, is_agent: bool) -> str:
-        """`label` without the `AI_AGENT_LABEL` an agent's carries."""
-        suffix = f" {AI_AGENT_LABEL}"
-        if is_agent and label.endswith(suffix):
-            return label[: -len(suffix)]
-        return label
-
-    @staticmethod
-    def _as_sender(name: str, is_agent: bool) -> str:
-        return with_ai_agent_label(name, _NAME_LIMIT) if is_agent else name
-
     @classmethod
-    def _fallback_name(cls, label: str, identifier: str, is_agent: bool) -> str:
+    def _fallback_name(cls, label: str, identifier: str) -> str:
         """What to post as when Discord will not take `label`.
 
         The identifier when Discord takes it. Otherwise the label, or failing
@@ -761,33 +866,23 @@ class _WebhookIdentity:
         to Discord's length, so a reader still recognises the agent; and as a
         last resort `Switch agent`. A name differing from the label only in
         case is passed over: Discord refusing the label for a reason of its own
-        would refuse that too. An agent's fallback carries `AI_AGENT_LABEL`
-        like its label does.
+        would refuse that too.
         """
-        identified = cls._as_sender(identifier, is_agent)
-        if identifier.strip() and cls._valid_name(identified):
-            return identified
-        readable = (
-            cls._readable(cls._bare(label, is_agent)),
-            cls._readable(identifier),
-        )
-        for name in readable:
-            if not name:
-                continue
-            candidate = cls._as_sender(name, is_agent)
-            if cls._valid_name(candidate) and candidate.casefold() != label.casefold():
-                return candidate
+        if identifier.strip() and cls._valid_name(identifier):
+            return identifier
+        for name in (cls._readable(label), cls._readable(identifier)):
+            if name and cls._valid_name(name) and name.casefold() != label.casefold():
+                return name
         return "Switch agent"
 
     def _fallback_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self._fallback == self._as_sender(self._identifier, self._is_agent):
+        if self._fallback == self._identifier:
             return payload
         if "embed" in payload or "embeds" in payload:
             raise CardRejectedError(
                 "Webhook identity disclosure requires a payload without embeds"
             )
-        bare = self._bare(self._label, self._is_agent)
-        named = bare if bare.strip() else self._identifier
+        named = self._label if self._label.strip() else self._identifier
         disclosure = discord.Embed()
         disclosure.set_footer(
             text=(
@@ -920,6 +1015,7 @@ class DiscordAdapter(PlatformAdapter):
     # no Gateway socket. A shared-delivery bridge opens none either way: it
     # listens where the shared connection runs (`held_with`).
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
 
     @classmethod
     def held_with(cls, connection_config: dict[str, object]) -> tuple[str, str] | None:
@@ -1014,9 +1110,6 @@ class DiscordAdapter(PlatformAdapter):
     #: it goes to them as a direct message from the bot.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
 
-    # Discord refuses a longer webhook username outright.
-    sender_field_limit: ClassVar[int | None] = _NAME_LIMIT
-
     # The status is one short line in the channel, watched for its clock, so
     # the seconds moving is the line doing its job: still for longer than a
     # few seconds, it reads as stuck. Every three seconds for the first hour,
@@ -1073,6 +1166,9 @@ class DiscordAdapter(PlatformAdapter):
         self._guild_id = int(config.guild_id)
         # Channels whose name this bridge has reported since it started.
         self._channel_names_seen: set[int] = set()
+        # Channels that appeared to the bot, waiting out
+        # `SWITCH_ADDED_GRACE_SECONDS` before Switch takes itself as added.
+        self._switch_added_waits: dict[int, asyncio.Task[None]] = {}
         # The Gateway socket lives on the connection, not the adapter: the
         # socket is per bot token and the adapter is per guild. Intents are
         # built here and handed over, so the socket owner does not decide them.
@@ -1089,6 +1185,7 @@ class DiscordAdapter(PlatformAdapter):
         # it — closing it would drop every other tenant's Discord traffic too.
         self._owns_connection = config.event_delivery == "own_connection"
         self._connection: DiscordConnection | None = None
+        self._attached_generation: int | None = None
         if self._owns_connection:
             assert config.bot_token is not None  # guaranteed by the validator
             self._connection = DiscordConnection(
@@ -1205,6 +1302,7 @@ class DiscordAdapter(PlatformAdapter):
         conn.set_dm_handler(self._handle_message)
         conn.set_interaction_handler(self._make_on_interaction())
         conn.set_channel_update_handler(self.dispatch_channel_update)
+        conn.set_channel_create_handler(self.dispatch_channel_create)
         conn.set_member_change_handler(self._member_changes.add)
         conn.set_permission_change_handler(self._permission_changes.add)
         conn.set_takeback_handlers(
@@ -1263,11 +1361,15 @@ class DiscordAdapter(PlatformAdapter):
                 await self._connection.close()
         else:
             self._connection = None
+            self._attached_generation = None
         self._webhooks.clear()
         self._owned_webhooks.clear()
         self._member_changes.close()
         self._permission_changes.close()
         self._forget_members()
+        for wait in self._switch_added_waits.values():
+            wait.cancel()
+        self._switch_added_waits.clear()
         logger.info("Discord adapter stopped")
 
     def set_on_attached(self, callback: Callable[[], None]) -> None:
@@ -1288,12 +1390,21 @@ class DiscordAdapter(PlatformAdapter):
         backstop. An attach after start fires `_on_attached`, which re-runs the
         start-time work that needed the connection (agent identities,
         connection notices, member sync).
-        Idempotent and set-once: an own-connection bridge already has one and
-        is left alone, and repeated calls after the first are no-ops.
+        Idempotent per connection generation: an own-connection bridge already
+        has one and is left alone, and repeated calls for the same generation
+        are no-ops. A new generation (after a shared-connection reconnect or
+        hand-over) re-fires `_on_attached` so start-time work interrupted by
+        the close runs again.
         """
-        if self._connection is not None:
+        if self._owns_connection:
+            return
+        generation = getattr(connection, "generation", 0)
+        if self._connection is connection and self._attached_generation == generation:
+            return
+        if self._connection is not None and self._connection is not connection:
             return
         self._connection = connection
+        self._attached_generation = generation
         if self._on_attached is not None:
             self._on_attached()
 
@@ -1328,6 +1439,8 @@ class DiscordAdapter(PlatformAdapter):
         made before the bridge followed renames."""
         if after.guild.id != self._guild_id:
             return
+        if opened_to_bot(before, after):
+            self._switch_added_soon(after.id)
         # Only a rename, or the first word of a channel since this process
         # started, is worth the bridge's lookup; Discord sends an update for
         # every permission or topic change too.
@@ -1422,25 +1535,95 @@ class DiscordAdapter(PlatformAdapter):
         edit that drops the mention would read as the author erasing them."""
         if self._not_this_guild(payload.guild_id):
             return
-        message = payload.message
-        if message.author.id == self._require_connection().bot_user_id:
+        if edit_author_id(payload) == self._require_connection().bot_user_id:
             return
-        webhook_id = getattr(message, "webhook_id", None)
+        message = getattr(payload, "message", None)
+        cached = getattr(payload, "cached_message", None)
+        data = getattr(payload, "data", None)
+        raw_data = data if isinstance(data, Mapping) else {}
+        webhook_id = getattr(message, "webhook_id", None) or getattr(
+            cached, "webhook_id", None
+        )
+        if webhook_id is None:
+            raw_webhook = raw_data.get("webhook_id")
+            if isinstance(raw_webhook, int):
+                webhook_id = raw_webhook
+            elif isinstance(raw_webhook, str) and raw_webhook.isdigit():
+                webhook_id = int(raw_webhook)
         if webhook_id and webhook_id in self._webhook_ids:
             return
-        if message.edited_at is None:
+        edited_at = getattr(message, "edited_at", None) or raw_data.get(
+            "edited_timestamp"
+        )
+        if edited_at is None:
             return
-        content = str(message.content or "")
+        content = str(
+            getattr(message, "content", None) or raw_data.get("content") or ""
+        )
         if not content:
             return
-        cached = payload.cached_message
-        if cached is not None and cached.content == content:
+        if cached is not None and getattr(cached, "content", None) == content:
             return
         await self.report_message_edited(
             await self._room_channel_id(payload.channel_id),
             f"{payload.channel_id}:{payload.message_id}",
             content,
         )
+
+    async def dispatch_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        """A channel created in this bridge's guild that the bot can post in.
+
+        Discord has no "add the app to a channel": the bot is in every channel
+        its roles and the channel's overwrites let it see. So a channel it can
+        post in from the moment it exists, and a private channel opened up to
+        it later (`dispatch_channel_update`), is Switch added there, as adding
+        the app is on other platforms: the channel gets its room and the
+        welcome. Discord does not say who did it."""
+        if self._not_this_guild(channel.guild.id) or not bot_can_post(channel):
+            return
+        self._switch_added_soon(channel.id)
+
+    def _switch_added_soon(self, channel_id: int) -> None:
+        """Take Switch as added to `channel_id` once
+        `SWITCH_ADDED_GRACE_SECONDS` have passed, if the bot can still post
+        there. One wait per channel: a channel that appears and is opened up
+        within the wait is one join."""
+        if channel_id in self._switch_added_waits or self._on_app_joined is None:
+            return
+        wait = asyncio.create_task(self._switch_added_after_grace(channel_id))
+        self._switch_added_waits[channel_id] = wait
+        wait.add_done_callback(
+            lambda _done: self._switch_added_waits.pop(channel_id, None)
+        )
+
+    async def _switch_added_after_grace(self, channel_id: int) -> None:
+        await asyncio.sleep(SWITCH_ADDED_GRACE_SECONDS)
+        try:
+            channel = await self._get_channel(channel_id)
+        except (discord.HTTPException, RuntimeError) as error:
+            logger.warning(
+                "Not taking Switch as added to Discord channel %s: it can no "
+                "longer be read (%s)",
+                channel_id,
+                error,
+            )
+            return
+        if not bot_can_post(channel) or self._on_app_joined is None:
+            return
+        logger.info("Switch was added to Discord channel %s", channel_id)
+        try:
+            await self._on_app_joined(
+                InboundAppJoin(
+                    channel_id=str(channel_id),
+                    channel_type=self._channel_type_of(channel),
+                    channel_name=channel.name,
+                )
+            )
+        except Exception:
+            logger.exception(
+                "Could not connect Discord channel %s that Switch was added to",
+                channel_id,
+            )
 
     async def dispatch_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         if self._not_this_guild(channel.guild.id):
@@ -1890,7 +2073,7 @@ class DiscordAdapter(PlatformAdapter):
         # is synchronous, and a chunked message would otherwise re-resolve per
         # chunk and could split one message across two different avatars.
         agent = await self.agent_rendering(sender_name)
-        identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
+        identity = _WebhookIdentity(agent.field_label, sender_name)
         allowed_mentions = self._mentions_allowed(content, everyone=room_wide_mention)
         return await self._send_chunked(
             content,
@@ -1977,9 +2160,9 @@ class DiscordAdapter(PlatformAdapter):
                     )
             agent = await self.agent_rendering(sender_name)
             payload["avatar_url"] = agent.icon_url
-            sent = await _WebhookIdentity(
-                agent.field_label, sender_name, agent.is_agent
-            ).send(webhook, payload)
+            sent = await _WebhookIdentity(agent.field_label, sender_name).send(
+                webhook, payload
+            )
             return f"{sent.channel.id}:{sent.id}"
 
     async def settle_card_press(
@@ -2109,6 +2292,10 @@ class DiscordAdapter(PlatformAdapter):
         ("lobby") channels have no webhook, so the file posts as the bot with
         the agent name inlined, mirroring send_message. Falls back to the base
         text notice on failure so the attachment is never silently dropped.
+
+        A caption over Discord's message limit is posted first as a message of
+        its own, split as any message is, and the file follows without one.
+        The ref is then the caption's, where the post begins.
         """
         try:
             target = await self._get_channel(int(channel_id))
@@ -2125,9 +2312,17 @@ class DiscordAdapter(PlatformAdapter):
             )
 
         body = self.translate_outbound(caption) if caption else ""
+        # A file's message takes no more text than any other, and is not split.
+        lobby = self._channel_type_of(target) == "lobby"
+        label = await self.agent_label_for_body(sender_name) if lobby else ""
+        caption_ref: str | None = None
+        if len(f"**{label}**: {body}" if lobby else body) > MAX_MESSAGE:
+            caption_ref = await self.send_message(
+                channel_id, sender_name, body, thread_root_id
+            )
+            body, caption = "", None
 
-        if self._channel_type_of(target) == "lobby":
-            label = await self.agent_label_for_body(sender_name)
+        if lobby:
             content = f"**{label}**: {body}" if body else f"**{label}**"
             try:
                 msg = await target.send(
@@ -2135,12 +2330,19 @@ class DiscordAdapter(PlatformAdapter):
                     file=discord.File(io.BytesIO(data), filename=filename),
                     allowed_mentions=self._mentions_allowed(content, everyone=False),
                 )
-                return f"{msg.channel.id}:{msg.id}"
-            except discord.HTTPException:
-                logger.exception(
-                    "Failed to send Discord DM attachment in %s", channel_id
+                return caption_ref or f"{msg.channel.id}:{msg.id}"
+            except discord.HTTPException as e:
+                too_large = e.code == _FILE_TOO_LARGE_CODE
+                logger.log(
+                    logging.WARNING if too_large else logging.ERROR,
+                    "Failed to send attachment '%s' (%d bytes) to Discord DM %s: %s",
+                    filename,
+                    len(data),
+                    channel_id,
+                    e,
+                    exc_info=not too_large,
                 )
-                return await super().send_attachment(
+                note_ref = await super().send_attachment(
                     channel_id,
                     sender_name,
                     filename,
@@ -2149,6 +2351,7 @@ class DiscordAdapter(PlatformAdapter):
                     caption,
                     thread_root_id,
                 )
+                return caption_ref or note_ref
 
         thread: Any = None
         if thread_root_id:
@@ -2166,7 +2369,7 @@ class DiscordAdapter(PlatformAdapter):
             if thread is not None:
                 kwargs["thread"] = thread
             agent = await self.agent_rendering(sender_name)
-            identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
+            identity = _WebhookIdentity(agent.field_label, sender_name)
             sent: Any = await identity.send_rebuilding(
                 webhook,
                 lambda: {
@@ -2178,15 +2381,18 @@ class DiscordAdapter(PlatformAdapter):
                     **kwargs,
                 },
             )
-            return f"{sent.channel.id}:{sent.id}"
+            return caption_ref or f"{sent.channel.id}:{sent.id}"
         except discord.HTTPException as e:
-            logger.error(
-                "Failed to send attachment '%s' to Discord channel %s: %s",
+            # Too large is the sender's file, and the note below tells the room.
+            logger.log(
+                logging.WARNING if e.code == _FILE_TOO_LARGE_CODE else logging.ERROR,
+                "Failed to send attachment '%s' (%d bytes) to Discord channel %s: %s",
                 filename,
+                len(data),
                 channel_id,
                 e,
             )
-            return await super().send_attachment(
+            note_ref = await super().send_attachment(
                 channel_id,
                 sender_name,
                 filename,
@@ -2195,8 +2401,9 @@ class DiscordAdapter(PlatformAdapter):
                 caption,
                 thread_root_id,
             )
+            return caption_ref or note_ref
 
-    def slash_invite_hint(self) -> str:
+    def slash_invite_hint(self, channel_id: str) -> str:
         # Discord declares each argument as its own named field, so the option
         # name is part of the invocation. Read from the registry the commands
         # are registered from, so a renamed argument cannot leave this stale.
@@ -2533,6 +2740,64 @@ class DiscordAdapter(PlatformAdapter):
 
     def draws_admin_cards(self) -> bool:
         return self._on_interaction is not None
+
+    def opens_secret_forms(self) -> bool:
+        return self._on_interaction is not None
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        """The modal as the first response to the press, which
+        `_handle_interaction` left unanswered for it."""
+        pressed = self._pressed_cards.get(interaction.message_ref or "")
+        if pressed is None:
+            raise RuntimeError("The press to open a secret form for is gone.")
+        await pressed.response.send_modal(secret_modal(form))
+
+    async def _handle_secret_submission(self, interaction: discord.Interaction) -> None:
+        """A submitted secret form, handed on with the value as a
+        `SecretStr` and answered privately in a follow-up. Acknowledged
+        first: sealing and storing it is not bounded by Discord's three
+        seconds."""
+        data: dict[str, Any] = dict(interaction.data or {})
+        custom_id = str(data.get("custom_id") or "")
+        if not custom_id.startswith(SECRET_FORM_PREFIX):
+            return
+        if self._on_secret_answer is None:
+            logger.warning("A Discord secret form arrived with nowhere to go")
+            return
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        except discord.HTTPException:
+            logger.exception(
+                "Discord would not accept the acknowledgement of a secret form, "
+                "so it was not given."
+            )
+            return
+        fields = submitted_fields(list(data.get("components") or []))
+        channel = interaction.channel
+        parent_id = getattr(channel, "parent_id", None)
+        notices: list[str] = []
+        held = _PRESS_NOTICE.set(notices)
+        try:
+            await self._on_secret_answer(
+                InboundSecretAnswer(
+                    channel_id=str(
+                        parent_id
+                        if parent_id is not None
+                        else getattr(channel, "id", "")
+                    ),
+                    sender_id=str(interaction.user.id),
+                    sender_name=str(interaction.user.name),
+                    thread_ref=None,
+                    request_id=custom_id.removeprefix(SECRET_FORM_PREFIX),
+                    value=SecretStr(fields.get("value", "")),
+                )
+            )
+        finally:
+            _PRESS_NOTICE.reset(held)
+        if notices:
+            await self._tell_presser(interaction, notices[0])
 
     async def update_admin_card(
         self,
@@ -2995,7 +3260,7 @@ class DiscordAdapter(PlatformAdapter):
                 )
             )
         for control in offered:
-            custom_id = _custom_id(content.reference.token, control.position)
+            custom_id = option_press_id(content.reference.token, control.position)
             if len(custom_id) > _MAX_CUSTOM_ID:
                 raise RichContentFailed(
                     f"Cannot put a button on request {content.request.request_id} "
@@ -3005,7 +3270,7 @@ class DiscordAdapter(PlatformAdapter):
                 )
             view.add_item(
                 discord.ui.Button(
-                    label=_button_label(control),
+                    label=numbered_label(control, _MAX_BUTTON_LABEL),
                     custom_id=custom_id,
                     style=discord.ButtonStyle.secondary,
                 )
@@ -3182,9 +3447,9 @@ class DiscordAdapter(PlatformAdapter):
                 payload["thread"] = thread
             if view is not None:
                 payload["view"] = view
-            sent = await _WebhookIdentity(
-                agent.field_label, agent_name, agent.is_agent
-            ).send(webhook, payload)
+            sent = await _WebhookIdentity(agent.field_label, agent_name).send(
+                webhook, payload
+            )
         except Exception as error:
             raise self._rich_failure(
                 error, f"Discord refused the post in channel {channel_id}", fallback
@@ -3840,8 +4105,12 @@ class DiscordAdapter(PlatformAdapter):
         life of the turn and refused every time, so it is reported once and
         the turn goes on without the mark.
         """
-        _, message_id = self._parse_message_ref(message_ref)
-        if not message_id:
+        # Only a `channel:message` pair of ids names a Discord message. A
+        # button press is relayed under a reference of its own
+        # (`<card>#press:<button>:<sender>`) with no message behind it; raising
+        # on one would have the publisher retry it for good.
+        location_id, message_id = self._parse_message_ref(message_ref)
+        if not (location_id.isdigit() and message_id.isdigit()):
             logger.warning(
                 "Cannot mark %s: not a Discord message reference.",
                 message_ref,
@@ -4188,13 +4457,16 @@ class DiscordAdapter(PlatformAdapter):
         is not this bridge's either.
         """
         target = await self._channel_to_bind(channel_id)
-        if (
-            getattr(target, "guild", None) is None
-            and self._config.event_delivery == "shared"
-        ):
+        guild = getattr(target, "guild", None)
+        guild_id = getattr(guild, "id", getattr(target, "guild_id", None))
+        if guild_id is None and self._config.event_delivery == "shared":
             raise ChannelNotBindable(
                 f"Discord channel {channel_id} is a direct message, which this "
                 "messaging app does not carry."
+            )
+        if guild_id is not None and guild_id != self._guild_id:
+            raise ChannelNotBindable(
+                f"Discord channel {channel_id} is not in this messaging app's server."
             )
 
     async def _channel_to_bind(self, channel_id: str) -> Any:
@@ -4335,11 +4607,47 @@ class DiscordAdapter(PlatformAdapter):
         self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
-        agent_name = agent.name
-        if agent_name.casefold() in self._agent_role_ids:
+        if agent.name.casefold() in self._agent_role_ids:
             return
 
         guild = await self._get_guild()
+        await self._provision_agent_role(guild, agent)
+
+    async def sync_agent_identities(
+        self, agents: Sequence[AgentIdentity]
+    ) -> list[tuple[str, BaseException]]:
+        """Fetch the guild once and provision every missing agent role against it."""
+        for agent in agents:
+            self._agent_labels[agent.name] = agent.display_name or agent.name
+        if not self._agent_roles_available():
+            return []
+        pending = [
+            agent
+            for agent in agents
+            if agent.name.casefold() not in self._agent_role_ids
+        ]
+        if not pending:
+            return []
+        try:
+            guild = await self._get_guild()
+        except Exception as exc:
+            return [(agent.name, exc) for agent in pending]
+        failures: list[tuple[str, BaseException]] = []
+        for agent in pending:
+            if not self._agent_roles_available():
+                break
+            try:
+                await self._provision_agent_role(guild, agent)
+            except Exception as exc:
+                failures.append((agent.name, exc))
+        return failures
+
+    async def _provision_agent_role(self, guild: Any, agent: AgentIdentity) -> None:
+        if not self._agent_roles_available():
+            return
+        agent_name = agent.name
+        if agent_name.casefold() in self._agent_role_ids:
+            return
         if not self._listening:
             # The process listening for the bridge makes the role. Two making
             # it at once would make two, so this copy only learns it, for
@@ -4791,6 +5099,10 @@ class DiscordAdapter(PlatformAdapter):
         the shared layer derives one command id from either way, so the second
         press is the first rather than a second answer.
         """
+        if interaction.type is discord.InteractionType.modal_submit:
+            if interaction.guild_id == self._guild_id:
+                await self._handle_secret_submission(interaction)
+            return
         if interaction.type is not discord.InteractionType.component:
             return
         if interaction.guild_id is not None and interaction.guild_id != self._guild_id:
@@ -4824,18 +5136,16 @@ class DiscordAdapter(PlatformAdapter):
             )
             return
 
-        try:
-            await interaction.response.defer()
-        except discord.HTTPException:
-            logger.exception(
-                "Discord would not accept the acknowledgement of a press in "
-                "channel %s, so the answer is not attempted: a press that is "
-                "not acknowledged in time is one the presser is told failed.",
-                channel.id,
-            )
+        action_id, value = dispatch
+        # A modal can only be a press's first response, so Answer is answered
+        # by `open_secret_form` or the reply in `_tell_presser` instead.
+        if action_id != ANSWER_ACTION and not await self._acknowledge(
+            interaction,
+            f"a press of {custom_id.split(':', 1)[0]!r} on message {message.id} "
+            f"in channel {channel.id}",
+        ):
             return
 
-        action_id, value = dispatch
         user = interaction.user
         name = str(user.name)
         # A press is a sighting of that account in this channel, and the same
@@ -4881,6 +5191,45 @@ class DiscordAdapter(PlatformAdapter):
         if notices:
             await self._tell_presser(interaction, notices[0])
 
+    async def _acknowledge(
+        self, interaction: discord.Interaction, what: str, **how: Any
+    ) -> bool:
+        """Acknowledge a press, or say why Discord would not take it.
+
+        False means the presser has been shown "This interaction failed" and
+        nothing more should be done for the press: there is no longer any way
+        to answer them.
+
+        An ERROR only when the refusal is this process's to fix. Discord
+        failing on its own side, and a press that has expired or was answered
+        elsewhere, are a WARNING, unless the press was already past Discord's
+        window when it got here, which is this process running late.
+        """
+        began = _press_age(interaction)
+        try:
+            await interaction.response.defer(**how)
+        except discord.HTTPException as error:
+            ours = began >= _ACK_WINDOW_SECONDS or not (
+                error.status >= 500 or error.code in _PRESS_GONE_CODES
+            )
+            logger.log(
+                logging.ERROR if ours else logging.WARNING,
+                "Discord would not accept the acknowledgement of %s (guild %s), "
+                "so nothing is done and the presser is told the interaction "
+                "failed. The acknowledgement was sent %.1fs after the press "
+                "and refused %.1fs after it: %s (status %s, code %s)",
+                what,
+                self._guild_id,
+                began,
+                _press_age(interaction),
+                error.text or "no message",
+                error.status,
+                error.code,
+                exc_info=ours,
+            )
+            return False
+        return True
+
     async def _handle_activity(
         self, interaction: discord.Interaction, custom_id: str
     ) -> None:
@@ -4921,18 +5270,12 @@ class DiscordAdapter(PlatformAdapter):
         else:
             ref = f"{channel.id}:{message.id}"
 
-        try:
-            if refreshing:
-                await interaction.response.defer()
-            else:
-                await interaction.response.defer(ephemeral=True, thinking=True)
-        except discord.HTTPException:
-            logger.exception(
-                "Discord would not accept the acknowledgement of a press for "
-                "activity in channel %s, so nothing is shown: a press that is "
-                "not acknowledged in time is one the presser is told failed.",
-                channel.id,
-            )
+        how = {} if refreshing else {"ephemeral": True, "thinking": True}
+        if not await self._acknowledge(
+            interaction,
+            f"a press for activity on message {message.id} in channel {channel.id}",
+            **how,
+        ):
             return
         await self._show_activity(interaction, ref, from_status=True)
 
@@ -4948,14 +5291,12 @@ class DiscordAdapter(PlatformAdapter):
         either way, and checked against the conversation the message is in,
         as the button is.
         """
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-        except discord.HTTPException:
-            logger.exception(
-                "Discord would not accept the acknowledgement of View activity "
-                "on message %s, so nothing is shown.",
-                message.id,
-            )
+        if not await self._acknowledge(
+            interaction,
+            f"View activity on message {message.id} in channel {message.channel.id}",
+            ephemeral=True,
+            thinking=True,
+        ):
             return
         await self._show_activity(
             interaction, f"{message.channel.id}:{message.id}", from_status=False
@@ -5226,7 +5567,10 @@ class DiscordAdapter(PlatformAdapter):
         either way.
         """
         try:
-            await interaction.followup.send(notice, ephemeral=True)
+            if interaction.response.is_done():
+                await interaction.followup.send(notice, ephemeral=True)
+            else:
+                await interaction.response.send_message(notice, ephemeral=True)
         except discord.HTTPException as error:
             logger.warning(
                 "Discord would not carry the reply to a press (%s). The notice "
@@ -5535,6 +5879,7 @@ class DiscordAdapter(PlatformAdapter):
                 root_id=root_id,
                 channel_name=channel_name,
                 reply_ref=reply_ref,
+                only_this_app=True,
             )
         )
 
@@ -5605,16 +5950,12 @@ class DiscordAdapter(PlatformAdapter):
         """Fetch a file from Discord's file host, a chunk at a time, stopping
         at the size limit. Refuses any other host: the URL is read out of an
         event rather than built here."""
-        parts = urlsplit(file.source)
-        host = (parts.hostname or "").lower()
-        if parts.scheme != "https" or not any(
-            host == domain or host.endswith(f".{domain}")
-            for domain in _DISCORD_FILE_DOMAINS
-        ):
-            raise ValueError(f"{file.source!r} is not a Discord file URL")
+        url = file.source
+        if not _is_discord_file_url(url):
+            raise ValueError(f"{url!r} is not a Discord file URL")
         async with (
-            httpx.AsyncClient() as client,
-            client.stream("GET", file.source) as resp,
+            httpx.AsyncClient(follow_redirects=False) as client,
+            client.stream("GET", url) as resp,
         ):
             resp.raise_for_status()
             data = await read_capped(resp.aiter_bytes(), self._max_attachment_bytes)
@@ -5634,7 +5975,8 @@ class DiscordAdapter(PlatformAdapter):
         if channel is None:
             channel = await client.fetch_channel(channel_id)
         guild = getattr(channel, "guild", None)
-        if guild is not None and guild.id != self._guild_id:
+        guild_id = getattr(guild, "id", getattr(channel, "guild_id", None))
+        if guild_id is not None and guild_id != self._guild_id:
             raise ChannelNotBindable(
                 f"Discord channel {channel_id} is not in this messaging app's server."
             )

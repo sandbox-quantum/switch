@@ -10,7 +10,8 @@ import {
   TextField,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import { type AgentSummary, renameAgent } from "../../data/api";
+import type { AgentSummary } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 
 // "notes-helper" -> "Notes Helper": the label a name usually reads as.
 export function labelFromName(name: string): string {
@@ -71,7 +72,7 @@ export default function RenameAgentDialog({
     setSaving(true);
     setError(null);
     try {
-      const result = await renameAgent(agent.id, trimmed, trimmedLabel || null);
+      const result = await agentDirectory.rename(agent.id, trimmed, trimmedLabel || null);
       const label = result.agent.display_name;
       const lines =
         result.old_name === result.agent.name
@@ -126,7 +127,9 @@ export default function RenameAgentDialog({
             onChange={(e) => changeName(e.target.value)}
             onKeyDown={submitOnEnter}
             helperText="Lowercase letters, digits, dots, hyphens and underscores."
-            inputProps={{ "aria-label": "New name" }}
+            slotProps={{
+              htmlInput: { "aria-label": "New name" },
+            }}
           />
           <TextField
             fullWidth
@@ -138,11 +141,11 @@ export default function RenameAgentDialog({
             }}
             onKeyDown={submitOnEnter}
             helperText={
-              suggested
-                ? "Suggested from the new name. Change it if you like."
-                : "Leave blank to show the name instead."
+              suggested ? "Suggested from the new name. Change it if you like." : "Leave blank to show the name instead."
             }
-            inputProps={{ "aria-label": "Display name" }}
+            slotProps={{
+              htmlInput: { "aria-label": "Display name" },
+            }}
           />
         </Stack>
         {error && (

@@ -21,7 +21,10 @@ import { SetupChecklist, type SetupStageState } from './setup-checklist';
 export type GetStartedFrame = ComponentType<GetStartedFrameProps>;
 
 /** What the pages set on the frame: everything but the app's own top, foot and way out. */
-export type GetStartedFrameProps = Omit<BuddyFrameProps, 'header' | 'footer' | 'exit' | 'intro'>;
+export type GetStartedFrameProps = Omit<
+  BuddyFrameProps,
+  'header' | 'footer' | 'exit' | 'intro' | 'wide'
+>;
 
 /** The `layoutId` that carries buddy's last line on Meet switch-buddy on to the providers. */
 export const PROVIDER_ASK_ID = 'buddy-provider-ask';

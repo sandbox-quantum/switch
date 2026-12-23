@@ -14,16 +14,18 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { agentPath } from "../../data/agentPaths";
-import {
-  type AgentDetail,
-  type AgentRoomMembership,
-  type AgentSessionDetail,
-  type AgentSummary,
-  updateAgentOptions,
-} from "../../data/api";
+import type {
+  AgentDetail,
+  AgentRoomMembership,
+  AgentSession,
+  AgentSummary,
+} from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import { useAgent, useKnownAgentTypes } from "../../data/hooks";
+import { useManagedAgent } from "../../data/useManagedAgent";
+import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   EM_DASH,
   MONO_SX,
@@ -31,6 +33,7 @@ import {
   sentenceCase,
 } from "../../theme/format";
 import ChatWithAgentButton from "../chats/ChatWithAgentButton";
+import { useAuth } from "../../data/AuthContext";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import RenameAgentDialog from "./RenameAgentDialog";
 import { extractDefaults, renderOptionFields } from "./optionFields";
@@ -38,6 +41,7 @@ import { sessionPlace, sessionRunner } from "./sessionLabels";
 import AgentAddressingSetting from "./AgentAddressingSetting";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 import AgentManagementSection from "./AgentManagementSection";
+import AgentSkillsSection from "./AgentSkillsSection";
 import ServiceAccessSection from "./ServiceAccessSection";
 
 // Presence of an agent within a room — mirrors the room detail page so the two
@@ -75,13 +79,26 @@ function StatusDot({ color, title }: { color: string; title?: string }) {
 
 export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
+  const { user, capabilities } = useAuth();
+  const ownedByViewer = Boolean(agent && agent.owner_id !== null && agent.owner_id === user?.id);
+  const { data: managedAgent } = useManagedAgent(
+    capabilities.features.agent_management && ownedByViewer && agent ? agent.id : null,
+  );
+  const showSkills = Boolean(capabilities.features.skills && ownedByViewer && managedAgent);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";
     lines: string[];
   } | null>(null);
+
+  useEffect(() => {
+    if (showSkills && searchParams.get("section") === "skills") {
+      document.getElementById("skills")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [showSkills, searchParams]);
 
   if (loading) {
     return (
@@ -109,18 +126,17 @@ export default function AgentDetailPage() {
     );
   }
 
-  // Every control follows the server's answer for this agent. Whoever may
-  // manage it (its owner or an admin) may narrow who may address it, and only
-  // its owner may widen that; agent
-  // management and service access stay with the owner alone, because the
-  // agent then acts on the owner's own machines and credentials. Service
-  // access shows only to its owner: the server answers anyone else's request
-  // for its grants as not found.
+  // Every control follows the server's answer for this agent. Only its owner
+  // (or the platform operator) may manage it, including narrowing or widening
+  // who may address it; agent management and service access stay with the
+  // owner alone, because the agent then acts on the owner's own machines and
+  // credentials. Service access shows only to its owner: the server answers
+  // anyone else's request for its grants as not found.
   const canManage = agent.can_manage;
 
   return (
     <Box>
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton onClick={() => navigate("/agents")} size="small" aria-label="Back to agents">
           <ArrowLeft size="1em" />
         </IconButton>
@@ -153,9 +169,15 @@ export default function AgentDetailPage() {
       {!canManage && (
         <Box sx={{ mb: 2 }}>
           <PageBanner tone="neutral">
-            You can see this agent, but only its owner and this workspace's admins can change it.
+            You can see this agent, but only its owner can change it.
           </PageBanner>
         </Box>
+      )}
+
+      {managedAgent && cantStartLine(managedAgent.desired_state, managedAgent.status) && (
+        <Alert severity="warning" sx={{ mb: 2, overflowWrap: "anywhere" }}>
+          {cantStartLine(managedAgent.desired_state, managedAgent.status)}
+        </Alert>
       )}
 
       {renameNotice && (
@@ -195,6 +217,7 @@ export default function AgentDetailPage() {
         />
         <AgentManagementSection
           agent={agent}
+          ownedByViewer={agent.owner_id !== null && agent.owner_id === user?.id}
           canEdit={agent.can_change_manage_agents}
           onUpdated={refetch}
         />
@@ -205,6 +228,17 @@ export default function AgentDetailPage() {
           canGrant={agent.can_grant_services}
           onAgentUpdated={refetch}
         />
+        {showSkills && (
+          <>
+            <Divider />
+            <Typography variant="h6">Skills</Typography>
+            <AgentSkillsSection
+              agentId={agent.id}
+              agentName={agent.display_name || agent.name}
+              managedAgent={managedAgent}
+            />
+          </>
+        )}
         {agent.known_agent_type && (
           <>
             <Divider />
@@ -265,7 +299,7 @@ function InfoLine({
   mono?: boolean;
 }) {
   return (
-    <Typography variant="body2" color="text.secondary">
+    <Typography variant="body2" sx={{ color: "text.secondary" }}>
       <strong>{label}:</strong>{" "}
       {value ? (
         <Box component="span" sx={mono ? MONO_SX : undefined}>
@@ -300,7 +334,7 @@ function InfoSection({ agent }: { agent: AgentDetail }) {
         label="Availability"
         value={agent.connection_model ? sentenceCase(agent.connection_model) : null}
       />
-      {/* How it is set up is its owner's and admins' to see; anyone else is sent none. */}
+      {/* How it is set up is its owner's (or the operator's) to see; anyone else is sent none. */}
       {agent.can_manage && <InfoLine label="OAuth client" value={agent.oauth_client_id} mono />}
       <InfoLine label="Created" value={formatDateTime(agent.created_at)} />
     </Stack>
@@ -366,7 +400,7 @@ function OptionsSection({
     setSubmitting(true);
     setError(null);
     try {
-      await updateAgentOptions(agent.id, values);
+      await agentDirectory.setOptions(agent.id, values);
       onUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Update failed.");
@@ -382,9 +416,9 @@ function OptionsSection({
       </Typography>
       {!agent.can_manage ? (
         // The server sends its options, which hold where it runs on its
-        // owner's machine, to its owner and admins alone.
-        <Typography variant="body2" color="text.secondary">
-          Only the agent's owner and admins can see its options.
+        // owner's machine, to its owner (or the operator) alone.
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Only the agent's owner can see its options.
         </Typography>
       ) : typesLoading ? (
         <CircularProgress size={20} />
@@ -400,8 +434,8 @@ function OptionsSection({
       ) : (
         <>
           {!canEdit && (
-            <Typography variant="body2" color="text.secondary">
-              Only the agent's owner and admins can edit these options.
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              Only the agent's owner can edit these options.
             </Typography>
           )}
           <Box sx={{ pointerEvents: canEdit ? "auto" : "none", opacity: canEdit ? 1 : 0.6 }}>
@@ -430,7 +464,7 @@ function OptionsSection({
   );
 }
 
-export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }) {
+export function SessionsSection({ sessions }: { sessions: AgentSession[] }) {
   // Live sessions are the agent's real current presence — surface them first.
   const ordered = [...sessions].sort(
     (a, b) => Number(b.state === "live") - Number(a.state === "live"),
@@ -442,7 +476,7 @@ export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }
         Sessions ({liveCount} live / {sessions.length})
       </Typography>
       {sessions.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No active sessions.
         </Typography>
       ) : (
@@ -456,7 +490,7 @@ export function SessionsSection({ sessions }: { sessions: AgentSessionDetail[] }
   );
 }
 
-function SessionRow({ session }: { session: AgentSessionDetail }) {
+function SessionRow({ session }: { session: AgentSession }) {
   const navigate = useNavigate();
   const meta = SESSION_STATE_META[session.state] ?? {
     label: sentenceCase(session.state),
@@ -468,12 +502,10 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
   return (
     <Stack
       direction="row"
-      alignItems="center"
       spacing={1.5}
-      onClick={
-        clickable ? () => navigate(`/rooms/${session.room_id}`) : undefined
-      }
+      onClick={clickable ? () => navigate(`/rooms/${session.room_id}`) : undefined}
       sx={{
+        alignItems: "center",
         px: 1.5,
         py: 0.75,
         borderRadius: 1,
@@ -482,6 +514,7 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
         borderLeft: isLive ? `4px solid ${meta.color}` : undefined,
         bgcolor: isLive ? "action.hover" : undefined,
         opacity: isLive ? 1 : 0.55,
+
         ...(clickable && {
           cursor: "pointer",
           "&:hover": { bgcolor: "action.hover" },
@@ -525,11 +558,11 @@ function SessionRow({ session }: { session: AgentSessionDetail }) {
           }}
         />
       ) : (
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           {meta.label}
         </Typography>
       )}
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         last seen {formatDateTime(session.last_seen_at)}
       </Typography>
     </Stack>
@@ -543,7 +576,7 @@ function RoomsSection({ rooms }: { rooms: AgentRoomMembership[] }) {
         Rooms ({rooms.length})
       </Typography>
       {rooms.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Not in any room.
         </Typography>
       ) : (
@@ -566,10 +599,10 @@ function RoomRow({ room }: { room: AgentRoomMembership }) {
   return (
     <Stack
       direction="row"
-      alignItems="center"
       spacing={1.5}
       onClick={() => navigate(`/rooms/${room.room_id}`)}
       sx={{
+        alignItems: "center",
         px: 1.5,
         py: 0.75,
         borderRadius: 1,
@@ -594,7 +627,7 @@ function RoomRow({ room }: { room: AgentRoomMembership }) {
       {room.archived && (
         <Chip label="archived" size="small" variant="outlined" />
       )}
-      <Typography variant="caption" color="text.secondary">
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {meta.label}
       </Typography>
     </Stack>
@@ -616,11 +649,11 @@ function ListSection({
         {title}
       </Typography>
       {items.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {empty}
         </Typography>
       ) : (
-        <Stack direction="row" flexWrap="wrap" gap={0.5}>
+        <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
           {items.map((item) => (
             <Chip
               key={item.name}
@@ -643,7 +676,7 @@ function SubagentsSection({ children }: { children: AgentSummary[] }) {
       <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
         Subagents ({children.length})
       </Typography>
-      <Stack direction="row" flexWrap="wrap" gap={0.5}>
+      <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.5 }}>
         {children.map((child) => (
           <Chip
             key={child.id}

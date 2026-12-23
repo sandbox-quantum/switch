@@ -45,9 +45,19 @@ describe('pathScope', () => {
     symlinkSync(home, join(work, 'up'));
     symlinkSync(join(home, 'not-yet.txt'), join(work, 'dangling.txt'));
     symlinkSync(join(work, 'src'), join(work, 'source'));
+    symlinkSync(join(home, 'projects'), join(work, 'src', 'link'));
+    symlinkSync(join(home, 'missing-dir'), join(work, 'src', 'dangling-dir'));
     expect(scopeIn(work, 'up/.zshrc')).toBe('outside');
     expect(scopeIn(work, 'dangling.txt')).toBe('outside');
     expect(scopeIn(work, 'source/a.ts')).toBe('workspace');
+    expect(pathScope('src/link/../.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
+      scope: 'outside',
+      real: join(home, '.zshrc'),
+    });
+    expect(pathScope('src/dangling-dir/../.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
+      scope: 'outside',
+      real: join(home, '.zshrc'),
+    });
   });
 
   it('places a file with another hard link outside, wherever the other is', () => {
@@ -62,8 +72,11 @@ describe('pathScope', () => {
 
   it("protects git's own directory inside the workspace", () => {
     expect(scopeIn(work, '.git/hooks/pre-commit')).toBe('protected');
+    expect(scopeIn(work, '.Git/hooks/pre-commit')).toBe('protected');
+    expect(scopeIn(work, '.GIT/config')).toBe('protected');
     expect(scopeIn(work, '.git/config')).toBe('protected');
     expect(scopeIn(work, 'vendor/lib/.git/hooks/post-checkout')).toBe('protected');
+    expect(scopeIn(work, 'vendor/lib/.Git/hooks/post-checkout')).toBe('protected');
   });
 
   it("protects the home directory's dot entries and Switch's state when the workspace is home", () => {
@@ -110,6 +123,64 @@ describe('pathScope', () => {
     expect(pathScope('up/.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
       scope: 'outside',
       real: join(home, '.zshrc'),
+    });
+  });
+
+  it('places Windows root-relative and drive-relative escapes outside the workspace', () => {
+    const winWork = 'C:\\workspace';
+    const winEnv = { USERPROFILE: 'C:\\Users\\victim' };
+    expect(pathScope('\\Windows\\win.ini', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'outside',
+      real: 'C:\\Windows\\win.ini',
+    });
+    expect(pathScope('/Users/victim/.ssh/id_rsa', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'outside',
+      real: 'C:\\Users\\victim\\.ssh\\id_rsa',
+    });
+    expect(pathScope('C:..\\Windows\\win.ini', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'outside',
+      real: 'C:\\Windows\\win.ini',
+    });
+    expect(pathScope('src\\a.ts', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'workspace',
+      real: 'C:\\workspace\\src\\a.ts',
+    });
+    expect(pathScope('.git\\hooks\\pre-commit', { cwd: winWork, env: winEnv })).toEqual({
+      scope: 'protected',
+      real: 'C:\\workspace\\.git\\hooks\\pre-commit',
+    });
+  });
+
+  it('resolves Windows root-relative and drive-relative paths against their drive root', () => {
+    const winHome = 'C:\\Users\\victim';
+    const winWork = 'C:\\Users\\victim\\project';
+    const winScope = (path: string, cwd = winWork) =>
+      pathScope(path, { cwd, env: { USERPROFILE: winHome } });
+
+    expect(winScope('/Users/victim/.ssh/id_rsa')).toEqual({
+      scope: 'outside',
+      real: 'C:\\Users\\victim\\.ssh\\id_rsa',
+    });
+    expect(winScope('\\Windows\\System32\\drivers\\etc\\hosts')).toEqual({
+      scope: 'outside',
+      real: 'C:\\Windows\\System32\\drivers\\etc\\hosts',
+    });
+    expect(winScope('C:..\\secret.txt')).toEqual({
+      scope: 'outside',
+      real: 'C:\\Users\\victim\\secret.txt',
+    });
+    expect(winScope('D:secret.txt').scope).toBe('outside');
+    expect(winScope('/Users/victim/.ssh/id_rsa', winHome)).toEqual({
+      scope: 'protected',
+      real: 'C:\\Users\\victim\\.ssh\\id_rsa',
+    });
+    expect(winScope('src\\a.ts')).toEqual({
+      scope: 'workspace',
+      real: 'C:\\Users\\victim\\project\\src\\a.ts',
+    });
+    expect(winScope('C:src\\a.ts')).toEqual({
+      scope: 'workspace',
+      real: 'C:\\Users\\victim\\project\\src\\a.ts',
     });
   });
 });

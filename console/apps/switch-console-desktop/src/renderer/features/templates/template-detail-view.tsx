@@ -255,7 +255,9 @@ const TemplateDetailPanel = observer(function TemplateDetailPanel() {
     ? 'Comes with Switch'
     : mine
       ? 'Yours'
-      : `Uploaded by ${loaded.server.creator}`;
+      : loaded.server.ownerInWorkspace
+        ? `Uploaded by ${loaded.server.creator}`
+        : `Uploaded by ${loaded.server.creator}, a former member`;
   const visibilityLine = accessLine(accessOf(loaded.server));
 
   return (

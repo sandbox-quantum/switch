@@ -12,9 +12,11 @@ from switch_core.gateway.invite_mail import (
     AdminChangeEmail,
     InviteEmail,
     InviteEmailFailed,
+    LinkJoinEmail,
     SmtpInviteMailer,
     build_admin_change_message,
     build_invite_message,
+    build_link_join_message,
     invite_link,
 )
 
@@ -219,3 +221,27 @@ def test_an_admin_change_to_someone_no_longer_an_admin_links_no_log() -> None:
     assert "The organization's audit log records it." in plain
     assert "http" not in plain
     assert "href" not in rich
+
+
+def test_a_link_join_names_who_joined_whose_link_and_where_to_undo_it() -> None:
+    message = build_link_join_message(
+        LinkJoinEmail(
+            to="ada@example.test",
+            organization_name="Acme",
+            joiner="Bea (bea@example.test)",
+            maker="Ada (ada@example.test)",
+            uses_remaining=1,
+            users_link="https://rooms.example.test/settings/org/users",
+        ),
+        "Switch <noreply@example.test>",
+    )
+
+    assert (
+        message["Subject"] == "Bea (bea@example.test) joined Acme with an invite link"
+    )
+    plain = message.get_body(("plain",))
+    assert plain is not None
+    text = plain.get_content()
+    assert "Ada (ada@example.test) made" in text
+    assert "1 use left" in text
+    assert "https://rooms.example.test/settings/org/users" in text

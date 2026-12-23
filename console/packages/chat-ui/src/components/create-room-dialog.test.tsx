@@ -91,4 +91,52 @@ describe('CreateRoomDialog', () => {
     show(() => {}, { useAskBuddy: () => null });
     expect(screen.queryByRole('button', { name: 'Ask switch-buddy' })).toBeNull();
   });
+
+  it('leaves out a messaging app that cannot make a channel yet, and says why', () => {
+    const offered: string[][] = [];
+    const teams = {
+      id: 'b-teams',
+      type: 'teams',
+      displayName: 'Acme Teams',
+      status: 'active',
+      canCreateChannels: true,
+      channelCreationBlocker: 'No default team is set for this Teams messaging app.',
+      channelIdsRefused: null,
+      privateChannels: true,
+      privateChannelNeedsLinkedAccount: true,
+      publicChannelAddsCreator: false,
+    };
+    const slack = {
+      ...teams,
+      id: 'b-slack',
+      type: 'slack',
+      displayName: 'Acme Slack',
+      channelCreationBlocker: null,
+    };
+    render(
+      <Dialog open>
+        <DialogContent>
+          <CreateRoomDialog
+            host={{
+              ...roomHost,
+              bridges: loaded([teams, slack]),
+              MessagingAppSelector: ({ bridges }) => {
+                offered.push(bridges.map((each) => each.id));
+                return null;
+              },
+            }}
+            onSuccess={() => {}}
+            onClose={() => {}}
+          />
+        </DialogContent>
+      </Dialog>
+    );
+
+    expect(offered.at(-1)).toEqual(['b-slack']);
+    expect(
+      screen.getByText(
+        'Acme Teams isn’t offered here: No default team is set for this Teams messaging app.'
+      )
+    ).toBeTruthy();
+  });
 });

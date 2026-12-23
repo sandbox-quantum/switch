@@ -23,7 +23,7 @@ const state = vi.hoisted(() => ({
   providers: [] as Reported[],
   createBuddy: vi.fn(),
   install: vi.fn(),
-  recheck: vi.fn(async () => null),
+  recheck: vi.fn(async (): Promise<string | null> => null),
   onCreated: vi.fn(),
 }));
 
@@ -92,7 +92,10 @@ function reporting(): ThisComputerFollowed {
   };
 }
 
-async function render(followed: ThisComputerFollowed = reporting()) {
+async function render(
+  followed: ThisComputerFollowed = reporting(),
+  startWith: string | null = null
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -104,6 +107,23 @@ async function render(followed: ThisComputerFollowed = reporting()) {
         onCreated={state.onCreated}
         handOff={null}
         thisComputer={followed}
+        startWith={startWith}
+      />
+    )
+  );
+}
+
+/** Draws the card again as `followed` now says, as its parent would. */
+async function rerender(followed: ThisComputerFollowed, startWith: string | null) {
+  await act(async () =>
+    root!.render(
+      <ProviderSetup
+        serverId="srv-1"
+        workspaceId="ws-1"
+        onCreated={state.onCreated}
+        handOff={null}
+        thisComputer={followed}
+        startWith={startWith}
       />
     )
   );
@@ -312,5 +332,88 @@ describe('ProviderSetup', () => {
     state.recheck.mockClear();
     await act(async () => window.dispatchEvent(new Event('focus')));
     expect(state.recheck).not.toHaveBeenCalled();
+  });
+
+  it('starts the provider it was opened with, once, without the person clicking', async () => {
+    state.providers = [ready('claude'), ready('codex')];
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    await render(reporting(), 'codex');
+
+    expect(state.createBuddy).toHaveBeenCalledTimes(1);
+    expect(state.createBuddy).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex' }));
+    expect(state.onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+  });
+
+  it('says why a start it was opened with failed, and leaves trying again to the person', async () => {
+    state.providers = [ready('claude')];
+    state.createBuddy.mockRejectedValue(new Error('Your computer went offline.'));
+    await render(reporting(), 'claude');
+
+    expect(alert()).toContain('Your computer went offline.');
+    expect(state.createBuddy).toHaveBeenCalledTimes(1);
+    await click('Start with Claude Code');
+    expect(state.createBuddy).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts nothing when the provider it was opened with is no longer signed in, and says what it needs', async () => {
+    state.providers = [
+      { provider: 'claude', ready: false, problem: 'not logged in', detail: null },
+      ready('codex'),
+    ];
+    await render(reporting(), 'claude');
+
+    expect(state.createBuddy).not.toHaveBeenCalled();
+    const labels = [...container!.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(labels.some((label) => label.includes('Sign in'))).toBe(true);
+    expect(labels).not.toContain('Start with Codex');
+  });
+
+  it('checks the provider it was opened with again first, and starts nothing when that check finds it signed out', async () => {
+    let finishCheck: (value: string | null) => void = () => {};
+    state.recheck.mockImplementationOnce(
+      () => new Promise<string | null>((resolve) => (finishCheck = resolve))
+    );
+    state.providers = [ready('claude')];
+    await render(reporting(), 'claude');
+    expect(state.recheck).toHaveBeenCalled();
+    expect(state.createBuddy).not.toHaveBeenCalled();
+
+    // The page that offered it saw Claude Code signed in; it has been signed out since.
+    state.providers = [
+      { provider: 'claude', ready: false, problem: 'not logged in', detail: null },
+    ];
+    await rerender(reporting(), 'claude');
+    await act(async () => finishCheck(null));
+
+    expect(state.createBuddy).not.toHaveBeenCalled();
+    const labels = [...container!.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(labels.some((label) => label.includes('Sign in'))).toBe(true);
+  });
+
+  it('turns this computer on for a start made before it was known whether it runs agents', async () => {
+    const turnOn = vi.fn(async () => {});
+    state.providers = [ready('claude')];
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    const as = (kind: 'starting' | 'off' | 'ready'): ThisComputerFollowed => ({
+      ...reporting(),
+      state:
+        kind === 'ready'
+          ? { kind, machine: { id: 'm-1', providers: state.providers } as never }
+          : { kind },
+      turnOn,
+    });
+
+    // Opened while whether this computer runs agents is still being read.
+    await render(as('starting'), 'claude');
+    expect(state.createBuddy).not.toHaveBeenCalled();
+    expect(turnOn).not.toHaveBeenCalled();
+
+    // It does not: the start that is waiting turns it on, rather than waiting for ever.
+    await rerender(as('off'), 'claude');
+    expect(turnOn).toHaveBeenCalledTimes(1);
+
+    await rerender(as('ready'), 'claude');
+    expect(state.createBuddy).toHaveBeenCalledTimes(1);
+    expect(state.onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
   });
 });

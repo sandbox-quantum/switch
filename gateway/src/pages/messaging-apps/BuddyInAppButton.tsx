@@ -2,6 +2,8 @@ import { BuddyMark } from "@switch-console/chat-ui/components/buddy-mark";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
 import {
   buddyHandoffRequestId,
+  buddyHandoffSpace,
+  buddyHandsOffOn,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
@@ -9,42 +11,43 @@ import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-
 import { Alert, Button, Stack } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchRoom } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
-import { fetchManagedAgents } from "../../data/management";
+import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
-import { ChatRequestError, webChatsClient } from "../chats/webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { webChatsClient } from "../chats/webChatClient";
 import { useAppLogos } from "./appLogos";
 
 /**
  * The person's switch-buddy, when it can move to `app` for them: they have a
  * buddy, the server manages agents, and `app` is one
- * where the buddy makes them a private channel (Slack, Discord) and is
- * connected. Null otherwise, and while that is being read.
+ * where Switch opens them a space with the buddy (a private channel on Slack
+ * and Discord, their chat with the Switch app on Teams), is connected, and
+ * can make one now. Null otherwise, and while that is being read.
  */
 export function useBuddyInApp(app: BridgeDetail, externalUserId: string): { agentId: string } | null {
   const { capabilities } = useAuth();
   const offered = capabilities.features[AGENT_MANAGEMENT] === true;
+  const bridge = {
+    id: app.bridge_id,
+    type: app.bridge_type,
+    displayName: app.display_name,
+    status: app.status,
+    directorySearchSupported: app.directory_search_supported,
+    channelCreationBlocker: app.channel_creation_blocker ?? null,
+    teamPlacementSupported: app.team_placement_supported,
+  };
   const hosts =
-    buddyResumeBridges(
-      [
-        {
-          id: app.bridge_id,
-          type: app.bridge_type,
-          displayName: app.display_name,
-          status: app.status,
-          directorySearchSupported: app.directory_search_supported,
-        },
-      ],
-      [{ bridgeId: app.bridge_id, externalUserId }],
-    ).length > 0;
+    buddyResumeBridges([bridge], [{ bridgeId: app.bridge_id, externalUserId }]).length > 0 && buddyHandsOffOn(bridge);
   const wanted = offered && hosts;
   const [agentId, setAgentId] = useState<string | null>(null);
   useEffect(() => {
     if (!wanted) return;
     let current = true;
-    fetchManagedAgents().then(
+    managementClient.managedAgents().then(
       (agents) => {
         if (current) setAgentId(findBuddy(agents)?.agent_id ?? null);
       },
@@ -78,16 +81,16 @@ export async function buddyChannelIn(
       name: null,
       bridgeId: app.bridge_id,
       requestId,
-      greeting: buddyChannelOpener(firstName, platformLabel(app.bridge_type)),
+      greeting: buddyChannelOpener(firstName, platformLabel(app.bridge_type), buddyHandoffSpace(app.bridge_type)),
     });
   let chat;
   try {
     chat = await make(buddyHandoffRequestId(agentId, app.bridge_id));
   } catch (cause) {
-    if (!(cause instanceof ChatRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
+    if (!(cause instanceof GatewayRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
     chat = await make(buddyRestartedHandoffRequestId(agentId, app.bridge_id, externalUserId));
   }
-  const url = (await fetchRoom(chat.roomId))?.external_channel_url ?? null;
+  const url = (await roomsClient.get(chat.roomId)).external_channel_url ?? null;
   if (url === null) {
     throw new Error(
       `Your channel with switch-buddy is ready, but Switch has no link to it. Look for it in ${app.display_name}.`,
@@ -127,7 +130,7 @@ export default function BuddyInAppButton({
   };
 
   return (
-    <Stack spacing={1} alignItems="center">
+    <Stack spacing={1} sx={{ alignItems: "center" }}>
       <Button
         variant="contained"
         disabled={opening}

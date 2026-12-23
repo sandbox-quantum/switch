@@ -1,3 +1,9 @@
+import {
+  mayReplaceToken,
+  offersTokenReplacement,
+  tokenFields,
+} from '@switch-console/chat-ui/model/replace-token';
+import { offersAgentBots } from '@switch-console/chat-ui/model/zulip-agent-bots';
 import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -12,6 +18,7 @@ import {
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQueries, useQueryClient, useQuery } from '@tanstack/react-query';
 import {
+  Bot,
   CircleAlert,
   Clock,
   Copy,
@@ -23,6 +30,7 @@ import {
   MoreVertical,
   Plus,
   PlusCircle,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -59,12 +67,11 @@ import {
   unrecognisedMessagingApps,
   unrecognisedMessagingAppsMessage,
 } from './messaging-apps-warning';
-import { mayReplaceToken, offersTokenReplacement, tokenFields } from './replace-token';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
 import { unconfirmedLinksQuery } from './unconfirmed-links';
 import { useMyIdentities, useMyPendingIdentities } from './use-my-identities';
-import { administersWorkspaceInScope } from './workspace-admin';
+import { mayConnectMessagingApp } from './workspace-admin';
 
 /**
  * The messaging apps bridged to a server, which account in each one is the
@@ -94,12 +101,13 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const showConnectMessagingApp = useShowModal('connectMessagingAppModal');
   const showDisconnectMessagingApp = useShowModal('disconnectMessagingAppModal');
   const showReplaceToken = useShowModal('replaceTokenModal');
+  const showZulipAgentBots = useShowModal('zulipAgentBotsModal');
   const showConnectChat = useShowModal('connectChatModal');
   const showRequireLinkConfirmation = useShowModal('requireLinkConfirmationModal');
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   // Everyone links their own accounts here; the workspace's side (connecting
   // an app, its token, its defaults) is for its admins.
-  const isAdmin = administersWorkspaceInScope(serverId);
+  const isAdmin = workspaceId !== null && mayConnectMessagingApp(workspaceId);
   const flags = useFeatureFlags(serverId);
   // With chats on, Switch Console's own chats and rooms need no messaging app.
   const chatsWithoutApp = flags.agent_chats || flags.group_chats;
@@ -170,7 +178,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
     enabled: workspaceId !== null && isAdmin,
   });
   const tokenFieldsOf = (bridge: RemoteBridge) =>
-    tokenFields(typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
+    tokenFields(bridge.type, typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
   const tokenCandidates = isAdmin
     ? bridges.filter((bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)))
     : [];
@@ -225,6 +233,22 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   // A chat connected from either dialog lands in the chat, on no signal
   // Switch Console receives, so the sidebar and the chat list are looked at
   // again when the dialog goes away rather than waited on.
+  const handleRestart = async (bridge: RemoteBridge) => {
+    if (workspaceId === null) return;
+    setToggleError(null);
+    try {
+      const result = await rpc.workspaces.restartBridge({ workspaceId, bridgeId: bridge.id });
+      if (result.kind !== 'updated') {
+        setToggleError(`Could not restart ${bridge.displayName}: ${messageForUpdate(result)}`);
+        return;
+      }
+      showToast({ title: `Restarted ${bridge.displayName}` });
+      await queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] });
+    } catch (cause) {
+      setToggleError(failureText(cause, `Could not restart ${bridge.displayName}.`));
+    }
+  };
+
   const refreshChats = () => {
     void switchRoomsStore.refreshRoomState();
     void queryClient.invalidateQueries({ queryKey: ['connected-chats', workspaceId] });
@@ -382,6 +406,23 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onAgentBots={
+                  agentBotsOffered(isAdmin, bridge.type) && workspaceId !== null
+                    ? () =>
+                        showZulipAgentBots({
+                          workspaceId,
+                          bridgeId: bridge.id,
+                          bridgeDisplayName: bridge.displayName,
+                          orgUrl: bridge.homeUrl,
+                          owner: bridge.agentBotsOwner,
+                          onSuccess: () =>
+                            void queryClient.invalidateQueries({
+                              queryKey: ['remote-bridges', workspaceId],
+                            }),
+                        })
+                    : null
+                }
+                onRestart={() => void handleRestart(bridge)}
                 onDisconnect={() => {
                   if (workspaceId === null) return;
                   showDisconnectMessagingApp({
@@ -435,7 +476,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
  * has exactly one thing worth doing to it, and burying that is what would make
  * the row's warning unactionable. Everything else — changing or dropping the
  * account, requiring older links be confirmed, channel creation, opening the
- * app, replacing its token, disconnecting it —
+ * app, restarting it, replacing its token, its agent bots, disconnecting it —
  * is in the menu.
  */
 export function MessagingAppRow({
@@ -451,6 +492,8 @@ export function MessagingAppRow({
   onToggleChannelCreation,
   onConnectChat,
   onReplaceToken,
+  onAgentBots,
+  onRestart,
   onDisconnect,
 }: {
   /** Null while this install has not resolved the server's workspace; the
@@ -474,6 +517,10 @@ export function MessagingAppRow({
   onConnectChat: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
+  /** Set on a connection whose agents can each post as a bot of their own (Zulip), for an admin. */
+  onAgentBots: (() => void) | null;
+  /** Stop and start the app, so it learns its platform again. Admin-only. */
+  onRestart: () => void;
   onDisconnect: () => void;
 }) {
   const showClaimIdentity = useShowModal('claimIdentityModal');
@@ -820,10 +867,20 @@ export function MessagingAppRow({
             {isAdmin && (
               <>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={onRestart}>
+                  <RotateCw className="size-4" />
+                  Restart
+                </DropdownMenuItem>
                 {onReplaceToken !== null && (
                   <DropdownMenuItem onClick={onReplaceToken}>
                     <Key className="size-4" />
                     Replace token…
+                  </DropdownMenuItem>
+                )}
+                {onAgentBots !== null && (
+                  <DropdownMenuItem onClick={onAgentBots}>
+                    <Bot className="size-4" />
+                    Agent bots…
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem variant="destructive" onClick={onDisconnect}>
@@ -867,6 +924,39 @@ export function MessagingAppRow({
           )}
         </Alert>
       )}
+
+      {/* A Teams connection Switch is in no team on cannot make a room's
+          channel. Its own alert, since approving again does not fix it; not
+          shown where an admin turned channel creation off on purpose. */}
+      {bridge.teamPlacementSupported &&
+        bridge.canCreateChannels &&
+        bridge.channelCreationBlocker !== null && (
+          <Alert variant="info" className="ml-8">
+            <Users className="size-4" />
+            <AlertDescription className="text-foreground">
+              <p>{bridge.channelCreationBlocker}</p>
+            </AlertDescription>
+            {isAdmin && (
+              <AlertAction>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={workspaceId === null}
+                  onClick={() => {
+                    if (workspaceId === null) return;
+                    showTeamsPlacement({
+                      workspaceId,
+                      bridgeId: bridge.id,
+                      bridgeDisplayName: bridge.displayName,
+                    });
+                  }}
+                >
+                  Manage Microsoft Teams…
+                </Button>
+              </AlertAction>
+            )}
+          </Alert>
+        )}
     </div>
   );
 }
@@ -885,6 +975,11 @@ async function copyWebhookAddress(url: string): Promise<void> {
 }
 
 /** Turn a failed channel-creation toggle into something the user can act on. */
+/** Whether a row offers to change who owns the agents' bots: to an admin, where the platform makes them. */
+export function agentBotsOffered(isAdmin: boolean, bridgeType: string): boolean {
+  return isAdmin && offersAgentBots(bridgeType);
+}
+
 function messageForUpdate(result: { kind: string; message?: string }): string {
   switch (result.kind) {
     case 'unauthenticated':

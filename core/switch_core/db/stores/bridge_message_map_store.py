@@ -3,8 +3,13 @@ from datetime import timedelta
 from sqlalchemy import delete, func, null, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from switch_core.db.models import BridgeMessageMap
+from switch_core.db.models import BridgeMessageMap, require_tenant_id
+
+#: The key in a card answer naming who pressed, by transport id, beside the
+#: display name it shows (`by`). Read by nothing but erasure, which takes both.
+CARD_ANSWERER_ID = "by_id"
 
 
 class BridgeMessageMapStore:
@@ -166,6 +171,47 @@ class BridgeMessageMapStore:
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def move_channel(
+        self,
+        session: AsyncSession,
+        *,
+        from_bridge_id: str,
+        to_bridge_id: str,
+        external_channel_id: str,
+    ) -> int:
+        """Hand a channel's mappings to another bridge, for a room that moved
+        to another connection of the same channel: a reply to a post from
+        before the move still lands in its thread, and an edit or a delete
+        still finds its message. A mapping the new bridge has already, by
+        event or by post, stays with the old one. Returns how many moved."""
+        tenant_id = require_tenant_id()
+        held = aliased(BridgeMessageMap)
+        already_held = (
+            select(held.id)
+            .where(
+                held.tenant_id == tenant_id,
+                held.bridge_id == to_bridge_id,
+                or_(
+                    held.transport_event_id == BridgeMessageMap.transport_event_id,
+                    held.external_post_id == BridgeMessageMap.external_post_id,
+                ),
+            )
+            .exists()
+        )
+        result = await session.execute(
+            update(BridgeMessageMap)
+            .where(
+                BridgeMessageMap.tenant_id == tenant_id,
+                BridgeMessageMap.bridge_id == from_bridge_id,
+                BridgeMessageMap.external_channel_id == external_channel_id,
+                ~already_held,
+            )
+            .values(bridge_id=to_bridge_id)
+            .execution_options(synchronize_session=False)
+        )
+        await session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def delete_by_transport_event_id(
         self, session: AsyncSession, bridge_id: str, transport_event_id: str

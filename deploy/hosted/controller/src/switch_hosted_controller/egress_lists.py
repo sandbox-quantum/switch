@@ -74,10 +74,14 @@ PARTS: dict[str, tuple[str, ...]] = {
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
-    # OpenCode signs in with. Claude Code's browser sign-in (`claude setup-token`) gets its token from
-    # platform.claude.com. On a split box only the controller's
-    # login may reach them, so every AI call goes through the gateway, which holds the key, so the key never reaches
-    # the agents. A provider the gateway doesn't forward stays off this list.
+    # OpenCode signs in with; DeepSeek's API, for DeepSeek Harness; xAI, OpenRouter, Groq and the Gemini API; and the
+    # regional hosts of Bedrock (its runtime and its Mantle API) and Vertex (its regions and its us and eu
+    # multi-regions), one for each region in the gateway's lists (`cloud-regions.ts`, which a test holds equal to
+    # these). Claude
+    # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
+    # controller's login may reach them, so every AI call goes through the gateway, which holds the key, so the key
+    # never reaches the agents. A provider the gateway doesn't forward stays off this list. Squid reads them from one
+    # shared list (`AI_PROVIDERS_LIST`), not each box's own.
     "ai-providers": (
         "aiplatform.googleapis.com",
         "api.anthropic.com",
@@ -87,6 +91,88 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.openai.com",
         "platform.claude.com",
         "opencode.ai",
+        "api.deepseek.com",
+        "api.x.ai",
+        "openrouter.ai",
+        "api.groq.com",
+        "generativelanguage.googleapis.com",
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "bedrock-runtime.us-east-2.amazonaws.com",
+        "bedrock-runtime.us-west-1.amazonaws.com",
+        "bedrock-runtime.us-west-2.amazonaws.com",
+        "bedrock-runtime.ca-central-1.amazonaws.com",
+        "bedrock-runtime.ca-west-1.amazonaws.com",
+        "bedrock-runtime.mx-central-1.amazonaws.com",
+        "bedrock-runtime.sa-east-1.amazonaws.com",
+        "bedrock-runtime.eu-central-1.amazonaws.com",
+        "bedrock-runtime.eu-central-2.amazonaws.com",
+        "bedrock-runtime.eu-north-1.amazonaws.com",
+        "bedrock-runtime.eu-south-1.amazonaws.com",
+        "bedrock-runtime.eu-south-2.amazonaws.com",
+        "bedrock-runtime.eu-west-1.amazonaws.com",
+        "bedrock-runtime.eu-west-2.amazonaws.com",
+        "bedrock-runtime.eu-west-3.amazonaws.com",
+        "bedrock-runtime.il-central-1.amazonaws.com",
+        "bedrock-runtime.me-central-1.amazonaws.com",
+        "bedrock-runtime.me-south-1.amazonaws.com",
+        "bedrock-runtime.af-south-1.amazonaws.com",
+        "bedrock-runtime.ap-east-2.amazonaws.com",
+        "bedrock-runtime.ap-northeast-1.amazonaws.com",
+        "bedrock-runtime.ap-northeast-2.amazonaws.com",
+        "bedrock-runtime.ap-northeast-3.amazonaws.com",
+        "bedrock-runtime.ap-south-1.amazonaws.com",
+        "bedrock-runtime.ap-south-2.amazonaws.com",
+        "bedrock-runtime.ap-southeast-1.amazonaws.com",
+        "bedrock-runtime.ap-southeast-2.amazonaws.com",
+        "bedrock-runtime.ap-southeast-3.amazonaws.com",
+        "bedrock-runtime.ap-southeast-4.amazonaws.com",
+        "bedrock-runtime.ap-southeast-5.amazonaws.com",
+        "bedrock-runtime.ap-southeast-6.amazonaws.com",
+        "bedrock-runtime.ap-southeast-7.amazonaws.com",
+        "bedrock-mantle.us-east-1.api.aws",
+        "bedrock-mantle.us-east-2.api.aws",
+        "bedrock-mantle.us-west-2.api.aws",
+        "bedrock-mantle.sa-east-1.api.aws",
+        "bedrock-mantle.eu-central-1.api.aws",
+        "bedrock-mantle.eu-north-1.api.aws",
+        "bedrock-mantle.eu-south-1.api.aws",
+        "bedrock-mantle.eu-west-1.api.aws",
+        "bedrock-mantle.eu-west-2.api.aws",
+        "bedrock-mantle.ap-northeast-1.api.aws",
+        "bedrock-mantle.ap-south-1.api.aws",
+        "bedrock-mantle.ap-southeast-2.api.aws",
+        "bedrock-mantle.ap-southeast-3.api.aws",
+        "us-central1-aiplatform.googleapis.com",
+        "us-east1-aiplatform.googleapis.com",
+        "us-east4-aiplatform.googleapis.com",
+        "us-east5-aiplatform.googleapis.com",
+        "us-south1-aiplatform.googleapis.com",
+        "us-west1-aiplatform.googleapis.com",
+        "us-west4-aiplatform.googleapis.com",
+        "northamerica-northeast1-aiplatform.googleapis.com",
+        "southamerica-east1-aiplatform.googleapis.com",
+        "europe-central2-aiplatform.googleapis.com",
+        "europe-north1-aiplatform.googleapis.com",
+        "europe-southwest1-aiplatform.googleapis.com",
+        "europe-west1-aiplatform.googleapis.com",
+        "europe-west2-aiplatform.googleapis.com",
+        "europe-west3-aiplatform.googleapis.com",
+        "europe-west4-aiplatform.googleapis.com",
+        "europe-west6-aiplatform.googleapis.com",
+        "europe-west8-aiplatform.googleapis.com",
+        "europe-west9-aiplatform.googleapis.com",
+        "me-central1-aiplatform.googleapis.com",
+        "me-central2-aiplatform.googleapis.com",
+        "me-west1-aiplatform.googleapis.com",
+        "asia-east1-aiplatform.googleapis.com",
+        "asia-east2-aiplatform.googleapis.com",
+        "asia-northeast1-aiplatform.googleapis.com",
+        "asia-northeast3-aiplatform.googleapis.com",
+        "asia-south1-aiplatform.googleapis.com",
+        "asia-southeast1-aiplatform.googleapis.com",
+        "australia-southeast1-aiplatform.googleapis.com",
+        "aiplatform.us.rep.googleapis.com",
+        "aiplatform.eu.rep.googleapis.com",
     ),
     # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
     # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
@@ -106,12 +192,107 @@ PARTS: dict[str, tuple[str, ...]] = {
         "www.googleapis.com",
         "cloudcode-pa.googleapis.com",
     ),
+    # One part per provider whose agents call it with their own API key, kept on the box (`kept-logins.ts`, a given
+    # key in the agents' environment): the gateway doesn't speak its API. Each names only the hosts its CLI reaches
+    # with that key, as switch-core's `cloud.egress_hosts` for the provider (a core test holds the two together). They
+    # are switch-core's flagged providers (`additional_agent_providers`), which a box offers only where the server
+    # turns that flag on, so each part is on for every box's agents (and so the controller's) only where this
+    # deployment names the flag too (`FEATURE_FLAGS_ENABLED`, `BoxEgress.flagged_providers`), and never otherwise.
+    "provider-copilot": (
+        "api.github.com",
+        "api.githubcopilot.com",
+        "api.individual.githubcopilot.com",
+        "api.business.githubcopilot.com",
+        "api.enterprise.githubcopilot.com",
+        "copilot-proxy.githubusercontent.com",
+        "origin-tracker.githubusercontent.com",
+    ),
+    "provider-droid": (
+        "app.factory.ai",
+        "api.factory.ai",
+        "prem.factory.ai",
+        "app.eu.factory.ai",
+        "api.eu.factory.ai",
+        "prem.eu.factory.ai",
+    ),
+    "provider-cline": ("api.cline.bot", "app.cline.bot"),
+    "provider-junie": (
+        "junie.jetbrains.com",
+        "ingrazzio-cloud-prod.labs.jb.gg",
+        "ingrazzio-junie-prod.labs.jb.gg",
+        "api.jetbrains.ai",
+        "api.jetbrains.cloud",
+        "account.jetbrains.com",
+        "oauth.account.jetbrains.com",
+    ),
+    "provider-muse": (
+        "api.meta.ai",
+        "auth.meta.com",
+        "dev.meta.ai",
+    ),
+    # Qwen Code on the Qwen subscription sign-in a box keeps (Qwen OAuth, `qwen serve`'s sign-in in the controller):
+    # Qwen's sign-in and renewal host, and the API its sessions call with that sign-in (checked with Qwen Code 0.29.7
+    # behind a logging proxy). A model provider's key for it is fronted by the gateway, on `ai-providers`.
+    "provider-qwen": ("auth.qwen.ai", "api.qwen.ai"),
+    # What a flagged provider's browser sign-in needs that its agents never call, run by the controller: Copilot's
+    # device sign-in (`copilot login --device-code`), which asks github.com for a device code and then for the token
+    # (`/login/device/code`, `/login/oauth/access_token`). On a split box's controller login only, where the flagged
+    # providers are on (`CONTROLLER_PROVIDER_PARTS`): squid can't tell those paths from the rest of github.com, so the
+    # agents never get it, which stays the operator's `github` part. An unsplit box doesn't get it either, as its
+    # agents share its one login; there Copilot signs in with a pasted token unless the box has the `github` part.
+    "provider-copilot-sign-in": ("github.com",),
+    # Mistral Vibe with a Mistral API key: Mistral's API, and the chat, console and sign-in hosts Vibe 3.2.2 reaches.
+    "provider-mistral-vibe": (
+        "api.mistral.ai",
+        "chat.mistral.ai",
+        "console.mistral.ai",
+        "auth.mistral.ai",
+    ),
 }
-OPTIONAL_PARTS = frozenset(PARTS) - {
-    "base",
-    "ai-providers",
-    "provider-clis",
-}  # ai-providers follows the split rule, and provider-clis is on for every box, not a choice
+# The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
+# every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
+# list in its acl. The underscore keeps it apart from every box's files, as `_gate` and `_rules-*` are.
+AI_PROVIDERS_LIST = "_ai-providers.list"
+# What an open-web split box's agents are refused: the part, but the hosts their own CLIs reach (`provider-clis`).
+AI_REFUSED_LIST = "_ai-refused.list"
+# The per-provider parts every box has where the flagged providers are on (`BoxEgress.flagged_providers`).
+PROVIDER_PARTS = (
+    "provider-copilot",
+    "provider-droid",
+    "provider-cline",
+    "provider-junie",
+    "provider-muse",
+    "provider-qwen",
+    "provider-mistral-vibe",
+)
+# The flagged providers' parts on a split box's controller login alone (`BoxEgress.ctl_hosts`), where they are on.
+CONTROLLER_PROVIDER_PARTS = ("provider-copilot-sign-in",)
+# Copilot with a token made in a GitHub Enterprise Cloud with data residency (GHE.com) tenant: its CLI signs in to the
+# tenant (`COPILOT_GH_HOST`) and calls the tenant's API and Copilot API, `api.<tenant>.ghe.com` and
+# `copilot-api.<tenant>.ghe.com`. Tenants can't be listed, so these two shapes, and nothing else under ghe.com, are
+# one squid regex acl (`box_files`), on every box's agents' and controller's logins where the flagged providers are
+# on, as `provider-copilot` is. It opens no new way out: `provider-copilot` already has api.github.com, which takes
+# any account's token. One DNS label for the tenant; squid matches the host alone, never its port.
+GHE_COPILOT_HOST_RE = r"^(api|copilot-api)\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com$"
+# switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
+FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
+OPTIONAL_PARTS = (
+    frozenset(PARTS)
+    - {
+        "base",
+        "ai-providers",
+        "provider-clis",
+        "provider-copilot",
+        "provider-droid",
+        "provider-cline",
+        "provider-junie",
+        "provider-muse",
+        "provider-qwen",
+        "provider-copilot-sign-in",
+        "provider-mistral-vibe",
+    }
+)  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
+# where the flagged providers are on (`flagged_providers`): none is an operator's choice
 MAX_EXTRAS = 10
 HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 BOX_ID_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,49}[a-z0-9])?")
@@ -137,6 +318,9 @@ class BoxEgress:
     # The open web (`SWITCH_EGRESS_OPEN`): the box's agents may reach any public host (CONNECT to 443, GET or HEAD
     # on 80), the proxy's block list still first. On a split box the AI provider hosts stay the controller's.
     open_web: bool = False
+    # switch-core's flagged providers (`additional_agent_providers` in `FEATURE_FLAGS_ENABLED`): the box's agents may
+    # reach the hosts of each provider whose key they hold (`PROVIDER_PARTS`). Off, the lists are as before them.
+    flagged_providers: bool = False
 
     @property
     def box_id(self) -> str:
@@ -160,12 +344,23 @@ class BoxEgress:
         """The box's own login's list. On an unsplit box the provider hosts stay on it, as today."""
         if self.fixed_hosts is not None:
             return sorted(self.fixed_hosts)
-        names = ["base", "provider-clis", *self.parts] + ([] if self.split else ["ai-providers"])
+        names = [
+            "base",
+            "provider-clis",
+            *(PROVIDER_PARTS if self.flagged_providers else ()),
+            *self.parts,
+        ] + ([] if self.split else ["ai-providers"])
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
-        """The controller's login's list, on a split box only: the box's list plus the provider hosts."""
-        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]))
+        """The controller's login's list, on a split box only: the box's list plus the provider hosts, and where the
+        flagged providers are on, the hosts only their browser sign-ins reach (`CONTROLLER_PROVIDER_PARTS`)."""
+        sign_in = (
+            {h for n in CONTROLLER_PROVIDER_PARTS for h in PARTS[n]}
+            if self.flagged_providers and self.fixed_hosts is None
+            else set()
+        )
+        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]) | sign_in)
 
 
 def load_egress(
@@ -187,6 +382,7 @@ def parse_egress(
     default_split: bool = False,
     open_web: bool = False,
     owners: Mapping[str, str] | None = None,
+    flagged_providers: bool = False,
 ) -> list[BoxEgress]:
     """The operator's egress settings: `{namespace: {"parts": [...], "extras": [...], "split": bool}}`.
 
@@ -197,6 +393,9 @@ def parse_egress(
     `open_web` (`SWITCH_EGRESS_OPEN`): every box with a login gets the open web (`BoxEgress.open_web`). Its parts are
     still parsed and checked, so nothing that's valid today breaks, but don't limit its agents. The gate never gets
     it: it keeps exactly its listed hosts.
+
+    `flagged_providers` (`FEATURE_FLAGS_ENABLED` naming `additional_agent_providers`): every box with a login gets
+    the hosts of switch-core's flagged providers whose keys its agents hold (`PROVIDER_PARTS`). Off, no box does.
 
     A box-keyed box (`agents-box-…`) takes its owner's settings, from `owners` (`box-owners`, namespace to person):
     the entry named after the person (`agents-user-<their keyed id>`), the same one their person-keyed box would
@@ -293,6 +492,11 @@ def parse_egress(
     if open_web:
         result = {
             n: (b if b.fixed_hosts is not None else replace(b, open_web=True))
+            for n, b in result.items()
+        }
+    if flagged_providers:
+        result = {
+            n: (b if b.fixed_hosts is not None else replace(b, flagged_providers=True))
             for n, b in result.items()
         }
     return [result[n] for n in sorted(result)]
@@ -552,38 +756,70 @@ def passwd_hashes(text: str) -> dict[str, str]:
 # ---- what squid reads ----
 
 
+def shared_files() -> dict[str, str]:
+    """The lists every box's include may name, as ConfigMap keys: the `ai-providers` part, and what an open-web
+    split box's agents are refused of it. Written on every pass, whatever boxes there are."""
+    refused = sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"]))
+    return {
+        AI_PROVIDERS_LIST: "\n".join(sorted(PARTS["ai-providers"])) + "\n",
+        AI_REFUSED_LIST: "\n".join(refused) + "\n",
+    }
+
+
 def box_files(box: BoxEgress) -> dict[str, str]:
     """The box's include file and list files, as ConfigMap keys. Built only from validated ids and hosts.
+
+    A login that may reach the AI provider hosts names the shared list (`AI_PROVIDERS_LIST`) in its acl beside its
+    own list, which then leaves them out: the box's agents' login on an unsplit box, and the controller's on a split
+    one. Together the two lists are `agent_hosts()` or `ctl_hosts()`.
 
     Open web: the box's login may reach any host; squid's own rules before the include refuse the block list,
     every port but 443 for CONNECT, and every method but GET and HEAD on 80. On a split box the AI provider hosts
     are refused to the agents' login (every AI call goes through the controller's gateway, which holds the key);
-    the controller's login keeps its list."""
+    the controller's login keeps its list.
+
+    Where the flagged providers are on, both logins may also reach a GHE.com tenant's API and Copilot API
+    (`GHE_COPILOT_HOST_RE`), through one regex acl beside the lists. Its name keeps the `l_` prefix that every
+    generated acl is held to."""
     i = box.box_id
+    ghe = box.flagged_providers and box.fixed_hosts is None
     conf = [
         f"# {box.namespace}: generated by the hosted controller, do not edit",
         f"acl b_{i} proxy_auth {box.user}",
     ]
     files: dict[str, str] = {}
+    ai = set(PARTS["ai-providers"])
+    shared = f'"{SQUID_BOXES_DIR}/{AI_PROVIDERS_LIST}"'
+    if ghe:
+        conf.append(f"acl l_{i}_ghe dstdom_regex -n -i {GHE_COPILOT_HOST_RE}")
     if box.open_web and box.fixed_hosts is None:
         if box.split:
             # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
-            ai_hosts = " ".join(sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"])))
-            conf += [f"acl ai_{i} dstdomain -n {ai_hosts}", f"http_access deny b_{i} ai_{i}"]
+            conf += [
+                f'acl ai_{i} dstdomain -n "{SQUID_BOXES_DIR}/{AI_REFUSED_LIST}"',
+                f"http_access deny b_{i} ai_{i}",
+            ]
         conf.append(f"http_access allow b_{i}")
     else:
-        conf += [
-            f'acl l_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.list"',
-            f"http_access allow CONNECT b_{i} l_{i}",
-        ]
-        files[f"{i}.list"] = "\n".join(box.agent_hosts()) + "\n"
+        hosts = box.agent_hosts()
+        conf.append(f'acl l_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.list"')
+        if box.fixed_hosts is None and not box.split:
+            hosts = [h for h in hosts if h not in ai]
+            conf.append(f"acl l_{i} dstdomain -n {shared}")
+        conf.append(f"http_access allow CONNECT b_{i} l_{i}")
+        if ghe:
+            conf.append(f"http_access allow CONNECT b_{i} l_{i}_ghe")
+        files[f"{i}.list"] = "\n".join(hosts) + "\n"
     if box.split:
         conf += [
             f"acl c_{i} proxy_auth {box.ctl_user}",
             f'acl lc_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.ctl.list"',
+            f"acl lc_{i} dstdomain -n {shared}",
             f"http_access allow CONNECT c_{i} lc_{i}",
         ]
-        files[f"{i}.ctl.list"] = "\n".join(box.ctl_hosts()) + "\n"
+        if ghe:
+            conf.append(f"http_access allow CONNECT c_{i} l_{i}_ghe")
+        files[f"{i}.ctl.list"] = "\n".join(h for h in box.ctl_hosts() if h not in ai) + "\n"
     files[f"{i}.conf"] = "\n".join(conf) + "\n"
     return files
 
@@ -650,7 +886,7 @@ def reconcile_once(
     rules: HostRules = NO_RULES,
 ) -> EgressResult:
     result = EgressResult(boxes=len(boxes))
-    files: dict[str, str] = host_rule_files(rules)
+    files: dict[str, str] = host_rule_files(rules) | shared_files()
     passwd_lines: list[str] = []
     current = kube.boxes_files()
     current_passwd = kube.passwd()
@@ -1070,6 +1306,8 @@ ENV_DEFAULT_SPLIT = "SWITCH_EGRESS_DEFAULT_SPLIT"
 # `true`: every box with a login gets the open web (`BoxEgress.open_web`); `false` or unset, the per-box allow-lists.
 ENV_OPEN = "SWITCH_EGRESS_OPEN"
 ENV_PROXY = "SWITCH_EGRESS_PROXY"  # host:port of squid, as boxes reach it
+# switch-core's own list of the flags it turns on (comma-separated): only `FLAGGED_PROVIDERS_FLAG` is read here.
+ENV_FEATURE_FLAGS = "FEATURE_FLAGS_ENABLED"
 PROXY_RE = re.compile(r"[a-z0-9.-]+:[0-9]{1,5}")
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
@@ -1079,6 +1317,13 @@ def open_web_from_env(env: Mapping[str, str]) -> bool:
     if value not in ("true", "false"):
         raise EgressConfigError(f"{ENV_OPEN} must be true or false")
     return value == "true"
+
+
+def flagged_providers_from_env(env: Mapping[str, str]) -> bool:
+    """Whether this deployment turns on switch-core's flagged providers (`FEATURE_FLAGS_ENABLED` naming
+    `additional_agent_providers`), so every box's agents may reach their hosts (`PROVIDER_PARTS`). Unset: off."""
+    flags = {flag.strip() for flag in env.get(ENV_FEATURE_FLAGS, "").split(",")}
+    return FLAGGED_PROVIDERS_FLAG in flags
 
 
 def default_split_from_env(env: Mapping[str, str]) -> bool:
@@ -1106,6 +1351,7 @@ def main(env: Mapping[str, str] | None = None, sa_dir: Path = SA_DIR) -> int:
     try:
         split = default_split_from_env(env)
         open_web = open_web_from_env(env)
+        flagged = flagged_providers_from_env(env)
         server = in_cluster_server(env)
     except (
         ValueError
@@ -1119,7 +1365,13 @@ def main(env: Mapping[str, str] | None = None, sa_dir: Path = SA_DIR) -> int:
         api,
         lambda: without_held(
             parse_egress(
-                api.settings(), api.live_box_map(), parts, split, open_web, api.box_owners()
+                api.settings(),
+                api.live_box_map(),
+                parts,
+                split,
+                open_web,
+                api.box_owners(),
+                flagged_providers=flagged,
             ),
             api.egress_held(),
         ),

@@ -514,7 +514,7 @@ def turn_line(
     )
     if running is None:
         return _truncate(f"{_THINKING_LINE}{timed}", limit)
-    title = " ".join(running.title.split()) or "a tool"
+    title = " ".join((running.title or "").split()) or "a tool"
     room = max(1, min(_LINE_TITLE, limit - len(timed) - len("Running subagent: ") - 4))
     if running.subagent:
         what = f"Running subagent: {_fit(title, room, escape=escape)}"
@@ -551,10 +551,10 @@ def _log_line(item: Item, *, escape: Callable[[str], str]) -> str:
     indistinguishable from four things having happened.
     """
     if item.kind == "user-message":
-        text = _fit(" ".join(item.text.split()), _LOG_SAID_TEXT, escape=escape)
+        text = _fit(" ".join((item.text or "").split()), _LOG_SAID_TEXT, escape=escape)
         return f"{STEERED_MARKER}: {text or '(attachment)'}"
     if item.kind == "assistant-message":
-        said = _fit(" ".join(item.text.split()), _LOG_SAID_TEXT, escape=escape)
+        said = _fit(" ".join((item.text or "").split()), _LOG_SAID_TEXT, escape=escape)
         return f"{SAID_MARKER} {said}"
     title = _fit(item.title, _LOG_TITLE, escape=escape) if item.title else _LOG_UNTITLED
     marker = (

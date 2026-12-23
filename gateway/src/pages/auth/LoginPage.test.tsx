@@ -2,20 +2,27 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPendingInvite, storePendingInvite } from "../../data/sessionState";
-import { ApiError } from "../../data/api";
+import { ApiError } from "../../data/gatewayCall";
 import { report } from "../../telemetry/report";
-import LoginPage, { PRIVACY_POLICY_URL } from "./LoginPage";
+import LoginPage from "./LoginPage";
 
 vi.mock("../../telemetry/report");
 
 const api = vi.hoisted(() => ({
   fetchAuthConfig: vi.fn(),
-  fetchLicense: vi.fn(),
 }));
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  ...api,
+const account = vi.hoisted(() => ({
+  license: vi.fn(),
 }));
+vi.mock("../../data/signIn", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../data/signIn")>()),
+  fetchAuthConfig: api.fetchAuthConfig,
+}));
+vi.mock("../../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../data/clients")>();
+  Object.assign(actual.accountClient, { license: account.license });
+  return actual;
+});
 
 const auth = vi.hoisted(() => ({ login: vi.fn(), signUp: vi.fn(), refresh: vi.fn() }));
 vi.mock("../../data/AuthContext", () => ({ useAuth: () => auth }));
@@ -406,7 +413,7 @@ describe("LoginPage", () => {
 
   it("says on sign-up that creating an account agrees to the license, and shows it", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
-    api.fetchLicense.mockResolvedValue({ version: "v1", text: "Software: Agent Switch\nThe terms." });
+    account.license.mockResolvedValue({ version: "v1", text: "Software: Agent Switch\nThe terms." });
     renderPage();
     expect(screen.queryByText(/you agree to the/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
@@ -461,13 +468,15 @@ describe("LoginPage", () => {
     });
   });
 
-  it("links the privacy policy under sign-in and sign-up", async () => {
+  it("links the Switch privacy policy under sign-in and sign-up", async () => {
     api.fetchAuthConfig.mockResolvedValue(config(true));
     renderPage();
     const link = await screen.findByRole("link", { name: "Privacy Policy" });
-    expect(link.getAttribute("href")).toBe(PRIVACY_POLICY_URL);
+    expect(link.getAttribute("href")).toBe("https://docs.switchagents.ai/legal/privacy-policy");
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
-    expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Privacy Policy" }).getAttribute("href")).toBe(
+      "https://docs.switchagents.ai/legal/privacy-policy",
+    );
   });
 });
 

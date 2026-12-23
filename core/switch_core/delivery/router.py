@@ -68,9 +68,20 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
+from sqlalchemy import (
+    Row,
+    and_,
+    bindparam,
+    delete,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY, parse_attachment_group
 from switch_core.bridges.agent.protocol.event_buffer import OwnEventToStore
@@ -80,6 +91,7 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
     PLATFORM_MARKER,
+    SAID_FOR_AGENT_FLAG,
 )
 from switch_core.clients.mention_warnings import MentionWarnings, unmatched_mentions
 from switch_core.clients.room_meta import RoomMeta
@@ -90,6 +102,8 @@ from switch_core.db.agent_event_notify_ddl import (
 from switch_core.db.models import (
     Agent,
     AgentConnectionRecord,
+    AgentRoomRead,
+    AgentSessionActivityItem,
     Client,
     ClientRoom,
     CollaborationBridge,
@@ -106,6 +120,7 @@ from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.pending_decision_store import Pending, PendingDecisionStore
 from switch_core.db.stores.room_store import auto_route_fallback_in
+from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.decision.client import Decided, Failed, Unavailable
 from switch_core.decision.routing import (
@@ -122,6 +137,7 @@ from switch_core.delivery.conversation import (
     ConversationRoute,
     ConversationRules,
     RoomConversation,
+    UntaggedReach,
     is_small_talk,
     may_follow,
 )
@@ -145,12 +161,15 @@ from switch_core.delivery.recipient import (
     RoomMember,
     caption_of,
     command_event,
+    context_own_event,
     file_index,
     post_anchor,
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.logging_context import STRUCTURED_FIELDS, StructuredValue, log_context
+from switch_core.messaging_platforms import display_name as platform_name
+from switch_core.messaging_platforms import threads_share_context
 from switch_core.observability.catalogue import (
     DECISION_NOTICES,
     DECISION_SETTLED,
@@ -169,6 +188,7 @@ from switch_core.room_read_only import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.tenant_context import tenant_scope
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from switch_core.transport.stored import to_inbound
 from switch_core.transport.types import (
     InboundCustomEvent,
@@ -403,6 +423,7 @@ class RoomReads:
         members: list[RoomMember],
         read_only: ReadOnlyState | None,
         agent_turns: int,
+        working: frozenset[str],
     ) -> None:
         self.tenant_id = tenant_id
         self.room_id = room_id
@@ -414,6 +435,10 @@ class RoomReads:
         self.read_only = read_only
         # Messages in a row in which an agent named an agent (`Room.agent_turns`).
         self.agent_turns = agent_turns
+        # The agents with a turn running in the room, read only in a room
+        # whose people read its threads as one conversation: each is passed
+        # what the room says while it works (`_context_deliveries`).
+        self.working = working
         self._services = services
         self._client_store = client_store
         self._budget_store = budget_store
@@ -423,6 +448,7 @@ class RoomReads:
         self._standings: list[BudgetStanding] | None = None
         self._clients: dict[str, Client | None] = {}
         self._notices: dict[str, str] | None = None
+        self._cross_room_notices: dict[str | None, dict[str, str]] = {}
         self.addressing = _RoomAddressing(
             self, services=services, client_store=client_store
         )
@@ -451,6 +477,7 @@ class RoomReads:
                 select(
                     Room,
                     CollaborationBridge.agent_greetings_enabled,
+                    CollaborationBridge.type,
                     select(func.count())
                     .where(room_agents.c.room_id == Room.id)
                     .scalar_subquery(),
@@ -470,7 +497,8 @@ class RoomReads:
         ).first()
         if found is None:
             return None
-        room, greetings, agent_count, workspace_default_routing = found
+        room, greetings, bridge_type, agent_count, workspace_default_routing = found
+        shares_context = bridge_type is not None and threads_share_context(bridge_type)
         rows = (
             await session.execute(
                 select(
@@ -515,6 +543,25 @@ class RoomReads:
                 joined_at,
             ) in rows
         ]
+        working: frozenset[str] = frozenset()
+        if shares_context and members:
+            # Matched by the partial index on running turns, so the turn's
+            # kind and status are written into the statement, not bound.
+            working = frozenset(
+                (
+                    await session.scalars(
+                        select(AgentSessionActivityItem.agent_id)
+                        .distinct()
+                        .where(
+                            AgentSessionActivityItem.room_id == room_id,
+                            AgentSessionActivityItem.item_id
+                            == literal_column(f"'{TURN_ITEM_ID}'"),
+                            AgentSessionActivityItem.status
+                            == literal_column("'running'"),
+                        )
+                    )
+                ).all()
+            )
         return cls(
             services=services,
             client_store=client_store,
@@ -528,6 +575,8 @@ class RoomReads:
                 bridge_id=room.bridge_id,
                 agent_greetings_enabled=True if greetings is None else greetings,
                 channel_type=room.channel_type,
+                platform=None if bridge_type is None else platform_name(bridge_type),
+                threads_share_context=shares_context,
                 agent_count=agent_count,
                 routing_choice=room_routing_in(room.metadata_),
                 workspace_default_routing=parse_default(workspace_default_routing),
@@ -539,6 +588,7 @@ class RoomReads:
             members=sorted(members, key=lambda member: member.agent.id),
             read_only=read_only_state(room),
             agent_turns=room.agent_turns,
+            working=working,
         )
 
     def member(self, client_id: str | None) -> RoomMember | None:
@@ -630,6 +680,116 @@ class RoomReads:
                 session, [member.agent.id for member in self.members]
             )
         return self._notices.get(agent_id)
+
+    async def cross_room_reply_notice(
+        self, session: AsyncSession, agent_id: str, thread_id: str | None
+    ) -> str | None:
+        """Batched across all agent members of this room (O(1) queries per
+        message, regardless of agent count). Returns a trusted Switch notice
+        when `agent_id`'s latest own message in `thread_id` (or top-level) after
+        its unread floor was posted from outside this room."""
+        if thread_id not in self._cross_room_notices:
+            self._cross_room_notices[thread_id] = await self._load_cross_room_notices(
+                session, thread_id
+            )
+        return self._cross_room_notices[thread_id].get(agent_id)
+
+    async def _load_cross_room_notices(
+        self, session: AsyncSession, thread_id: str | None
+    ) -> dict[str, str]:
+        if not self.members:
+            return {}
+        member_by_sender = {m.transport_user_id: m for m in self.members}
+        agent_ids = [m.agent.id for m in self.members]
+        caught_up_rows = (
+            await session.execute(
+                select(AgentRoomRead.agent_id, AgentRoomRead.caught_up_seq).where(
+                    AgentRoomRead.tenant_id == self.tenant_id,
+                    AgentRoomRead.room_id == self.room_id,
+                    AgentRoomRead.agent_id.in_(agent_ids),
+                )
+            )
+        ).all()
+        caught_up = {aid: int(seq) for aid, seq in caught_up_rows}
+
+        window_start = await self._services.event_buffer.room_window_start_in(
+            session, self.tenant_id, self.room_id
+        )
+        floors = {aid: max(caught_up.get(aid, 0), window_start) for aid in agent_ids}
+        min_floor = min(floors.values())
+
+        filters = [
+            Message.tenant_id == self.tenant_id,
+            Message.room_id == self.room_id,
+            Message.sender_id.in_(list(member_by_sender)),
+            Message.event_type == "m.room.message",
+            Message.seq > min_floor,
+            ~Message.content.has_key(AUTO_REPLY_FLAG),
+            ~Message.content.has_key(SAID_FOR_AGENT_FLAG),
+        ]
+        if thread_id is not None:
+            filters.append(
+                or_(
+                    Message.transport_event_id == thread_id,
+                    Message.thread_root_event_id == thread_id,
+                )
+            )
+        else:
+            filters.append(Message.thread_root_event_id.is_(None))
+
+        latest_rows = (
+            await session.execute(
+                select(Message.sender_id, Message.seq, Message.content)
+                .where(*filters)
+                .distinct(Message.sender_id)
+                .order_by(Message.sender_id, Message.seq.desc())
+            )
+        ).all()
+
+        notices: dict[str, str] = {}
+        for sender_id, seq, content in latest_rows:
+            member = member_by_sender.get(sender_id)
+            if member is None:
+                continue
+            aid = member.agent.id
+            if seq <= floors[aid]:
+                continue
+            if not isinstance(content, dict) or CROSS_ROOM_POST_KEY not in content:
+                continue
+            marker = content[CROSS_ROOM_POST_KEY]
+            from_room_id = (
+                marker.get("from_room_id") if isinstance(marker, dict) else None
+            )
+            verified_id: str | None = None
+            if isinstance(from_room_id, str) and from_room_id:
+                found = await self._services.room_store.get_with_membership(
+                    session, from_room_id, aid
+                )
+                if found is not None and found[1]:
+                    verified_id = found[0].id
+            if thread_id is not None:
+                if verified_id is not None:
+                    notices[aid] = (
+                        "This replies to a post of yours made from outside this room "
+                        f"(room {verified_id}) — call read_context if you need what you wrote."
+                    )
+                else:
+                    notices[aid] = (
+                        "This replies to a post of yours made from outside this room "
+                        "— call read_context if you need what you wrote."
+                    )
+            else:
+                if verified_id is not None:
+                    notices[aid] = (
+                        "Your last post in this room was made from outside it "
+                        f"(room {verified_id}) — call read_context if you need what you wrote."
+                    )
+                else:
+                    notices[aid] = (
+                        "Your last post in this room was made from outside it "
+                        "— call read_context if you need what you wrote."
+                    )
+        return notices
 
     async def get_by_transport_user_id(
         self, session: AsyncSession, transport_user_id: str
@@ -746,13 +906,22 @@ class _GroupStep:
     complete: bool
 
 
+@dataclass(frozen=True)
+class _Arrival:
+    """The agent whose arrival a row is, and how a message that tags nobody
+    reaches it in the room as it arrives, which its greeting says."""
+
+    recipient: AgentRecipient
+    reach: UntaggedReach
+
+
 @dataclass
 class _Plan:
     """What was decided for one row, before it is written."""
 
     deliveries: list[tuple[AgentRecipient, Delivery]] = field(default_factory=list)
     # The agent whose arrival this row is, when it is one.
-    arrival: AgentRecipient | None = None
+    arrival: _Arrival | None = None
     group: _GroupStep | None = None
     # A message no rule delivered, which the decision service is asked about
     # once it has committed (`delivery/decision.py`): recorded in
@@ -873,7 +1042,7 @@ class Routed:
         plan = self._plan
         if plan.arrival is not None:
             router.services.connections.controllers.room_joined(
-                plan.arrival.agent.id, reads.room_id
+                plan.arrival.recipient.agent.id, reads.room_id
             )
         if self._deadline_in is not None:
             router.flush_groups_after(reads.tenant_id, self._deadline_in)
@@ -893,11 +1062,12 @@ class Routed:
                     )
                 )
         if plan.arrival is not None:
-            arrival = plan.arrival
+            arrival = plan.arrival.recipient
+            reach = plan.arrival.reach
             work.append(
                 (
                     _owed_by(arrival),
-                    _bind(arrival, lambda _row: arrival.greet(), row),
+                    _bind(arrival, lambda _row: arrival.greet(reach), row),
                 )
             )
         warning = router.mention_warning(reads, row)
@@ -943,8 +1113,21 @@ def _bind(
                 row.event_id,
             )
             return
-        await recipient.actor.connect()
-        await after(row)
+        try:
+            await recipient.actor.connect()
+            await after(row)
+        except IntegrityError:
+            # Taken out of the room, or deleted, after the check above and
+            # before its own write: the agent's rows are gone.
+            if await recipient.still_member():
+                raise
+            logger.info(
+                "Agent %s was taken out of room %s, or deleted, while saying "
+                "what row %s left it to say; it is not said",
+                recipient.agent.name,
+                row.room_id,
+                row.event_id,
+            )
 
     return run
 
@@ -1316,7 +1499,21 @@ class MessageRouter:
                     ),
                 )
             await self._count_agent_turns(session, reads, message, plan)
-            stored = await self._store_own_events(session, reads, plan.deliveries, row)
+            stored = await self._store_own_events(
+                session,
+                reads,
+                [
+                    *plan.deliveries,
+                    *await self._context_deliveries(
+                        session,
+                        reads,
+                        plan,
+                        row,
+                        sender_client_id=message.sender_client_id,
+                    ),
+                ],
+                row,
+            )
         return Routed(
             self,
             reads,
@@ -1456,6 +1653,8 @@ class MessageRouter:
         this finds nothing to do.
         """
         tenant_id, client_id, room_id = change
+        controllers = self.services.connections.controllers
+        mark = controllers.room_mark()
         async with tenant_session(self.services.session_factory, tenant_id) as session:
             found = (
                 await session.execute(
@@ -1474,13 +1673,9 @@ class MessageRouter:
             return
         agent_id, member = found
         connections = self.services.connections
-        controllers = connections.controllers
+        controllers.room_read(agent_id, room_id, member=member, mark=mark)
         if member:
-            if room_id not in controllers.rooms(agent_id):
-                controllers.room_joined(agent_id, room_id)
             return
-        if room_id in controllers.rooms(agent_id):
-            controllers.room_left(agent_id, room_id)
         if any(room_id in conn.rooms for conn in connections.held_here(agent_id)):
             await self._release_claims(tenant_id, agent_id, room_id)
 
@@ -1494,6 +1689,7 @@ class MessageRouter:
         """
         connections = self.services.connections
         controllers = connections.controllers
+        mark = controllers.room_mark()
         claimed = connections.claims_held_here()
         kept = controllers.rooms_kept()
         agents = {
@@ -1528,10 +1724,10 @@ class MessageRouter:
             for room_id in sorted(claimed.get(agent_id, set()) - rooms):
                 await self._release_claims(tenant_id, agent_id, room_id)
             if agent_id in kept:
-                for room_id in kept[agent_id] - rooms:
-                    controllers.room_left(agent_id, room_id)
-                for room_id in rooms - controllers.rooms(agent_id):
-                    controllers.room_joined(agent_id, room_id)
+                for room_id in kept[agent_id] | rooms:
+                    controllers.room_read(
+                        agent_id, room_id, member=room_id in rooms, mark=mark
+                    )
 
     def _held_tenant(self, agent_id: str) -> str | None:
         """The tenant of an agent this process holds a connection or a
@@ -1678,6 +1874,10 @@ class MessageRouter:
         if conversation is None:
             return _Plan()
         deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        # The refusal the room's one agent posts for a sender it may not
+        # answer (`AgentRecipient.decide_follow_up`): work left for after the
+        # commit, not a delivery.
+        refusals: list[tuple[AgentRecipient, Delivery]] = []
         routes: list[ConversationRoute] = []
         for recipient in recipients:
             decision = await conversation.decide(
@@ -1690,10 +1890,12 @@ class MessageRouter:
                 deliveries.append((recipient, delivery))
                 if decision.route is not None:
                     routes.append(decision.route)
+            elif delivery.after is not None:
+                refusals.append((recipient, delivery))
         if not deliveries and conversation.auto_route_on:
             if await self._asks_for_a_decision(session, conversation):
                 count_untagged("decided")
-                return _Plan(undecided=True)
+                return _Plan(deliveries=refusals, undecided=True)
             if await conversation.from_a_person(session):
                 count_untagged(
                     "skipped_empty"
@@ -1714,7 +1916,7 @@ class MessageRouter:
             and await conversation.from_a_person(session)
         ):
             count_untagged("gate_closed")
-        return _Plan(deliveries=deliveries)
+        return _Plan(deliveries=deliveries + refusals)
 
     async def _conversation_of(
         self,
@@ -2286,6 +2488,109 @@ class MessageRouter:
         if tell_room:
             await self._tell_room(tenant_id, room_id, transport_room_id)
 
+    async def hand_over(
+        self, tenant_id: str, room_id: str, message_id: str, agent_id: str
+    ) -> None:
+        """Decide the room message `message_id` again for the agent
+        `agent_id`, which has joined the room since the message was written,
+        as it would have been decided had the agent been in the room then.
+
+        This is how an agent invited from the notice saying it was not in the
+        room picks up the message that tagged it (`invite_offers`). It gets
+        what a mention gets: its own event when its addressing policy and
+        budget let the sender through, a refusal posted when they do not, and
+        a session started or an offline notice when it has none. A message
+        that does not name the agent, or that it already has, is not handed
+        over again, and owes nothing more.
+
+        Nothing is handed over, and a warning says why, when the room or the
+        message is gone, the agent is not a member, or the room takes no
+        posts (frozen or archived), where no agent is woken.
+        """
+        async with tenant_session(self.services.session_factory, tenant_id) as session:
+            reads = await self._reads_now(session, tenant_id, room_id)
+            message = await session.scalar(
+                select(Message).where(
+                    Message.room_id == room_id,
+                    Message.transport_event_id == message_id,
+                )
+            )
+            member = (
+                next((m for m in reads.members if m.agent.id == agent_id), None)
+                if reads is not None
+                else None
+            )
+            row = (
+                to_inbound(
+                    message,
+                    (await self._messages.attachments_for(session, [message.id])).get(
+                        message.id, []
+                    ),
+                    transport_room_id=reads.transport_room_id,
+                )
+                if reads is not None and message is not None
+                else None
+            )
+            gone: str | None = None
+            if reads is None or message is None:
+                gone = "the room or the message is gone"
+            elif reads.read_only is not None:
+                gone = f"the room is {reads.read_only}"
+            elif member is None:
+                gone = "the agent is not in the room"
+            elif not isinstance(row, InboundMessage):
+                gone = "it is not a message"
+            if gone is not None:
+                logger.warning(
+                    "Hand-over: room=%s message=%s agent=%s not handed over: %s",
+                    room_id,
+                    message_id,
+                    agent_id,
+                    gone,
+                )
+                return
+            assert reads is not None and member is not None
+            assert isinstance(row, InboundMessage)
+            recipient = self._recipient(reads, member)
+            delivery = await recipient.decide_message(session, row)
+            stored = False
+            if delivery.own_event is not None:
+                own = delivery.own_event(row)
+                stored = (
+                    await self.services.event_buffer.store(
+                        session,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        client_id=recipient.client_id,
+                        room_id=room_id,
+                        event=own.event,
+                        room_seq=own.room_seq,
+                        message_key=own.message_key,
+                    )
+                    is not None
+                )
+            await session.commit()
+        logger.info(
+            "Hand-over: room=%s message=%s agent=%s outcome=%s",
+            room_id,
+            message_id,
+            agent_id,
+            "delivered"
+            if stored
+            else "refused"
+            if delivery.own_event is None and delivery.after is not None
+            else "not_delivered",
+        )
+        if stored:
+            self.services.event_buffer.ring(agent_id)
+        # A message the agent has already been handed, or one it left the
+        # room before taking, owes nothing more: only a stored event or a
+        # refusal does.
+        owes = stored or delivery.own_event is None
+        if owes and delivery.after is not None:
+            await recipient.actor.connect()
+            await delivery.after(row)
+
     async def _tell_room(
         self, tenant_id: str, room_id: str, transport_room_id: str
     ) -> None:
@@ -2540,7 +2845,10 @@ class MessageRouter:
             and event.membership == "join"
             and event.prev_membership != "join"
         ):
-            plan.arrival = self._recipient(reads, joining)
+            arrival = self._recipient(reads, joining)
+            plan.arrival = _Arrival(
+                recipient=arrival, reach=await arrival.untagged_reach(session)
+            )
         return plan
 
     async def _decide_custom(
@@ -2578,6 +2886,7 @@ class MessageRouter:
             member=member,
             tenant_id=reads.tenant_id,
             meta=reads.meta,
+            routing=self.routing_of(reads.meta),
             transport_room_id=reads.transport_room_id,
             actor=self._poster(reads.tenant_id, member),
             addressing=reads.addressing,
@@ -2673,6 +2982,69 @@ class MessageRouter:
         return self._transports(actor)
 
     # ── Writing the decisions ─────────────────────────────────────────────────
+
+    async def _context_deliveries(
+        self,
+        session: AsyncSession,
+        reads: RoomReads,
+        plan: _Plan,
+        row: InboundEvent,
+        *,
+        sender_client_id: str | None,
+    ) -> list[tuple[AgentRecipient, Delivery]]:
+        """A text message nobody asked an agent, passed to each agent running
+        a turn in a room whose people read its threads as one conversation,
+        for the work in hand (`MessagePayload.context`). It wakes nothing: a
+        host gives it to the running turn, and drops it once the turn is over,
+        since the next message the agent is asked brings the room's messages
+        with it (`room_context.py`).
+
+        None goes to the agent that wrote it, to an agent whose addressing
+        policy refuses its sender (passed into the turn, it would steer work
+        that sender may not ask for), to an agent whose owner set messages to
+        wait for the turn to end, for a message the decision service has yet
+        to decide (it may still give it to an agent), or for what Switch says
+        itself (its notices and the replies it posts for an agent)."""
+        if not reads.meta.threads_share_context or not reads.working:
+            return []
+        if (
+            not isinstance(row, InboundMessage)
+            or plan.undecided
+            or plan.group is not None
+            or ADMIN_MARKER in row.content
+            or row.content.get(AUTO_REPLY_FLAG)
+        ):
+            return []
+        given = {
+            recipient.agent.id
+            for recipient, delivery in plan.deliveries
+            if delivery.own_event is not None
+        }
+        build = context_own_event(reads.meta)
+        deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        for member in reads.members:
+            if (
+                member.agent.id not in reads.working
+                or member.agent.id in given
+                or member.client_id == sender_client_id
+                or member.agent.mid_turn_delivery == "queue"
+            ):
+                continue
+            decision = await reads.addressing.permitted(
+                session,
+                agent=member.agent,
+                room_id=reads.room_id,
+                sender=row.sender,
+                content=row.content,
+            )
+            if decision.allowed:
+                deliveries.append(
+                    (
+                        self._recipient(reads, member),
+                        Delivery(own_event=build, after=None),
+                    )
+                )
+        return deliveries
 
     async def _store_own_events(
         self,
@@ -2911,6 +3283,9 @@ class MessageRouter:
                     return
         finally:
             del self._flush_runs[tenant_id]
+            task = asyncio.current_task()
+            if task is not None:
+                self._flushes.discard(task)
 
     async def flush_due_groups(self, tenant_id: str) -> int:
         """Decide every post of `tenant_id` whose wait is over with the files

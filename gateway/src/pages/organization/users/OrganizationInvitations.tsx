@@ -1,4 +1,4 @@
-import { Send, Unlink } from "lucide-react";
+import { Copy, Send, Unlink } from "lucide-react";
 import {
   Alert,
   Button,
@@ -13,17 +13,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
 import DataTable, { type TableColumn, TableEmptyState } from "../../../components/DataTable";
 import RowActionsMenu from "../../../components/RowActionsMenu";
-import {
-  type OrganizationInvitation,
-  type OrganizationRole,
-  fetchOrganizationInvitations,
-  inviteToOrganization,
-  needsOrganizationSignIn,
-  organizationSignInUrl,
-  organizationToSignInTo,
-  resendOrganizationInvitation,
-  revokeOrganizationInvitation,
-} from "../../../data/api";
+import type {
+  OrganizationInvitation,
+  OrganizationRole,
+} from "@switch-console/switch-client/contracts/workspace";
+import { needsOrganizationSignIn } from "@switch-console/switch-client/contracts/account";
+import { organizationSignInUrl, organizationToSignInTo } from "../../../data/signIn";
+import { workspaceClient } from "../../../data/clients";
 import { formatDate, formatDateTime } from "../../../theme/format";
 import { RECENTLY_EXPIRED_MS } from "../../workspace/InviteLinksSection";
 import { signInThenMake, takeKeptChange } from "../afterSignIn";
@@ -117,7 +113,7 @@ export default function OrganizationInvitations({
   const reload = useCallback(async () => {
     const mine = ++latest.current;
     try {
-      const read = await fetchOrganizationInvitations();
+      const read = await workspaceClient.organizationInvitations();
       if (mine !== latest.current) return;
       setInvitations(read);
       setLoadError(null);
@@ -160,7 +156,7 @@ export default function OrganizationInvitations({
       const done: string[] = [];
       for (const [index, email] of emails.entries()) {
         try {
-          await inviteToOrganization(email, role);
+          await workspaceClient.inviteToOrganization(email, role);
           done.push(email);
         } catch (err) {
           if (signInFor({ invite: { emails: emails.slice(index), role } }, err, replayed)) return;
@@ -180,7 +176,7 @@ export default function OrganizationInvitations({
       setError(null);
       setNotice(null);
       try {
-        await resendOrganizationInvitation(id);
+        await workspaceClient.resendOrganizationInvitation(id);
         setNotice(`Invitation sent to ${email} again.`);
         await reload();
       } catch (err) {
@@ -191,6 +187,20 @@ export default function OrganizationInvitations({
     },
     [reload, signInFor],
   );
+
+  /** The link the invitation's email carries, for the admin to send
+   * themselves when the email is slow or lands in spam. */
+  const copyLink = useCallback(async (invitation: OrganizationInvitation) => {
+    if (!invitation.accept_url) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await navigator.clipboard.writeText(invitation.accept_url);
+      setNotice(`Invite link for ${invitation.email} copied.`);
+    } catch {
+      setError({ message: "Couldn't copy the link. Try again." });
+    }
+  }, []);
 
   /** Resend from the list: the account settings resend only a pending
    * invitation; a lapsed one is invited again, to the same address and role. */
@@ -218,7 +228,7 @@ export default function OrganizationInvitations({
       setError(null);
       setNotice(null);
       try {
-        await revokeOrganizationInvitation(id);
+        await workspaceClient.revokeOrganizationInvitation(id);
       } catch (err) {
         if (signInFor({ revoke: { id, email } }, err, replayed)) return;
         throw err;
@@ -306,6 +316,15 @@ export default function OrganizationInvitations({
                       },
                     ]
                   : []),
+                ...(status === "Active" && row.accept_url
+                  ? [
+                      {
+                        label: "Copy invite link",
+                        icon: <Copy size={18} />,
+                        onClick: () => void copyLink(row),
+                      },
+                    ]
+                  : []),
                 ...(status === "Active"
                   ? [
                       {
@@ -323,7 +342,7 @@ export default function OrganizationInvitations({
         },
       },
     ],
-    [now, busy, resendRow],
+    [now, busy, resendRow, copyLink],
   );
 
   const shown = error ?? loadError;
@@ -333,7 +352,7 @@ export default function OrganizationInvitations({
       <Stack direction="row" sx={{ alignItems: "flex-end", justifyContent: "space-between" }}>
         <Stack spacing={0.5}>
           <Typography variant="h6">Invitations</Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Pending invites, plus ones that expired in the last 30 days.
           </Typography>
         </Stack>

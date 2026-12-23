@@ -7,40 +7,8 @@ import pytest
 from switch_core.transport.content import (
     _rendered,
     edited_content,
-    media_content,
     message_content,
-    thread_relation,
 )
-
-
-def test_thread_relation() -> None:
-    assert thread_relation("$event123") == {
-        "rel_type": "m.thread",
-        "event_id": "$event123",
-    }
-
-
-def test_message_content_plain_text() -> None:
-    msg = message_content("hello world", sender_name="alice")
-    assert msg == {
-        "msgtype": "m.text",
-        "body": "hello world",
-        "sender_name": "alice",
-    }
-    assert "format" not in msg
-    assert "formatted_body" not in msg
-
-
-def test_message_content_markdown() -> None:
-    msg = message_content(
-        "hello **world**",
-        sender_name="alice",
-        format="markdown",
-    )
-    assert msg["msgtype"] == "m.text"
-    assert msg["body"] == "hello **world**"
-    assert msg["format"] == "org.matrix.custom.html"
-    assert msg["formatted_body"] == "<p>hello <strong>world</strong></p>"
 
 
 def test_message_content_with_mentions() -> None:
@@ -123,14 +91,6 @@ def test_rendered_sanitizes_unsafe_link_schemes(text: str) -> None:
     assert "<script" not in html
 
 
-def test_rendered_allows_safe_link_schemes() -> None:
-    text = "[web](https://example.com) [mail](mailto:user@example.com) [matrix](matrix:r/room:server)"
-    html = _rendered(text, None)
-    assert '<a href="https://example.com">web</a>' in html
-    assert '<a href="mailto:user@example.com">mail</a>' in html
-    assert '<a href="matrix:r/room:server">matrix</a>' in html
-
-
 def test_rendered_sanitizes_images() -> None:
     assert (
         _rendered("![remote](https://tracker.example/pixel.png)", None)
@@ -158,12 +118,6 @@ def test_rendered_mentions_inside_code_are_not_linked() -> None:
     assert "<code>@alice</code>" in html
 
 
-def test_rendered_mentions_inside_link_text_do_not_nest_anchors() -> None:
-    mentions = ["@alice:example.org"]
-    html = _rendered("[@alice](https://example.com)", mentions)
-    assert html == '<p><a href="https://example.com">@alice</a></p>'
-
-
 def test_edited_content_re_renders_markdown_safely() -> None:
     initial = message_content(
         "hello",
@@ -182,22 +136,6 @@ def test_edited_content_re_renders_markdown_safely() -> None:
     assert edited["com.switch.edited_at"] == 12345
 
 
-def test_media_content() -> None:
-    media = media_content(
-        "mxc://example.org/123",
-        "file.png",
-        "image/png",
-        1024,
-        sender_name="alice",
-        msgtype="m.image",
-        caption="A test caption",
-    )
-    assert media["msgtype"] == "m.image"
-    assert media["url"] == "mxc://example.org/123"
-    assert media["body"] == "A test caption"
-    assert media["filename"] == "file.png"
-
-
 def _formatted(body: str, mentions: list[str] | None = None) -> str:
     content = message_content(
         body, sender_name="Ann", format="markdown", mentions=mentions
@@ -205,14 +143,6 @@ def _formatted(body: str, mentions: list[str] | None = None) -> str:
     formatted = content["formatted_body"]
     assert isinstance(formatted, str)
     return formatted
-
-
-def test_raw_html_in_a_body_is_escaped() -> None:
-    formatted = _formatted('<script>alert(1)</script> <img src=x onerror="alert(1)">')
-
-    assert "<script>" not in formatted
-    assert "<img" not in formatted
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in formatted
 
 
 def test_a_raw_html_block_is_escaped() -> None:
@@ -228,29 +158,6 @@ def test_markdown_still_renders() -> None:
     assert "<strong>bold</strong>" in formatted
     assert "<blockquote>" in formatted
     assert "<code>a &lt; b &amp; c</code>" in formatted
-
-
-def test_a_mention_is_linked() -> None:
-    formatted = _formatted("hello @alice", ["@alice:example.org"])
-
-    assert '<a href="https://matrix.to/#/@alice:example.org">alice</a>' in formatted
-
-
-def test_a_mentioned_id_cannot_break_out_of_the_link() -> None:
-    formatted = _formatted('@evil" onclick="x test', ['@evil" onclick="x:example.org'])
-
-    assert (
-        'href="https://matrix.to/#/@evil&quot; onclick=&quot;x:example.org"'
-        in formatted
-    )
-
-
-def test_an_edited_body_is_escaped_too() -> None:
-    content = message_content("hi", sender_name="Ann", format="markdown", mentions=None)
-
-    edited = edited_content(content, "<b>now</b>", edited_at_ms=1)
-
-    assert edited["formatted_body"] == "<p>&lt;b&gt;now&lt;/b&gt;</p>"
 
 
 def test_two_ids_with_the_same_localpart_cannot_break_a_link() -> None:

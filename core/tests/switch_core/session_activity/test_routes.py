@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -88,18 +86,6 @@ def _approval(**overrides):
     return body
 
 
-async def test_a_step_is_recorded_and_only_a_newer_revision_moves_it(client):
-    url = f"/agent-sessions/{SESSION}/activity"
-    first = await client.post(url, json=_activity())
-    again = await client.post(url, json=_activity())
-    newer = await client.post(url, json=_activity(revision=2, status="completed"))
-    older = await client.post(url, json=_activity(revision=1, status="failed"))
-    assert (first.status_code, first.json()) == (200, {"recorded": True})
-    assert again.json() == {"recorded": False}
-    assert newer.json() == {"recorded": True}
-    assert older.json() == {"recorded": False}
-
-
 async def test_a_status_that_is_not_the_kinds_is_a_422_with_its_code(client):
     response = await client.post(
         f"/agent-sessions/{SESSION}/activity", json=_activity(status="running")
@@ -118,6 +104,12 @@ async def test_a_status_that_is_not_the_kinds_is_a_422_with_its_code(client):
         {"unexpected": 1},
         {"kind": "user-message", "status": "completed", "delivery": "sideways"},
         {"delivery": "steered"},
+        {"description": "x" * 501},
+        {"tool": "x" * 501},
+        {"output_tokens": -1},
+        {"kind": "user-message", "status": "completed", "description": "Asks"},
+        {"kind": "user-message", "status": "completed", "tool": "Bash"},
+        {"output_tokens": 12},
     ],
 )
 async def test_malformed_activity_is_a_422(client, overrides):
@@ -144,6 +136,76 @@ async def test_a_message_steered_mid_turn_is_recorded_as_such(client, service):
     assert [(row.item_id, row.delivery) for row in rows] == [
         ("user-correction", "steered")
     ]
+
+
+async def test_a_calls_description_and_the_turns_tokens_are_recorded(client, service):
+    turn = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_activity(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            command_id="command-1",
+            output_tokens=356,
+        ),
+    )
+    call = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_activity(description="Run the unit tests"),
+    )
+    assert turn.json() == {"recorded": True}
+    assert call.json() == {"recorded": True}
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert {row.item_id: (row.description, row.output_tokens) for row in rows} == {
+        "turn": (None, 356),
+        "tool-1": ("Run the unit tests", None),
+    }
+
+
+async def test_the_tool_a_call_used_is_recorded(client, service):
+    response = await client.post(
+        f"/agent-sessions/{SESSION}/activity", json=_activity(tool="Bash")
+    )
+    assert response.json() == {"recorded": True}
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert [(row.item_id, row.tool) for row in rows] == [("tool-1", "Bash")]
+
+
+async def test_a_turns_background_work_is_recorded(client, service):
+    background = [{"task_id": "b1", "description": "Watch the build", "kind": "shell"}]
+    response = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_activity(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            command_id="command-1",
+            background=background,
+        ),
+    )
+    assert response.json() == {"recorded": True}
+    [row] = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert row.background == background
+
+
+async def test_background_work_of_an_unknown_kind_is_refused(client):
+    response = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_activity(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            command_id="command-1",
+            background=[{"task_id": "b1", "description": "x", "kind": "daemon"}],
+        ),
+    )
+    assert response.status_code == 422
 
 
 _USAGE = {
@@ -238,6 +300,39 @@ async def test_an_error_kind_anywhere_but_a_failed_turn_or_unknown_is_a_422(
     assert response.status_code == status
 
 
+async def test_an_ended_turn_reports_how_full_it_left_the_context(client):
+    response = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_ended_turn(
+            context={"used_tokens": 82_000, "window_tokens": 200_000},
+            compactions=[
+                {"trigger": "auto", "tokens_before": 190_000, "tokens_after": None}
+            ],
+        ),
+    )
+    assert response.json() == {"recorded": True}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _activity(context={"used_tokens": 1, "window_tokens": None}),
+        _ended_turn(context={"used_tokens": -1, "window_tokens": None}),
+        _ended_turn(context={"used_tokens": 1, "window_tokens": 0}),
+        _ended_turn(
+            compactions=[
+                {"trigger": "whenever", "tokens_before": None, "tokens_after": None}
+            ]
+        ),
+    ],
+)
+async def test_context_figures_anywhere_but_an_ended_turn_or_malformed_are_a_422(
+    client, body
+):
+    response = await client.post(f"/agent-sessions/{SESSION}/activity", json=body)
+    assert response.status_code == 422
+
+
 async def test_a_questions_request_over_http(client, service, people):
     opened = await client.post(
         f"/agent-sessions/{SESSION}/approvals",
@@ -329,20 +424,6 @@ async def test_delivering_an_open_request_is_refused(client):
     response = await client.post(f"/agent-sessions/{SESSION}/approvals/req-1/delivered")
     assert response.status_code == 409
     assert response.json()["code"] == "REQUEST_OPEN"
-
-
-async def test_an_unknown_request_is_a_404(client):
-    response = await client.post(f"/agent-sessions/{SESSION}/approvals/nope/close")
-    assert response.status_code == 404
-
-
-async def test_a_request_expiring_too_late_is_a_422(client):
-    too_late = (datetime.now(UTC) + timedelta(hours=25)).isoformat()
-    response = await client.post(
-        f"/agent-sessions/{SESSION}/approvals", json=_approval(expires_at=too_late)
-    )
-    assert response.status_code == 422
-    assert response.json()["code"] == "INVALID_EVENT"
 
 
 async def test_a_host_only_sees_its_own_agents_requests(

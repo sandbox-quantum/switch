@@ -1,6 +1,7 @@
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { type ConnectorIcon, type ConnectorTone, TONE_BADGE } from '../contracts/connectors';
+import { type ConnectorIcon, type ConnectorTag, TONE_BADGE } from '../contracts/connectors';
+import { Alert, AlertDescription, AlertTitle } from '../primitives/alert';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 
@@ -13,7 +14,10 @@ export function ConnectorProfileHeader({
   Icon,
   slug,
   name,
+  iconUrl,
+  beta = false,
   badge,
+  tags,
   description,
   back,
   actions,
@@ -22,7 +26,13 @@ export function ConnectorProfileHeader({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
-  badge: { label: string; tone: ConnectorTone } | null;
+  /** Its own logo (a custom connector's); null to draw the app's mark. */
+  iconUrl: string | null;
+  /** Whether the connector is currently in Beta. */
+  beta?: boolean;
+  badge: ConnectorTag | null;
+  /** A custom connector's tags, after the badge; none for the catalogue's. */
+  tags: ConnectorTag[];
   description: string;
   back: { label: string; onBack: () => void };
   actions: ReactNode;
@@ -35,19 +45,36 @@ export function ConnectorProfileHeader({
         <ArrowLeft className="size-4" />
         {back.label}
       </Button>
-      <header className="flex items-start gap-4">
-        <Icon slug={slug} name={name} size="xl" />
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex items-center gap-2">
-            <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
-              {name}
-            </h1>
-            {badge && <Badge variant={TONE_BADGE[badge.tone]}>{badge.label}</Badge>}
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-start">
+        <div className="flex min-w-0 flex-1 items-start gap-4">
+          <Icon slug={slug} name={name} size="xl" iconUrl={iconUrl} />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
+                {name}
+              </h1>
+              {beta && (
+                <Badge
+                  variant="outline"
+                  className="shrink-0 border-border-warning bg-background-warning/60 text-foreground-warning"
+                >
+                  Beta
+                </Badge>
+              )}
+              {[badge, ...tags].map(
+                (tag) =>
+                  tag && (
+                    <Badge key={tag.label} variant={TONE_BADGE[tag.tone]}>
+                      {tag.label}
+                    </Badge>
+                  )
+              )}
+            </div>
+            <p className="text-sm text-foreground-muted">{description}</p>
+            {children}
           </div>
-          <p className="text-sm text-foreground-muted">{description}</p>
-          {children}
         </div>
-        <div className="flex shrink-0 gap-2">{actions}</div>
+        <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>
       </header>
     </div>
   );
@@ -64,8 +91,8 @@ export function ConnectorNotice({ children, action }: { children: ReactNode; act
 }
 
 /**
- * The connector's General section: its category and the facts the app
- * lists after it, three to a row, and a note under them.
+ * The connector's General section: its category, where it has one, and the
+ * facts the app lists after it, three to a row, and a note under them.
  */
 export function ConnectorGeneral({
   category,
@@ -73,7 +100,7 @@ export function ConnectorGeneral({
   note,
   more,
 }: {
-  category: string;
+  category: string | null;
   facts: { label: string; value: ReactNode }[];
   note: string | null;
   /** More about it, under the facts; null for nothing more. */
@@ -82,12 +109,14 @@ export function ConnectorGeneral({
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-sm font-semibold text-foreground">General</h2>
-      <div className="grid grid-cols-3 gap-6">
-        <Fact label="Category">
-          <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
-            {category}
-          </span>
-        </Fact>
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+        {category && (
+          <Fact label="Category">
+            <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
+              {category}
+            </span>
+          </Fact>
+        )}
         {facts.map((fact) => (
           <Fact key={fact.label} label={fact.label}>
             {fact.value}
@@ -106,5 +135,29 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
       <h3 className="text-xs font-medium tracking-wide text-foreground-muted uppercase">{label}</h3>
       <div className="mt-1.5 text-sm text-foreground">{children}</div>
     </div>
+  );
+}
+
+/**
+ * Before someone signs in through the server's own app while the vendor is
+ * still reviewing it: the vendor's consent page will warn that the app is
+ * unverified, so this names the warning and the link that goes on past it.
+ * It names the link's wording, never where it sits, because the vendor
+ * rearranges that page.
+ */
+export function AppInReviewNotice({ vendor }: { vendor: string }) {
+  return (
+    <Alert className="border-border *:[svg]:text-foreground-warning" data-testid="app-in-review">
+      <TriangleAlert aria-hidden />
+      <AlertTitle>{vendor} will warn that this app isn&apos;t verified</AlertTitle>
+      <AlertDescription>
+        <div>
+          {vendor} is still reviewing Switch&apos;s app, so it shows a warning page before you sign
+          in. To continue, choose the link that starts <span className="font-medium">Go to</span>{' '}
+          and ends <span className="font-medium">(unsafe)</span>. If you don&apos;t see it, look
+          under <span className="font-medium">Advanced</span>.
+        </div>
+      </AlertDescription>
+    </Alert>
   );
 }

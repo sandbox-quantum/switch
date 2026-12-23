@@ -21,9 +21,15 @@ ahead would strand something nobody else could reach:
 
 - the server's own administrator account, which the server recreates on every
   start anyway;
+- the agent-registration service account (`service_account.deletion_refusal`).
+  `AccountDeletion.delete` and `delete_account_rows`, where every account
+  deletion ends, refuse it too, with the same `AccountDeletionRefused`, so a
+  path that skips the refusal is stopped before it deletes anything;
 - a workspace with other people in it whose only admin is this person;
 - an organization with other people in it whose only `org_admin` is this
-  person;
+  person. The service account is nobody to hand either to where it can be
+  neither made an admin nor removed: the default workspace and its
+  organization;
 - a cloud machine, whose teardown is driven from its row;
 - an active messaging app installed in a workspace nobody else is in, which
   would keep receiving messages for no one.
@@ -53,7 +59,7 @@ a user cannot be added without saying what happens to it here.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -61,12 +67,13 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from sqlalchemy import Select, case, delete, exists, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute
 
+from switch_core.accounts.service_account import deletion_refusal, removal_refusal
 from switch_core.accounts.workspace_deletion import (
     WorkspaceDeletionRefused,
     delete_workspace,
 )
 from switch_core.accounts.workspace_deletion import refusal as workspace_refusal
-from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal
 from switch_core.bridges.resource.service import ReferenceTypeInUseError
 from switch_core.connections.broker import ServiceError
 from switch_core.db.audit import (
@@ -80,6 +87,7 @@ from switch_core.db.audit import (
 )
 from switch_core.db.base import Base
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     AgentController,
     AgentControllerEnrollmentCode,
     AgentControllerOperation,
@@ -87,8 +95,11 @@ from switch_core.db.models import (
     Client,
     CloudMachine,
     Document,
+    ExternalUser,
+    ExternalUserClaim,
     HostedMigration,
     Invitation,
+    LegacySkill,
     MachineWorkspace,
     MessagingInstall,
     MessagingInstallState,
@@ -105,17 +116,23 @@ from switch_core.db.models import (
     ServiceGrant,
     ServiceTokenIssuance,
     Skill,
+    SkillFile,
     Template,
     Tenant,
     TenantJoinDomain,
     TenantMember,
     User,
     WorkspaceServiceSetting,
+    require_tenant_id,
 )
 from switch_core.db.rls_ddl import GLOBAL_TABLES
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
+from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.retention_store import RetentionStore
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -123,6 +140,11 @@ from switch_core.organization_admin_notices import (
     AdminChangeKind,
     OrganizationAdminNotices,
     Person,
+)
+from switch_core.skill_delivery import restart_agents_on_commit
+from switch_core.skill_storage import (
+    best_effort_delete_workspace_skill_objects,
+    get_skill_blob_store,
 )
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.hosted_migration import (
@@ -165,11 +187,23 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     # Torn down first (`tear_down_machines`), then deleted with the account.
     ("cloud_machines", "owner_id"): "deleted",
     ("hosted_migrations", "owner_id"): "database cascades",
+    # A person's own updates of their cloud device go with them (and with the
+    # machine, torn down above); each press's audit row (`hosted.box_update_now`)
+    # names the box by keyed id and stays, as every audit row does.
+    ("box_update_requests", "requested_by"): "database cascades",
     ("machine_workspaces", "owner_id"): "deleted",
     ("invitations", "created_by"): "handed over",
     ("tenant_join_domains", "created_by"): "handed over",
     ("agents", "owner_id"): "deleted",
     ("skills", "created_by"): "cleared",
+    ("user_skills", "owner_id"): "deleted",
+    # A copy somebody else kept of this person's shared skill stays theirs; the
+    # pointer back to the original owner goes with the account.
+    ("user_skills", "kept_from_owner_id"): "database clears",
+    # What they were told about a skill a workspace admin removed goes with them.
+    ("skill_removal_notices", "user_id"): "database cascades",
+    # A skill they attached to a room stays on it; who attached it is forgotten.
+    ("room_user_skills", "attached_by"): "database clears",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",
@@ -186,6 +220,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("agent_controller_operations", "created_by"): "deleted",
     ("sealed_provider_logins", "sealed_by"): "deleted",
     ("service_grants", "created_by"): "deleted",
+    ("agent_secrets", "owner_user_id"): "database cascades",
+    ("agent_secret_grants", "granted_by"): "database cascades",
     ("workspace_service_settings", "updated_by"): "handed over",
     ("service_app_credentials", "updated_by"): "handed over",
     ("provider_connections", "user_id"): "database cascades",
@@ -201,12 +237,18 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("room_admins", "granted_by"): "database clears",
     ("chat_reads", "user_id"): "database cascades",
     ("service_connections", "user_id"): "database cascades",
+    ("custom_connectors", "owner_id"): "database cascades",
+    # A plugin, an item and an app stay the workspace's, by a former member.
+    ("plugins", "created_by"): "database clears",
+    ("room_items", "created_by"): "database clears",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",
     # A schedule speaks for its author, so it goes with them.
     ("room_schedules", "author_id"): "database cascades",
     # Kept only to count what someone sent support, so nothing to hand over.
     ("support_requests", "user_id"): "database cascades",
+    # The card stays answered, by a former member.
+    ("card_answers", "answered_by_user_id"): "database clears",
     ("clients", "user_id"): "cleared",
     ("organization_app_credentials", "updated_by"): "database clears",
     ("organization_service_settings", "updated_by"): "database clears",
@@ -302,7 +344,10 @@ async def delete_account_rows(
     """Delete the `users` row and what only it holds outside every
     workspace, once no workspace row names the account any more. Invitations
     to its address go in every workspace, in their own transactions; the rest
-    is on `session`, which the caller commits."""
+    is on `session`, which the caller commits. Raises
+    `AccountDeletionRefused`, before anything is deleted, for an account no
+    path may delete (`refuse_undeletable`)."""
+    refuse_undeletable(user)
     for tenant_id in sorted(await all_tenant_ids(session_factory)):
         async with (
             tenant_session(session_factory, tenant_id) as own,
@@ -448,6 +493,65 @@ class ControllerRevoker(Protocol):
 class AccountDeletionRefused(Exception):
     """Deleting the account would strand something; the message says what to
     do first, in words for the person."""
+
+
+def _alone(
+    members: Sequence[tuple[User, TenantMember]], user_id: str, tenant_id: str
+) -> bool:
+    """Whether nobody but `user_id` is among `members` of `tenant_id` to hand
+    the workspace to. A member who can't be removed from it
+    (`service_account.removal_refusal`) can't be made an admin either, so is
+    nobody to hand it to."""
+    return all(
+        member.id == user_id or removal_refusal(member, tenant_id) is not None
+        for member, _ in members
+    )
+
+
+async def _default_organization_id(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> str | None:
+    """The organization the default workspace belongs to. Read before any
+    lock is taken, on a session of its own."""
+    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+        return await session.scalar(
+            select(Tenant.organization_id).where(Tenant.id == TENANT_ZERO_ID)
+        )
+
+
+async def _others_in_organization(
+    session: AsyncSession,
+    organization_id: str,
+    user_id: str,
+    default_organization_id: str | None,
+) -> list[str]:
+    """The roles of everyone in `organization_id` but `user_id` it could be
+    handed to. In the default workspace's organization the service account is
+    not one: it can be neither made an `org_admin` nor removed there
+    (`service_account.removal_refusal`)."""
+    rows = await session.execute(
+        select(OrganizationMember.role, User)
+        .join(User, User.id == OrganizationMember.user_id)
+        .where(
+            OrganizationMember.organization_id == organization_id,
+            OrganizationMember.user_id != user_id,
+        )
+    )
+    return [
+        role
+        for role, other in rows.tuples()
+        if organization_id != default_organization_id
+        or removal_refusal(other, TENANT_ZERO_ID) is None
+    ]
+
+
+def refuse_undeletable(user: User) -> None:
+    """Raise `AccountDeletionRefused` for an account no path may delete
+    (`service_account.deletion_refusal`): the guard every deletion path runs
+    before it changes anything, whether or not it asked `refusal` first."""
+    refusal = deletion_refusal(user)
+    if refusal is not None:
+        raise AccountDeletionRefused(refusal)
 
 
 #: What a deletion or reset waiting on its cloud machines says: no ids, so a
@@ -746,6 +850,9 @@ class AccountDeletion:
                 "This is Switch's administrator account, which can't be "
                 "deleted. Switch recreates it every time it starts."
             )
+        refusal = deletion_refusal(user)
+        if refusal is not None:
+            return refusal
         if user.role == "admin":
             async with self.session_factory() as session:
                 others = await operators_besides(session, user.id)
@@ -770,8 +877,8 @@ class AccountDeletion:
             members = await self.users.list_tenant_members(session)
             # A former member is never alone in a workspace: what they left
             # there is handed over or cleared like anything else they left.
-            alone = workspace.role != FORMER_MEMBER and all(
-                member.id == user.id for member, _ in members
+            alone = workspace.role != FORMER_MEMBER and _alone(
+                members, user.id, workspace.id
             )
             # Counted without a lock, which would end with this session anyway:
             # the deletion counts again with the rows locked before it removes
@@ -815,11 +922,11 @@ class AccountDeletion:
         organization = await session.get(Organization, tenant.organization_id)
         assert organization is not None
         roles = set(
-            await session.scalars(
-                select(OrganizationMember.role).where(
-                    OrganizationMember.organization_id == organization.id,
-                    OrganizationMember.user_id != user.id,
-                )
+            await _others_in_organization(
+                session,
+                organization.id,
+                user.id,
+                await _default_organization_id(self.session_factory),
             )
         )
         if not roles or ORGANIZATION_ADMIN_ROLE in roles:
@@ -836,6 +943,8 @@ class AccountDeletion:
         user: User,
         workspaces: list[Workspace],
         actor_id: str | None,
+        *,
+        delete_messages: bool = False,
     ) -> list[AdminChange]:
         """Delete the account. `session` is the caller's, and carries the
         deletion of the rows that belong to no workspace; the caller has
@@ -856,9 +965,11 @@ class AccountDeletion:
         partway carries its own (`AccountDeletionIncomplete.admin_changes`),
         which the caller sends too.
 
-        Raises `AccountDeletionRefused` before anything is changed if an
+        Raises `AccountDeletionRefused` before anything is changed for an
+        account no path may delete (`refuse_undeletable`), or if an
         organization's last `org_admin` check no longer holds, and
         `AccountDeletionIncomplete` when it fails partway."""
+        refuse_undeletable(user)
         user_id = user.id
         target = Person(user.id, user.name, user.email)
         actor = target if actor_id == user.id else await self._person(actor_id)
@@ -872,7 +983,9 @@ class AccountDeletion:
         completed: list[Workspace] = []
         try:
             for workspace in workspaces:
-                await self._leave_workspace(user, workspace, actor_id)
+                await self._leave_workspace(
+                    user, workspace, actor_id, delete_messages=delete_messages
+                )
                 completed.append(workspace)
             await delete_account_rows(
                 self.session_factory, session, user, self.admin_email
@@ -931,6 +1044,7 @@ class AccountDeletion:
         organizations = await self.organizations_administered(user.id, workspaces)
         if not organizations:
             return []
+        default_organization_id = await _default_organization_id(self.session_factory)
         async with AsyncExitStack() as stack:
             held = []
             for organization_id in sorted(organizations):
@@ -943,13 +1057,8 @@ class AccountDeletion:
                     await self.organizations.role(session, organization_id, user.id)
                     == ORGANIZATION_ADMIN_ROLE
                 )
-                others = await session.scalar(
-                    select(func.count())
-                    .select_from(OrganizationMember)
-                    .where(
-                        OrganizationMember.organization_id == organization_id,
-                        OrganizationMember.user_id != user.id,
-                    )
+                others = await _others_in_organization(
+                    session, organization_id, user.id, default_organization_id
                 )
                 if still_admin and admins <= 1 and others:
                     organization = await session.get(Organization, organization_id)
@@ -1114,7 +1223,12 @@ class AccountDeletion:
         )
 
     async def _leave_workspace(
-        self, user: User, workspace: Workspace, actor_id: str | None
+        self,
+        user: User,
+        workspace: Workspace,
+        actor_id: str | None,
+        *,
+        delete_messages: bool,
     ) -> None:
         user_id = user.id
         tenant_id = workspace.id
@@ -1145,7 +1259,14 @@ class AccountDeletion:
         if controller_ids:
             await self._revoke_controllers(tenant_id, user_id, controller_ids)
 
-        member = await self._rename_messages(user_id, tenant_id)
+        erased_messages = 0
+        erased_sender_ids: list[str] = []
+        if delete_messages:
+            member, erased_sender_ids, erased_messages = await self._erase_messages(
+                user_id, tenant_id
+            )
+        else:
+            member = await self._rename_messages(user_id, tenant_id)
 
         async with tenant_session(self.session_factory, tenant_id) as session:
             await self._still_not_the_last_admin(
@@ -1153,9 +1274,13 @@ class AccountDeletion:
                 user_id,
                 workspace,
                 "Their agents there are already deleted, their chats archived "
-                "and their messages renamed",
+                "and their messages " + ("deleted" if delete_messages else "renamed"),
             )
-            if member is not None:
+            if delete_messages:
+                erased_messages += await self._finish_erase_messages(
+                    session, member, erased_sender_ids, user.name
+                )
+            elif member is not None:
                 await self._retire_member(session, member, user.name)
             successor = await self._successor(session, user_id)
             try:
@@ -1203,6 +1328,7 @@ class AccountDeletion:
                     ),
                     "agents_deleted": len(agent_ids),
                     "machines_deleted": len(controller_ids),
+                    "messages_deleted": erased_messages,
                     "handed_to": successor,
                     **_by_command(actor_id),
                 },
@@ -1283,6 +1409,135 @@ class AccountDeletion:
         )
         await erasures.retire_member_client(session, member.id, FORMER_MEMBER_NAME)
 
+    async def _sender_identities_in_workspace(
+        self, session: AsyncSession, user_id: str, tenant_id: str
+    ) -> tuple[Client | None, list[str]]:
+        """Find the Console member client and all transport_user_ids belonging
+        exclusively to `user_id` in `tenant_id` (Console + solely-claimed
+        external platform accounts)."""
+        erasures = ErasureStore()
+        member = await erasures.member_client_of(session, user_id)
+        sender_ids: list[str] = []
+        if member is not None:
+            sender_ids.append(member.transport_user_id)
+        claimed_ext_ids = list(
+            (
+                await session.execute(
+                    select(ExternalUserClaim.external_user_id).where(
+                        ExternalUserClaim.tenant_id == tenant_id,
+                        ExternalUserClaim.user_id == user_id,
+                        ExternalUserClaim.verified_at.is_not(None),
+                    )
+                )
+            ).scalars()
+        )
+        if claimed_ext_ids:
+            # Only include external accounts not claimed by another user.
+            other_claimed = set(
+                (
+                    await session.execute(
+                        select(ExternalUserClaim.external_user_id).where(
+                            ExternalUserClaim.tenant_id == tenant_id,
+                            ExternalUserClaim.external_user_id.in_(claimed_ext_ids),
+                            ExternalUserClaim.user_id != user_id,
+                        )
+                    )
+                ).scalars()
+            )
+            sole_ext_ids = [eid for eid in claimed_ext_ids if eid not in other_claimed]
+            if sole_ext_ids:
+                ext_senders = list(
+                    (
+                        await session.execute(
+                            select(Client.transport_user_id)
+                            .join(
+                                ExternalUser,
+                                (ExternalUser.tenant_id == Client.tenant_id)
+                                & (ExternalUser.client_id == Client.id),
+                            )
+                            .where(
+                                ExternalUser.tenant_id == tenant_id,
+                                ExternalUser.id.in_(sole_ext_ids),
+                            )
+                        )
+                    ).scalars()
+                )
+                for sid in ext_senders:
+                    if sid not in sender_ids:
+                        sender_ids.append(sid)
+        return member, sender_ids
+
+    async def _erase_messages(
+        self, user_id: str, tenant_id: str
+    ) -> tuple[Client | None, list[str], int]:
+        """Delete everything the person sent in the workspace, in batches."""
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            member, sender_ids = await self._sender_identities_in_workspace(
+                session, user_id, tenant_id
+            )
+        if not sender_ids:
+            return member, [], 0
+        messages = MessageStore()
+        retention = RetentionStore()
+        erasures = ErasureStore()
+        total = 0
+        for sender_id in sender_ids:
+            while True:
+                async with (
+                    tenant_session(self.session_factory, tenant_id) as session,
+                    session.begin(),
+                ):
+                    deleted = await messages.delete_sent_by(
+                        session, transport_user_id=sender_id, limit=RENAME_BATCH
+                    )
+                    await retention.delete_bridge_mappings(session, deleted.event_ids)
+                    await retention.delete_agent_copies(session, deleted)
+                    await retention.delete_unreferenced_files(session, deleted.uris)
+                total += len(deleted.event_ids)
+                if len(deleted.event_ids) < RENAME_BATCH:
+                    break
+            async with (
+                tenant_session(self.session_factory, tenant_id) as session,
+                session.begin(),
+            ):
+                await erasures.scrub_approval_answers(session, sender_id)
+        return member, sender_ids, total
+
+    async def _finish_erase_messages(
+        self,
+        session: AsyncSession,
+        member: Client | None,
+        sender_ids: list[str],
+        user_name: str,
+    ) -> int:
+        """Final in-transaction sweep of any messages sent during batching,
+        plus retiring the member client and renaming Console chat descriptions."""
+        messages = MessageStore()
+        retention = RetentionStore()
+        erasures = ErasureStore()
+        total = 0
+        for sender_id in sender_ids:
+            while True:
+                deleted = await messages.delete_sent_by(
+                    session, transport_user_id=sender_id, limit=RENAME_BATCH
+                )
+                await retention.delete_bridge_mappings(session, deleted.event_ids)
+                await retention.delete_agent_copies(session, deleted)
+                await retention.delete_unreferenced_files(session, deleted.uris)
+                total += len(deleted.event_ids)
+                if len(deleted.event_ids) < RENAME_BATCH:
+                    break
+            await erasures.scrub_approval_answers(session, sender_id)
+        if member is not None:
+            await erasures.rename_in_console_chats(
+                session,
+                client_id=member.id,
+                old_names={user_name, member.display_name},
+                name=FORMER_MEMBER_NAME,
+            )
+            await erasures.retire_member_client(session, member.id, FORMER_MEMBER_NAME)
+        return total
+
     async def _close_if_empty(
         self, user_id: str, tenant_id: str, actor_id: str | None
     ) -> None:
@@ -1320,6 +1575,7 @@ class AccountDeletion:
                 )
                 return
             await session.commit()
+        await best_effort_delete_workspace_skill_objects(tenant_id)
         for key_hash in key_hashes:
             self.protocol.api_key_cache.invalidate(key_hash)
         await self.clients.reconcile_tenant(tenant_id)
@@ -1344,7 +1600,7 @@ class AccountDeletion:
         if await self.users.tenant_role(session, workspace.id, user_id) != "admin":
             return
         members = await self.users.list_tenant_members(session)
-        if all(member.id == user_id for member, _ in members):
+        if _alone(members, user_id, workspace.id):
             return
         if await self.users.lock_admins(session) <= 1:
             raise RuntimeError(
@@ -1392,19 +1648,25 @@ class AccountDeletion:
             select(Package.id).where(Package.owner_id == user_id)
         ):
             await self.resources.delete_package(
-                session, package_id, user_id=user_id, is_admin=False
+                session,
+                package_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for document_id in await session.scalars(
             select(Document.id).where(Document.owner_id == user_id)
         ):
             await self.resources.delete_document(
-                session, document_id, user_id=user_id, is_admin=False
+                session,
+                document_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for reference_id in await session.scalars(
             select(Reference.id).where(Reference.owner_id == user_id)
         ):
             await self.resources.delete_reference(
-                session, reference_id, user_id=user_id, is_admin=False
+                session,
+                reference_id,
+                principal=Principal(user_id, is_admin=False, is_operator=False),
             )
         for slug in list(
             await session.scalars(
@@ -1413,7 +1675,9 @@ class AccountDeletion:
         ):
             try:
                 await self.resources.delete_reference_type(
-                    session, slug, user_id=user_id, is_admin=False
+                    session,
+                    slug,
+                    principal=Principal(user_id, is_admin=False, is_operator=False),
                 )
             except ReferenceTypeInUseError:
                 # Other people's references are of this type: it passes to one
@@ -1444,8 +1708,37 @@ class AccountDeletion:
             update(Room).where(Room.created_by == user_id).values(created_by=None)
         )
         await session.execute(
-            update(Skill).where(Skill.created_by == user_id).values(created_by=None)
+            update(LegacySkill)
+            .where(LegacySkill.created_by == user_id)
+            .values(created_by=None)
         )
+        tenant_id = require_tenant_id()
+        # Their skills come off the rooms they were put on, as when they leave
+        # the workspace (`_hand_over_to_heir`): each room is told, a shared
+        # one by its name, never by whose it was.
+        await RoomStore().drop_room_skills_of_owner(session, user_id)
+        # Other people whose agents use a skill of theirs keep a copy of it
+        # before the skills go; those agents carry on as they were.
+        restart = await SkillStore().stop_sharing_for_owner(session, user_id, "deleted")
+        await restart_agents_on_commit(session, tenant_id, restart)
+        skill_blob_rows = await session.execute(
+            select(SkillFile.content_sha256)
+            .join(Skill, Skill.id == SkillFile.skill_id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                SkillFile.tenant_id == tenant_id,
+                Skill.owner_id == user_id,
+            )
+        )
+        candidate_skill_blobs = [row[0] for row in skill_blob_rows.all()]
+        await session.execute(
+            delete(Skill).where(Skill.tenant_id == tenant_id, Skill.owner_id == user_id)
+        )
+        if candidate_skill_blobs:
+            await session.flush()
+            await get_skill_blob_store().delete_unreferenced_blobs(
+                session, candidate_skill_blobs
+            )
 
     async def _hand_over(
         self, session: AsyncSession, user_id: str, successor: str | None

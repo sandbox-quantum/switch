@@ -1,5 +1,14 @@
 import type { SetupStageState } from '../components/setup-checklist';
-import type { LoginKindOption, MachineProviderOption } from './provider-catalogue';
+import type { BrowserSignInState } from '../contracts/machine-logins';
+import type { ModelKeySupport } from './model-key-login';
+import {
+  fixedVertexRegion,
+  type LoginKindOption,
+  keptOffCloud,
+  type MachineProviderOption,
+  modelKeyOn,
+  type ProviderSupport,
+} from './provider-catalogue';
 
 /**
  * Setting switch-buddy up on a machine the person does not sit at (their
@@ -11,15 +20,6 @@ import type { LoginKindOption, MachineProviderOption } from './provider-catalogu
 
 /** buddy's line asking for a provider, last before the providers. */
 export const BUDDY_PROVIDER_ASK = 'To start things off, let’s set up an AI provider for me!';
-
-/** What every Switch Cloud box installs, so these can be picked before it has reported its own. */
-export const CLOUD_BOX_PROVIDERS: readonly string[] = [
-  'claude',
-  'codex',
-  'opencode',
-  'cursor',
-  'antigravity',
-];
 
 /** How long setting up runs before buddy says a long one is expected. */
 export const LONG_SETUP_MS = 30_000;
@@ -40,18 +40,9 @@ export function sealedLoginNote(app: 'dashboard' | 'console', device: string): s
   return `It is encrypted here, ${app === 'dashboard' ? 'in your browser' : 'on this computer'}, for ${device} alone: Switch only passes it on.`;
 }
 
-/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
-const SIGN_IN_ACCOUNTS: Record<string, string> = {
-  claude: 'Claude',
-  codex: 'ChatGPT',
-  opencode: 'ChatGPT',
-  cursor: 'Cursor',
-  antigravity: 'Google',
-};
-
 /** The account a browser sign-in for `provider` (called `name`) is with, as its form names it. */
-export function browserSignInAccount(provider: string, name: string): string {
-  return SIGN_IN_ACCOUNTS[provider] ?? name;
+export function browserSignInAccount(provider: ProviderSupport, name: string): string {
+  return provider.browserSignIn?.account ?? name;
 }
 
 /** A provider as a card to pick: what its tag says, and whether it can be picked and given a login. */
@@ -65,6 +56,12 @@ export type ProviderChoice = {
   logins: LoginKindOption[];
   /** Why a browser sign-in is not among `logins` where an update to the machine would add it; else null. */
   browserNote: string | null;
+  /** Whose account its browser sign-in is with (`browserSignInAccount`). */
+  account: string;
+  /** How it takes a model provider key on the machine (`modelKeyOn`), where `logins` offers one; else null. */
+  modelKey: ModelKeySupport | null;
+  /** The one region its Vertex AI login may name on the machine, and why (`fixedVertexRegion`); else null. */
+  vertexRegion: { region: string; why: string } | null;
 };
 
 /**
@@ -72,8 +69,9 @@ export type ProviderChoice = {
  * (`deviceName`): signed in, ready for a login given here, or why it cannot
  * be picked. Until a cloud box has checked a provider it can be picked if
  * every cloud box installs it; otherwise it waits for the machine to start
- * (`started`) and then for its check. One a cloud box does not run is coming
- * soon there.
+ * (`started`) and then for its check. One no cloud box runs is left out on
+ * Switch Cloud, and one a box lacks is coming soon there. What each can do
+ * comes from `support`.
  */
 export function providerChoices(input: {
   /** Each provider offered, as the machine last reported it (`machineProviderOptions`). */
@@ -82,11 +80,25 @@ export function providerChoices(input: {
   cloud: boolean;
   started: boolean;
   logins: (provider: string) => { kinds: LoginKindOption[]; browserNote: string | null };
+  support: (provider: string) => ProviderSupport;
 }): ProviderChoice[] {
   const { deviceName, cloud, started } = input;
-  return input.options.map(({ id, name, ready, problem }) => {
+  // Switch Cloud leaves out the providers no cloud box runs: a card for one could never be picked.
+  const offered = cloud
+    ? input.options.filter((option) => option.ready || !keptOffCloud(input.support(option.id)))
+    : input.options;
+  return offered.map(({ id, name, ready, problem }) => {
     const { kinds: logins, browserNote } = input.logins(id);
-    const card = { id, name, logins, browserNote };
+    const support = input.support(id);
+    const card = {
+      id,
+      name,
+      logins,
+      browserNote,
+      account: browserSignInAccount(support, name),
+      modelKey: modelKeyOn(support, cloud),
+      vertexRegion: fixedVertexRegion(id, cloud),
+    };
     if (ready)
       return {
         ...card,
@@ -110,7 +122,8 @@ export function providerChoices(input: {
         tone: 'plain',
         disabled: true,
       } as const;
-    if (problem === 'not checked yet' && !(cloud && CLOUD_BOX_PROVIDERS.includes(id)))
+    // Every cloud box installs the providers a box runs, so those can be picked before it reports.
+    if (problem === 'not checked yet' && !(cloud && support.cloud !== null))
       return started
         ? ({ ...card, tag: `Checking ${deviceName}…`, tone: 'checking', disabled: true } as const)
         : ({
@@ -119,6 +132,9 @@ export function providerChoices(input: {
             tone: 'plain',
             disabled: true,
           } as const);
+    // A login kept where the machine's check can't read it (an OS keychain).
+    if (problem === 'sign-in not confirmed' || problem === 'login not confirmed')
+      return { ...card, tag: 'Sign-in not confirmed', tone: 'plain', disabled: false } as const;
     if (logins.length === 0)
       return {
         ...card,
@@ -139,14 +155,35 @@ export function buddySetupStages(input: {
   deviceLabel: string;
   providerName: string;
   stage: BuddySetupStage;
+  /** The provider's sign-in page is open and waits on the person, not on Switch. */
+  yourTurn?: boolean;
 }): { label: string; state: SetupStageState }[] {
   const stateOf = (index: number): SetupStageState =>
     index < input.stage ? 'done' : index === input.stage ? 'current' : 'next';
+  const yours = input.yourTurn === true && input.stage === 1;
   return [
     { label: input.deviceLabel, state: stateOf(0) },
-    { label: `Connecting ${input.providerName}`, state: stateOf(1) },
+    yours
+      ? { label: `Sign in to ${input.providerName}`, state: 'yours' }
+      : { label: `Connecting ${input.providerName}`, state: stateOf(1) },
     { label: 'Finalizing your buddy', state: stateOf(2) },
   ];
+}
+
+/**
+ * Where a browser sign-in for buddy's provider stands, as buddy talks about
+ * it: the machine is still opening it (`starting`); its page waits on the
+ * person, with a code to copy there first (`copy-code`) or without
+ * (`sign-in`); or there is nothing to say (none running, or it ended).
+ */
+export type BuddySignInTurn = 'starting' | 'copy-code' | 'sign-in' | null;
+
+/** The turn a browser sign-in's state gives buddy to talk about (`BuddySignInTurn`). */
+export function buddySignInTurn(state: BrowserSignInState | null): BuddySignInTurn {
+  if (state === null) return null;
+  if (state.state === 'starting') return 'starting';
+  if (state.state === 'open') return state.userCode ? 'copy-code' : 'sign-in';
+  return null;
 }
 
 /**
@@ -159,23 +196,31 @@ export function buddySetupLines(input: {
   done: boolean;
   deviceName: string;
   providerName: string;
-  /** A browser sign-in for buddy's provider is open on the machine. */
-  signingIn: boolean;
+  /** Whose account the sign-in is with (`browserSignInAccount`), such as "ChatGPT". */
+  account: string;
+  /** Where a browser sign-in for buddy's provider stands (`buddySignInTurn`). */
+  signIn: BuddySignInTurn;
   /** A browser sign-in waits for the machine to start. */
   waitingToStart: boolean;
   takingLong: boolean;
 }): string[] {
-  const { deviceName, providerName } = input;
+  const { deviceName, providerName, account } = input;
   if (input.done) return ['Everything is set up, let’s start!'];
+  const signIn = {
+    starting: `I need my own ${providerName} sign-in. Getting it ready…`,
+    'copy-code': `Your turn: copy the code, then sign in with your ${account} account.`,
+    'sign-in': `Your turn: sign in with your ${account} account.`,
+  };
   return [
     `Great choice! I’m setting myself up on ${deviceName} with ${providerName}.`,
-    ...(input.signingIn
-      ? [`I need my own ${providerName} sign-in. Open the page and sign in for me:`]
-      : []),
+    ...(input.signIn ? [signIn[input.signIn]] : []),
     ...(input.waitingToStart
       ? [`Waiting for ${deviceName} to start… I’ll open the sign-in here once it’s up.`]
       : []),
-    ...(input.takingLong ? ['Still on it: the first setup can take a few minutes.'] : []),
+    // Not while it waits on the person: it is their sign-in that takes the time then.
+    ...(input.takingLong && input.signIn !== 'copy-code' && input.signIn !== 'sign-in'
+      ? ['Still on it: the first setup can take a few minutes.']
+      : []),
   ];
 }
 

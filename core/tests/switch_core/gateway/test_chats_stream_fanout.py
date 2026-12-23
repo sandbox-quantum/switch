@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.chats.stream_reads import Page, StreamReads
@@ -34,7 +35,7 @@ async def _room(chats: _Harness) -> str:
 
 
 async def _streams(chats: _Harness, users: list[User]) -> list[_ChatStream]:
-    streams = [_ChatStream(chats.service, TENANT, user, {}) for user in users]
+    streams = [_ChatStream(chats.service, TENANT, user, {}, None) for user in users]
     for stream in streams:
         await stream.refresh(None, initial=True)
     return streams
@@ -152,14 +153,17 @@ async def _most_sessions_at_once(chats: _Harness, slots: int | None) -> int:
     return live.most
 
 
-async def test_passes_woken_together_hold_at_most_the_slots(chats: _Harness) -> None:
-    assert await _most_sessions_at_once(chats, slots=2) == 2
-
-
-async def test_without_slots_every_pass_woken_together_holds_one(
-    chats: _Harness,
+@pytest.mark.parametrize(
+    ("slots", "expected"),
+    [
+        pytest.param(2, 2, id="at-most-the-slots"),
+        pytest.param(None, 10, id="without-slots-each-holds-one"),
+    ],
+)
+async def test_passes_woken_together_hold_at_most_the_slots(
+    chats: _Harness, slots: int | None, expected: int
 ) -> None:
-    assert await _most_sessions_at_once(chats, slots=None) == 10
+    assert await _most_sessions_at_once(chats, slots=slots) == expected
 
 
 async def test_a_read_that_fails_leaves_the_waiting_streams_to_read_for_themselves() -> (
@@ -198,7 +202,8 @@ async def _most_sessions_for_first_passes(
     chats.service.stream_reads = StreamReads(None, first_slots)
     chats.service.session_factory = live  # type: ignore[assignment]
     streams = [
-        _ChatStream(chats.service, TENANT, user, {}) for user in _people(chats, 10)
+        _ChatStream(chats.service, TENANT, user, {}, None)
+        for user in _people(chats, 10)
     ]
     try:
         results = await asyncio.gather(*(stream.first_pass() for stream in streams))
@@ -230,7 +235,7 @@ async def test_a_first_catch_up_does_not_wait_for_a_slot(chats: _Harness) -> Non
     await _room(chats)
     chats.service.stream_reads = StreamReads(1, 1)
     async with chats.service.stream_reads.slot():
-        stream = _ChatStream(chats.service, TENANT, chats.alice, {})
+        stream = _ChatStream(chats.service, TENANT, chats.alice, {}, None)
         _, alive = await asyncio.wait_for(stream.refresh(None, initial=True), 5)
         assert alive
 

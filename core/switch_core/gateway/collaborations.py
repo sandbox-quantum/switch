@@ -44,8 +44,12 @@ from switch_core.bridges.collaboration.own_app_setup import (
     slack_create_url,
     slack_manifest,
 )
+from switch_core.bridges.collaboration.zulip.adapter import (
+    ZulipAdapter,
+    ZulipServerInfo,
+)
 from switch_core.config import SwitchConfig
-from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.audit import AuditAction, record_audit_event, seconds_since_last
 from switch_core.db.models import (
     CollaborationBridge,
     ExternalUser,
@@ -61,6 +65,7 @@ from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_tenant_admin,
@@ -98,6 +103,12 @@ from switch_core.gateway.schemas import (
     SlackTokensChecked,
     UnconfirmedLink,
     VerifyIdentitySessionRequest,
+    ZulipAccountChecked,
+    ZulipAccountCheckRequest,
+    ZulipBotCheck,
+    ZulipBotChecked,
+    ZulipServerCheck,
+    ZulipServerChecked,
 )
 from switch_core.request_validation import describe_errors
 from switch_core.room_service import RoomService
@@ -182,6 +193,14 @@ async def _attention(
         return None
 
 
+def _unoffered_attention(platform: str) -> str:
+    return (
+        f"This server no longer offers {platform}, so this messaging app is "
+        f"stopped. Ask whoever runs your Switch server to offer {platform} "
+        "again, or delete this messaging app."
+    )
+
+
 def _places_app_in_teams(
     bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> bool:
@@ -262,7 +281,11 @@ async def _detail(
 ) -> BridgeDetail:
     """One place every response shape is built, so a new field cannot reach
     some endpoints and miss others. `is_default` overrides the stored value for
-    a caller that just changed it in the same request."""
+    a caller that just changed it in the same request.
+
+    A bridge on a platform this server no longer offers is still listed, so
+    it can be seen and deleted, with that as its attention and no commands."""
+    unoffered = collab_lifecycle.unoffered_platform(bridge.type)
     return BridgeDetail(
         bridge_id=bridge.id,
         bridge_type=bridge.type,
@@ -301,12 +324,26 @@ async def _detail(
         directory_search_hint=collab_lifecycle.directory_search_hint(
             bridge.id, bridge.type
         ),
-        attention=await _attention(bridge.id, collab_lifecycle),
+        attention=(
+            _unoffered_attention(unoffered)
+            if unoffered is not None
+            else await _attention(bridge.id, collab_lifecycle)
+            or collab_lifecycle.shared_claim_attention(bridge.id)
+        ),
+        agent_bots_owner=(
+            collab_lifecycle.agent_bots_owner(
+                bridge.type, bridge.connection_config or {}
+            )
+            if administers
+            else None
+        ),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
         webhook_url=collab_lifecycle.webhook_url(bridge.id, bridge.type),
-        commands=collab_lifecycle.typed_commands(
-            bridge.type, bridge.connection_config or {}
+        commands=(
+            collab_lifecycle.typed_commands(bridge.type, bridge.connection_config or {})
+            if unoffered is None
+            else {}
         ),
         can_manage=administers,
         can_delete=administers,
@@ -318,6 +355,7 @@ async def list_bridge_types(
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
+    config: Annotated[SwitchConfig, Depends(get_config)],
     _user: Annotated[User, Depends(get_current_user)],
 ) -> list[BridgeTypeInfo]:
     types: list[BridgeTypeInfo] = []
@@ -333,6 +371,11 @@ async def list_bridge_types(
                 docs_slug=platform.docs_slug,
                 icon_svg=platform.icon_svg,
                 receives_webhooks=adapter_cls.receives_webhooks,
+                public_address=(
+                    bool(config.messaging_public_url)
+                    if adapter_cls.receives_webhooks
+                    else None
+                ),
                 config_schema=collab_lifecycle.get_config_schema(t),
                 channel_creation_supported=adapter_cls.supports_channel_creation,
                 directory_search_supported=adapter_cls.supports_directory_search,
@@ -370,6 +413,114 @@ async def check_slack_tokens(
         workspace_id=checked.workspace_id,
         workspace_name=checked.workspace_name,
         bot_name=checked.bot_name,
+    )
+
+
+def _require_zulip(collab_lifecycle: CollaborationBridgeLifecycleService) -> None:
+    if collab_lifecycle.adapter_class("zulip") is None:
+        raise HTTPException(status_code=404, detail="This server does not offer Zulip.")
+
+
+def _server_checked(info: ZulipServerInfo) -> ZulipServerChecked:
+    return ZulipServerChecked(
+        realm_url=info.realm_url,
+        realm_name=info.realm_name,
+        zulip_version=info.zulip_version,
+        feature_level=info.feature_level,
+        supported=info.supported,
+    )
+
+
+@router.post("/setup/zulip/server")
+async def check_zulip_server(
+    req: ZulipServerCheck,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> ZulipServerChecked:
+    """The Zulip organization at an address someone typed: its own address,
+    its name, and whether Switch can run on its version. Asks nothing of
+    anyone's account."""
+    _require_zulip(collab_lifecycle)
+    try:
+        info = await ZulipAdapter.server_info(
+            req.server_url.strip(), outbound_policy=config.outbound_policy
+        )
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return _server_checked(info)
+
+
+@router.post("/setup/zulip/account")
+async def check_zulip_account(
+    req: ZulipAccountCheckRequest,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> ZulipAccountChecked:
+    """Whether a person's Zulip email and key work and the account can make
+    the Switch bot (a person, not a guest, on a version of Zulip Switch
+    supports), with its name and how turns will show there. Stores nothing,
+    and never returns a key."""
+    _require_zulip(collab_lifecycle)
+    try:
+        checked = await ZulipAdapter.check_account(
+            req.server_url.strip(),
+            req.email.strip(),
+            req.api_key.get_secret_value().strip(),
+            outbound_policy=config.outbound_policy,
+        )
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return ZulipAccountChecked(
+        **_server_checked(checked.server).model_dump(),
+        full_name=checked.full_name,
+        turn_mode=checked.turn_mode,
+    )
+
+
+@router.post("/setup/zulip/check")
+async def check_zulip_bot(
+    req: ZulipBotCheck,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> ZulipBotChecked:
+    """Whether a Zulip bot's email and key work and it is one Switch can run
+    as (a Generic bot, on a version of Zulip it supports), with who owns it
+    and how turns will show there, and likewise the agent bots owner where
+    one is given. Stores nothing, and never returns a key."""
+    _require_zulip(collab_lifecycle)
+    try:
+        checked = await ZulipAdapter.check_setup(
+            {
+                "server_url": req.server_url.strip(),
+                "bot_email": req.bot_email.strip(),
+                "api_key": req.api_key.get_secret_value().strip(),
+                "owner_email": req.owner_email,
+                "owner_api_key": (
+                    req.owner_api_key.get_secret_value()
+                    if req.owner_api_key is not None
+                    else None
+                ),
+            },
+            outbound_policy=config.outbound_policy,
+        )
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return ZulipBotChecked(
+        **_server_checked(checked.server).model_dump(),
+        bot_full_name=checked.bot_full_name,
+        bot_email=checked.bot_email,
+        owner_name=checked.owner_name,
+        agent_bots_owner_name=checked.agent_bots_owner_name,
+        turn_mode=checked.turn_mode,
     )
 
 
@@ -467,10 +618,75 @@ async def set_default_bridge(
     )
     await session.commit()
 
-    rooms = await room_store.get_by_bridge(session, bridge_id)
     return await _detail(
         bridge,
-        room_count=len(rooms),
+        room_count=await room_store.count_by_bridge(session, bridge_id),
+        collab_lifecycle=collab_lifecycle,
+        administers=True,
+    )
+
+
+RESTART_COOLDOWN_SECONDS = 30
+
+
+@router.post("/{bridge_id}/restart")
+async def restart_bridge(
+    bridge_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+    user: Annotated[User, Depends(require_tenant_admin)],
+) -> BridgeDetail:
+    """Stop and start a messaging app in every process.
+
+    What an adapter decided about its platform at start stays decided until it
+    is rebuilt: a Slack workspace that refused agent user groups is not asked
+    again, even once its admin allows them. This is how an admin asks again
+    without changing a setting or waiting for a deploy.
+
+    One restart of an app per `RESTART_COOLDOWN_SECONDS`, whichever process
+    takes the request: each one drops the app's connection and repeats its
+    start-up calls to the platform, and an app shared by every workspace
+    spends one allowance there for all of them."""
+    bridge = await bridge_store.get(session, bridge_id)
+    if bridge is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
+    since = await seconds_since_last(
+        session, action=AuditAction.BRIDGE_RESTARTED, target_id=bridge_id
+    )
+    if since is not None and since < RESTART_COOLDOWN_SECONDS:
+        wait = math.ceil(RESTART_COOLDOWN_SECONDS - since)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"This app was restarted {math.floor(since)} seconds ago. "
+                f"Try again in {wait} seconds."
+            ),
+            headers={"Retry-After": str(wait)},
+        )
+    await record_audit_event(
+        session,
+        tenant_id=bridge.tenant_id,
+        actor_user_id=user.id,
+        action=AuditAction.BRIDGE_RESTARTED,
+        target_type="collaboration_bridge",
+        target_id=bridge_id,
+        details=None,
+    )
+    await session.commit()
+
+    try:
+        await collab_lifecycle.restart(bridge_id)
+    except BridgeStartRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (BridgeClaimConflict, BridgeCredentialError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _detail(
+        bridge,
+        room_count=await room_store.count_by_bridge(session, bridge_id),
         collab_lifecycle=collab_lifecycle,
         administers=True,
     )
@@ -491,11 +707,10 @@ async def list_bridges(
 
     details = []
     for bridge in bridges:
-        rooms = await room_store.get_by_bridge(session, bridge.id)
         details.append(
             await _detail(
                 bridge,
-                room_count=len(rooms),
+                room_count=await room_store.count_by_bridge(session, bridge.id),
                 collab_lifecycle=collab_lifecycle,
                 administers=is_admin,
             )
@@ -536,6 +751,9 @@ async def update_bridge(
         )
 
     if payload.connection_config is not None:
+        unoffered = collab_lifecycle.unoffered_platform(bridge.type)
+        if unoffered is not None:
+            raise HTTPException(status_code=422, detail=_unoffered_attention(unoffered))
         current = bridge.connection_config or {}
         merged = {**current, **payload.connection_config}
         # How a bridge receives its events is decided by where it came from —
@@ -564,12 +782,22 @@ async def update_bridge(
                         "messaging app: Switch manages it for the installed app."
                     ),
                 )
+        # Before anything is checked against the platform, which sends the
+        # stored secret wherever the merged settings point.
+        secret_needed = collab_lifecycle.edit_needs_credentials(
+            bridge.type, current, payload.connection_config
+        )
+        if secret_needed is not None:
+            raise HTTPException(status_code=422, detail=secret_needed)
         # Not held across the platform's credential check; nothing is written
         # until it passes, so a refused edit still changes nothing.
         await session.commit()
         try:
             await collab_lifecycle.check_edited_connection_config(
-                bridge_id=bridge_id, bridge_type=bridge.type, connection_config=merged
+                bridge_id=bridge_id,
+                bridge_type=bridge.type,
+                current=current,
+                connection_config=merged,
             )
             # Asked now rather than at the restart below, so an edit that would
             # point a shared bridge at a workspace this tenant never installed
@@ -641,10 +869,9 @@ async def update_bridge(
         await collab_lifecycle.restart(bridge_id)
     if payload.preconfigured is not None:
         collab_lifecycle.note_preconfigured(bridge_id, payload.preconfigured)
-    rooms = await room_store.get_by_bridge(session, bridge_id)
     return await _detail(
         bridge,
-        room_count=len(rooms),
+        room_count=await room_store.count_by_bridge(session, bridge_id),
         collab_lifecycle=collab_lifecycle,
         administers=True,
     )
@@ -689,7 +916,7 @@ async def list_bridge_users(
             display_name=labels[u.id].display_name,
             has_handle=labels[u.id].has_handle,
             claimed_by=_claimants(
-                claims.get(u.id, []), names, Principal(user.id, is_admin)
+                claims.get(u.id, []), names, caller_principal(user, is_admin)
             ),
         )
         for u in users
@@ -764,7 +991,7 @@ async def search_bridge_directory(
     outright would leave owner-only addressing unusable on those platforms even
     for someone Switch knows perfectly well.
     """
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -964,13 +1191,10 @@ async def claim_bridge_identity(
     # session holds, the caller included, and an expired row cannot be
     # reloaded from synchronous attribute access.
     caller_id = user.id
+    caller = caller_principal(user, is_admin)
     # A prompt only for a client that can show its number: one from before
     # confirmation is answered with the code in a 409 and nothing else.
-    requester = (
-        _Requester(user.name, user.email)
-        if payload.wants_prompt and payload.expects_confirmation
-        else None
-    )
+    wants_prompt = payload.wants_prompt and payload.expects_confirmation
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1059,7 +1283,7 @@ async def claim_bridge_identity(
             user_store,
             external_user,
             None,
-            Principal(caller_id, is_admin),
+            caller,
         )
 
     if older_client_for_someone_else:
@@ -1084,7 +1308,7 @@ async def claim_bridge_identity(
             user_store,
             external_user,
             None,
-            Principal(caller_id, is_admin),
+            caller,
         )
     issued = (
         await _issue_code(
@@ -1096,7 +1320,7 @@ async def claim_bridge_identity(
             bridge_type=bridge_type,
             platform=platform,
             connection_config=connection_config,
-            requester=requester,
+            wants_prompt=wants_prompt,
         )
         if target_user_id == caller_id
         else None
@@ -1127,7 +1351,7 @@ async def claim_bridge_identity(
         user_store,
         external_user,
         LinkRequestSummary(user_id=target_user_id, code=code),
-        Principal(caller_id, is_admin),
+        caller,
     )
 
 
@@ -1162,14 +1386,6 @@ def _code_as_refusal_text(code: LinkCode) -> str:
 
 
 @dataclass(frozen=True)
-class _Requester:
-    """Who is asking for a prompt, read before anything can expire the row."""
-
-    name: str
-    email: str
-
-
-@dataclass(frozen=True)
 class _IssuedCode:
     """A code issued in the caller's transaction, and the prompt to send with
     it once that transaction has committed."""
@@ -1188,10 +1404,10 @@ async def _issue_code(
     bridge_type: str,
     platform: str,
     connection_config: dict[str, object],
-    requester: _Requester | None,
+    wants_prompt: bool,
 ) -> _IssuedCode:
     """A fresh code for `request`, and a prompt recorded beside it when
-    `requester` asked for one (CHOO-4121)."""
+    the caller asked for one (CHOO-4121)."""
     code, expires_at = await external_user_store.issue_link_code(session, request)
     link_code = LinkCode(
         code=code,
@@ -1201,15 +1417,13 @@ async def _issue_code(
             bridge_type, connection_config, code
         ),
     )
-    if requester is None:
+    if not wants_prompt:
         return _IssuedCode(code=link_code, prompt=None)
     prompt = await prepare_prompt(
         session,
         external_user_store=external_user_store,
         request=request,
         account=account,
-        requester_name=requester.name,
-        requester_email=requester.email,
         platform=platform,
         adapter=collab_lifecycle.get_adapter(account.bridge_id),
     )
@@ -1327,7 +1541,7 @@ def _require_self_or_admin(
     """The Switch user a request acts for: the caller, or anyone for an
     admin."""
     target_user_id = user_id or caller.id
-    if not _may_act_for(Principal(caller.id, is_admin), target_user_id):
+    if not _may_act_for(caller_principal(caller, is_admin), target_user_id):
         raise HTTPException(
             status_code=403,
             detail=f"Only an admin may {doing} for another user",
@@ -1357,11 +1571,7 @@ async def issue_identity_link_code(
     for the caller: the code is the Switch half of the proof.
     """
     caller_id = user.id
-    requester = (
-        _Requester(user.name, user.email)
-        if payload is not None and payload.wants_prompt
-        else None
-    )
+    wants_prompt = payload is not None and payload.wants_prompt
     bridge = await bridge_store.get(session, bridge_id)
     if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
@@ -1426,7 +1636,7 @@ async def issue_identity_link_code(
         bridge_type=bridge_type,
         platform=platform,
         connection_config=connection_config,
-        requester=requester,
+        wants_prompt=wants_prompt,
     )
     await session.commit()
     return await _send_prompt(issued, collab_lifecycle, bridge_id, external_account_id)
@@ -1485,6 +1695,7 @@ async def verify_identity_with_session(
     post, since the platform says whose it is. Mattermost only.
     """
     caller_id = user.id
+    caller = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
@@ -1561,6 +1772,7 @@ async def verify_identity_with_session(
     # it was linked into the person's account.
     with as_person(
         caller_id,
+        on_behalf=False,
         chat_account=chat_account_key(bridge_id, external_user.external_user_id),
     ):
         emit_after_commit(
@@ -1582,7 +1794,7 @@ async def verify_identity_with_session(
         user_store,
         external_user,
         None,
-        Principal(caller_id, is_admin),
+        caller,
     )
 
 
@@ -1681,7 +1893,7 @@ async def cancel_identity_link_request(
     links needed confirming leaves that link working. Unlinking is
     `release_bridge_identity`.
     """
-    viewer = Principal(user.id, is_admin)
+    viewer = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
@@ -1737,12 +1949,15 @@ async def release_bridge_identity(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
     user_id: str | None = None,
 ) -> ExternalUserSummary:
     """Drop a claim on a platform account, and any link to it still waiting to
     be confirmed — your own, or someone else's if you are an admin. Anyone
-    else's claim on the same account is left standing."""
-    viewer = Principal(user.id, is_admin)
+    else's claim on the same account is left standing. Its owner's chat with
+    their switch-buddy from that account stops reaching the buddy's room
+    (`RoomService.unbridge_buddy_chats`)."""
+    viewer = caller_principal(user, is_admin)
     if await bridge_store.get(session, bridge_id) is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
@@ -1785,7 +2000,13 @@ async def release_bridge_identity(
         target_id=external_user.id,
         details={"bridge_id": bridge_id, "user_id": target_user_id},
     )
+    unbridged = (
+        await room_service.unbridge_buddy_chats(session, external_user, target_user_id)
+        if released.claim
+        else []
+    )
     await session.commit()
+    room_service.buddy_chats_unbridged(bridge_id, unbridged)
     return await _identity_summary(
         session,
         external_user_store,

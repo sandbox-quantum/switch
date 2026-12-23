@@ -76,13 +76,24 @@ function ownerRule(ownerAgents: boolean): AddressingRule {
 }
 
 /**
- * "Anyone" written as a rule, for the switch into the rule editor.
+ * The rule the editor's Add rule starts from: the agent's owner, and the
+ * owner's own agents where whoever adds it may let more in (`canWiden`). The
+ * person then adds the people, agents and rooms it is for, rather than
+ * starting from everyone, which the setting would save the moment it was
+ * added.
+ */
+export function newRule(canWiden: boolean): AddressingRule {
+  return ownerRule(canWiden);
+}
+
+/**
+ * "Anyone" written as a rule, for the switch from Anyone into the rule editor.
  *
  * An empty rule list is already open (both here and in switch-core, where
  * `AddressingPolicy.is_open()` allows everything), but an editor with no rules
  * in it does not show what the previous choice meant — this does.
  */
-function anyoneRulePolicy(): AddressingPolicy {
+export function anyoneRulePolicy(): AddressingPolicy {
   return {
     rules: [
       { rooms: '*', room_groups: '*', users: '*', agents: '*', owner: false, owner_agents: false },
@@ -107,19 +118,21 @@ export function addressingModeOf(policy: AddressingPolicy | null): AddressingMod
 }
 
 /**
- * The policy a chooser change produces, seeded from the policy being left.
+ * The policy a chooser change produces.
  *
- * Moving to `custom` carries the current policy into the editor so the rules
- * start from what the previous choice meant; moving to a shortcut replaces it,
- * since none of them can hold arbitrary rules.
+ * Moving to `custom` carries `seed` into the editor, so the rules start from
+ * what the previous choice meant; the chooser passes {@link anyoneRulePolicy}
+ * when leaving Anyone. With no rules to carry, the editor starts from the
+ * default rather than from everyone. Moving to a shortcut replaces the
+ * policy, since none of them can hold arbitrary rules.
  */
 export function policyForMode(
   mode: AddressingMode,
-  current: AddressingPolicy | null
+  seed: AddressingPolicy | null
 ): AddressingPolicy | null {
   if (mode === 'anyone') return null;
   if (mode === 'owner') return ownerOnlyPolicy();
   if (mode === 'ownerAndAgents') return ownerAndMyAgentsPolicy();
-  if (current === null || current.rules.length === 0) return anyoneRulePolicy();
-  return current;
+  if (seed === null || seed.rules.length === 0) return ownerAndMyAgentsPolicy();
+  return seed;
 }

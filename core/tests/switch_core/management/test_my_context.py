@@ -279,7 +279,11 @@ async def test_it_says_who_it_works_for_and_where(
 
     context = await _context(client, buddy_id, key)
 
-    assert context["you"] == {"name": "switch-buddy-ada", "can_manage_agents": True}
+    assert context["you"] == {
+        "name": "switch-buddy-ada",
+        "can_manage_agents": True,
+        "grants": [],
+    }
     assert context["person"] == {
         "name": "ada",
         "email": "ada@example.invalid",
@@ -491,7 +495,11 @@ async def test_an_agent_that_may_not_manage_agents_sees_no_machines(
 
     context = await _context(client, buddy_id, key)
 
-    assert context["you"] == {"name": "switch-buddy-ada", "can_manage_agents": False}
+    assert context["you"] == {
+        "name": "switch-buddy-ada",
+        "can_manage_agents": False,
+        "grants": [],
+    }
     assert "machines" not in context
     assert all("managed" not in agent for agent in context["agents"])
     assert {agent["name"] for agent in context["agents"]} == {
@@ -593,6 +601,33 @@ async def test_a_service_off_in_the_workspace_is_not_available(
     assert (off["unavailable_reason"], off["unavailable_code"]) == (None, None)
 
 
+async def test_a_replaced_service_is_not_offered_to_connect(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    harness.protocol.service_broker = ServiceBroker(
+        session_factory=harness.session_factory,
+        keyring=TEST_KEYRING,
+        catalog=CATALOG,
+        adapters={"github": harness.vendor},
+        organization_apps=None,
+        disabled={},
+        store=ServiceConnectionStore(),
+        token_retention=timedelta(days=30),
+        workspace_services=WorkspaceServiceStore(),
+        workspace_gate=True,
+        public_url=None,
+        allow_non_expiring_keys=False,
+    )
+    buddy_id, key, _ = await _setup(harness)
+
+    context = await _context(client, buddy_id, key)
+
+    slugs = {entry["slug"] for entry in context["services"]}
+    assert "google-workspace" not in slugs
+    assert "google-docs" in slugs
+    assert _service(context, "google-docs")["replaced_by"] == []
+
+
 async def test_a_connection_through_a_replaced_app_needs_reconnecting(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
@@ -614,6 +649,171 @@ async def test_a_connection_through_a_replaced_app_needs_reconnecting(
     github = _service(await _context(client, buddy_id, key), "github")
 
     assert github["connection"] == "needs_reauthorization"
+
+
+async def test_it_says_which_access_a_grant_of_each_service_may_ask_for(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """Only a service Switch mints a token for takes a level, and only on a
+    sign-in: everything else is on or off, and offering "read only" there
+    is offering a grant that will be refused."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+
+    async def levels(slug: str) -> tuple[list[str], str | None]:
+        entry = _service(await _context(client, buddy_id, key), slug)
+        return entry["access_levels"], entry["on_or_off_gives"]
+
+    assert await levels("github") == (["read", "write"], None)
+    assert await levels("google-docs") == ([], None)
+
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await session.commit()
+    assert await levels("github") == (["read", "write"], None)
+
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(consent="read")
+        )
+        await session.commit()
+    assert await levels("github") == (["read"], None)
+
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(method="token", consent="write")
+        )
+        await session.commit()
+    assert await levels("github") == ([], "credential")
+
+
+async def test_it_tells_an_agent_what_it_was_granted(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """So "which repositories can you reach?" is one read, not a guess."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await ServiceConnectionStore().save_grant(
+            session,
+            agent_id=buddy_id,
+            owner_id=ada_id,
+            service="github",
+            access="write",
+            tool_mode="deny",
+            tools=[],
+            resources={
+                "installation_id": 456,
+                "repository_ids": [789],
+                "repository_names": ["example-org/app"],
+            },
+            chosen_resources={},
+            account_id="1001",
+            created_by=ada_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
+        )
+        await session.commit()
+
+    you = (await _context(client, buddy_id, key))["you"]
+
+    assert you["grants"] == [
+        {
+            "service": "github",
+            "access": "write",
+            "account": "example-user",
+            "state": "ok",
+            "repositories": ["example-org/app"],
+            "missing_repositories": [],
+            "withheld_permissions": [],
+        }
+    ]
+
+
+async def test_it_tells_an_agent_what_its_last_token_was_made_without(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """So "why can't you read our issues?" gets who fixes it, not a guess."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    await _grant_github(harness, buddy_id, ada_id, "1001")
+    withheld = {
+        "permission": "issues",
+        "level": "read",
+        "given": None,
+        "missing_from": "installation",
+        "account": "example-org",
+        "url": "https://github.com/organizations/example-org/settings/installations/456",
+    }
+    async with harness.session_factory() as session:
+        store = ServiceConnectionStore()
+        grant = await store.get_grant(session, buddy_id, "github")
+        assert grant is not None
+        await store.set_withheld_permissions(session, grant.id, [withheld])
+        await session.commit()
+
+    (grant,) = (await _context(client, buddy_id, key))["you"]["grants"]
+
+    assert grant["withheld_permissions"] == [withheld]
+
+
+async def _grant_github(harness: Harness, buddy_id: str, ada_id: str, account: str):
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await ServiceConnectionStore().save_grant(
+            session,
+            agent_id=buddy_id,
+            owner_id=ada_id,
+            service="github",
+            access="read",
+            tool_mode="deny",
+            tools=[],
+            resources={"installation_id": 456, "repository_ids": [789]},
+            chosen_resources={},
+            account_id=account,
+            created_by=ada_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
+        )
+        await session.commit()
+
+
+async def test_a_grant_made_as_another_account_names_none(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """The login connected now is not the one the grant was made as."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    await _grant_github(harness, buddy_id, ada_id, "2002")
+
+    (grant,) = (await _context(client, buddy_id, key))["you"]["grants"]
+
+    assert (grant["account"], grant["state"]) == (None, "account_changed")
+
+
+async def test_a_grant_through_a_replaced_app_needs_reconnecting(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    await _grant_github(harness, buddy_id, ada_id, "1001")
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(oauth_client_id="old-client")
+        )
+        await session.commit()
+    harness.vendor.client_id = "new-client"
+
+    (grant,) = (await _context(client, buddy_id, key))["you"]["grants"]
+
+    assert grant["state"] == "reconnect_needed"
 
 
 async def _confirm(
@@ -788,6 +988,24 @@ class TestGivingAgentsServices:
         assert (
             _service(with_ui, "github")["url"]
             == f"https://app.switch.test/connectors/github?workspace={tenant_id}"
+        )
+
+    async def test_services_carry_a_console_link_with_or_without_a_dashboard(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, _ = await _setup(harness)
+
+        without_ui = await _context(client, buddy_id, key)
+        assert (
+            _service(without_ui, "github")["link"]
+            == "switchdash://open/connector/github"
+        )
+
+        harness.protocol.config.dashboard_base_url = "https://app.switch.test/"
+        with_ui = await _context(client, buddy_id, key)
+        assert (
+            _service(with_ui, "github")["link"] == "switchdash://open/connector/github"
         )
 
     async def test_lists_selectable_service_resources_and_resolves_names_on_grant(

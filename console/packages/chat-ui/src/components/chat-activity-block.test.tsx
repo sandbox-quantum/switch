@@ -1,10 +1,23 @@
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import {
+  type ChatMessage,
+  DEVICE_UPDATE_REASON,
+  DEVICE_UPDATE_STOP_TEXT,
+  interruptedLabel,
+  turnEndNotice,
+} from '@switch-console/switch-client/contracts/chats';
+import { groupTurns, type TurnActivity } from '@switch-console/switch-client/model/activity-join';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatActivityItem } from '../contracts/activity';
-import { groupTurns, type TurnActivity } from '../model/activity-join';
-import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';
-import { ChatActivityBlock } from './chat-activity-block';
+import {
+  ChatActivityBlock,
+  detailParts,
+  splitEndReason,
+  withInlineCode,
+} from './chat-activity-block';
+import { interruptedReplies } from './chat-timeline';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
 const NOW = Date.parse(at(30));
@@ -200,5 +213,112 @@ describe('the folded tool calls', () => {
     const group = rowWith(container, 'tool call');
     expect(has(group, 'done-mark')).toBe(false);
     expect(group.textContent).not.toContain('Failed');
+  });
+});
+
+describe('a failed turn’s reason', () => {
+  it('splits the headline from the details, and the details into words, quotes and code', () => {
+    const reason =
+      'Claude is overloaded.\n\nClaude said:\n> Busy.\n> Try later.\n\n```\nAPI Error: 529 {"x":1}\n```';
+    const { headline, details } = splitEndReason(reason);
+    expect(headline).toBe('Claude is overloaded.');
+    expect(detailParts(details!)).toEqual([
+      { kind: 'text', text: 'Claude said:' },
+      { kind: 'quote', text: 'Busy.\nTry later.' },
+      { kind: 'code', text: 'API Error: 529 {"x":1}' },
+    ]);
+    expect(splitEndReason('Not signed in.')).toEqual({ headline: 'Not signed in.', details: null });
+  });
+
+  it('heads an error that came as it was with its own text', () => {
+    expect(splitEndReason('> Tool runner crashed')).toEqual({
+      headline: 'Tool runner crashed',
+      details: '> Tool runner crashed',
+    });
+  });
+});
+
+describe('withInlineCode', () => {
+  it('sets backticked spans as code', () => {
+    const { container } = render(<p>{withInlineCode('Use `!reset` to start again.')}</p>);
+    expect(container.querySelector('code')?.textContent).toBe('!reset');
+    expect(container.textContent).toBe('Use !reset to start again.');
+  });
+});
+
+describe('a reply stopped by an update to its cloud device', () => {
+  it('ends with the warning bar, and no Stopped row, when Switch says why on the turn', () => {
+    const updated = show(
+      turnOf([{ ...row('turn', 'interrupted', { from: 0 }), reason: DEVICE_UPDATE_REASON }])
+    );
+    const bar = updated.container.querySelector('[data-testid="interrupted-bar"]');
+    expect(bar?.textContent).toBe('Interrupted: your cloud device restarted for an update.');
+    // Never colour alone: a bar at its left, in both apps.
+    expect(bar?.className).toContain('border-l-4');
+    expect(bar?.className).toContain('border-l-foreground-warning');
+    expect(updated.container.textContent).not.toContain('Stopped');
+    expect(updated.container.textContent).not.toContain(DEVICE_UPDATE_REASON);
+    updated.unmount();
+
+    const stopped = show(turnOf([row('turn', 'interrupted', { from: 0 })]));
+    expect(stopped.container.textContent).toContain('Stopped');
+    expect(stopped.container.querySelector('[data-testid="interrupted-bar"]')).toBeNull();
+  });
+
+  it("reads Switch's notice in the room, in italics or not, and the host's", () => {
+    const agentSaid = (body: string) =>
+      ({ sender: { kind: 'agent', agentId: 'a1' }, body }) as unknown as ChatMessage;
+    for (const body of [
+      '_Interrupted: your cloud device restarted for an update._',
+      'Interrupted: your cloud device restarted for an update.',
+      `I finished without replying. The turn was interrupted: ${DEVICE_UPDATE_REASON}`,
+    ])
+      expect(turnEndNotice(agentSaid(body))).toEqual({
+        outcome: 'interrupted',
+        reason: DEVICE_UPDATE_REASON,
+      });
+    expect(
+      turnEndNotice(
+        agentSaid('I finished without replying. The turn was interrupted: aborted by user')
+      )
+    ).toEqual({ outcome: 'interrupted', reason: null });
+    expect(interruptedLabel(DEVICE_UPDATE_REASON)).toBe(DEVICE_UPDATE_STOP_TEXT);
+    expect(interruptedLabel(null)).toBe('Stopped');
+  });
+
+  it("mutes the stopped reply's last line: the agent's message just before the notice", () => {
+    const said = (id: string, kind: 'agent' | 'human', body: string) =>
+      ({
+        messageId: id,
+        sender: { kind, agentId: kind === 'agent' ? 'a1' : null },
+        body,
+      }) as unknown as ChatMessage;
+    const messages = [
+      said('m1', 'human', 'Summarise my open PRs please'),
+      said('m2', 'agent', 'Here are your open PRs:\n1. one\n2. two'),
+      said('m3', 'agent', '_Interrupted: your cloud device restarted for an update._'),
+      said('m4', 'human', 'Please carry on'),
+      said('m5', 'agent', '3. three. That is all.'),
+    ];
+    expect([...interruptedReplies(messages)]).toEqual([['m2', 'm3']]);
+    // Another agent's reply between them: still that agent's own reply.
+    const interleaved = [
+      said('m1', 'human', 'Summarise my open PRs please'),
+      said('m2', 'agent', 'Here are your open PRs:'),
+      {
+        ...said('m2b', 'agent', 'Release notes:'),
+        sender: { kind: 'agent', agentId: 'a2' },
+      } as ChatMessage,
+      said('m3', 'agent', '_Interrupted: your cloud device restarted for an update._'),
+    ];
+    expect([...interruptedReplies(interleaved)]).toEqual([['m2', 'm3']]);
+    // A person's message between: not that reply.
+    expect(
+      interruptedReplies([
+        said('m2', 'agent', 'Here are your open PRs:'),
+        said('m4', 'human', 'Please carry on'),
+        said('m3', 'agent', '_Interrupted: your cloud device restarted for an update._'),
+      ]).size
+    ).toBe(0);
   });
 });
