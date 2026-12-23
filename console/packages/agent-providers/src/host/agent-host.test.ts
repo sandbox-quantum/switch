@@ -3788,3 +3788,82 @@ it('restarts a session moved to another room with that room’s skills, once idl
     await run;
   }
 });
+
+it('restarts a session displaced from its room and placed in another with that room’s skills', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-displaced-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const digest = (n: number) => String(n).repeat(64);
+  await writeSkillIndexFile(root, {
+    index: {
+      skills: [
+        { name: 'deploy', digest: digest(1) },
+        { name: 'deploy', digest: digest(2) },
+      ],
+      own: [],
+      rooms: { room: [0], elsewhere: [1] },
+    },
+  });
+  const template = await withSkillIndexFile(root, config);
+  const actual = await vi.importActual<typeof import('./launch')>('./launch');
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const first = await existing(root, config);
+  const second = await existing(root, config);
+  for (const s of [first, second]) {
+    const saved = sharedConfigSchema.parse(
+      JSON.parse(await readFile(join(s.sessionRoot, 'config.json'), 'utf8'))
+    );
+    await rm(join(s.sessionRoot, 'config.json'));
+    await actual.ensureSharedProcess({
+      root: s.sessionRoot,
+      config: withDefinitionOf(saved, template, 'room'),
+      resuming: false,
+      watcher: false,
+      restart: false,
+      supervision: hosts.supervision,
+      startSource: null,
+    });
+    await startedWith(s.sessionRoot, '[]');
+  }
+  await assignTo(root, config, 1, 'room', first.sessionId);
+  grantsNow.shape = null;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const s of [first, second]) {
+    await hosts.start(s.sessionRoot);
+    hosts.busy(s.sessionRoot, false);
+  }
+  const restarted: { root: string; refs: unknown }[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(async (input) => {
+    restarted.push({ root: input.root, refs: input.config.execution?.skillRefs });
+    return actual.ensureSharedProcess(input);
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const control = new WatcherControl();
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    template,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await settle();
+    expect(restarted).toEqual([]);
+    // The second takes the room; the first, out of it, is then put in another.
+    await control.place(second.sessionId, 'room');
+    await control.place(first.sessionId, 'elsewhere');
+    await eventually(() => restarted.some((r) => r.root === first.sessionRoot));
+    expect(restarted.find((r) => r.root === first.sessionRoot)).toEqual({
+      root: first.sessionRoot,
+      refs: [{ name: 'deploy', digest: digest(2) }],
+    });
+  } finally {
+    abort.abort();
+    await run;
+  }
+});
