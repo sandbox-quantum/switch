@@ -133,6 +133,30 @@ async def test_a_rollback_keeps_the_skill_and_tells_nobody(
     assert admin.sent == []
 
 
+async def test_a_savepoint_rolled_back_tells_nobody_of_what_it_undid(
+    session_factory: async_sessionmaker[AsyncSession], admin: _Admin
+) -> None:
+    """Nothing queues a room notice inside a savepoint today; should a change
+    ever do so and its savepoint roll back while the transaction commits,
+    the room isn't told of what never happened."""
+    w = await _world(session_factory)
+    async with session_factory() as session:
+        savepoint = await session.begin_nested()
+        await _ROOMS.remove_client(session, w["client"].id, w["room"].id)
+        await savepoint.rollback()
+        await session.commit()
+    await settle_room_notices()
+    assert admin.sent == []
+    # What was queued outside it is still told.
+    async with session_factory() as session:
+        await _ROOMS.remove_client(session, w["client"].id, w["room"].id)
+        savepoint = await session.begin_nested()
+        await savepoint.rollback()
+        await session.commit()
+    await settle_room_notices()
+    assert [body for _, body in admin.sent] == ["🧩 a private skill was removed."]
+
+
 async def test_their_last_agent_leaving_takes_them_and_their_skills_out(
     session_factory: async_sessionmaker[AsyncSession], admin: _Admin
 ) -> None:

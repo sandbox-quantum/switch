@@ -157,8 +157,12 @@ def tell_rooms_on_commit(session: AsyncSession, rooms: list[Room], body: str) ->
     if _PENDING not in sync.info:
         sa_event.listen(sync, "after_commit", _on_commit)
         sa_event.listen(sync, "after_soft_rollback", _on_rollback)
+    # Kept with the transaction it was queued in (the innermost savepoint,
+    # if any), so a savepoint that rolls back drops what it queued.
+    queued_in = sync.get_nested_transaction() or sync.get_transaction()
     sync.info.setdefault(_PENDING, []).extend(
         (
+            queued_in,
             SimpleNamespace(
                 id=room.id,
                 tenant_id=room.tenant_id,
@@ -182,14 +186,31 @@ def _on_commit(session: Session) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(_post_all(list(pending)))
+    task = loop.create_task(_post_all([(room, body) for _, room, body in pending]))
     _posting.add(task)
     task.add_done_callback(_posting.discard)
 
 
 def _on_rollback(session: Session, previous_transaction: SessionTransaction) -> None:
-    if previous_transaction.parent is None and session.info.get(_PENDING):
+    pending = session.info.get(_PENDING)
+    if not pending:
+        return
+    if previous_transaction.parent is None:
         session.info[_PENDING] = []
+        return
+    # A savepoint rolled back: only what was queued in it, or in a savepoint
+    # inside it, goes.
+    session.info[_PENDING] = [
+        entry for entry in pending if not _within(entry[0], previous_transaction)
+    ]
+
+
+def _within(transaction: SessionTransaction | None, outer: SessionTransaction) -> bool:
+    while transaction is not None:
+        if transaction is outer:
+            return True
+        transaction = transaction.parent
+    return False
 
 
 async def _post_all(pending: list[tuple[Any, str]]) -> None:
