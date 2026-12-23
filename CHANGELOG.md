@@ -587,6 +587,11 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A file over 1 MiB can be attached in a dashboard chat.** The gateway
+  container's nginx, and the chart's copy of the same config, set no body size
+  for the chat attachment route, so nginx refused anything over its 1 MiB
+  default with a 413 before switch-core saw it. The route now takes up to
+  65 MiB there, and switch-core's own limits decide.
 - **Removing a Zulip connection deactivates every bot it made.** Before, a
   connection with hundreds of agents stopped after about fifty: each agent's
   bot costs a call by the agent bots owner's account, Zulip's rate limit
