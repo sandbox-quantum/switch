@@ -1987,9 +1987,27 @@ async def remove_skill_from_workspace(
     """
     tenant_id = require_tenant_id()
     try:
-        # The rooms it is on lose it with the skill: their agents are read
-        # before the attachments go with it.
-        in_rooms = await store.agents_receiving(session, [skill_id])
+        # The skill's row first (`removal_targets` takes it, and
+        # `remove_from_workspace` takes it again), so an attach to a room
+        # holding it lands before the rooms are read, never between.
+        locked = await store.removal_targets(session, skill_id, lock=True)
+        if locked is None:
+            raise _skill_not_found()
+        # The rooms it is on lose it only when the skill itself goes (a
+        # private one keeps its rooms; only copies kept of it go): their
+        # agents are read, and the rooms told, before the attachments go.
+        source = locked.source if locked.source_deleted else None
+        in_rooms = await store.agents_receiving(session, [skill_id]) if source else []
+        told = await active_rooms_of(session, store, skill_id) if source else []
+        deleted_notice = (
+            skill_deleted_notice(
+                skill=source,
+                private=source.read_visibility != "public"
+                or not await store.sharing_on(session),
+            )
+            if source
+            else None
+        )
         removed = await store.remove_from_workspace(session, skill_id)
         if removed is None:
             raise _skill_not_found()
@@ -2039,6 +2057,9 @@ async def remove_skill_from_workspace(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    if deleted_notice is not None:
+        for room in told:
+            await post_room_notice(get_client_lifecycle(), room, deleted_notice)
     owner_name = (
         (await _user_store.names_by_id(session, {removed.owner_id})).get(
             removed.owner_id

@@ -205,3 +205,41 @@ async def test_two_attaches_of_one_name_at_once_put_only_one_on(
     async with session_factory() as session:
         on = await _STORE.list_room_attachments(session, [room])
     assert [a.skill.id for a in on] == [adas]
+
+
+async def test_an_admin_removal_waiting_on_an_attach_resyncs_and_tells_the_room(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A workspace admin removes Ada's shared skill while Grace's attach of it
+    to her room holds its locks. The removal reads the rooms the skill is on
+    only once it has the skill's lock, so it sees that attach: Grace's agent
+    is re-synced and the room is told the skill went."""
+    from switch_core.gateway.skills import remove_skill_from_workspace
+
+    ada, grace, bot, room, skill = await _world(session_factory)
+    poster = _Admin()
+    monkeypatch.setitem(dependencies._state, "client_lifecycle", _Lifecycle(poster))
+    notifier = _RecordingNotifier()
+    set_skills_change_notifier(notifier)
+
+    async def remove(session: AsyncSession) -> None:
+        await remove_skill_from_workspace(skill, ada, session, _STORE)
+
+    try:
+        held = _HeldAttach()
+        attach = _request(session_factory, _attach(grace, room, skill, held))
+        await asyncio.wait_for(held.reached.wait(), 10)
+        removal = _request(session_factory, remove)
+        await _waiting_for_a_lock(session_factory)
+        held.go.set()
+        assert await asyncio.wait_for(attach, 10) is True
+        await asyncio.wait_for(removal, 10)
+        # Re-synced by the attach, then again by the removal.
+        assert sum(bot in changed for changed in notifier.changed) >= 2
+        await settle_room_notices()
+        assert [body for _room, body in poster.sent] == [
+            "🧩 “alpha” was deleted; agents here no longer get it."
+        ]
+    finally:
+        set_skills_change_notifier(None)
