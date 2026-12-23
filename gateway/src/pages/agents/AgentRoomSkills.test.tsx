@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -360,5 +361,83 @@ describe("AgentSkillsSection — From rooms", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.getByText("Only in #agent-two-room")).toBeTruthy();
     expect(screen.queryByText("Only in #incident-response")).toBeNull();
+  });
+});
+
+describe("AgentSkillsSection — From rooms after an attach", () => {
+  const triage = {
+    id: "sk-t",
+    slug: "triage",
+    title: "Triage",
+    description: "Sort it.",
+    owner_id: "u1",
+    read_visibility: "private",
+    can_edit: true,
+    attached_agents_count: 0,
+    file_count: 0,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-01T00:00:00Z",
+  };
+
+  async function attachTriage() {
+    await userEvent.click(await screen.findByRole("combobox"));
+    await userEvent.click(await screen.findByRole("option", { name: /Triage/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach skill" }));
+  }
+
+  it("asks an older server nothing more, and never flashes From rooms", async () => {
+    const calls = answer({
+      "GET /skills/sharing-setting": [200, { members_can_share_skills: true }],
+      "GET /skills/removal-notices": [200, []],
+      "GET /agents/a1/skills": [200, []],
+      "GET /skills": [200, [triage]],
+      "POST /agents/a1/skills/sk-t": [201, triage],
+      "GET /agents/a1/room-skills": [404, { detail: "Not Found" }],
+    });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+    await attachTriage();
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    await waitFor(() => expect(calls.filter((c) => c.path === "/agents/a1/skills").length).toBe(2));
+    expect(calls.filter((c) => c.path === "/agents/a1/room-skills")).toHaveLength(1);
+    expect(screen.queryByText("From rooms")).toBeNull();
+  });
+
+  it("keeps the room cards on screen while they are read again", async () => {
+    let roomReads = 0;
+    let release!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+        const json = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), { status });
+        if (path === "/agents/a1/room-skills") {
+          roomReads += 1;
+          if (roomReads === 1) return json(ROOM_SKILLS);
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return json(ROOM_SKILLS);
+        }
+        if (path === "/skills/sharing-setting") return json({ members_can_share_skills: true });
+        if (path === "/skills") return json([triage]);
+        if (init?.method === "POST") return json(triage, 201);
+        return json([]);
+      }),
+    );
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Only in #incident-response")).toBeTruthy();
+    await attachTriage();
+    await waitFor(() => expect(roomReads).toBe(2));
+    expect(screen.getByText("Only in #incident-response")).toBeTruthy();
+    release();
   });
 });

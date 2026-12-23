@@ -118,19 +118,31 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const roomSeqRef = useRef(0);
   const listedOnce = useRef(false);
 
-  const refreshRoomSkills = useCallback(async () => {
+  // Read again after an attach or detach: not at all from a server without
+  // skills on rooms, and with the cards left up meanwhile (a spinner only
+  // while there are none yet). `first` is the read for a new agent.
+  const roomsUnsupportedRef = useRef(false);
+  const roomsShownRef = useRef(false);
+  const refreshRoomSkills = useCallback(async (first = false) => {
+    if (!first && roomsUnsupportedRef.current) return;
     const seq = ++roomSeqRef.current;
-    setRoomSkillsLoading(true);
+    if (first || !roomsShownRef.current) setRoomSkillsLoading(true);
     setRoomSkillsError(null);
-    setRoomSkillsUnsupported(false);
+    if (first) {
+      roomsUnsupportedRef.current = false;
+      setRoomSkillsUnsupported(false);
+    }
     try {
       const rooms = await skillsClient.agentRoomSkills(agentId);
       if (seq !== roomSeqRef.current) return;
+      roomsShownRef.current = true;
       setRoomSkills(rooms);
       setRoomSkillsSettled(true);
     } catch (err) {
       if (seq !== roomSeqRef.current) return;
       if (isSkillGone(err)) {
+        roomsUnsupportedRef.current = true;
+        roomsShownRef.current = false;
         setRoomSkillsUnsupported(true);
         setRoomSkills(null);
       } else {
@@ -173,8 +185,9 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     setAttached(null);
     setRoomSkills(null);
     setRoomSkillsSettled(false);
+    roomsShownRef.current = false;
     void refresh();
-    void refreshRoomSkills();
+    void refreshRoomSkills(true);
   }, [refresh, refreshRoomSkills]);
 
   const handleAttach = async () => {
