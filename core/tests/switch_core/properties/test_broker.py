@@ -51,7 +51,6 @@ MAY_DECRYPT = {
     "db/key_rotation.py": "re-encrypts each value in place under the new key",
     "connections/github_move.py": "reads the account id and login from a legacy GitHub row",
     "plugins/items.py": "a plug-in's own shared secret, to sign its passes and check its notices; not a connection's",
-    "plugins/service.py": "a declared plug-in's own shared secret, to tell whether a start must rewrite it; not a connection's",
 }
 CIPHERTEXT = {"encrypted_secret", "encrypted_token", "encrypted_credential"}
 

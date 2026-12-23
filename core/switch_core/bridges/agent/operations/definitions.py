@@ -74,8 +74,9 @@ from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.chats import require_room_kind
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
-from switch_core.db.session_scope import shared_tenant_session
+from switch_core.db.session_scope import shared_tenant_session, tenant_session
 from switch_core.db.stores.template_store import TemplateStore
+from switch_core.feature_flags import skills_enabled
 from switch_core.names import refuse_hidden_characters
 from switch_core.plugins.actions import action_params
 from switch_core.plugins.bundle import RESERVED_SLUGS
@@ -87,7 +88,7 @@ from switch_core.plugins.publishing import (
     publish_url,
     sign_publish_pass,
 )
-from switch_core.plugins.service import Plugins, declared_plugin
+from switch_core.plugins.service import Plugins
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import (
     GroupSpec,
@@ -100,6 +101,7 @@ from switch_core.rooms_yaml import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
+from switch_core.skills_service import room_skill_index
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
@@ -329,7 +331,8 @@ async def connect_to_room(
     Returns:
         {agent_id, room_id, name, description, participants, instructions,
          reference_types, references, documents, packages, linked_rooms,
-         roles, room_kind, plugin, plugin_actions, items, item_types, warning}.
+         roles, room_kind, plugin, plugin_actions, items, item_types, skills,
+         warning}.
         `room_kind` is the plug-in's kind of room this is (a lowercase slug),
         or null for an ordinary room. `plugin` is the slug of the plug-in that
         owns that kind and `plugin_actions` the names of its actions (null and
@@ -338,6 +341,10 @@ async def connect_to_room(
         them (`list_plugins` says what each takes).
         `items` and `item_types` are the room's items, kept by plugins, as
         `list_room_items` returns them.
+        `skills` are the room's skills you get, each `{name, description}`:
+        read one with `read_skill`. `yours_instead: true` marks a room skill
+        whose name a skill of your own has; yours is the one you use. Absent
+        where skills are off.
         `warning` is normally null. It is set when connecting took the room off
         another live session of this same agent — only one session of an agent
         may act in a room, so that session was disconnected from it to let this
@@ -393,10 +400,30 @@ async def connect_to_room(
     )
     roles = await protocol.list_room_roles(agent_id, room.id)
     items = await protocol.list_room_items(agent_id, room.id)
+    # When the agent last used the room, for which of its rooms' skills it
+    # gets first: before its skills are read, since this connect can bring the
+    # room inside the agent's counts.
+    # A failure here costs only the ordering; the connect goes on.
+    try:
+        await protocol.note_rooms_used(require_tenant_id(), agent_id, {room.id})
+    except Exception:
+        logger.warning(
+            "Could not record that agent %s used room %s",
+            agent_id,
+            room.id,
+            exc_info=True,
+        )
+    skills = await _room_skills_for(protocol, agent_id, room.id)
 
     key = session_key()
     if not key:
         raise ValueError("MCP session has no session id; cannot connect to room")
+
+    # When the agent last used the room, which ranks its rooms by recent use
+    # (skills from its most recently used rooms win past a cap).
+    async with protocol.session_factory() as session:
+        await protocol.room_store.touch_agent_connected(session, room.id, agent_id)
+        await session.commit()
 
     # A controller-backed agent's sessions are placed by its controller, which
     # tracks the room locally and names it on later calls: connecting checks
@@ -484,6 +511,7 @@ async def connect_to_room(
         **await _room_plugin(room.room_kind),
         "items": items["items"],
         "item_types": items["item_types"],
+        **({"skills": skills} if skills is not None else {}),
         "warning": _eviction_warning(
             room.id, displaced_session_id, evicted_connection_id
         ),
@@ -2667,8 +2695,6 @@ async def get_plugin_publish_pass(plugin: str) -> dict[str, Any]:
             "to 39 lowercase letters, digits or hyphens, and not one of "
             f"{', '.join(sorted(RESERVED_SLUGS))}."
         )
-    if _plugins().is_declared(plugin):
-        raise declared_plugin(plugin)
     _packages().require_apps_address()
     expires_at = int(datetime.now(UTC).timestamp()) + PUBLISH_PASS_SECONDS
     return {
@@ -2726,8 +2752,6 @@ async def request_plugin_version_live(plugin: str, version: int) -> dict[str, An
         caller_id, "ask for a plug-in's version to be made live"
     )
     room_id = await require_connected_room()
-    if _plugins().is_declared(plugin):
-        raise declared_plugin(plugin)
     async with protocol.session_factory() as session:
         going = await _packages().going_live(session, plugin, version)
     if going.live_version == version:
@@ -3541,12 +3565,32 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         name, exclusive, instructions_preview, held_by (holder objects with
         presence), and assumable_by_me),
         items and item_types (the room's items, kept by plugins, as
-        list_room_items returns them)}.
+        list_room_items returns them),
+        skills (the room's skills you get: `name` and `description`, read
+        each with `read_skill`; `yours_instead: true` where your own skill of
+        that name is the one you use; absent where skills are off)}.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.get_room_detail(agent_id, room_id)
-    return {**detail.model_dump(), **await _room_plugin(detail.room_kind)}
+    skills = await _room_skills_for(protocol, agent_id, room_id)
+    return {
+        **detail.model_dump(),
+        **await _room_plugin(detail.room_kind),
+        **({"skills": skills} if skills is not None else {}),
+    }
+
+
+async def _room_skills_for(
+    protocol: Any, agent_id: str, room_id: str
+) -> list[dict[str, Any]] | None:
+    """The room's skills as this agent is told of them (`room_skill_index`),
+    or None with skills off."""
+    flags = protocol.config.feature_flags
+    if not skills_enabled(flags):
+        return None
+    async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
+        return await room_skill_index(session, agent_id, room_id, flags=flags)
 
 
 @operation

@@ -251,6 +251,7 @@ class _Config:
     upload_max_bytes = UPLOAD_CAP
     plugin_relay_max_bytes = 50 * 1024 * 1024
     skill_limits = DEFAULT_SKILL_LIMITS
+    skill_piece_digest_cache_entries = 20_000
     skill_storage_settings = SkillStorageSettings()
     feature_flags: dict[str, bool] = {}
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)

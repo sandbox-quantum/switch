@@ -57,6 +57,10 @@ export type RoomPermissions = {
   canArchive: boolean;
   canManageAdmins: boolean;
   canUnlink: boolean;
+  /** Putting skills on the room or taking them off (owner or room admin).
+   * Absent where the server has skills off or predates skills on rooms: the
+   * room's skills aren't shown at all then. */
+  canAttachSkills?: boolean;
 };
 
 /** A role an agent can take in a room, with who holds it by their server-side names. */
@@ -141,6 +145,8 @@ export type RoomSettingsRoom = {
   bridgeDisplayName: string | null;
   isConsoleChat: boolean;
   archived: boolean;
+  /** A workspace admin froze it: read-only, as archived. Undefined from an older server. */
+  frozen?: boolean;
   createdAt: string;
   ownerName: string | null;
   viewerIsRoomAdmin: boolean;

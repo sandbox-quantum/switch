@@ -763,9 +763,9 @@ jobs:
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
 
-      - name: Plug-ins run elsewhere are declared to switch-core
-        # plugins.declared lands in SWITCH_PLUGINS with each one's secret
-        # from the Secret named, and plugins.ingressFrom reaches the API port.
+      - name: Plug-ins' pods reach switch-core and the apps address is passed
+        # plugins.ingressFrom reaches the API port, and plugins.appsUrl lands
+        # in PLUGIN_APPS_URL.
         run: python3 scripts/check_chart_plugins.py
 
       - name: Sign-in settings render as configured

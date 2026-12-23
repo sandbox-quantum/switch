@@ -424,69 +424,6 @@ NetworkPolicy.
 {{- end }}
 
 {{/*
-The env var switch-core reads a plug-in's shared secret from, for an entry of
-plugins.declared: SWITCH_PLUGIN_SECRET_<SLUG>, the slug upper-cased with
-hyphens as underscores. Pass the slug.
-*/}}
-{{- define "switch.pluginSecretEnv" -}}
-{{- printf "SWITCH_PLUGIN_SECRET_%s" (. | upper | replace "-" "_") -}}
-{{- end }}
-
-{{/*
-plugins.declared, checked and as switch-core's SWITCH_PLUGINS takes them: each
-entry's manifest with secretEnv set where it has items. A JSON list, empty
-when none.
-*/}}
-{{- define "switch.declaredPlugins" -}}
-{{- if and .Values.plugins.declared (not (has "plugins" .Values.switchCore.featureFlags.enabled)) -}}
-{{- fail "plugins.declared needs the plugins feature flag: add plugins to switchCore.featureFlags.enabled." -}}
-{{- end -}}
-{{- $out := list -}}
-{{- range $index, $entry := .Values.plugins.declared -}}
-{{- $where := printf "plugins.declared[%d]" $index -}}
-{{- if not (kindIs "map" $entry.manifest) -}}
-{{- fail (printf "%s needs manifest: the plug-in's whole manifest (slug, name and its parts)." $where) -}}
-{{- end -}}
-{{- $manifest := deepCopy $entry.manifest -}}
-{{- if not (regexMatch "^[a-z][a-z0-9-]{0,39}$" (toString $manifest.slug)) -}}
-{{- fail (printf "%s.manifest.slug must be a lowercase letter, then up to 39 lowercase letters, digits or hyphens. Got %q." $where (toString $manifest.slug)) -}}
-{{- end -}}
-{{- if hasKey $manifest "secretEnv" -}}
-{{- fail (printf "%s.manifest sets secretEnv: leave it out and name the Secret in secret (name, key); the chart sets it." $where) -}}
-{{- end -}}
-{{- $secret := $entry.secret | default dict -}}
-{{- if $manifest.items -}}
-{{- if not (and $secret.name $secret.key) -}}
-{{- fail (printf "%s keeps items, so it shares a secret with Switch: set secret.name and secret.key, the existing Secret and its entry holding it." $where) -}}
-{{- end -}}
-{{- $_ := set $manifest "secretEnv" (include "switch.pluginSecretEnv" $manifest.slug) -}}
-{{- else if or $secret.name $secret.key -}}
-{{- fail (printf "%s keeps no items, so it shares no secret: leave out secret." $where) -}}
-{{- end -}}
-{{- $out = append $out $manifest -}}
-{{- end -}}
-{{- $out | toJson -}}
-{{- end }}
-
-{{/*
-SWITCH_PLUGINS for switch-core: plugins.declared, with no slug twice. Empty
-when there are none.
-*/}}
-{{- define "switch.allPluginDeclarations" -}}
-{{- $all := include "switch.declaredPlugins" . | fromJsonArray -}}
-{{- $slugs := dict -}}
-{{- range $all -}}
-{{- if hasKey $slugs .slug -}}
-{{- fail (printf "Plug-in %q is declared twice in plugins.declared: give each its own slug." .slug) -}}
-{{- end -}}
-{{- $_ := set $slugs .slug true -}}
-{{- end -}}
-{{- if $all -}}
-{{- $all | toJson -}}
-{{- end -}}
-{{- end }}
-
-{{/*
 Public origin of the Teams bridge listener: the value the bridge's
 public_base_url must be set to.
 
@@ -797,11 +734,6 @@ it gets no DB_OWNER_* and DB_MIGRATE_ON_BOOT=false, because its init container
 has already migrated as the owner. Only the init container and the Job hold
 the owner's password.
 
-Pass `declarePlugins: true` for the serving container alone: SWITCH_PLUGINS
-and the plug-ins' secrets it names are what it serves with, and the migrating
-containers and hooks neither need them nor may read a Secret that does not
-exist yet.
-
 Pass `omitTeamsApp: true` for the two that migrate: they run no Teams app and
 mount no federated token, so TEAMS_APP_FEDERATED_TOKEN_FILE would name a file
 that is not there, and SwitchConfig refuses to load on that.
@@ -1049,6 +981,22 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: SKILL_MAX_PER_AGENT
   value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerAgent" "value" .maxSkillsPerAgent "min" 1) | quote }}
 {{- end }}
+{{- if ne (toString .maxSkillsPerRoom) "" }}
+- name: SKILL_MAX_PER_ROOM
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerRoom" "value" .maxSkillsPerRoom "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxRoomSkillsPerAgent) "" }}
+- name: SKILL_MAX_ROOM_SKILLS_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxRoomSkillsPerAgent" "value" .maxRoomSkillsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillRoomsPerAgent) "" }}
+- name: SKILL_MAX_SKILL_ROOMS_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillRoomsPerAgent" "value" .maxSkillRoomsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .pieceDigestCacheEntries) "" }}
+- name: SKILL_PIECE_DIGEST_CACHE_ENTRIES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.pieceDigestCacheEntries" "value" .pieceDigestCacheEntries "min" 0) | quote }}
+{{- end }}
 {{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES
@@ -1232,21 +1180,6 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- with .Values.plugins.appsUrl }}
 - name: PLUGIN_APPS_URL
   value: {{ . | quote }}
-{{- end }}
-{{- if .declarePlugins }}
-{{- with include "switch.allPluginDeclarations" . }}
-- name: SWITCH_PLUGINS
-  value: {{ . | quote }}
-{{- end }}
-{{- range .Values.plugins.declared }}
-{{- if .manifest.items }}
-- name: {{ include "switch.pluginSecretEnv" .manifest.slug }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ .secret.name | quote }}
-      key: {{ .secret.key | quote }}
-{{- end }}
-{{- end }}
 {{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}

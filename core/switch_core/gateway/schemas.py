@@ -297,6 +297,10 @@ class RoomDetail(RoomSummary):
     # (`model`, `advanced_config`, `instructions`, each only when set), by
     # agent id; an agent that runs here as it does everywhere is left out.
     agent_room_settings: dict[str, dict[str, Any]] = {}
+    # Whether the caller may put skills on the room or take them off (its
+    # owner and room admins). Absent where the server has skills turned off,
+    # so a client shows the room's skills only where it is set.
+    can_attach_skills: bool | None = None
     # The agents whose settings for this room the caller may change
     # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
     # room's owner or a room admin, or the agent's own owner.

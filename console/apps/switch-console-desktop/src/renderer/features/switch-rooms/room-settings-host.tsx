@@ -1,10 +1,13 @@
 import type { RoomSettingsHost } from '@switch-console/chat-ui/contracts/room-settings';
+import { ROOM_SKILL_LIMIT } from '@switch-console/chat-ui/model/room-skills';
 import type { RoomRole } from '@switch-console/switch-client/contracts/room-settings';
 import { useQueryClient } from '@tanstack/react-query';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
+import { skillOwnerName } from '@renderer/features/library/skill-sharing-model';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { openContentLink } from '@renderer/lib/content-link';
@@ -14,6 +17,7 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { MarkdownRenderer } from '@renderer/lib/ui/markdown-renderer';
 import type { RemoteRoomDetail } from '@shared/core/switch-servers/switch-servers';
+import { invalidateSkills } from '../library/skill-queries';
 import { roomTitle } from './room-labels';
 import { roomDetailKey } from './room-participants';
 
@@ -136,5 +140,46 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
       }),
     platformLabel: bridgePlatformLabel,
     Markdown: CompactMarkdown,
+    roomSkills: {
+      list: () => rpc.workspaces.listRoomSkills({ workspaceId, roomId }),
+      // The skill's page, the Library's counts and agents' room skills change
+      // with it, not just this room's list.
+      attach: async (skillId) => {
+        const attached = await rpc.workspaces.attachRoomSkill({ workspaceId, roomId, skillId });
+        void invalidateSkills(queryClient, workspaceId);
+        return attached;
+      },
+      detach: async (skillId) => {
+        await rpc.workspaces.detachRoomSkill({ workspaceId, roomId, skillId });
+        void invalidateSkills(queryClient, workspaceId);
+      },
+      library: async () => {
+        const viewerId =
+          libraryServerId !== null
+            ? (switchServersStore.statusFor(libraryServerId)?.user?.id ?? null)
+            : null;
+        return (await rpc.workspaces.listSkills({ workspaceId, scope: 'all', includeKept: true }))
+          .filter((skill) => !skill.hiddenBySharingOff)
+          .map((skill) => ({
+            id: skill.id,
+            slug: skill.slug,
+            title: skill.title || skill.slug,
+            ownerName: skillOwnerName(skill),
+            mine: skill.ownerId === viewerId,
+            shared: skill.readVisibility === 'public',
+            hasScripts: skill.hasScripts,
+            kept: skill.kept !== null,
+            updatedAt: skill.updatedAt,
+          }));
+      },
+      openSkill: (skillId) => {
+        if (libraryServerId !== null) {
+          navigate('library', { serverId: libraryServerId, kind: 'skills', skillId });
+        }
+      },
+      vocabulary: 'machine',
+      maxSkillsPerRoom: async () =>
+        (await rpc.workspaces.getSkillLimits({ workspaceId })).maxSkillsPerRoom ?? ROOM_SKILL_LIMIT,
+    },
   };
 }

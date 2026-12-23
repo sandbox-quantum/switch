@@ -48,8 +48,7 @@ export async function readUntrusted(
     if (named.isSymbolicLink()) throw new Error(`${path} is a link, which is not followed.`);
     if (!sameFile(named, info)) throw new Error(`${path} changed while being opened.`);
     if (!info.isFile()) throw new Error(`${path} is not a regular file.`);
-    if (info.size > BigInt(options.maxBytes))
-      throw new Error(`${path} is larger than the ${options.maxBytes} bytes allowed.`);
+    if (info.size > BigInt(options.maxBytes)) throw new FileTooLargeError(path, options.maxBytes);
     if (options.within !== undefined) {
       const root = await realpath(options.within);
       const real = await realpath(path);
@@ -64,8 +63,7 @@ export async function readUntrusted(
       if (bytesRead === 0) break;
       length += bytesRead;
     }
-    if (length > options.maxBytes)
-      throw new Error(`${path} is larger than the ${options.maxBytes} bytes allowed.`);
+    if (length > options.maxBytes) throw new FileTooLargeError(path, options.maxBytes);
     return buffer.subarray(0, length).toString('utf8');
   } finally {
     await file.close();
@@ -111,4 +109,18 @@ function sameFile(a: BigIntStats, b: BigIntStats): boolean {
 function strictlyInside(root: string, target: string): boolean {
   const rest = relative(root, target);
   return rest !== '' && rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+}
+
+/**
+ * A file over the size a reader allows (`readUntrusted`): told apart from one
+ * that is unreadable or malformed, which a reader must not mistake for it.
+ */
+export class FileTooLargeError extends Error {
+  constructor(
+    readonly path: string,
+    readonly maxBytes: number
+  ) {
+    super(`${path} is larger than the ${maxBytes} bytes allowed.`);
+    this.name = 'FileTooLargeError';
+  }
 }

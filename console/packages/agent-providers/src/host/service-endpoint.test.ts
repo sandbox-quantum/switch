@@ -71,7 +71,9 @@ describe('the session service endpoint', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ token: 'synthetic-one', expires_at: HOUR_LATER });
-    expect(e.asked).toEqual([{ type: 'service-token', service: 'github', rejected: null }]);
+    expect(e.asked).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: null },
+    ]);
     expect(e.redactions.text('synthetic-one')).toBe('[REDACTED]');
   });
 
@@ -79,7 +81,16 @@ describe('the session service endpoint', () => {
     const e = await endpoint([{ kind: 'token', token: 'synthetic-two', expiresAt: HOUR_LATER }]);
     await e.post('github', { rejected: 'synthetic-one' });
     expect(e.asked).toEqual([
-      { type: 'service-token', service: 'github', rejected: 'synthetic-one' },
+      { type: 'service-token', service: 'github', rejected: 'synthetic-one', insufficient: null },
+    ]);
+  });
+
+  it('passes on a token a helper found could not do what was asked', async () => {
+    const e = await endpoint([{ kind: 'token', token: 'synthetic-two', expiresAt: HOUR_LATER }]);
+    const response = await e.post('github', { rejected: null, insufficient: 'synthetic-one' });
+    expect(await response.json()).toEqual({ token: 'synthetic-two', expires_at: HOUR_LATER });
+    expect(e.asked).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: 'synthetic-one' },
     ]);
   });
 

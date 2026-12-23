@@ -422,7 +422,9 @@ describe.skipIf(process.platform === 'win32')('startVendorClis', () => {
     expect(seen.cwd.startsWith(state) || seen.cwd.includes('/runs/run-')).toBe(true);
     expect(seen.dotenv).toBe(0);
     expect(seen.config).toBe(join(state, 'example-cli', 'config'));
-    expect(asked).toEqual([{ type: 'service-token', service: 'example', rejected: null }]);
+    expect(asked).toEqual([
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
+    ]);
     expect(redactions.list()).toContain(GOOD);
     // The run's own folder is gone once it is answered.
     expect(await readdir(join(state, 'example-cli', 'runs'))).toEqual([]);

@@ -35,15 +35,15 @@ from switch_core.feature_flags import (
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
-    PLUGINS,
     SWITCH_CLOUD,
-    plugins_enabled,
 )
 from switch_core.gateway.origin_check import check_extra_origin
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.piece_digests import (
+    DEFAULT_MAX_ENTRIES as PIECE_DIGEST_CACHE_DEFAULT_ENTRIES,
+)
 from switch_core.plugins.apps_address import check_apps_url
-from switch_core.plugins.declared import DeclaredPlugin, check_declared_plugins
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
     DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
@@ -1140,18 +1140,6 @@ class SwitchConfig(BaseSettings):
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
 
-    # Plug-ins this deployment installs in every workspace rather than has an
-    # admin install, as a JSON list of plug-in manifests as an admin installs
-    # them (`POST /gateway/plugins`): `{slug, name, description, items,
-    # screens, rooms, agents, settings}`, every part after the name optional,
-    # with `secretEnv` naming the environment variable that holds the shared
-    # secret of one with `items`. Each is kept in every workspace, with that
-    # secret, from the start on, and neither changed nor removed through the
-    # gateway (`plugins/declared.py`). A plug-in's screens' `urls` are where a
-    # web app besides the dashboard is served; a sign-in may land there, and
-    # their origins pass the Origin check.
-    switch_plugins: list[DeclaredPlugin] = []
-
     # The largest body an agent may send a plug-in's store through Switch's
     # relay (`plugins/relay.py`), and the largest answer it passes back: a
     # design's upload, say. Checked before anything reads the body.
@@ -1208,11 +1196,6 @@ class SwitchConfig(BaseSettings):
             if public.scheme == "https" and public.hostname:
                 hosts.add(public.hostname.lower())
         return frozenset(hosts)
-
-    @field_validator("switch_plugins")
-    @classmethod
-    def _check_switch_plugins(cls, value: list[DeclaredPlugin]) -> list[DeclaredPlugin]:
-        return check_declared_plugins(value)
 
     # The operator dashboard's build output (the `dist/` that `npm run build`
     # writes in gateway/). Set, and switch-core serves the dashboard on its own
@@ -1398,6 +1381,20 @@ class SwitchConfig(BaseSettings):
     skill_max_per_agent: int = Field(
         default=DEFAULT_SKILL_LIMITS.max_skills_per_agent, ge=1
     )
+    skill_max_per_room: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skills_per_room, ge=1
+    )
+    skill_max_room_skills_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_room_skills_per_agent, ge=1
+    )
+    skill_max_skill_rooms_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skill_rooms_per_agent, ge=1
+    )
+    # How many room-skill digests a process keeps (`piece_digests`), so a
+    # skill download reads only the skill asked for. 0 keeps none.
+    skill_piece_digest_cache_entries: int = Field(
+        default=PIECE_DIGEST_CACHE_DEFAULT_ENTRIES, ge=0
+    )
 
     @property
     def skill_limits(self) -> SkillLimits:
@@ -1408,6 +1405,9 @@ class SwitchConfig(BaseSettings):
             max_total_bytes=self.skill_max_total_bytes,
             max_extra_files=self.skill_max_extra_files,
             max_skills_per_agent=self.skill_max_per_agent,
+            max_skills_per_room=self.skill_max_per_room,
+            max_room_skills_per_agent=self.skill_max_room_skills_per_agent,
+            max_skill_rooms_per_agent=self.skill_max_skill_rooms_per_agent,
         )
 
     @model_validator(mode="after")
@@ -2314,16 +2314,6 @@ class SwitchConfig(BaseSettings):
                     f"The {flag!r} feature flag needs {missing} in "
                     "FEATURE_FLAGS_ENABLED as well."
                 )
-        return self
-
-    @model_validator(mode="after")
-    def _declared_plugins_need_the_flag(self) -> "SwitchConfig":
-        if self.switch_plugins and not plugins_enabled(self.feature_flags):
-            raise ValueError(
-                f"SWITCH_PLUGINS declares plug-ins, but the {PLUGINS!r} feature "
-                f"flag is off: add {PLUGINS} to FEATURE_FLAGS_ENABLED, or leave "
-                "SWITCH_PLUGINS empty."
-            )
         return self
 
     def _enabled_feature_flags(self) -> set[str]:

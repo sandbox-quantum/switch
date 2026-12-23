@@ -170,6 +170,7 @@ async def test_a_status_report_reads_and_locks_only_with_a_box_cluster(
         connected_at=None,
         disconnected_at=None,
         kind="local",
+        features=[],
         assignment_revision=3,
         owner_id="u",
     )

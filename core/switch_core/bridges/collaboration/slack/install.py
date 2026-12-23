@@ -117,7 +117,6 @@ def _form_fields(raw: bytes) -> dict[str, Any]:
 BOT_SCOPES: tuple[str, ...] = (
     "files:read",
     "files:write",
-    "assistant:write",
     "channels:history",
     "channels:manage",
     "channels:read",

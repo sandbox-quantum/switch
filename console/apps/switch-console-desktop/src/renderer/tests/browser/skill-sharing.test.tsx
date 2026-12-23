@@ -32,6 +32,7 @@ const rpcMock = vi.hoisted(() => ({
   updateSkill: vi.fn(),
   listSkills: vi.fn(),
   listAgentSkills: vi.fn(),
+  listAgentRoomSkills: vi.fn(),
   shareSkill: vi.fn(),
   unshareSkill: vi.fn(),
   duplicateSkill: vi.fn(),
@@ -194,6 +195,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   navBox.current = null;
   rpcMock.getSkillLimits.mockResolvedValue(DEFAULT_SKILL_LIMITS);
+  rpcMock.listAgentRoomSkills.mockResolvedValue([]);
   rpcMock.listSkills.mockResolvedValue([]);
   rpcMock.getSkillSharingSetting.mockResolvedValue({ membersCanShareSkills: true });
   rpcMock.listSkillRemovalNotices.mockResolvedValue([]);
@@ -456,6 +458,47 @@ describe("an agent's Skills section, where skills can be shared", () => {
     expect(options.map((o) => [o.textContent, o.disabled])).toEqual([
       ['Triage (triage) · Bob · same name as an attached skill', true],
     ]);
+  });
+
+  it("says under a skill that didn't reach the agent's machine why, and what to do", async () => {
+    const delivery = (status: string, deviceCode: string | null = null) => ({
+      status,
+      deviceCode,
+    });
+    rpcMock.listAgentSkills.mockResolvedValue([
+      skill({ id: 'sk-a', delivery: delivery('sent') }),
+      skill({
+        id: 'sk-b',
+        slug: 'big',
+        title: 'Big',
+        delivery: delivery('device_problem', 'too_large'),
+      }),
+      skill({ id: 'sk-c', slug: 'odd', title: 'Odd', delivery: delivery('something_newer') }),
+    ]);
+    await mount(tab);
+
+    const lines = Array.from(container.querySelectorAll('[data-skill-delivery]'));
+    expect(lines.map((line) => line.textContent)).toEqual([
+      'Not loaded: this skill is larger than this machine can take. Update Switch on this machine.',
+    ]);
+  });
+
+  it("says what the machine said of the agent's skills, with none attached", async () => {
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+    await mount(
+      <AgentSkillsTab
+        serverId="srv"
+        workspaceId="ws"
+        agentId="a1"
+        agentName="Scout"
+        skillsNote="controller_outdated"
+        sharing
+      />
+    );
+    expect(container.textContent).toContain(
+      "This machine needs an update to load all of this agent's skills."
+    );
+    expect(container.textContent).toContain('No skills attached yet.');
   });
 
   it('detaches a shared skill at once, and asks before detaching a kept copy', async () => {

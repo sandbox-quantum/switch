@@ -256,6 +256,15 @@ async def _issuances(
         )
 
 
+async def _grant(
+    session_factory: async_sessionmaker[AsyncSession], grant_id: str
+) -> ServiceGrant:
+    async with session_factory() as session:
+        grant = await STORE.get_grant_by_id(session, grant_id)
+        assert grant is not None
+        return grant
+
+
 async def _connection(
     session_factory: async_sessionmaker[AsyncSession], user_id: str
 ) -> ServiceConnection | None:
@@ -286,7 +295,8 @@ class TestIssue:
             "controller-1",
         )
         assert record.permissions == {
-            "permissions": {"contents": "write", "pull_requests": "write"}
+            "permissions": {"contents": "write", "pull_requests": "write"},
+            "optional_permissions": {"issues": "write"},
         }
         assert record.resources == RESOURCES
         assert record.expires_at == token.expires_at
@@ -302,6 +312,80 @@ class TestIssue:
             tuple(sorted(point.attributes.items())): point.value
             for point in payload.numbers
         } == {(("connector", "github"), ("outcome", "issued")): 1}
+
+    async def test_what_a_token_was_made_without_is_kept_on_the_grant(
+        self, broker, session_factory, vendor
+    ) -> None:
+        """For `get_my_context` to say, and kept as a status: the grant's
+        revision and `updated_at` stay, so agent hosts keep their tokens."""
+        world = await _world(session_factory)
+        withheld = {
+            "permission": "issues",
+            "level": "write",
+            "given": None,
+            "missing_from": "installation",
+            "account": "example-org",
+            "url": "https://github.com/organizations/example-org/settings/installations/1",
+        }
+        before = await _grant(session_factory, world.grant.id)
+
+        vendor.withheld = [withheld]
+        token = await _issue(broker, session_factory, world.agent.id)
+        assert token.withheld_permissions == [withheld]
+        kept = await _grant(session_factory, world.grant.id)
+        assert kept.withheld_permissions == [withheld]
+        assert (kept.revision, kept.updated_at) == (before.revision, before.updated_at)
+
+        vendor.withheld = []
+        token = await _issue(broker, session_factory, world.agent.id)
+        assert token.withheld_permissions == []
+        cleared = await _grant(session_factory, world.grant.id)
+        assert cleared.withheld_permissions == []
+        assert (cleared.revision, cleared.updated_at) == (
+            before.revision,
+            before.updated_at,
+        )
+
+    async def test_the_record_keeps_the_permissions_the_token_was_made_with(
+        self, broker, session_factory, vendor
+    ) -> None:
+        """Not those the grant's level asks for: a token made without Issues
+        is recorded without it."""
+        world = await _world(session_factory)
+        vendor.minted = {"permissions": {"contents": "write", "pull_requests": "write"}}
+        vendor.withheld = [{"permission": "issues", "level": "write", "given": None}]
+        await _issue(broker, session_factory, world.agent.id)
+        [record] = await _issuances(session_factory)
+        assert record.permissions == {
+            "permissions": {"contents": "write", "pull_requests": "write"}
+        }
+
+    async def test_granting_again_forgets_what_the_last_token_was_made_without(
+        self, broker, session_factory, vendor
+    ) -> None:
+        """The new grant may reach another installation: its own first token
+        says again."""
+        world = await _world(session_factory)
+        vendor.withheld = [{"permission": "issues", "level": "write"}]
+        await _issue(broker, session_factory, world.agent.id)
+        async with session_factory() as session:
+            await STORE.save_grant(
+                session,
+                agent_id=world.agent.id,
+                owner_id=world.owner.id,
+                service="github",
+                access="read",
+                tool_mode="deny",
+                tools=[],
+                resources=RESOURCES,
+                chosen_resources={},
+                account_id="1001",
+                created_by=world.owner.id,
+            )
+            await session.commit()
+        assert (
+            await _grant(session_factory, world.grant.id)
+        ).withheld_permissions == []
 
     async def test_an_issue_is_a_security_event_naming_the_agent_not_the_token(
         self, broker, session_factory, caplog: pytest.LogCaptureFixture
@@ -614,7 +698,8 @@ class TestChecks:
         await _issue(broker, session_factory, world.agent.id)
         [record] = await _issuances(session_factory)
         assert record.permissions == {
-            "permissions": {"contents": "read", "pull_requests": "read"}
+            "permissions": {"contents": "read", "pull_requests": "read"},
+            "optional_permissions": {"issues": "read"},
         }
 
 
@@ -1461,6 +1546,8 @@ class TestPassThrough:
                 expires_at=datetime.now(UTC) + timedelta(minutes=50),
                 resources={},
                 revocable=False,
+                reach=issued.reach,
+                withheld=[],
             )
 
         monkeypatch.setattr(pt.vendor, "issue", claims_an_hour)

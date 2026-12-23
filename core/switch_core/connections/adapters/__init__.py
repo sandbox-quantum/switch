@@ -99,6 +99,16 @@ class IssuedToken:
     # Whether the vendor can revoke this one token. Only then is it kept,
     # encrypted, until it expires.
     revocable: bool
+    # What the token reaches, as its record keeps it: the level's reach as
+    # the catalog names it, or the permissions a GitHub App token was made
+    # with.
+    reach: dict[str, Any]
+    # The level's optional permissions the token was made without, each
+    # {permission, level, given, missing_from, account, url}: for GitHub,
+    # where the App does not ask for it (`missing_from` "app") or its
+    # installation on `account` has not accepted it ("installation"); all
+    # three null when Switch could not tell which.
+    withheld: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)

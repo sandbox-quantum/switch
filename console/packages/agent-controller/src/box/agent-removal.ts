@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { isSafeId, sharedSessionRoot } from '@switch-console/agent-providers';
+import { isSafeId, SESSION_OWNER_FILE, sharedSessionRoot } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import type { Logger } from '../log';
 import type { DataLayout } from '../paths';
@@ -28,8 +28,13 @@ const LOGIN_FOLDERS = ['provider-home', 'provider-data'];
 
 /** A session folder's name: the SHA-256 of its session id (`sharedSessionRoot`). */
 const SESSION_FOLDER = /^[0-9a-f]{64}$/;
-/** More than any session's `config.json`; a bigger one is not read. */
-const SESSION_CONFIG_LIMIT_BYTES = 1024 * 1024;
+/**
+ * More than any session's `config.json`, including one written before skills
+ * moved out of it (16 skills of 256 KiB, escaped); a bigger one is not read.
+ */
+const SESSION_CONFIG_LIMIT_BYTES = 32 * 1024 * 1024;
+/** The owner marker an agent host writes in each session folder (`SESSION_OWNER_FILE`). */
+const OWNER_MARKER_LIMIT_BYTES = 4 * 1024;
 
 /** Only what says whose a session is; the rest of the file is left unread. */
 const sessionOwnerSchema = z.object({
@@ -128,7 +133,7 @@ export async function deleteSessionLoginCopies(
   const result: RemovalResult = { deleted: [], failed: [] };
   if (!isSafeId(agentId)) return result;
   const base = deps.sessionsBase ?? sessionsFolder();
-  for (const name of await sessionFoldersOf(deps, agentId)) {
+  for (const name of (await sessionFoldersOf(deps, agentId)).found) {
     const homes = join(base, name, 'provider-home');
     if (!(await realFolder(homes))) continue;
     let entries: string[];
@@ -150,43 +155,92 @@ export async function deleteSessionLoginCopies(
 
 /**
  * The agent's session folders in the shared sessions folder: those whose
- * `config.json` names this agent and this controller's credentials file for
- * it, so a session of Switch Console's own agents, or of another controller
- * sharing the home folder, is never one of them. A folder, file or link that
- * does not fit is passed over.
+ * owner marker (`owner.json`, written by the agent host), or failing that
+ * whose `config.json`, names this agent and this controller's credentials
+ * file for it, so a session of Switch Console's own agents, or of another
+ * controller sharing the home folder, is never one of them. A folder, file or
+ * link that does not fit is passed over. `unknown`: folders with no marker
+ * whose configuration is too large to read, which may be this agent's.
  */
-export async function sessionFoldersOf(deps: AgentRemovalDeps, agentId: string): Promise<string[]> {
+export async function sessionFoldersOf(
+  deps: AgentRemovalDeps,
+  agentId: string
+): Promise<{ found: string[]; unknown: string[] }> {
   const base = deps.sessionsBase ?? sessionsFolder();
   const credentialsPath = deps.layout.agentCredentials(agentId);
   let names: string[];
   try {
     names = await readdir(base);
   } catch {
-    return [];
+    return { found: [], unknown: [] };
   }
   const found: string[] = [];
+  const unknown: string[] = [];
   for (const name of names) {
     if (!SESSION_FOLDER.test(name)) continue;
     const folder = join(base, name);
     try {
       if (!(await lstat(folder)).isDirectory()) continue;
-      const owner = await readSessionOwner(join(folder, 'config.json'));
-      if (owner?.session.agentId === agentId && owner.execution.credentialsPath === credentialsPath)
+      const owner = await readSessionOwner(folder);
+      if (owner === 'too_large') unknown.push(name);
+      else if (owner?.agentId === agentId && owner.credentialsPath === credentialsPath)
         found.push(name);
     } catch {
       // Gone meanwhile, or not readable: not this agent's to delete.
     }
   }
-  return found;
+  return { found, unknown };
 }
 
-async function readSessionOwner(path: string): Promise<z.infer<typeof sessionOwnerSchema> | null> {
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+/** The owner marker's shape: only what says whose a session is. */
+const ownerMarkerSchema = z.object({
+  agentId: z.string().min(1),
+  credentialsPath: z.string().min(1),
+});
+
+async function readSessionOwner(
+  folder: string
+): Promise<z.infer<typeof ownerMarkerSchema> | 'too_large' | null> {
+  const marker = await readCapped(join(folder, SESSION_OWNER_FILE), OWNER_MARKER_LIMIT_BYTES);
+  if (marker !== null && marker !== 'too_large') {
+    const parsed = ownerMarkerSchema.safeParse(parseOrNull(marker));
+    if (parsed.success) return parsed.data;
+  }
+  // No marker: a session from before them, known by its configuration.
+  const config = await readCapped(join(folder, 'config.json'), SESSION_CONFIG_LIMIT_BYTES);
+  if (config === null || config === 'too_large') return config;
+  const parsed = sessionOwnerSchema.safeParse(parseOrNull(config));
+  return parsed.success
+    ? {
+        agentId: parsed.data.session.agentId,
+        credentialsPath: parsed.data.execution.credentialsPath,
+      }
+    : null;
+}
+
+/** JSON text's value, or null for text that isn't JSON (a corrupt or half-written file). */
+function parseOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** A regular file's text, never through a link; `too_large` past `limit`, null when absent. */
+async function readCapped(path: string, limit: number): Promise<string | 'too_large' | null> {
+  let file;
+  try {
+    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.size > SESSION_CONFIG_LIMIT_BYTES) return null;
-    const parsed = sessionOwnerSchema.safeParse(JSON.parse(await file.readFile('utf8')));
-    return parsed.success ? parsed.data : null;
+    if (!info.isFile()) return null;
+    if (info.size > limit) return 'too_large';
+    return await file.readFile('utf8');
   } finally {
     await file.close();
   }
@@ -207,8 +261,15 @@ export async function deleteAgentFolders(
   const base = deps.sessionsBase ?? sessionsFolder();
   // Sessions first: their configs are how they are known to be this agent's,
   // and they name the credentials path, which goes with `agents/<id>`.
-  for (const name of await sessionFoldersOf(deps, agentId))
-    await remove(join(base, name), `sessions/${name}`, result);
+  const sessions = await sessionFoldersOf(deps, agentId);
+  for (const name of sessions.found) await remove(join(base, name), `sessions/${name}`, result);
+  if (sessions.unknown.length > 0) {
+    // Folders that may be this agent's but can't be told: its `agents/` and
+    // `watchers/` folders stay, so it stays a leftover, looked at again.
+    for (const name of sessions.unknown)
+      result.failed.push({ path: `sessions/${name}`, code: 'owner_unknown' });
+    return result;
+  }
   await remove(deps.layout.agentDir(agentId), `agents/${agentId}`, result);
   await remove(deps.layout.watcherRoot(agentId), `watchers/${agentId}`, result);
   return result;

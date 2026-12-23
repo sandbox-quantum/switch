@@ -433,7 +433,14 @@ export type IssuedServiceToken = {
   grantRevision: number | null;
   /** The repositories the grant chose that the token does not reach now. */
   missingRepositories: MissingRepository[];
+  /**
+   * The permissions the grant's level asks for that the token was made with
+   * less of (`given`), or without (null): GitHub's Issues, where the App does
+   * not ask for it or its installation has not accepted it.
+   */
+  withheld: WithheldPermission[];
 };
+export type WithheldPermission = { permission: string; given: string | null };
 export type ServiceRefusal = { code: string; message: string; retryable: boolean };
 
 const issuedSchema = z.object({
@@ -447,6 +454,10 @@ const issuedSchema = z.object({
   grant_revision: z.number().int().optional(),
   // Additive; absent from a Switch that predates it.
   missing_repositories: z.array(missingRepositorySchema).optional(),
+  // Additive; absent from a Switch that predates it.
+  withheld_permissions: z
+    .array(z.object({ permission: z.string(), given: z.string().nullable() }))
+    .optional(),
 });
 const refusalSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }),
@@ -508,6 +519,7 @@ export async function issueServiceToken(
       useUntil: localUseUntil,
       grantRevision: issued.data.grant_revision ?? null,
       missingRepositories: issued.data.missing_repositories ?? [],
+      withheld: withheldPermissions(issued.data.withheld_permissions),
     };
   }
   const expiresAt = Date.parse(issued.data.expires_at);
@@ -527,7 +539,12 @@ export async function issueServiceToken(
     useUntil: localExpiry - (expiresAt - useUntil),
     grantRevision: issued.data.grant_revision ?? null,
     missingRepositories: issued.data.missing_repositories ?? [],
+    withheld: withheldPermissions(issued.data.withheld_permissions),
   };
+}
+
+function withheldPermissions(withheld: WithheldPermission[] | undefined): WithheldPermission[] {
+  return (withheld ?? []).map((entry) => ({ permission: entry.permission, given: entry.given }));
 }
 
 /**

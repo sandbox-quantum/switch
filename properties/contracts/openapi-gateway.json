@@ -484,6 +484,22 @@
         ]
       }
     },
+    "/agents/{agent_id}/room-skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/agents/{agent_id}/service-grants": {
       "GET": {
         "has_request_body": false,
@@ -4115,6 +4131,20 @@
           "422"
         ]
       },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
       "PUT": {
         "has_request_body": true,
         "parameters": [
@@ -4151,6 +4181,50 @@
         ]
       }
     },
+    "/plugins/{slug}/cover": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
     "/plugins/{slug}/manifest": {
       "GET": {
         "has_request_body": false,
@@ -4179,6 +4253,22 @@
         ],
         "responses": [
           "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/setup": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
           "422"
         ]
       }
@@ -5372,6 +5462,62 @@
         ]
       }
     },
+    "/rooms/{room_id}/skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/skills/{skill_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
     "/rooms/{room_id}/sync-name": {
       "POST": {
         "has_request_body": false,
@@ -6151,6 +6297,22 @@
     },
     "/skills/{skill_id}/remove-from-workspace": {
       "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/room-candidates": {
+      "GET": {
         "has_request_body": false,
         "parameters": [
           {
@@ -7069,5 +7231,5 @@
       }
     }
   },
-  "route_count": 481
+  "route_count": 491
 }

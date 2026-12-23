@@ -1,11 +1,9 @@
-"""Installing plug-ins in a workspace, keeping the declared ones in every
-workspace, and finding what an action runs.
+"""Installing plug-ins in a workspace, and finding what an action runs.
 
 Every write is held to the rules `actions.check_manifest` checks, and to the
 one that needs the workspace: no other plug-in of the workspace owns one of
-its room kinds (nor a declared plug-in, which every workspace has or is about
-to). Writes in one workspace are serialised (`PluginStore.lock`), so two
-installs cannot both find a kind free.
+its room kinds. Writes in one workspace are serialised (`PluginStore.lock`),
+so two installs cannot both find a kind free.
 
 A plug-in with items shares a secret with Switch. Installing one, or giving a
 plug-in items it did not have, makes the secret and answers it, shown that
@@ -19,26 +17,21 @@ address such a plug-in is refused.
 
 from __future__ import annotations
 
-import logging
 import secrets
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from switch_core.db.models import require_tenant_id
-from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.plugin_store import PluginStore
-from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.plugins.actions import check_manifest, template_text
-from switch_core.plugins.apps_address import SETTING as APPS_SETTING
 from switch_core.plugins.apps_address import (
     apps_url_unset,
     hosted_url,
     kept_url,
     preview_url,
 )
-from switch_core.plugins.bundle import CheckedPlugin, PluginManifest
-from switch_core.plugins.declared import SETTING
+from switch_core.plugins.bundle import CheckedPlugin, PluginManifest, setup_missing
 from switch_core.plugins.manifest import PluginError
 from switch_core.rooms_yaml import PluginRun
 
@@ -47,10 +40,7 @@ if TYPE_CHECKING:
 
     from switch_core.db.models import Plugin
     from switch_core.keys import Keyring
-    from switch_core.plugins.declared import DeclaredPlugin
     from switch_core.plugins.urls import InstalledAppUrls
-
-logger = logging.getLogger(__name__)
 
 SECRET_BYTES = 32
 
@@ -62,16 +52,6 @@ def new_secret() -> str:
 def no_such_plugin(slug: str) -> PluginError:
     return PluginError(
         404, "NO_SUCH_PLUGIN", f"There is no plug-in {slug!r} in this workspace."
-    )
-
-
-def declared_plugin(slug: str) -> PluginError:
-    return PluginError(
-        409,
-        "PLUGIN_DECLARED",
-        f"Plug-in {slug!r} is installed by this server's configuration "
-        f"({SETTING}), which keeps it in every workspace as it says, secret "
-        "included; change it there.",
     )
 
 
@@ -113,38 +93,14 @@ class Plugins:
         *,
         session_factory: async_sessionmaker[AsyncSession],
         keyring: Keyring,
-        declared: list[DeclaredPlugin],
         urls: InstalledAppUrls,
         apps_url: str | None,
     ) -> None:
         self.session_factory = session_factory
         self._keyring = keyring
         self._apps_url = apps_url
-        self._declared: dict[str, tuple[CheckedPlugin, str | None]] = {}
-        for declaration in declared:
-            try:
-                checked = check_manifest(declaration.manifest())
-            except PluginError as error:
-                raise ValueError(
-                    f"{SETTING}: plug-in {declaration.slug!r}: {error.message}"
-                ) from error
-            if checked.kept and apps_url is None:
-                raise ValueError(
-                    f"{SETTING}: plug-in {declaration.slug!r} has Switch keep "
-                    f"its items, which needs {APPS_SETTING}: the address, on a "
-                    "host that is not the dashboard's, people reach them at."
-                )
-            self._declared[checked.slug] = (checked, declaration.secret)
-        self._declared_kinds = {
-            kind: checked.slug
-            for checked, _secret in self._declared.values()
-            for kind in checked.room_kinds
-        }
         self._urls = urls
         self._plugins = PluginStore()
-
-    def is_declared(self, slug: str) -> bool:
-        return slug in self._declared
 
     def preview_url_template(self, plugin: Plugin) -> str | None:
         """Where a version of the hosted plug-in's screens is served, live or
@@ -191,79 +147,13 @@ class Plugins:
         this process holds are read again at the next question."""
         self._urls.forget()
 
-    # ── Plug-ins declared in configuration ──────────────────────────────────
-
-    async def declare_in(self, tenant_id: str) -> None:
-        """Keep every declared plug-in in the workspace, created where it is
-        missing and brought up to its declaration where it differs. One an
-        admin installed under a declared slug becomes the declared one, with
-        the declared secret."""
-        if not self._declared:
-            return
-        async with tenant_session(self.session_factory, tenant_id) as session:
-            await self._plugins.lock(session)
-            for checked, secret in self._declared.values():
-                await self._require_kinds_free(session, checked)
-                existing = await self._plugins.get_by_slug(session, checked.slug)
-                plugin_id = existing.id if existing is not None else uuid.uuid4().hex
-                values = self._values(checked, tenant_id, plugin_id)
-                if existing is not None and self._as_declared(existing, values, secret):
-                    continue
-                if existing is not None and existing.created_by is not None:
-                    logger.warning(
-                        "Plug-in %r in workspace %s was installed by an admin; it "
-                        "is declared in %s, so it now takes the declared manifest "
-                        "and secret",
-                        checked.slug,
-                        tenant_id,
-                        SETTING,
-                    )
-                await self._plugins.put(
-                    session,
-                    new_id=plugin_id,
-                    slug=checked.slug,
-                    values={
-                        **values,
-                        "live_version": None,
-                        "encrypted_secret": (
-                            self._keyring.encrypt(secret)
-                            if secret is not None
-                            else None
-                        ),
-                    },
-                    created_by=None,
-                )
-            await session.commit()
-        self.written()
-
-    def _as_declared(
-        self, existing: Plugin, values: dict[str, Any], secret: str | None
-    ) -> bool:
-        """Whether `existing` already is the declaration (`values`, its
-        columns), secret included, so a start rewrites nothing."""
-        if any(getattr(existing, key) != value for key, value in values.items()):
-            return False
-        if existing.encrypted_secret is None or secret is None:
-            return existing.encrypted_secret is None and secret is None
-        return self._keyring.decrypt(existing.encrypted_secret) == secret
-
-    async def declare_everywhere(self) -> None:
-        """`declare_in` for every workspace there is."""
-        if not self._declared:
-            return
-        tenant_ids = await all_tenant_ids(self.session_factory)
-        for tenant_id in tenant_ids:
-            await self.declare_in(tenant_id)
-        logger.info(
-            "Declared plug-ins %s kept in %d workspace(s)",
-            ", ".join(sorted(self._declared)),
-            len(tenant_ids),
-        )
-
     # ── Installing ──────────────────────────────────────────────────────────
 
     async def list_plugins(self, session: AsyncSession) -> list[Plugin]:
         return await self._plugins.list_all(session)
+
+    async def find(self, session: AsyncSession, slug: str) -> Plugin | None:
+        return await self._plugins.get_by_slug(session, slug)
 
     async def get(self, session: AsyncSession, slug: str) -> Plugin:
         plugin = await self._plugins.get_by_slug(session, slug)
@@ -274,8 +164,6 @@ class Plugins:
     async def install(
         self, session: AsyncSession, manifest: PluginManifest, *, created_by: str
     ) -> Installed:
-        if self.is_declared(manifest.slug):
-            raise declared_plugin(manifest.slug)
         checked = check_manifest(manifest)
         await self._plugins.lock(session)
         if await self._plugins.get_by_slug(session, checked.slug) is not None:
@@ -313,8 +201,6 @@ class Plugins:
         secret, and one whose items are taken away loses its secret. Hosted
         screens keep serving the version that is live; screens no longer
         hosted have none."""
-        if self.is_declared(slug):
-            raise declared_plugin(slug)
         checked = check_manifest(manifest)
         if checked.slug != slug:
             raise PluginError(
@@ -350,8 +236,6 @@ class Plugins:
         return Installed(plugin=plugin, secret=None if checked.kept else secret)
 
     async def rotate_secret(self, session: AsyncSession, slug: str) -> Installed:
-        if self.is_declared(slug):
-            raise declared_plugin(slug)
         current = await self.get(session, slug)
         if current.base_url is None:
             raise PluginError(
@@ -370,8 +254,6 @@ class Plugins:
     async def remove(self, session: AsyncSession, slug: str) -> None:
         """Remove the plug-in, and with it every item it keeps in a room, the
         files Switch keeps for it and the versions of its package."""
-        if self.is_declared(slug):
-            raise declared_plugin(slug)
         await self._plugins.lock(session)
         if not await self._plugins.delete(session, slug):
             raise no_such_plugin(slug)
@@ -383,9 +265,6 @@ class Plugins:
         self, session: AsyncSession, checked: CheckedPlugin
     ) -> None:
         for kind in checked.room_kinds:
-            declared_by = self._declared_kinds.get(kind)
-            if declared_by is not None and declared_by != checked.slug:
-                raise self._kind_taken(checked.slug, kind, declared_by)
             owner = await self._plugins.owner_of_kind(session, kind)
             if owner is not None and owner.slug != checked.slug:
                 raise self._kind_taken(checked.slug, kind, owner.slug)
@@ -409,6 +288,15 @@ class Plugins:
     ) -> RunnableAction:
         plugin = await self.get(session, slug)
         action = action_of(plugin, action_name)
+        missing = setup_missing(plugin.setup, plugin.settings)
+        if missing:
+            raise PluginError(
+                409,
+                "NEEDS_SETUP",
+                f"{plugin.name} needs setup before it can start new rooms: "
+                f"{', '.join(missing)}. A workspace admin fills it in under "
+                "Apps, in the app's Settings.",
+            )
         return RunnableAction(
             plugin_slug=plugin.slug,
             name=action["name"],
@@ -481,4 +369,15 @@ def manifest_json(plugin: Plugin) -> dict[str, Any]:
     if plugin.agents:
         out["agents"] = list(plugin.agents)
     out["settings"] = dict(plugin.settings)
+    if plugin.setup:
+        out["setup"] = [
+            {
+                key: value
+                for key, value in slot.items()
+                if value not in (None, [], False)
+            }
+            for slot in plugin.setup
+        ]
+    if plugin.about:
+        out["about"] = dict(plugin.about)
     return out

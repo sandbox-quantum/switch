@@ -1,3 +1,4 @@
+import { deleteRoomsText, unshareRoomsText } from "@switch-console/chat-ui/model/room-skills";
 import { ArrowLeft, type LucideIcon, Snowflake } from "lucide-react";
 import { Alert, Box, Button, Chip, Stack, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
@@ -151,12 +152,16 @@ export interface SkillQuestion {
 type Asked = Pick<
   SkillSummary,
   "title" | "has_scripts" | "attached_agents_count" | "others_agents_count" | "others_people_count"
->;
+> &
+  Partial<Pick<SkillSummary, "rooms_count">>;
 
-const lines = (first: ReactNode, second: ReactNode) => (
+const lines = (...paragraphs: ReactNode[]) => (
   <Stack spacing={1.5}>
-    <span>{first}</span>
-    <span>{second}</span>
+    {paragraphs
+      .filter((paragraph) => paragraph !== null)
+      .map((paragraph, index) => (
+        <span key={index}>{paragraph}</span>
+      ))}
   </Stack>
 );
 
@@ -181,16 +186,21 @@ export function shareQuestion(skill: Asked): SkillQuestion {
  * nobody else has it: there is nothing to warn about, so it just switches.
  */
 export function makePrivateQuestion(skill: Asked): SkillQuestion | null {
-  if (othersAgents(skill) === 0) return null;
+  const inRooms = unshareRoomsText(skill.rooms_count);
+  if (othersAgents(skill) === 0 && inRooms === null) return null;
   return {
     title: `Make "${skill.title}" private?`,
-    description: lines(
-      <>
-        It&apos;s on <strong>{othersText(skill)}</strong>. They keep the version they have now, but it
-        stops getting your updates.
-      </>,
-      "Your own agents aren't affected.",
-    ),
+    description:
+      othersAgents(skill) === 0
+        ? lines(inRooms)
+        : lines(
+            <>
+              It&apos;s on <strong>{othersText(skill)}</strong>. They keep the version they have now, but it
+              stops getting your updates.
+            </>,
+            "Your own agents aren't affected.",
+            inRooms,
+          ),
     confirmLabel: "Make private",
     tone: "plain",
   };
@@ -200,14 +210,16 @@ export function makePrivateQuestion(skill: Asked): SkillQuestion | null {
 export function deleteQuestion(skill: Asked): SkillQuestion {
   const own = skill.attached_agents_count;
   const base = { confirmLabel: "Delete", tone: "destructive" } as const;
+  const inRooms = deleteRoomsText(skill.rooms_count);
   if (othersAgents(skill) === 0) {
+    const first =
+      own > 0
+        ? `Delete "${skill.title}" and detach it from ${agentsText(own)}?`
+        : `Delete "${skill.title}"? This cannot be undone.`;
     return {
       ...base,
       title: "Delete skill",
-      description:
-        own > 0
-          ? `Delete "${skill.title}" and detach it from ${agentsText(own)}?`
-          : `Delete "${skill.title}"? This cannot be undone.`,
+      description: inRooms === null ? first : lines(first, inRooms),
     };
   }
   return {
@@ -226,6 +238,7 @@ export function deleteQuestion(skill: Asked): SkillQuestion {
         {othersAgents(skill) === 1 ? "keeps the version it has now." : "keep the version they have now."} It
         won&apos;t get updates.
       </>,
+      inRooms,
     ),
   };
 }
@@ -434,7 +447,7 @@ export function useRemoveFromWorkspace({
       if (skillIdRef.current !== targetId) return;
       setQuestion({
         skillId: targetId,
-        ...removeQuestionText(preview.title, preview.agents_count, preview.people_count),
+        ...removeQuestionText(preview.title, preview.agents_count, preview.people_count, preview.rooms_count),
         name: preview.title,
       });
     } catch (err) {

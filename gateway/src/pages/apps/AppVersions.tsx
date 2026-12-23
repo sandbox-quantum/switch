@@ -2,7 +2,6 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -10,21 +9,18 @@ import {
   DialogContentText,
   DialogTitle,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
   TextField,
   Typography,
 } from "@mui/material";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { ExternalLink, Upload } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import type { PluginVersion } from "@switch-console/switch-client/contracts/plugins";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { pluginsClient } from "../../data/clients";
 import { TABULAR_SX, absoluteTitle, formatRelative, pluralize } from "../../theme/format";
 import { formatBytes } from "../resources/templateFormat";
-import { useLoad } from "./useLoad";
+import { useLoad } from "../workspace/useLoad";
+import { AppButton, Banner, INK_3, LINE, StateChip } from "./appLook";
 
 function describe(cause: unknown): string {
   return cause instanceof Error && cause.message ? cause.message : "Something went wrong.";
@@ -52,7 +48,7 @@ export function goLiveQuestion(
   if (liveVersion === null)
     return {
       title: `Make version ${version} of ${name} live?`,
-      description: `This installs ${name} in the workspace, as version ${version}'s manifest describes it. Everyone in the workspace sees it from then on.`,
+      description: `This puts ${name} on everyone's Apps page, as version ${version}'s manifest describes it.`,
       confirmLabel: "Make live",
     };
   const back = version < liveVersion;
@@ -60,7 +56,7 @@ export function goLiveQuestion(
     title: back ? `Go back to version ${version} of ${name}?` : `Make version ${version} of ${name} live?`,
     description:
       `This changes what everyone in the workspace sees, at once: they get version ${version}${back ? " again" : ""} in place of version ${liveVersion}, ` +
-      `and the plug-in changes to what version ${version}'s manifest says. Version ${liveVersion} is kept, and you can go back to it.`,
+      `and the app changes to what version ${version}'s manifest says. Version ${liveVersion} is kept, and you can go back to it.`,
     confirmLabel: back ? "Go back to this" : "Make live",
   };
 }
@@ -82,7 +78,7 @@ export function PackageFields({
   return (
     <Stack spacing={2}>
       <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        A package is a zip with the plug-in's manifest, <code>plugin.json</code>, at the top, saying{" "}
+        A package is a zip with the app's manifest, <code>plugin.json</code>, at the top, saying{" "}
         <code>{'"screens": {"hosted": true}'}</code>, and the built web app under <code>ui/</code>, with{" "}
         <code>ui/index.html</code>.
       </Typography>
@@ -120,7 +116,7 @@ export function PackageFields({
   );
 }
 
-/** A package uploaded as the next version of a plug-in. */
+/** A package uploaded as the next version of an app. */
 export function UploadVersionDialog({
   name,
   onClose,
@@ -153,7 +149,7 @@ export function UploadVersionDialog({
       <DialogContent>
         <DialogContentText sx={{ mb: 2 }}>
           It is kept as a draft: nothing changes for people until you make it live. The package's manifest names
-          the plug-in it is a version of.
+          the app it is a version of.
         </DialogContentText>
         <PackageFields file={file} note={note} disabled={busy} onFile={setFile} onNote={setNote} />
         {error && (
@@ -184,9 +180,10 @@ export function UploadedDialog({
 }: {
   version: PluginVersion;
   name: string;
-  /** The version people get now; null where the plug-in is not installed yet. */
+  /** The version people get now; null where the app is not live yet. */
   liveVersion: number | null;
-  onMakeLive: () => void;
+  /** Null for someone who is not a workspace admin, who asks one instead. */
+  onMakeLive: (() => void) | null;
   onClose: () => void;
 }) {
   return (
@@ -198,14 +195,14 @@ export function UploadedDialog({
         <DialogContentText>
           It is a draft:{" "}
           {liveVersion === null
-            ? "the plug-in is not installed yet, and nobody sees it."
+            ? "the app is not live yet, and only you and the workspace's admins see it."
             : `people still get version ${liveVersion}.`}{" "}
-          {version.previewUrl
-            ? "Try it at its own address first, then make it live."
-            : "Make it live when it is ready."}{" "}
-          {liveVersion === null
-            ? "Making it live installs the plug-in for everyone in the workspace."
-            : "Making it live changes what everyone in the workspace sees."}
+          {version.previewUrl ? "Try it at its own address first. " : ""}
+          {onMakeLive === null
+            ? "A workspace admin makes it live for everyone."
+            : liveVersion === null
+              ? "Making it live puts the app on everyone's Apps page."
+              : "Making it live changes what everyone in the workspace sees."}
         </DialogContentText>
       </DialogContent>
       <DialogActions>
@@ -215,39 +212,34 @@ export function UploadedDialog({
             Preview
           </Button>
         )}
-        <Button variant="contained" onClick={onMakeLive}>
-          Make live
-        </Button>
+        {onMakeLive !== null && (
+          <Button variant="contained" onClick={onMakeLive}>
+            Make live
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
   );
 }
 
-const STATE_CHIPS: Record<VersionState, ReactNode> = {
-  live: <Chip size="small" color="success" label="Live" />,
-  draft: <Chip size="small" variant="outlined" label="Draft" />,
-  earlier: (
-    <Typography variant="body2" sx={{ color: "text.secondary" }}>
-      Earlier
-    </Typography>
-  ),
-};
-
 /**
- * The versions of a plug-in Switch hosts, newest first, for an admin: each
- * one previewed at its own address, made live, gone back to, or deleted.
- * The same list serves a slug with versions and no plug-in installed yet.
+ * The versions of an app Switch hosts, newest first, for an admin or whoever
+ * made it: each one previewed at its own address, deleted, and, by an admin,
+ * made live or gone back to. The same list serves an app that is not live yet.
  */
 export function VersionsPanel({
   slug,
   name,
   reloadKey,
+  canMakeLive,
   onUpload,
   onMakeLive,
   onDeleted,
 }: {
   slug: string;
   name: string;
+  /** A workspace admin; anyone else asks one to make a version live. */
+  canMakeLive: boolean;
   /** Changes whenever a version was uploaded, made live or deleted anywhere on the page. */
   reloadKey: number;
   onUpload: () => void;
@@ -262,87 +254,136 @@ export function VersionsPanel({
   if (deleting) asked.current = deleting.version;
   const liveVersion = data?.liveVersion ?? null;
 
+  const draft = data?.versions.find((version) => versionState(version, liveVersion) === "draft") ?? null;
+
   return (
     <Box>
-      <Stack direction="row" spacing={2} sx={{ alignItems: "flex-start", mb: 1 }}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="subtitle2">Versions</Typography>
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Each upload is kept and never changes, and can be tried at its own address before it is live. Making a
-            version live changes what everyone in the workspace sees.
-          </Typography>
-        </Box>
-        <Button size="small" variant="outlined" onClick={onUpload} sx={{ flexShrink: 0 }}>
-          Upload a version
-        </Button>
-      </Stack>
-      {loading && <CircularProgress size={20} />}
-      {error && <Alert severity="error">Could not read the versions: {error}</Alert>}
-      {data && data.versions.length === 0 && (
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          No version is uploaded yet.
-        </Typography>
+      {draft && (
+        <Banner
+          tone="draft"
+          title={`Version ${draft.version} is a draft`}
+          actions={
+            <>
+              {draft.previewUrl && (
+                <AppButton component="a" href={draft.previewUrl} target="_blank" rel="noreferrer" icon={<ExternalLink />}>
+                  Try it
+                </AppButton>
+              )}
+              {canMakeLive && (
+                <AppButton tone="primary" onClick={() => onMakeLive(draft, liveVersion)}>
+                  Make live
+                </AppButton>
+              )}
+            </>
+          }
+        >
+          Only you and the workspace's admins see it. Try it at its own address
+          {canMakeLive
+            ? ", then make it live for everyone in the workspace."
+            : "; a workspace admin makes it live for everyone in the workspace, so ask one when it is ready."}
+        </Banner>
       )}
-      {data && data.versions.length > 0 && (
-        <Box sx={{ overflowX: "auto" }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Version</TableCell>
-                <TableCell>Note</TableCell>
-                <TableCell>Published by</TableCell>
-                <TableCell>Size</TableCell>
-                <TableCell>State</TableCell>
-                <TableCell />
-              </TableRow>
-            </TableHead>
-            <TableBody>
+      <Box sx={{ border: `1px solid ${LINE}`, borderRadius: "16px", bgcolor: "#fff", maxWidth: 980, overflowX: "auto" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: "12px", padding: "14px 18px", borderBottom: `1px solid ${LINE}` }}>
+          <Box component="h3" sx={{ flex: 1, m: 0, fontSize: 15, fontWeight: 600 }}>
+            Versions
+          </Box>
+          <AppButton small icon={<Upload />} onClick={onUpload}>
+            Upload a version
+          </AppButton>
+        </Box>
+        {loading && !data && (
+          <Box sx={{ padding: "14px 18px" }}>
+            <CircularProgress size={20} />
+          </Box>
+        )}
+        {error && (
+          <Alert severity="error" sx={{ m: 2 }}>
+            Could not read the versions: {error}
+          </Alert>
+        )}
+        {data && data.versions.length === 0 && (
+          <Box sx={{ padding: "14px 18px", color: INK_3, fontSize: 14.5 }}>No version is uploaded yet.</Box>
+        )}
+        {data && data.versions.length > 0 && (
+          <Box
+            component="table"
+            sx={{
+              width: "100%",
+              borderCollapse: "collapse",
+              "& th": {
+                textAlign: "left",
+                fontSize: 12.5,
+                fontWeight: 500,
+                color: INK_3,
+                padding: "10px 18px",
+                borderBottom: `1px solid ${LINE}`,
+              },
+              "& td": { padding: "12px 18px", borderTop: `1px solid ${LINE}`, fontSize: 14.5, verticalAlign: "middle" },
+              "& tbody tr:first-of-type td": { borderTop: 0 },
+            }}
+          >
+            <thead>
+              <tr>
+                <th>Version</th>
+                <th>Note</th>
+                <th>Published by</th>
+                <th>When</th>
+                <th />
+                <th />
+              </tr>
+            </thead>
+            <tbody>
               {data.versions.map((version) => {
                 const state = versionState(version, liveVersion);
                 return (
-                  <TableRow key={version.version}>
-                    <TableCell sx={{ ...TABULAR_SX, fontWeight: 600 }}>{version.version}</TableCell>
-                    <TableCell sx={{ overflowWrap: "anywhere", color: version.note ? undefined : "text.secondary" }}>
+                  <tr key={version.version}>
+                    <td>
+                      <Box component="b" sx={{ ...TABULAR_SX, fontWeight: 600 }}>
+                        v{version.version}
+                      </Box>
+                    </td>
+                    <Box component="td" sx={{ overflowWrap: "anywhere", color: version.note ? undefined : INK_3 }}>
                       {version.note || "No note"}
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="body2">{publisherLabel(version)}</Typography>
-                      <Typography
-                        variant="body2"
-                        sx={{ color: "text.secondary" }}
-                        title={absoluteTitle(version.createdAt)}
-                      >
-                        {formatRelative(version.createdAt)}
-                      </Typography>
-                    </TableCell>
-                    <TableCell sx={{ whiteSpace: "nowrap", color: "text.secondary" }}>
-                      {pluralize(version.files, "file")} · {formatBytes(version.bytes)}
-                    </TableCell>
-                    <TableCell>{STATE_CHIPS[state]}</TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-                      {version.previewUrl && (
-                        <Button size="small" component="a" href={version.previewUrl} target="_blank" rel="noreferrer">
-                          Preview
-                        </Button>
+                    </Box>
+                    <td>{publisherLabel(version)}</td>
+                    <Box
+                      component="td"
+                      sx={{ color: INK_3, whiteSpace: "nowrap" }}
+                      title={`${absoluteTitle(version.createdAt)} · ${pluralize(version.files, "file")} · ${formatBytes(version.bytes)}`}
+                    >
+                      {formatRelative(version.createdAt)}
+                    </Box>
+                    <td>
+                      {state === "live" && <StateChip tone="live">Live</StateChip>}
+                      {state === "draft" && <StateChip tone="draft">Draft</StateChip>}
+                    </td>
+                    <Box component="td" sx={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      {version.previewUrl && state !== "live" && (
+                        <AppButton small tone="ghost" component="a" href={version.previewUrl} target="_blank" rel="noreferrer">
+                          Try it
+                        </AppButton>
                       )}
                       {state !== "live" && (
                         <>
-                          <Button size="small" onClick={() => onMakeLive(version, liveVersion)}>
-                            {state === "draft" ? "Make live" : "Go back to this"}
-                          </Button>
-                          <Button size="small" color="error" onClick={() => setDeleting(version)}>
+                          {canMakeLive && (
+                            <AppButton small tone="ghost" onClick={() => onMakeLive(version, liveVersion)}>
+                              {state === "draft" ? "Make live" : "Go back to this"}
+                            </AppButton>
+                          )}
+                          <AppButton small tone="ghost" sx={{ color: "#b3261e" }} onClick={() => setDeleting(version)}>
                             Delete
-                          </Button>
+                          </AppButton>
                         </>
                       )}
-                    </TableCell>
-                  </TableRow>
+                    </Box>
+                  </tr>
                 );
               })}
-            </TableBody>
-          </Table>
-        </Box>
-      )}
+            </tbody>
+          </Box>
+        )}
+      </Box>
       <ConfirmDialog
         open={deleting !== null}
         title={`Delete version ${asked.current ?? ""} of ${name}?`}

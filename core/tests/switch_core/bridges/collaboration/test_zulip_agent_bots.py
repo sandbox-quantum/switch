@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -36,9 +37,14 @@ from switch_core.bridges.collaboration.zulip.adapter import (
 from switch_core.bridges.collaboration.zulip.agent_bots import (
     AgentBotElsewhere,
     bot_name,
+    named_as,
+    numbered,
 )
-from switch_core.bridges.collaboration.zulip.client import ZulipError
-from switch_core.bridges.collaboration.zulip.config import ZulipConnectionConfig
+from switch_core.bridges.collaboration.zulip.client import Pace, ZulipError
+from switch_core.bridges.collaboration.zulip.config import (
+    NAME_LIMIT,
+    ZulipConnectionConfig,
+)
 from switch_core.outbound import OutboundPolicy
 from switch_core.tenant_context import tenant_scope
 
@@ -216,14 +222,110 @@ async def test_a_renamed_agent_keeps_its_bot_under_the_new_name(
     assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
 
 
-async def test_a_name_another_account_holds_leaves_the_agent_on_the_switch_bot(
+async def test_a_name_another_account_holds_is_numbered_until_it_is_free(
     zulip: FakeZulip, icons: list[str]
 ) -> None:
-    """Zulip gives a name to one active account only: the agent is refused a
-    bot under it, said as its failure, and posts through the Switch bot with
+    """Zulip gives a name to one active account only: the agent's bot is
+    told apart by a number, posts as itself under it, and takes the name as
+    it is once the account holding it lets it go."""
+    ops = zulip.add_stream("ops")
+    zulip.add_user(12, "Notes Helper")
+    adapter, _ = await _holding(zulip)
+    failures = await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper (2)")["user_id"]
+    told_apart = await adapter.send_message(str(ops), NOTES.name, "told apart")
+    zulip.users[12]["is_active"] = False
+    again = await adapter.sync_agent_identities([NOTES])
+    plain = await adapter.send_message(str(ops), NOTES.name, "as it is")
+    await adapter.stop()
+    assert failures == [] and again == []
+    for ref in (told_apart, plain):
+        assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
+    assert zulip.messages[int(told_apart)]["content"] == "told apart"
+    assert zulip.users[bot_id]["full_name"] == "Notes Helper"
+
+
+async def test_a_numbered_bot_zulip_wont_give_its_name_back_stays_numbered(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """The name looked free and Zulip still refused it: the bot keeps posting
+    as itself, numbered, and nothing fails."""
+    ops = zulip.add_stream("ops")
+    zulip.add_user(12, "Notes Helper")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper (2)")["user_id"]
+    zulip.users[12]["is_active"] = False
+    zulip.fail(
+        "PATCH",
+        f"/api/v1/bots/{bot_id}",
+        lambda: error("BAD_REQUEST", "Name is already in use."),
+    )
+    again = await adapter.sync_agent_identities([NOTES])
+    ref = await adapter.send_message(str(ops), NOTES.name, "still me")
+    await adapter.stop()
+    assert again == []
+    assert zulip.users[bot_id]["full_name"] == "Notes Helper (2)"
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
+
+
+async def test_the_lowest_free_number_is_taken(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    zulip.add_user(12, "Notes Helper")
+    zulip.add_user(13, "Notes Helper (2)")
+    adapter, _ = await _holding(zulip)
+    failures = await adapter.sync_agent_identities([NOTES])
+    await adapter.stop()
+    assert failures == []
+    assert zulip.agent_bot("Notes Helper (3)")["is_active"]
+
+
+async def test_a_rename_to_a_name_another_account_holds_numbers_the_bot(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """The rename goes ahead in Switch and the agent keeps posting as its
+    own bot, numbered."""
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.add_user(12, "Scribe")
+    renamed = replace(NOTES, name="scribe", display_name="Scribe")
+    await adapter.rename_agent_identity(NOTES.name, renamed)
+    ref = await adapter.send_message(str(ops), "scribe", "who am I")
+    await adapter.stop()
+    assert zulip.users[bot_id]["full_name"] == "Scribe (2)"
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
+
+
+async def test_a_deactivated_bot_whose_name_was_taken_since_comes_back_numbered(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Zulip brings a bot back only under a name no active account holds,
+    and lets its owner rename a deactivated one: renamed first, then
+    brought back, the same account as before."""
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    await adapter.remove_agent_identity(NOTES)
+    zulip.add_user(12, "Notes Helper")
+    await adapter.create_agent_identity(NOTES)
+    await adapter.stop()
+    assert zulip.users[bot_id]["is_active"]
+    assert zulip.users[bot_id]["full_name"] == "Notes Helper (2)"
+    assert len(zulip.agent_bots()) == 1
+
+
+async def test_every_numbered_name_held_leaves_the_agent_on_the_switch_bot(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Said as the agent's failure, and it posts through the Switch bot with
     its name at the head."""
     ops = zulip.add_stream("ops")
     zulip.add_user(12, "Notes Helper")
+    for number in range(2, 51):
+        zulip.add_user(100 + number, numbered("Notes Helper", number))
     adapter, _ = await _holding(zulip)
     failures = await adapter.sync_agent_identities([NOTES])
     ref = await adapter.send_message(str(ops), NOTES.name, "still heard")
@@ -238,19 +340,17 @@ async def test_a_name_another_account_holds_leaves_the_agent_on_the_switch_bot(
     assert sent["content"] == "**Notes Helper:** still heard"
 
 
-async def test_a_rename_another_account_holds_stops_the_bot_posting_under_the_old_name(
-    zulip: FakeZulip, icons: list[str]
-) -> None:
-    ops = zulip.add_stream("ops")
-    adapter, _ = await _holding(zulip)
-    await adapter.sync_agent_identities([NOTES])
-    zulip.add_user(12, "Scribe")
-    renamed = replace(NOTES, name="scribe", display_name="Scribe")
-    with pytest.raises(AgentIdentityConflict):
-        await adapter.rename_agent_identity(NOTES.name, renamed)
-    ref = await adapter.send_message(str(ops), "scribe", "who am I")
-    await adapter.stop()
-    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
+def test_a_numbered_name_fits_zulips_limit_and_reads_as_the_agents() -> None:
+    long = replace(NOTES, display_name="N" * NAME_LIMIT)
+    told_apart = numbered(bot_name(long), 12)
+    assert len(told_apart) == NAME_LIMIT
+    assert told_apart.endswith("N (12)")
+    assert named_as(told_apart, long)
+    assert named_as("Notes Helper (2)", NOTES)
+    assert not named_as("Notes Helper (1)", NOTES)
+    assert not named_as("Notes Helper (51)", NOTES)
+    assert not named_as("Notes Helper (2) (2)", NOTES)
+    assert not named_as("Scribe (2)", NOTES)
 
 
 async def test_a_removed_agents_bot_is_deactivated(
@@ -951,9 +1051,52 @@ async def test_an_agent_whose_bot_zulip_failed_to_make_is_tried_again(
     assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
 
 
+async def test_a_call_refused_for_the_rate_limit_is_made_again_after_the_wait(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    zulip.fail("POST", "/api/v1/bots", lambda: rate_limited(0.05), times=2)
+    adapter, _ = await _holding(zulip)
+    failures = await adapter.sync_agent_identities([NOTES])
+    await adapter.stop()
+    assert failures == []
+    assert len(zulip.sent("POST", "/api/v1/bots")) == 3
+    assert zulip.agent_bot("Notes Helper")["is_active"]
+
+
+async def test_many_agents_bots_are_made_within_the_owners_rate_limit(
+    zulip: FakeZulip, icons: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every call the owner makes counts against its allowance, its person's
+    own use of Zulip too: Switch leaves a tenth of it, waiting for it to be
+    whole again, and is never refused, however many bots it makes."""
+    monkeypatch.setattr(Pace, "margin_seconds", 0.01)
+    zulip.limit(OWNER_ID, 20, 0.3)
+    agents = _agents(30)
+    adapter, _ = await _holding(zulip)
+    failures = await adapter.sync_agent_identities(agents)
+    await adapter.stop()
+    assert failures == []
+    assert sum(bot["is_active"] for bot in zulip.agent_bots().values()) == 30
+    assert zulip.refused_for_rate == []
+
+
+def _agents(count: int) -> list[AgentIdentity]:
+    return [
+        AgentIdentity(
+            agent_id=str(uuid.UUID(int=number)),
+            name=f"agent-{number}",
+            description="",
+            display_name=None,
+        )
+        for number in range(1, count + 1)
+    ]
+
+
 async def test_a_rate_limited_sync_is_tried_again_no_sooner_than_zulip_asked(
     zulip: FakeZulip, icons: list[str]
 ) -> None:
+    """A wait longer than Zulip's window isn't waited out in the sync: the
+    agent fails, and the sync is tried again once the wait is over."""
     zulip.fail("POST", "/api/v1/bots", lambda: rate_limited(120.0))
     adapter, _ = await _holding(zulip)
     adapter.agent_bots_retry_seconds = 0.0
@@ -988,25 +1131,6 @@ async def test_an_agent_made_while_a_sync_runs_keeps_its_bot(
     assert failures == []
     assert zulip.agent_bot("deployer")["is_active"]
     assert DEPLOYER.agent_id in adapter._kept_agent_bots
-
-
-async def test_a_quiet_copy_asks_zulip_whether_names_must_be_unique(
-    zulip: FakeZulip, icons: list[str]
-) -> None:
-    """A copy that doesn't hold the bridge hears no change to the
-    organization's settings, so it asks before checking a new name."""
-    zulip.realm["require_unique_names"] = True
-    zulip.add_user(13, "release manager")
-    holder, _ = await _holding(zulip)
-    await holder.sync_agent_identities([NOTES])
-    await holder.stop()
-    quiet, _ = await _quiet_copy(zulip)
-    await quiet.learn_agent_identities([NOTES])
-    with pytest.raises(AgentIdentityConflict):
-        await quiet.check_agent_identity_name(
-            NOTES.agent_id, NOTES.name, "Release Manager"
-        )
-    await quiet.stop()
 
 
 async def test_an_agents_bot_another_account_owns_is_not_taken_over(
@@ -1466,25 +1590,23 @@ async def test_where_names_must_be_unique_even_a_deactivated_accounts_name_is_he
     zulip: FakeZulip, icons: list[str]
 ) -> None:
     """With unique names required, Zulip compares a name with every
-    account's, deactivated too, once normalized and casefolded: such a
-    clash is the agent's conflict, asked of Zulip by no bot made, and gone
-    once the organization stops requiring them."""
+    account's, deactivated too, once normalized and casefolded: the bot is
+    numbered without asking Zulip for the name first, and takes the name as
+    it is once the organization stops requiring them."""
     zulip.realm["require_unique_names"] = True
     zulip.add_user(12, "NOTES HELPER")
     zulip.users[12]["is_active"] = False
     adapter, _ = await _holding(zulip)
     failures = await adapter.sync_agent_identities([NOTES])
-    made = len(zulip.sent("POST", "/api/v1/bots"))
+    asked = [form(r)["full_name"] for r in zulip.sent("POST", "/api/v1/bots")]
+    bot_id = zulip.agent_bot("Notes Helper (2)")["user_id"]
     zulip.set_realm(require_unique_names=False)
     await until(lambda: not adapter._unique_names)
     again = await adapter.sync_agent_identities([NOTES])
     await adapter.stop()
-    assert [(name, type(exc)) for name, exc in failures] == [
-        ("notes-helper", AgentIdentityConflict)
-    ]
-    assert made == 0
-    assert again == []
-    assert zulip.agent_bot("Notes Helper")["is_active"] is True
+    assert failures == [] and again == []
+    assert asked == ["Notes Helper (2)"]
+    assert zulip.users[bot_id]["full_name"] == "Notes Helper"
 
 
 async def test_a_name_zulip_refuses_as_held_is_the_agents_conflict(
@@ -1523,29 +1645,6 @@ async def test_a_rename_zulip_refuses_stops_the_bot_posting_under_the_old_name(
     ref = await adapter.send_message(str(ops), "scribe", "who am I")
     await adapter.stop()
     assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
-
-
-async def test_a_rename_to_a_name_zulip_holds_is_refused_before_it_is_made(
-    zulip: FakeZulip, icons: list[str]
-) -> None:
-    """Asked before a rename is written: refused where the agent's bot would
-    need a name another account holds, whether the name or the display name
-    it shows changes, not where its bot keeps the display name it has."""
-    zulip.add_user(12, "scribe")
-    zulip.add_user(13, "Release Manager")
-    adapter, _ = await _holding(zulip)
-    await adapter.sync_agent_identities([NOTES, DEPLOYER])
-    with pytest.raises(AgentIdentityConflict):
-        await adapter.check_agent_identity_name(DEPLOYER.agent_id, "scribe", None)
-    with pytest.raises(AgentIdentityConflict):
-        await adapter.check_agent_identity_name(
-            NOTES.agent_id, "notes-helper", "Release Manager"
-        )
-    with pytest.raises(AgentIdentityConflict):
-        await adapter.check_agent_identity_name(DEPLOYER.agent_id, "releaser", "scribe")
-    await adapter.check_agent_identity_name(DEPLOYER.agent_id, "releaser", None)
-    await adapter.check_agent_identity_name(NOTES.agent_id, "scribe", "Notes Helper")
-    await adapter.stop()
 
 
 async def test_an_icon_zulip_wont_take_leaves_the_bot_as_it_is(

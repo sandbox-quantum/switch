@@ -15,7 +15,7 @@ import asyncio
 import logging
 import random
 import uuid
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from sqlalchemy.exc import InterfaceError, OperationalError
@@ -51,8 +51,6 @@ CLIENT_CONSUMERS = "client"
 # Told a tenant and the clients whose agents may have changed, or None when
 # any of the tenant's agents may have.
 AgentsChangedListener = Callable[[str, frozenset[str] | None], None]
-# Provisions a newly created tenant, given its id, beyond its system clients.
-TenantProvisioner = Callable[[str], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 
@@ -155,9 +153,6 @@ class ClientLifecycleService:
         # reaches what keeps per-agent state of its own (a bridge's platform
         # identities, `CollaborationBridgeLifecycleService.agents_changed`).
         self._agents_changed_listeners: list[AgentsChangedListener] = []
-        # Run on every tenant `create_tenant` makes, after its admin client
-        # (the declared plugins, `plugins/declared.py`).
-        self._tenant_provisioners: list[TenantProvisioner] = []
         # Each tenant's fingerprint as its last full read found it
         # (`reconcile_tenant`), which the periodic re-check compares with the
         # table's before reading every client again (`recheck_all`).
@@ -170,9 +165,6 @@ class ClientLifecycleService:
 
     def add_agents_changed_listener(self, listener: AgentsChangedListener) -> None:
         self._agents_changed_listeners.append(listener)
-
-    def add_tenant_provisioner(self, provisioner: TenantProvisioner) -> None:
-        self._tenant_provisioners.append(provisioner)
 
     def _agents_changed(
         self, tenant_id: str, client_ids: frozenset[str] | None
@@ -324,17 +316,6 @@ class ClientLifecycleService:
                 slug,
             )
             raise
-        for provision in self._tenant_provisioners:
-            try:
-                await provision(tenant.id)
-            except Exception:
-                logger.error(
-                    "Tenant %s (slug %s) was created but provisioning it failed; "
-                    "the next boot fills the gap.",
-                    tenant.id,
-                    slug,
-                )
-                raise
         # The admin client exists only as a row until something starts it.
         self.announce(tenant.id)
         return tenant

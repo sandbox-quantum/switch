@@ -1,8 +1,8 @@
 """The files Switch keeps for a workspace's plug-ins, and the versions of
 hosted plug-ins' packages.
 
-A file is a `plugin_files` row naming its owner (`ui:<plug-in slug>` or
-`item:<room item id>`), version and path, and pointing at its bytes in
+A file is a `plugin_files` row naming its owner (`ui:<plug-in slug>`,
+`look:<plug-in slug>` or `item:<room item id>`), version and path, and pointing at its bytes in
 `plugin_blobs` by SHA-256, kept once however many files share them. Nothing
 but these stores deletes them: an owner's files go when the owner does
 (`PluginStore.delete`, `RoomItemStore.delete`), and `sweep` then deletes the
@@ -28,11 +28,13 @@ from switch_core.db.models import (
     Plugin,
     PluginBlob,
     PluginFile,
+    PluginLook,
     PluginVersion,
     require_tenant_id,
 )
 
 ITEM_OWNER_PREFIX = "item:"
+LOOK_OWNER_PREFIX = "look:"
 UI_OWNER_PREFIX = "ui:"
 
 
@@ -42,6 +44,11 @@ def item_owner(item_id: str) -> str:
 
 def ui_owner(slug: str) -> str:
     return f"{UI_OWNER_PREFIX}{slug}"
+
+
+def look_owner(slug: str) -> str:
+    """The owner of the cover image a workspace gave plug-in `slug`."""
+    return f"{LOOK_OWNER_PREFIX}{slug}"
 
 
 @dataclass(frozen=True)
@@ -277,6 +284,22 @@ class PluginVersionStore:
             )
         )
 
+    async def first_for_slug(
+        self, session: AsyncSession, slug: str
+    ) -> PluginVersion | None:
+        """The oldest version there is for `slug`: whoever uploaded it made
+        the plug-in."""
+        found: PluginVersion | None = await session.scalar(
+            select(PluginVersion)
+            .where(
+                PluginVersion.tenant_id == require_tenant_id(),
+                PluginVersion.slug == slug,
+            )
+            .order_by(PluginVersion.version)
+            .limit(1)
+        )
+        return found
+
     async def drafts(self, session: AsyncSession) -> list[PluginVersion]:
         """The newest version of each slug that has versions and no plug-in
         installed, by slug."""
@@ -334,5 +357,40 @@ class PluginVersionStore:
             delete(PluginVersion).where(
                 PluginVersion.tenant_id == require_tenant_id(),
                 PluginVersion.slug == slug,
+            )
+        )
+
+
+class PluginLookStore:
+    async def get(self, session: AsyncSession, slug: str) -> PluginLook | None:
+        found: PluginLook | None = await session.scalar(
+            select(PluginLook).where(
+                PluginLook.tenant_id == require_tenant_id(), PluginLook.slug == slug
+            )
+        )
+        return found
+
+    async def all_by_slug(self, session: AsyncSession) -> dict[str, PluginLook]:
+        return {
+            look.slug: look
+            for look in await session.scalars(
+                select(PluginLook).where(PluginLook.tenant_id == require_tenant_id())
+            )
+        }
+
+    async def ensure(self, session: AsyncSession, slug: str) -> PluginLook:
+        """The look of `slug`, made empty where it had none."""
+        look = await self.get(session, slug)
+        if look is None:
+            look = PluginLook(tenant_id=require_tenant_id(), slug=slug)
+            session.add(look)
+            await session.flush()
+            await session.refresh(look)
+        return look
+
+    async def delete(self, session: AsyncSession, slug: str) -> None:
+        await session.execute(
+            delete(PluginLook).where(
+                PluginLook.tenant_id == require_tenant_id(), PluginLook.slug == slug
             )
         )

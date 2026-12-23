@@ -20,6 +20,7 @@ from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import (
+    AgentController,
     AgentDefinition,
     Skill,
     SkillBlob,
@@ -258,6 +259,7 @@ class TestSkillsCRUDAndAttachments:
                 workspace_archived=False,
                 attached_skills=wire_attached,
                 room_settings={},
+                compact_at_tokens=True,
             )
             delivered = entry["definition"]["skills"]
             assert len(delivered) == MAX_SKILLS
@@ -567,7 +569,11 @@ class TestSkillsCRUDAndAttachments:
             cleaned = stored_definition(row.definition)
             assert all("files" not in s for s in cleaned["skills"])
             entry = assignment_entry(
-                row, agent, workspace_archived=False, room_settings={}
+                row,
+                agent,
+                workspace_archived=False,
+                room_settings={},
+                compact_at_tokens=True,
             )
             assert all("files" not in s for s in entry["definition"]["skills"])
 
@@ -1586,3 +1592,113 @@ class TestSkillsPhase2RealApp:
             assert len(attached) == 1
             assert attached[0]["id"] == agent.id
             assert attached[0]["controller_supports_skills"] is False
+
+
+class TestAgentSkillsSayWhatReachedTheDevice:
+    """`GET /gateway/agents/{id}/skills` says, per skill, whether it reached
+    the agent's device, from the controller's features and last report."""
+
+    async def _agent(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        name: str,
+        *,
+        features: list[str] | None,
+    ) -> tuple[Any, Any, str | None]:
+        async with session_factory() as session:
+            owner = await add_user(session, name=f"{name}-owner")
+            agent = await add_agent(session, name=name, owner_id=owner.id)
+            controller_id = None
+            if features is not None:
+                controller = AgentController(
+                    owner_id=owner.id,
+                    name=f"{name}-mac",
+                    kind="console",
+                    features=features,
+                )
+                session.add(controller)
+                await session.flush()
+                controller_id = controller.id
+            session.add(
+                AgentDefinition(
+                    tenant_id=require_tenant_id(),
+                    agent_id=agent.id,
+                    owner_id=owner.id,
+                    controller_id=controller_id,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Hi"},
+                )
+            )
+            await session.commit()
+        return owner, agent, controller_id
+
+    async def _report(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        controller_id: str | None,
+        entry: dict[str, Any],
+    ) -> None:
+        async with session_factory() as session:
+            await session.execute(
+                update(AgentController)
+                .where(AgentController.id == controller_id)
+                .values(status={"agents": [entry]})
+            )
+            await session.commit()
+
+    async def _attach(
+        self,
+        client: Any,
+        agent_id: str,
+        slug: str,
+        body: str,
+    ) -> None:
+        created = await client.post(
+            "/gateway/skills",
+            json={"slug": slug, "content": body},
+        )
+        assert created.status_code == 201, created.text
+        attached = await client.post(
+            f"/gateway/agents/{agent_id}/skills/{created.json()['id']}"
+        )
+        assert attached.status_code == 201, attached.text
+
+    async def test_each_skill_says_what_its_device_reported(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner, agent, controller_id = await self._agent(
+            session_factory, "pieces-bot", features=["skills.isolated", "skills.pieces"]
+        )
+        async with _gateway_client(session_factory, user_ref=[owner]) as client:
+            for slug in ["fine", "huge", "old-box"]:
+                await self._attach(client, agent.id, slug, f"# {slug}\n")
+            await self._report(
+                session_factory,
+                controller_id,
+                {
+                    "agent_id": agent.id,
+                    "process": "running",
+                    "skills_problem": [
+                        {"code": "too_large", "names": ["huge"]},
+                        {"code": "launcher_outdated", "names": ["old-box"]},
+                    ],
+                },
+            )
+            listed = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
+            assert {s["slug"]: (s["status"], s["device_code"]) for s in listed} == {
+                "fine": ("sent", None),
+                "huge": ("device_problem", "too_large"),
+                "old-box": ("device_needs_update", "launcher_outdated"),
+            }
+
+    async def test_an_agent_no_controller_runs_says_nothing_new(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner, agent, _ = await self._agent(
+            session_factory, "unplaced-bot", features=None
+        )
+        async with _gateway_client(session_factory, user_ref=[owner]) as client:
+            await self._attach(client, agent.id, "alone", "# alone\n")
+            [alone] = (await client.get(f"/gateway/agents/{agent.id}/skills")).json()
+            assert (alone["status"], alone["device_code"]) == (None, None)

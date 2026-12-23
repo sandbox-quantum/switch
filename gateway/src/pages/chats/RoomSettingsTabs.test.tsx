@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
@@ -393,5 +393,106 @@ describe("the room's Resources tab", () => {
       expect(dialog.textContent).toContain("wrapped line two");
     });
     expect(dialog.querySelector("br")).toBeNull();
+  });
+
+  it("shows the room's skills only where the server has skills on rooms, a group chat's too", async () => {
+    const answers: Record<string, Answer> = {
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson()],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+      "GET /rooms/r1/skills": [200, []],
+    };
+    // An older server's room detail says nothing of skills.
+    answerFetch(answers);
+    renderTab("resources");
+    expect(await screen.findByRole("heading", { name: "References" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Skills" })).toBeNull();
+    cleanup();
+
+    answerFetch({ ...answers, "GET /rooms/r1": [200, roomJson({ can_attach_skills: true })] });
+    renderTab("resources", chatOf({ ...GROUP_CHAT, canManage: true }));
+    expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Attach skill/ })).toBeTruthy();
+  });
+
+  it("names a former member's skill as theirs in the attach dialog, never by their old name", async () => {
+    answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson({ can_attach_skills: true })],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+      "GET /rooms/r1/skills": [200, []],
+      "GET /skills": [
+        200,
+        [
+          {
+            id: "sk-gone",
+            slug: "handover",
+            title: "Handover",
+            description: "",
+            owner_id: "u-gone",
+            owner_name: "Mallory",
+            owner_in_workspace: false,
+            read_visibility: "public",
+            file_count: 1,
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+      ],
+    });
+    renderTab("resources");
+    fireEvent.click(await screen.findByRole("button", { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(/By a former member/)).toBeTruthy();
+    expect(dialog.queryByText(/Mallory/)).toBeNull();
+    fireEvent.change(dialog.getByRole("textbox"), { target: { value: "mallory" } });
+    expect(await dialog.findByText("No skills match “mallory”.")).toBeTruthy();
+  });
+
+  it.each([
+    "This room has 16 skills, the most it can have; remove one first.",
+    "This room already has a skill named 'handover'.",
+    "Room 'r1' is archived: it is read-only, and nothing new can be posted in it. Do not retry. Its owner or a room admin can unarchive it.",
+  ])("shows the server's own reason when an attach is refused: %s", async (detail) => {
+    answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson({ can_attach_skills: true })],
+      "GET /rooms/r1/references": [200, []],
+      "GET /rooms/r1/documents": [200, []],
+      "GET /rooms/r1/packages": [200, []],
+      "GET /rooms/r1/linked-rooms": [200, []],
+      "GET /rooms/r1/skills": [200, []],
+      "GET /skills": [
+        200,
+        [
+          {
+            id: "sk-1",
+            slug: "handover",
+            title: "Handover",
+            description: "",
+            owner_id: "me",
+            owner_name: "Me",
+            read_visibility: "public",
+            file_count: 1,
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+      ],
+      "POST /rooms/r1/skills/sk-1": [409, { detail }],
+    });
+    renderTab("resources");
+    fireEvent.click(await screen.findByRole("button", { name: /Attach skill/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(await dialog.findByRole("checkbox"));
+    fireEvent.click(dialog.getByRole("button", { name: "Attach (1)" }));
+    expect(await dialog.findByText(detail)).toBeTruthy();
+    cleanup();
   });
 });

@@ -53,7 +53,6 @@ from . import (
     ANSWER_ACTION,
     CLOSED,
     INTERRUPT_ACTION,
-    INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
     NO_OPTIONS,
     PICKS_ACTION,
@@ -270,6 +269,11 @@ _SAID_ICON = "comment"
 _TOOL_ICON = "code"
 # A call that started another agent, so a subagent stands apart from a tool.
 _SUBAGENT_ICON = "bot"
+
+# Slack's plainest button: no style, a white one. The control sits under the
+# agent's own words, and a red one there outshouts them. A queued turn's control
+# has its sentence (`INTERRUPT_QUEUED_NOTE`) to say what it stops.
+_STOP_LABEL = "Stop"
 
 _DANGEROUS = {"decline", "cancel"}
 
@@ -1460,7 +1464,7 @@ def _interrupt_block(
     press can be routed on it without parsing.
 
     A queued turn's control has to say what it does, because there the button is
-    not about the message it sits on, and a bare "Stop current work" under a
+    not about the message it sits on, and a bare "Stop" under a
     message reading "Queued" invites a reader to take it as a cancel. An
     `actions` block holds interactive elements and nothing else, so the sentence
     needs a block that can carry text: the button becomes the accessory of a
@@ -1476,8 +1480,7 @@ def _interrupt_block(
     button = {
         "type": "button",
         "action_id": INTERRUPT_ACTION,
-        "text": {"type": "plain_text", "text": INTERRUPT_LABEL},
-        "style": "danger",
+        "text": {"type": "plain_text", "text": _STOP_LABEL},
         "value": _truncate(interrupt_turn_id, _MAX_VALUE),
     }
     if turn.status == "queued":

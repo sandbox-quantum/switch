@@ -15,7 +15,9 @@ part after the name is optional:
                             "agentsMayRun": true, "template": {...}}]},
      "agents": [{"key": "designer", "description": "...",
                  "instructions": "..."}],
-     "settings": {"designerAgent": "designer"}}
+     "settings": {"designerAgent": "designer"},
+     "about": {"howItWorks": ["Describe the page you want", "..."],
+               "color": "pink", "cover": "cover.png"}}
 
 - `items`: the outside store that keeps the plug-in's items in rooms, and the
   types it keeps. A plug-in with items shares a secret with Switch. Agents
@@ -34,6 +36,14 @@ part after the name is optional:
 - `agents`: the agents it needs, each with the instructions it brings. An
   installer points each at an agent of the workspace in `settings`.
 - `settings`: the plug-in's own configuration, which Switch stores and shows.
+- `setup`: what the workspace fills in for the plug-in to run, each entry
+  naming the setting it fills by `key`, its `type` ("agent", "choice" with
+  `options`, or "text"), a `label` and a `description`. A `required` one left
+  empty holds the plug-in's actions back. The setting's value in `settings`
+  is what it starts as.
+- `about`: how it is shown to people where apps are listed: the steps of
+  `howItWorks`, the `color` of its tile, and a `cover` image, a file of the
+  hosted screens' package named by its path under `ui/`.
 
 This module checks everything but the actions' templates, which `actions.py`
 checks, and what needs the workspace, which `service.Plugins` checks.
@@ -42,6 +52,7 @@ checks, and what needs the workspace, which `service.Plugins` checks.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -66,6 +77,13 @@ RELAY_PATHS_MAX = 20
 RELAY_PATH_MAX_CHARS = 200
 AGENTS_MAX = 20
 SETTINGS_MAX_BYTES = 16 * 1024
+HOW_IT_WORKS_MAX = 5
+SETUP_MAX = 12
+SETUP_OPTIONS_MAX = 10
+SETUP_VALUE_MAX_CHARS = 500
+SETUP_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
+HOW_IT_WORKS_STEP_MAX_CHARS = 120
+COVER_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.(?:png|jpe?g|webp)")
 # What `plugins.base_url` holds for a plug-in whose items Switch keeps: no
 # address, and never shown as one.
 KEPT_STORE = "switch:kept"
@@ -123,9 +141,29 @@ class AgentPart(BaseModel):
     instructions: str
 
 
+class AboutPart(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    how_it_works: list[str] = Field(default_factory=list, alias="howItWorks")
+    color: Literal["pink", "green", "blue", "yellow", "lilac"] | None = None
+    cover: str | None = None
+
+
+class SetupPart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    type: Literal["agent", "choice", "text"]
+    label: str
+    description: str
+    required: bool = False
+    # The values a choice is picked from.
+    options: list[str] = Field(default_factory=list)
+    placeholder: str | None = None
+
+
 class PluginManifest(BaseModel):
-    """A plug-in as it is installed: by an admin through the gateway, or by
-    the server's configuration (`SWITCH_PLUGINS`)."""
+    """A plug-in as it is installed through the gateway."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -137,6 +175,8 @@ class PluginManifest(BaseModel):
     rooms: RoomsPart | None = None
     agents: list[AgentPart] = Field(default_factory=list)
     settings: dict[str, Any] = Field(default_factory=dict)
+    setup: list[SetupPart] = Field(default_factory=list)
+    about: AboutPart | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +197,8 @@ class CheckedPlugin:
     actions: list[dict[str, Any]]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+    setup: list[dict[str, Any]]
+    about: dict[str, Any]
     # Switch keeps its items (`base_url` is then `KEPT_STORE`), and serves
     # its screens (`urls` is then empty until the install says where).
     kept: bool
@@ -181,6 +223,8 @@ class CheckedPlugin:
             "actions": self.actions,
             "agents": self.agents,
             "settings": self.settings,
+            "setup": self.setup,
+            "about": self.about,
             "kept": self.kept,
             "hosted": self.hosted,
         }
@@ -226,8 +270,114 @@ class Basics:
     room_kinds: list[str]
     agents: list[dict[str, Any]]
     settings: dict[str, Any]
+    setup: list[dict[str, Any]]
+    about: dict[str, Any]
     kept: bool
     hosted: bool
+
+
+def setup_value_problem(slot: dict[str, Any], value: Any) -> str | None:
+    """Why `value` cannot fill `slot`, or None where it can. An empty text
+    empties it."""
+    label = slot["label"]
+    if not isinstance(value, str) or len(value) > SETUP_VALUE_MAX_CHARS:
+        return f"{label} is a text of at most {SETUP_VALUE_MAX_CHARS} characters."
+    if slot["type"] == "choice" and value and value not in slot["options"]:
+        return f"{label} is one of {', '.join(slot['options'])}."
+    return None
+
+
+def setup_missing(setup: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
+    """The labels of the required entries of `setup` that `settings` leaves
+    empty."""
+    return [
+        slot["label"]
+        for slot in setup
+        if slot["required"] and not settings.get(slot["key"])
+    ]
+
+
+def _check_setup(
+    setup: list[SetupPart], settings: dict[str, Any]
+) -> list[dict[str, Any]]:
+    if len(setup) > SETUP_MAX:
+        raise invalid(f"A plug-in's `setup` has at most {SETUP_MAX} entries.")
+    require_unique([slot.key for slot in setup], "the setup key")
+    out: list[dict[str, Any]] = []
+    for slot in setup:
+        if not SETUP_KEY.fullmatch(slot.key):
+            raise invalid(
+                f"Setup key {slot.key!r} is not a setting's name: a letter, then "
+                "up to 39 letters, digits or underscores."
+            )
+        options = [
+            require_text(option, f"An option of {slot.key!r}", TITLE_MAX_CHARS)
+            for option in slot.options
+        ]
+        if slot.type == "choice" and not 2 <= len(options) <= SETUP_OPTIONS_MAX:
+            raise invalid(
+                f"The choice {slot.key!r} has 2 to {SETUP_OPTIONS_MAX} `options`."
+            )
+        if slot.type != "choice" and options:
+            raise invalid(f"Only a choice has `options`; {slot.key!r} is not one.")
+        checked = {
+            "key": slot.key,
+            "type": slot.type,
+            "label": require_text(
+                slot.label, f"The label of {slot.key!r}", TITLE_MAX_CHARS
+            ),
+            "description": require_text(
+                slot.description,
+                f"The description of {slot.key!r}",
+                DESCRIPTION_MAX_CHARS,
+            ),
+            "required": slot.required,
+            "options": options,
+            "placeholder": (
+                require_text(
+                    slot.placeholder,
+                    f"The placeholder of {slot.key!r}",
+                    TITLE_MAX_CHARS,
+                )
+                if slot.placeholder is not None
+                else None
+            ),
+        }
+        if slot.key in settings:
+            problem = setup_value_problem(checked, settings[slot.key])
+            if problem is not None:
+                raise invalid(f"`settings` starts {slot.key!r} wrong: {problem}")
+        out.append(checked)
+    return out
+
+
+def _check_about(about: AboutPart | None, hosted: bool) -> dict[str, Any]:
+    """`about` as it is stored: only the parts the manifest gives."""
+    if about is None:
+        return {}
+    out: dict[str, Any] = {}
+    if len(about.how_it_works) > HOW_IT_WORKS_MAX:
+        raise invalid(f"`howItWorks` has at most {HOW_IT_WORKS_MAX} steps.")
+    if about.how_it_works:
+        out["howItWorks"] = [
+            require_text(step, "A step of `howItWorks`", HOW_IT_WORKS_STEP_MAX_CHARS)
+            for step in about.how_it_works
+        ]
+    if about.color is not None:
+        out["color"] = about.color
+    if about.cover is not None:
+        if not hosted:
+            raise invalid(
+                "A cover image is a file of the package Switch hosts: leave "
+                "`cover` out of a plug-in that serves its own screens."
+            )
+        if not COVER_PATH.fullmatch(about.cover) or ".." in about.cover:
+            raise invalid(
+                "`cover` is the path of a PNG, JPEG or WebP image under the "
+                "package's ui/ folder, such as `cover.png`."
+            )
+        out["cover"] = about.cover
+    return out
 
 
 def _check_relay_paths(paths: list[str], what: str) -> list[str]:
@@ -374,6 +524,10 @@ def check_basics(manifest: PluginManifest) -> Basics:
         room_kinds=_check_kinds(manifest.rooms),
         agents=_check_agents(manifest.agents),
         settings=manifest.settings,
+        setup=_check_setup(manifest.setup, manifest.settings),
+        about=_check_about(
+            manifest.about, manifest.screens is not None and manifest.screens.hosted
+        ),
         kept=kept,
         hosted=manifest.screens is not None and manifest.screens.hosted,
     )

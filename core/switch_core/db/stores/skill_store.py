@@ -7,10 +7,10 @@ import hashlib
 import logging
 import mimetypes
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from sqlalchemy import (
     ColumnElement,
@@ -26,27 +26,36 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core import piece_digests
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
+    Room,
     Skill,
     SkillFile,
     SkillRemovalNotice,
     Tenant,
     require_tenant_id,
+    room_agents,
+    room_user_skills,
 )
 from switch_core.db.models import (
     agent_user_skills as agent_skills,
 )
 from switch_core.db.stores.skill_blob_store import SkillBlobStore
+from switch_core.piece_digests import PieceDigestKey
+from switch_core.room_skills import RoomAttachments, RoomSkill
 from switch_core.skill_access import can_read_skill
 from switch_core.skill_storage import get_skill_blob_store
 from switch_core.skill_validation import (
     frontmatter_for_others,
     is_executable_skill_file,
+    log_unrenderable_skill_once,
+    render_skill_markdown_cached,
 )
 
 logger = logging.getLogger(__name__)
+_K = TypeVar("_K")
 SKILL_MAIN_PATH = "SKILL.md"
 _MAX_SLUG_CHARS = 64
 _SLUG_CONSTRAINT = "uq_user_skills_tenant_owner_slug"
@@ -87,6 +96,27 @@ def built_in_skill_names(definition: object) -> set[str]:
     }
 
 
+def bundle_wire(
+    bundle: SkillBundle, where: str = "room_skills"
+) -> dict[str, Any] | None:
+    """A bundle as an agent is sent it (`name`, `content` rendered under the
+    skill's name and description, `files` when it has any), or None when its
+    SKILL.md can't be rendered, which is logged once per revision."""
+    try:
+        rendered = render_skill_markdown_cached(
+            bundle.skill.slug, bundle.skill.description, bundle.content
+        )
+    except Exception as exc:
+        log_unrenderable_skill_once(
+            where, bundle.skill.id, bundle.skill.slug, bundle.skill.updated_at, exc
+        )
+        return None
+    entry: dict[str, Any] = {"name": bundle.skill.slug, "content": rendered}
+    if bundle.files:
+        entry["files"] = dict(bundle.files)
+    return entry
+
+
 class KeptCopyNotAttachable(Exception):
     """A kept copy stays on the agents that already had it."""
 
@@ -117,6 +147,18 @@ class SkillUsage:
     own_agents: int = 0
     others_agents: int = 0
     others_people: int = 0
+    # Rooms the skill is attached to, whoever can see them.
+    rooms: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RoomAttachment:
+    """A skill on a room: who put it there and when."""
+
+    room_id: str
+    skill: Skill
+    attached_by: str | None
+    attached_at: datetime
 
 
 @dataclass(slots=True)
@@ -405,10 +447,11 @@ class SkillStore:
         return True
 
     async def agents_with_hidden_skills(self, session: AsyncSession) -> list[str]:
-        """The agents with at least one attachment that sharing off hides:
-        a skill their owner doesn't own, or a kept copy."""
+        """The agents that sharing off takes a skill from: one attached to
+        them, or on a room they are in, that their owner doesn't own, or a
+        kept copy."""
         tenant_id = require_tenant_id()
-        rows = await session.execute(
+        attached = (
             select(agent_skills.c.agent_id)
             .join(Skill, Skill.id == agent_skills.c.skill_id)
             .join(Agent, Agent.id == agent_skills.c.agent_id)
@@ -418,10 +461,25 @@ class SkillStore:
                 Agent.tenant_id == tenant_id,
                 ~_usable_with_sharing_off(),
             )
-            .distinct()
-            .order_by(agent_skills.c.agent_id.asc())
         )
-        return [row[0] for row in rows.all()]
+        in_rooms = (
+            select(room_agents.c.agent_id)
+            .join(
+                room_user_skills,
+                room_user_skills.c.room_id == room_agents.c.room_id,
+            )
+            .join(Skill, Skill.id == room_user_skills.c.skill_id)
+            .join(Agent, Agent.id == room_agents.c.agent_id)
+            .where(
+                room_agents.c.tenant_id == tenant_id,
+                room_user_skills.c.tenant_id == tenant_id,
+                Skill.tenant_id == tenant_id,
+                Agent.tenant_id == tenant_id,
+                ~_usable_with_sharing_off(),
+            )
+        )
+        rows = await session.execute(attached.union(in_rooms))
+        return sorted(row[0] for row in rows.all())
 
     async def list_hidden_shared(
         self, session: AsyncSession, user_id: str
@@ -921,8 +979,9 @@ class SkillStore:
         Each of their skills is locked, in id order, other people whose agents
         use it keep a copy (``keep_copies_for_others``), and it is made
         private. Their own kept copies of other people's skills are left
-        alone. Returns the agents to restart, which is none unless a kept copy
-        had to take another short name.
+        alone. Returns the agents to restart: those in rooms the skills are
+        on, and an attached one only when a kept copy had to take another
+        short name.
         """
         tenant_id = require_tenant_id()
         rows = await session.execute(
@@ -937,7 +996,10 @@ class SkillStore:
             .execution_options(populate_existing=True)
         )
         restart: list[str] = []
-        for skill in rows.scalars().all():
+        skills = list(rows.scalars().all())
+        # Other people's agents in the rooms these are on lose them.
+        restart.extend(await self.agents_in_rooms_with(session, [s.id for s in skills]))
+        for skill in skills:
             kept = await self.keep_copies_for_others(session, skill, reason)
             restart.extend(kept.restart_agent_ids)
             if skill.read_visibility != "private":
@@ -1586,6 +1648,7 @@ class SkillStore:
         *,
         sharing_on: bool,
         skip_invalid: bool = True,
+        order: dict[str, list[str]] | None = None,
     ) -> dict[str, list[SkillBundle]]:
         """Batch-load Library skill bundles attached to any of ``agent_ids``.
 
@@ -1601,7 +1664,8 @@ class SkillStore:
         When ``skip_invalid`` is True (the default, used by controller
         assignments and ``read_skill``), an unreadable or non-text skill is
         logged and skipped so one bad skill cannot stall other skills or other
-        agents on the same controller.
+        agents on the same controller. ``order`` collects, by agent, every
+        attached slug, skipped or not, in the order delivered.
         """
         if not agent_ids:
             return {}
@@ -1620,11 +1684,35 @@ class SkillStore:
         )
         if not sharing_on:
             stmt = stmt.where(_usable_with_sharing_off())
-        rows = await session.execute(stmt)
-        pairs = list(rows.all())
-        if not pairs:
-            return {}
+        attached = (await session.execute(stmt)).all()
+        if order is not None:
+            # Every attached slug, skipped or not, in the order delivered.
+            for agent_id, _owner_id, skill in attached:
+                order.setdefault(agent_id, []).append(skill.slug)
+        grouped: dict[str, list[SkillBundle]] = {}
+        for agent_id, bundle in await self._bundles_as_delivered(
+            session,
+            [(agent_id, owner_id, skill) for agent_id, owner_id, skill in attached],
+            skip_invalid=skip_invalid,
+        ):
+            grouped.setdefault(agent_id, []).append(bundle)
+        return grouped
 
+    async def _bundles_as_delivered(
+        self,
+        session: AsyncSession,
+        pairs: Sequence[tuple[_K, str | None, Skill]],
+        *,
+        skip_invalid: bool,
+    ) -> list[tuple[_K, SkillBundle]]:
+        """Each ``(key, receiving owner, skill)`` with the skill's bundle as an
+        agent of that owner receives it, in the order given: decoded once per
+        skill, and with its header cut down for an owner who didn't write it
+        (``frontmatter_for_others``). With ``skip_invalid`` an unreadable skill
+        is logged and left out rather than raised."""
+        if not pairs:
+            return []
+        tenant_id = require_tenant_id()
         skill_ids = list(dict.fromkeys(skill.id for _, _, skill in pairs))
         manifest_rows = await session.execute(
             select(SkillFile)
@@ -1642,9 +1730,9 @@ class SkillStore:
 
         blobs = await self._blobs.get_blobs(session, all_hashes)
         bundle_by_id: dict[str, SkillBundle | None] = {}
-        grouped: dict[str, list[SkillBundle]] = {}
+        delivered: list[tuple[_K, SkillBundle]] = []
         limited: dict[str, SkillBundle | None] = {}
-        for agent_id, agent_owner_id, skill in pairs:
+        for key, agent_owner_id, skill in pairs:
             if skill.id not in bundle_by_id:
                 try:
                     bundle_by_id[skill.id] = _decode_bundle(
@@ -1690,8 +1778,412 @@ class SkillStore:
                 if limited_bundle is None:
                     continue
                 bundle = limited_bundle
-            grouped.setdefault(agent_id, []).append(bundle)
-        return grouped
+            delivered.append((key, bundle))
+        return delivered
+
+    # ── Skills on rooms ───────────────────────────────────────────────────
+
+    async def attach_to_room(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        skill_id: str,
+        attached_by: str | None,
+    ) -> bool:
+        """Put ``skill_id`` on the room. False when it was already there.
+
+        Checks nothing: who may, the same-name rule and the room's limit are
+        the caller's (`skills_service.attach_skill_to_room`), under its locks.
+        """
+        added = await session.execute(
+            pg_insert(room_user_skills)
+            .values(
+                tenant_id=require_tenant_id(),
+                room_id=room_id,
+                skill_id=skill_id,
+                attached_by=attached_by,
+            )
+            .on_conflict_do_nothing()
+            .returning(room_user_skills.c.skill_id)
+        )
+        return added.first() is not None
+
+    async def detach_from_room(
+        self, session: AsyncSession, room_id: str, skill_id: str
+    ) -> bool:
+        """Take ``skill_id`` off the room. False when it wasn't on it."""
+        removed = await session.execute(
+            delete(room_user_skills)
+            .where(
+                room_user_skills.c.tenant_id == require_tenant_id(),
+                room_user_skills.c.room_id == room_id,
+                room_user_skills.c.skill_id == skill_id,
+            )
+            .returning(room_user_skills.c.skill_id)
+        )
+        return removed.first() is not None
+
+    async def list_room_attachments(
+        self, session: AsyncSession, room_ids: Collection[str]
+    ) -> list[RoomAttachment]:
+        """Every skill on any of ``room_ids``, in attachment order (earliest
+        first, then skill id), whoever may use it: filtering is the reader's."""
+        if not room_ids:
+            return []
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(
+                room_user_skills.c.room_id,
+                Skill,
+                room_user_skills.c.attached_by,
+                room_user_skills.c.attached_at,
+            )
+            .join(Skill, Skill.id == room_user_skills.c.skill_id)
+            .where(
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.room_id.in_(list(room_ids)),
+                Skill.tenant_id == tenant_id,
+            )
+            .order_by(
+                room_user_skills.c.attached_at.asc(), room_user_skills.c.skill_id.asc()
+            )
+        )
+        return [
+            RoomAttachment(
+                room_id=room_id,
+                skill=skill,
+                attached_by=attached_by,
+                attached_at=attached_at,
+            )
+            for room_id, skill, attached_by, attached_at in rows.all()
+        ]
+
+    async def room_has_skills(self, session: AsyncSession, room_id: str) -> bool:
+        tenant_id = require_tenant_id()
+        found = await session.execute(
+            select(room_user_skills.c.skill_id)
+            .where(
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.room_id == room_id,
+            )
+            .limit(1)
+        )
+        return found.first() is not None
+
+    async def room_ids_of_skill(
+        self, session: AsyncSession, skill_id: str
+    ) -> list[str]:
+        """The rooms ``skill_id`` is on, whoever can see them."""
+        rows = await session.execute(
+            select(room_user_skills.c.room_id)
+            .where(
+                room_user_skills.c.tenant_id == require_tenant_id(),
+                room_user_skills.c.skill_id == skill_id,
+            )
+            .order_by(room_user_skills.c.room_id.asc())
+        )
+        return [row[0] for row in rows.all()]
+
+    async def room_counts(
+        self, session: AsyncSession, skill_ids: Collection[str]
+    ) -> list[tuple[str, int]]:
+        """How many rooms each of ``skill_ids`` is on; a skill on none is absent."""
+        if not skill_ids:
+            return []
+        rows = await session.execute(
+            select(room_user_skills.c.skill_id, func.count())
+            .where(
+                room_user_skills.c.tenant_id == require_tenant_id(),
+                room_user_skills.c.skill_id.in_(list(skill_ids)),
+            )
+            .group_by(room_user_skills.c.skill_id)
+        )
+        return [(skill_id, int(count)) for skill_id, count in rows.all()]
+
+    async def agents_receiving(
+        self, session: AsyncSession, skill_ids: Collection[str]
+    ) -> list[str]:
+        """Every agent that has any of ``skill_ids``, attached to it or on a
+        room it is in, whether or not its owner may use it now: the agents
+        whose delivery can change when one of these skills does. Collect it
+        before a delete, which takes the attachments with it."""
+        if not skill_ids:
+            return []
+        tenant_id = require_tenant_id()
+        ids = list(skill_ids)
+        attached = select(agent_skills.c.agent_id).where(
+            agent_skills.c.tenant_id == tenant_id,
+            agent_skills.c.skill_id.in_(ids),
+        )
+        in_rooms = (
+            select(room_agents.c.agent_id)
+            .join(
+                room_user_skills,
+                room_user_skills.c.room_id == room_agents.c.room_id,
+            )
+            .where(
+                room_agents.c.tenant_id == tenant_id,
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.skill_id.in_(ids),
+            )
+        )
+        rows = await session.execute(attached.union(in_rooms))
+        return sorted(row[0] for row in rows.all())
+
+    async def usable_attachments_by_agent(
+        self, session: AsyncSession, agent_ids: Collection[str], *, sharing_on: bool
+    ) -> dict[str, list[tuple[str, str]]]:
+        """``(skill id, short name)`` of the Library skills attached to each
+        agent that it is delivered (with sharing off, only its owner's own),
+        ordered by short name as its assignment orders them."""
+        if not agent_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        stmt = (
+            select(agent_skills.c.agent_id, Skill.id, Skill.slug)
+            .join(Skill, Skill.id == agent_skills.c.skill_id)
+            .join(Agent, Agent.id == agent_skills.c.agent_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(list(agent_ids)),
+                Skill.tenant_id == tenant_id,
+                Agent.tenant_id == tenant_id,
+            )
+            .order_by(Skill.slug.asc())
+        )
+        if not sharing_on:
+            stmt = stmt.where(_usable_with_sharing_off())
+        result: dict[str, list[tuple[str, str]]] = {}
+        for agent_id, skill_id, slug in (await session.execute(stmt)).all():
+            result.setdefault(agent_id, []).append((skill_id, slug))
+        return result
+
+    async def agents_in_rooms_with(
+        self, session: AsyncSession, skill_ids: Collection[str]
+    ) -> list[str]:
+        """The agents in a room any of ``skill_ids`` is on: whose rooms'
+        skills change when one of these is shared, unshared or goes."""
+        if not skill_ids:
+            return []
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(room_agents.c.agent_id)
+            .join(
+                room_user_skills,
+                room_user_skills.c.room_id == room_agents.c.room_id,
+            )
+            .where(
+                room_agents.c.tenant_id == tenant_id,
+                room_user_skills.c.tenant_id == tenant_id,
+                room_user_skills.c.skill_id.in_(list(skill_ids)),
+            )
+            .distinct()
+        )
+        return sorted(row[0] for row in rows.all())
+
+    async def room_bundles_for_agents(
+        self,
+        session: AsyncSession,
+        agent_ids: Collection[str],
+        *,
+        sharing_on: bool,
+        skip_invalid: bool = True,
+        with_content: bool = True,
+    ) -> dict[str, list[RoomAttachments]]:
+        """Each agent's active rooms that have skills, with when it last used
+        each (its last connect, else the room's making) and those skills as
+        the agent would receive them, for `room_skills.resolve_room_skills`.
+
+        A skill the agent's owner may use comes with its bundle, header cut
+        down for an owner who didn't write it, exactly as for the agent's own
+        attachments; one they may not use comes without (`wire` None), so the
+        resolver can say why it isn't sent without its content being read.
+        An unreadable skill is left out when ``skip_invalid``.
+        """
+        if not agent_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(
+                room_agents.c.agent_id,
+                Agent.owner_id,
+                Room.id,
+                func.coalesce(room_agents.c.last_connected_at, Room.created_at),
+            )
+            .join(Agent, Agent.id == room_agents.c.agent_id)
+            .join(Room, Room.id == room_agents.c.room_id)
+            .where(
+                room_agents.c.tenant_id == tenant_id,
+                room_agents.c.agent_id.in_(list(agent_ids)),
+                Agent.tenant_id == tenant_id,
+                Room.tenant_id == tenant_id,
+                # An archived room delivers nothing, and doesn't count.
+                Room.archived_at.is_(None),
+            )
+        )
+        memberships = rows.all()
+        attachments = await self.list_room_attachments(
+            session, {room_id for _, _, room_id, _ in memberships}
+        )
+        if not attachments:
+            return {}
+        by_room: dict[str, list[RoomAttachment]] = {}
+        for attachment in attachments:
+            by_room.setdefault(attachment.room_id, []).append(attachment)
+        wanted: list[tuple[tuple[str, str, str], str | None, Skill]] = []
+        for agent_id, owner_id, room_id, _created in memberships:
+            for attachment in by_room.get(room_id, ()):
+                if owner_id is not None and can_read_skill(
+                    attachment.skill, owner_id, sharing_on=sharing_on
+                ):
+                    wanted.append(
+                        (
+                            (agent_id, room_id, attachment.skill.id),
+                            owner_id,
+                            attachment.skill,
+                        )
+                    )
+        bundles = (
+            {
+                key: bundle
+                for key, bundle in await self._bundles_as_delivered(
+                    session, wanted, skip_invalid=skip_invalid
+                )
+            }
+            if with_content
+            else {}
+        )
+        result: dict[str, list[RoomAttachments]] = {}
+        for agent_id, owner_id, room_id, used_at in sorted(
+            memberships, key=lambda row: (row[0], row[2])
+        ):
+            room_skills: list[RoomSkill] = []
+            for attachment in by_room.get(room_id, ()):
+                skill = attachment.skill
+                readable = owner_id is not None and can_read_skill(
+                    skill, owner_id, sharing_on=sharing_on
+                )
+                bundle = bundles.get((agent_id, room_id, skill.id))
+                # A readable skill whose bundle the loader left out (logged
+                # there) comes without one: `skill_unavailable`.
+                room_skills.append(
+                    RoomSkill(
+                        skill_id=skill.id,
+                        name=skill.slug,
+                        owner_id=skill.owner_id,
+                        read_visibility=skill.read_visibility,
+                        kept_from_skill_id=skill.kept_from_skill_id,
+                        attached_at=attachment.attached_at,
+                        wire=(
+                            # Without content: a stand-in that says only that
+                            # it is the owner's to use.
+                            {"name": skill.slug}
+                            if readable and not with_content
+                            else bundle_wire(bundle)
+                            if readable and bundle is not None
+                            else None
+                        ),
+                    )
+                )
+            if room_skills:
+                result.setdefault(agent_id, []).append(
+                    RoomAttachments(
+                        room_id=room_id, used_at=used_at, skills=room_skills
+                    )
+                )
+        return result
+
+    async def room_wires(
+        self,
+        session: AsyncSession,
+        wanted: Sequence[tuple[_K, str | None, str]],
+    ) -> dict[_K, dict[str, Any] | None]:
+        """Each ``(key, receiving owner, skill id)`` with the skill as an agent
+        of that owner receives it (`bundle_wire`), reading only those skills'
+        files: for the room skills decided to be sent. None for one the server
+        can't load (logged where it was read), or that no longer exists."""
+        if not wanted:
+            return {}
+        tenant_id = require_tenant_id()
+        skills = {
+            skill.id: skill
+            for skill in (
+                await session.execute(
+                    select(Skill).where(
+                        Skill.tenant_id == tenant_id,
+                        Skill.id.in_(list({skill_id for _, _, skill_id in wanted})),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        bundles = dict(
+            await self._bundles_as_delivered(
+                session,
+                [
+                    (key, owner_id, skills[skill_id])
+                    for key, owner_id, skill_id in wanted
+                    if skill_id in skills
+                ],
+                skip_invalid=True,
+            )
+        )
+        return {
+            key: bundle_wire(bundles[key]) if key in bundles else None
+            for key, _, _ in wanted
+        }
+
+    async def piece_digest_keys(
+        self,
+        session: AsyncSession,
+        wanted: Sequence[tuple[_K, str | None, str]],
+    ) -> dict[_K, PieceDigestKey]:
+        """Each ``(key, receiving owner, skill id)`` with what the skill's
+        digest for an agent of that owner depends on (`piece_digests`), from
+        its row and its files' manifest: no file is read. A skill that no
+        longer exists is left out."""
+        if not wanted:
+            return {}
+        tenant_id = require_tenant_id()
+        ids = list({skill_id for _, _, skill_id in wanted})
+        skills = {
+            skill.id: skill
+            for skill in (
+                await session.execute(
+                    select(Skill).where(Skill.tenant_id == tenant_id, Skill.id.in_(ids))
+                )
+            )
+            .scalars()
+            .all()
+        }
+        files: dict[str, list[tuple[str, str]]] = {}
+        for skill_id, path, sha in (
+            await session.execute(
+                select(
+                    SkillFile.skill_id, SkillFile.path, SkillFile.content_sha256
+                ).where(SkillFile.tenant_id == tenant_id, SkillFile.skill_id.in_(ids))
+            )
+        ).all():
+            files.setdefault(skill_id, []).append((path, sha))
+        content = {
+            skill.id: piece_digests.content_key(
+                skill.slug, skill.title, skill.description, files.get(skill.id, [])
+            )
+            for skill in skills.values()
+        }
+        return {
+            key: piece_digests.key(
+                skill_id,
+                content[skill_id],
+                "others"
+                if skills[skill_id].is_kept_copy
+                or skills[skill_id].owner_id != owner_id
+                else "author",
+            )
+            for key, owner_id, skill_id in wanted
+            if skill_id in skills
+        }
 
     async def list_skill_agents(
         self, session: AsyncSession, skill_id: str
@@ -1756,7 +2248,7 @@ class SkillStore:
             )
             .group_by(agent_skills.c.skill_id)
         )
-        return {
+        usage = {
             row[0]: SkillUsage(
                 own_agents=int(row[1]),
                 others_agents=int(row[2]),
@@ -1764,6 +2256,9 @@ class SkillStore:
             )
             for row in result.all()
         }
+        for skill_id, rooms in await self.room_counts(session, skill_ids):
+            usage.setdefault(skill_id, SkillUsage()).rooms = rooms
+        return usage
 
     async def skills_with_scripts(
         self, session: AsyncSession, skill_ids: list[str]
@@ -1799,6 +2294,35 @@ class SkillStore:
             .group_by(SkillFile.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}
+
+    async def attached_bytes_by_agent(
+        self, session: AsyncSession, agent_ids: list[str], *, sharing_on: bool
+    ) -> dict[str, int]:
+        """Per agent, stored bytes of every file of every Library skill
+        attached to it (with ``sharing_on`` False, only those its owner may
+        use with sharing off, as `list_agent_skills`), not capped at the skill
+        limit, in one statement; an agent with none attached is left out."""
+        if not agent_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        stmt = (
+            select(agent_skills.c.agent_id, func.sum(SkillFile.size_bytes))
+            .join(Skill, Skill.id == agent_skills.c.skill_id)
+            .join(SkillFile, SkillFile.skill_id == Skill.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+                Skill.tenant_id == tenant_id,
+                SkillFile.tenant_id == tenant_id,
+            )
+            .group_by(agent_skills.c.agent_id)
+        )
+        if not sharing_on:
+            stmt = stmt.join(Agent, Agent.id == agent_skills.c.agent_id).where(
+                Agent.tenant_id == tenant_id, _usable_with_sharing_off()
+            )
+        result = await session.execute(stmt)
+        return {str(agent_id): int(total or 0) for agent_id, total in result.all()}
 
     async def main_contents(
         self, session: AsyncSession, skill_ids: list[str]

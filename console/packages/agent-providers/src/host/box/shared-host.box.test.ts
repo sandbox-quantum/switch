@@ -368,6 +368,7 @@ async function start(
       },
       ...(opts.rooms ? { roomConnection: { connectionId: 'controller' } } : {}),
       importHistory: continuing !== undefined,
+      compactAtTokens: null,
       parent: channel,
       parkAfterMs: opts.parkAfterMs ?? null,
       instructions: opts.instructions ?? null,

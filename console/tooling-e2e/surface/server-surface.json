@@ -7,6 +7,7 @@
     "assume_role",
     "attach_reference_to_room",
     "attach_skill",
+    "attach_skill_to_room",
     "connect_to_room",
     "create_agent",
     "create_reference",
@@ -21,6 +22,7 @@
     "delete_room_schedule",
     "delete_template",
     "detach_skill",
+    "detach_skill_from_room",
     "edit_role",
     "get_advanced_config",
     "get_agent_detail",
@@ -291,6 +293,13 @@
       ]
     },
     {
+      "route": "DELETE /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
       "auth": "session",
       "flags": [
@@ -366,6 +375,13 @@
       "route": "DELETE /gateway/rooms/{room_id}/schedules/{schedule_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "DELETE /gateway/rooms/{room_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/service-connections/{service}",
@@ -496,6 +512,13 @@
       "route": "GET /gateway/agents/{agent_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/agents/{agent_id}/room-skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/agents/{agent_id}/service-grants",
@@ -996,6 +1019,13 @@
       ]
     },
     {
+      "route": "GET /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "GET /gateway/plugins/{slug}/manifest",
       "auth": "session",
       "flags": [
@@ -1140,6 +1170,13 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/rooms/{room_id}/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/rooms/{room_id}/yaml",
       "auth": "session",
       "flags": []
@@ -1242,6 +1279,13 @@
     },
     {
       "route": "GET /gateway/skills/{skill_id}/removal-preview",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}/room-candidates",
       "auth": "session",
       "flags": [
         "skills"
@@ -1434,6 +1478,13 @@
       "route": "PATCH /gateway/packages/{package_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PATCH /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
     },
     {
       "route": "PATCH /gateway/references/reference-types/{type}",
@@ -2236,6 +2287,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/rooms/{room_id}/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "POST /gateway/rooms/{room_id}/sync-name",
       "auth": "session",
       "flags": []
@@ -2599,6 +2657,20 @@
     },
     {
       "route": "PUT /gateway/plugins/{slug}",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "PUT /gateway/plugins/{slug}/setup",
       "auth": "session",
       "flags": [
         "plugins"

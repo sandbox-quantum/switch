@@ -162,6 +162,7 @@ EXPORTED: dict[str, Scope] = {
     "room_documents": "workspace",
     "room_packages": "workspace",
     "room_references": "workspace",
+    "room_user_skills": "workspace",
     "room_items": "workspace",
     "room_skills": "workspace",
     "clients": "workspace",
@@ -213,6 +214,7 @@ EXPORTED: dict[str, Scope] = {
     # The packages of plug-ins Switch hosts and the items it keeps for them:
     # each version, its files, and the files' bytes (base64 in the row).
     "plugin_versions": "workspace",
+    "plugin_looks": "workspace",
     "plugin_files": "workspace",
     "plugin_blobs": "workspace",
     "service_grants": "workspace",
