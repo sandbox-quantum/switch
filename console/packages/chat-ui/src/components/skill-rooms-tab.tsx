@@ -45,9 +45,10 @@ export type SkillRoomsSkill = {
 const attachable = (candidates: readonly SkillRoomCandidate[]) =>
   candidates.filter((room) => !room.already_attached);
 
-function useCandidates(host: SkillRoomsHost, skillId: string, enabled: boolean) {
+function useCandidates(host: SkillRoomsHost, skill: SkillRoomsSkill, enabled: boolean) {
   return useQuery({
-    queryKey: ['skill-room-candidates', host.scope, skillId],
+    // By slug too: which rooms have a skill of its short name changes with it.
+    queryKey: ['skill-room-candidates', host.scope, skill.id, skill.slug],
     queryFn: () => host.candidates(),
     enabled,
     // A failure says so at once, with Retry, rather than after the app's
@@ -81,7 +82,7 @@ export function useSkillRoomsTab({
   /** After an attach or a removal: refetch the skill. */
   onChanged: () => void;
 }): { count: number; content: ReactNode; action: ReactNode | null } | undefined {
-  const candidates = useCandidates(host, skill.id, enabled && rooms !== undefined);
+  const candidates = useCandidates(host, skill, enabled && rooms !== undefined);
   const [picking, setPicking] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

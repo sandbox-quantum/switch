@@ -257,6 +257,29 @@ describe('the skill page’s Rooms tab', () => {
     await waitFor(() => expect(dialog.getByRole('button', { name: 'Attach' })).toBeDisabled());
   });
 
+  it('asks again which rooms it can go on once its short name changes', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const candidates = vi.fn(() => Promise.resolve([candidate({})]));
+    const host: SkillRoomsHost = {
+      scope: 'ws',
+      candidates,
+      attach: vi.fn(() => Promise.resolve()),
+      detach: vi.fn(() => Promise.resolve()),
+      openRoom: vi.fn(),
+      describe: (_cause, fallback) => fallback,
+    };
+    const view = (skill: SkillRoomsSkill) => (
+      <QueryClientProvider client={client}>
+        <Page rooms={[]} host={host} skill={skill} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(SKILL));
+    await waitFor(() => expect(candidates).toHaveBeenCalledTimes(1));
+    // A room's "same short name" depends on the slug: renamed, it is read again.
+    rerender(view({ ...SKILL, slug: 'post-incident' }));
+    await waitFor(() => expect(candidates).toHaveBeenCalledTimes(2));
+  });
+
   it('says when the rooms it could go on can’t be loaded, and tries again', async () => {
     const candidates = vi
       .fn()

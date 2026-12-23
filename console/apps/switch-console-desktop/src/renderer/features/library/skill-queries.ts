@@ -63,6 +63,11 @@ export async function invalidateSkills(queryClient: QueryClient, workspaceId: st
     queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: ['agent-room-skills', workspaceId] }),
+    // A room's Skills section, the rooms a skill can go on (which depend on
+    // its short name) and a room's attach picker.
+    queryClient.invalidateQueries({ queryKey: ['room-skills', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: ['skill-room-candidates', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: ['room-skill-library', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: skillSharingKey(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }),
   ]);

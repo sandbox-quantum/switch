@@ -17,6 +17,7 @@ import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { MarkdownRenderer } from '@renderer/lib/ui/markdown-renderer';
 import type { RemoteRoomDetail } from '@shared/core/switch-servers/switch-servers';
+import { invalidateSkills } from '../library/skill-queries';
 import { roomTitle } from './room-labels';
 import { roomDetailKey } from './room-participants';
 
@@ -141,8 +142,17 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
     Markdown: CompactMarkdown,
     roomSkills: {
       list: () => rpc.workspaces.listRoomSkills({ workspaceId, roomId }),
-      attach: (skillId) => rpc.workspaces.attachRoomSkill({ workspaceId, roomId, skillId }),
-      detach: (skillId) => rpc.workspaces.detachRoomSkill({ workspaceId, roomId, skillId }),
+      // The skill's page, the Library's counts and agents' room skills change
+      // with it, not just this room's list.
+      attach: async (skillId) => {
+        const attached = await rpc.workspaces.attachRoomSkill({ workspaceId, roomId, skillId });
+        void invalidateSkills(queryClient, workspaceId);
+        return attached;
+      },
+      detach: async (skillId) => {
+        await rpc.workspaces.detachRoomSkill({ workspaceId, roomId, skillId });
+        void invalidateSkills(queryClient, workspaceId);
+      },
       library: async () => {
         const viewerId =
           libraryServerId !== null
