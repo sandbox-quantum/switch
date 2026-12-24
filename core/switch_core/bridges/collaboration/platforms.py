@@ -53,6 +53,10 @@ from switch_core.bridges.collaboration.webex.adapter import (
     WebexAdapter,
     WebexConnectionConfig,
 )
+from switch_core.bridges.collaboration.webhook.adapter import (
+    WebhookAdapter,
+    WebhookConnectionConfig,
+)
 from switch_core.bridges.collaboration.whatsapp.adapter import (
     WhatsAppAdapter,
     WhatsAppConnectionConfig,
@@ -122,6 +126,9 @@ PLATFORMS: tuple[PlatformRegistration, ...] = (
         _ADDITIONAL,
     ),
     PlatformRegistration("webex", WebexAdapter, WebexConnectionConfig, _ADDITIONAL),
+    PlatformRegistration(
+        "webhook", WebhookAdapter, WebhookConnectionConfig, _ADDITIONAL
+    ),
 )
 
 
