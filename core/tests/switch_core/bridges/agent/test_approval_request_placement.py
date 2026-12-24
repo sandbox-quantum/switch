@@ -124,7 +124,11 @@ async def _world(
             session.add(account)
             await session.flush()
             session.add(
-                ExternalUserClaim(external_user_id=account.id, user_id=world.owner.id)
+                ExternalUserClaim(
+                    external_user_id=account.id,
+                    user_id=world.owner.id,
+                    verified_at=datetime.now(UTC),
+                )
             )
             bridge_id = bridge.id
         world.room = Room(

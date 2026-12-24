@@ -121,7 +121,13 @@ async def _bridged_with_claim(
         )
         session.add(account)
         await session.flush()
-        session.add(ExternalUserClaim(external_user_id=account.id, user_id=owner_id))
+        session.add(
+            ExternalUserClaim(
+                external_user_id=account.id,
+                user_id=owner_id,
+                verified_at=datetime.now(UTC),
+            )
+        )
         await session.execute(
             update(Room).where(Room.id == room_id).values(bridge_id=bridge.id)
         )
