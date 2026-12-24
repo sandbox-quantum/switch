@@ -1322,7 +1322,7 @@ class TestDispatchMessages:
 
         assert heard.app_joins[0].channel_name == "Ops"
         assert heard.agent_joins[0].agent_name == "builder"
-        assert heard.agent_joins[0].adder_unknown is False
+        assert heard.agent_joins[0].adder_unknown is True
         assert heard.user_joins[0].external_user_id == "u-1"
         assert heard.user_joins[0].external_username == "ada"
 

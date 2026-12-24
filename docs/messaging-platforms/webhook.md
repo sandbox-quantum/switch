@@ -220,7 +220,7 @@ default `channel_public`) and `channel_name` (optional).
 | `command` | channel fields, `sender_id`, `sender_name`, `command`, `args`, optional `message_id`, `thread_root_id` |
 | `interaction` | `channel_id`, `sender_id`, `sender_name`, `action_id`, `value`, `message_id` (the card or status pressed), optional `thread_root_id` |
 | `channel.joined` | channel fields. Your app has a new channel; Switch makes its room. |
-| `agent.joined` | channel fields, `agent_name` |
+| `agent.joined` | channel fields, `agent_name`. The event doesn't say who added the agent, so the room takes it in only if anyone may address it; otherwise the room gets an Invite button. A channel with no room yet ignores it: send `channel.joined` first. |
 | `user.joined` | channel fields, `user_id`, `user_name` |
 
 `sender_id` is your app's stable id for the person. Switch files a person under

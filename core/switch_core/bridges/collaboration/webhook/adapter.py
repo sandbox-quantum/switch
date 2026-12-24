@@ -536,9 +536,8 @@ class WebhookAdapter(PlatformAdapter):
                     channel_id=event.channel_id,
                     channel_type=event.channel_type,
                     agent_name=event.agent_name,
-                    # The integrator's signed event names no adder, and it is the
-                    # one authority here: the room is made as for any other add.
-                    adder_unknown=False,
+                    # The event doesn't say who added the agent.
+                    adder_unknown=True,
                     channel_name=event.channel_name,
                 )
             )
