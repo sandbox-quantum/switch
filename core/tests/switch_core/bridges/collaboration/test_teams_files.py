@@ -609,6 +609,11 @@ def test_an_address_off_the_bot_connector_is_refused_before_the_token_goes(
         "https://graph.microsoft.com/beta/teams/t/channels/c/messages/1/hostedContents/h/$value",
         _hosted("1700", "h") + "?x=1",
         f"https://graph.microsoft.com/v1.0/teams/{_TEAM}/channels/../messages/1/hostedContents/h/$value",
+        f"https://graph.microsoft.com/v1.0/teams/{_TEAM}/channels/%2e%2e/messages/1/hostedContents/h/$value",
+        f"https://graph.microsoft.com/v1.0/teams/{_TEAM}/channels/%2e/messages/1/hostedContents/h/$value",
+        "https://graph.microsoft.com/v1.0/chats/msg_chat/messages/msg_id/hostedContents/..%2f..%2f..%2fusers%2ftarget_user@tenant.com%2fphoto%2f/$value",
+        "https://graph.microsoft.com/v1.0/chats/msg_chat/messages/msg_id/hostedContents/..%5c..%5cusers%5ctarget_user@tenant.com%5cphoto/$value",
+        "https://graph.microsoft.com/v1.0/chats/msg_chat/messages/msg_id/hostedContents/%252e%252e%252fusers/$value",
     ],
 )
 def test_graph_is_only_asked_for_an_images_bytes(source: str) -> None:
