@@ -17,7 +17,8 @@ export type AgentSessionsCall = { method: string; path: string; body: unknown };
  * `state.refusesDelivery` one saying how a message sent mid-turn was delivered,
  * and `state.refusesStatusLine` one carrying a step's description, or a turn's
  * token count or background work, and `state.refusesTool` one carrying the
- * name of the tool a call invoked.
+ * name of the tool a call invoked, and `state.refusesCancelled` does the same
+ * for a turn row that says `cancelled`.
  * `state.startUnknown` answers a session start report with a bare 404, as a
  * server that predates that route does, and `state.startRefused` refuses one
  * with 422.
@@ -31,6 +32,7 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
     refusesUsage: false,
     refusesSubagent: false,
     refusesDelivery: false,
+    refusesCancelled: false,
     refusesStatusLine: false,
     refusesTool: false,
     refusesTargetRoom: false,
@@ -87,6 +89,8 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
         );
       if (state.refusesUsage && 'usage' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+      if (state.refusesCancelled && body.status === 'cancelled')
+        return Response.json({ detail: [{ type: 'literal_error' }] }, { status: 422 });
       return Response.json({ recorded: true });
     }
     return Response.json({});

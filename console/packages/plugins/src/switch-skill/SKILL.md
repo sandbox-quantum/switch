@@ -2140,6 +2140,12 @@ is meant to start the conversation fresh, so do not read back its history. A
 compaction there still queues the follow-up.
 Failed or unknown controls do not queue a success announcement.
 
+A person can also withdraw a message still queued behind your current turn with
+`!cancel @you <turn id>`, the command their chat copies from that message. Only the
+sender of the message can, and only before you start it: the host drops the turn
+unrun, so you never see it, and the message stays in the room's history. Once a turn
+has started, only `!interrupt` stops it.
+
 `!usage @agent` (or `!usage` for every agent in the room) is answered by
 Switch in the agent's name, from what its session reported, without
 reaching the session: how full its context was after its last turn, when it

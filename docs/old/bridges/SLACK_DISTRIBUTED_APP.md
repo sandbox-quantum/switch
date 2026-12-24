@@ -126,6 +126,7 @@ auto-route is turned on there.
             { "command": "/switch-compact", "url": "https://HOST/messaging/slack/commands", "description": "Compact an agent's context", "usage_hint": "<target>", "should_escape": true },
             { "command": "/switch-compact-all-agents", "url": "https://HOST/messaging/slack/commands", "description": "Compact every agent's context here", "should_escape": false },
             { "command": "/switch-interrupt", "url": "https://HOST/messaging/slack/commands", "description": "Stop an agent's current turn", "usage_hint": "<target>", "should_escape": true },
+            { "command": "/switch-cancel", "url": "https://HOST/messaging/slack/commands", "description": "Withdraw a queued message", "usage_hint": "<target> <turn>", "should_escape": true },
             { "command": "/switch-interrupt-all-agents", "url": "https://HOST/messaging/slack/commands", "description": "Stop every agent's current turn here", "should_escape": false },
             { "command": "/switch-list-agents", "url": "https://HOST/messaging/slack/commands", "description": "List the agents here", "should_escape": false },
             { "command": "/switch-agents-status", "url": "https://HOST/messaging/slack/commands", "description": "Show each agent's status", "should_escape": false },

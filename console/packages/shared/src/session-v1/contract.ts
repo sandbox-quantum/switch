@@ -138,7 +138,7 @@ export type HostBody =
   | {
       type: 'turn.upsert';
       turnId: Id;
-      status: 'queued' | 'running' | 'completed' | 'interrupted' | 'error';
+      status: 'queued' | 'running' | 'completed' | 'interrupted' | 'error' | 'cancelled';
       commandId: Id | null;
       /**
        * Tokens the agent has written so far in this turn, where the provider
@@ -196,6 +196,8 @@ export type CommandBody =
       answer: { kind: 'approval'; optionId: Id } | { kind: 'questions'; answers: Answer[] };
     }
   | { type: 'turn.interrupt'; turnId: Id }
+  /** Withdraw a turn still queued, before the host takes it up. */
+  | { type: 'turn.cancel'; turnId: Id }
   | { type: 'session.stop' }
   | { type: 'session.reset' }
   | { type: 'session.compact' }
