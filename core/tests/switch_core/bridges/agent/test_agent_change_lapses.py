@@ -1,5 +1,6 @@
 """The lapse sweep: a change an agent asked for that nobody answered in time is
-announced as expired, once, under its notice, from requests kept in Postgres."""
+announced as expired, once, in its notice's thread (under the notice, for one
+at the room's root), from requests kept in Postgres."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from switch_core.db.models import TENANT_ZERO_ID, PendingAgentRequest, Room
 from switch_core.db.stores.room_store import RoomStore
 
 
-def _request(nonce: str = "n-1") -> ChangeRequest:
+def _request(nonce: str = "n-1", thread_root_id: str | None = None) -> ChangeRequest:
     return ChangeRequest(
         requested_by_id="agent-planner",
         requested_by="planner",
@@ -41,6 +42,7 @@ def _request(nonce: str = "n-1") -> ChangeRequest:
         summary=("bypass mode on",),
         before={},
         nonce=nonce,
+        thread_root_id=thread_root_id,
     )
 
 
@@ -90,12 +92,15 @@ async def _room(session_factory: async_sessionmaker[AsyncSession]) -> str:
 
 
 async def _held_and_lapsed(
-    session_factory: async_sessionmaker[AsyncSession], room_id: str
+    session_factory: async_sessionmaker[AsyncSession],
+    room_id: str,
+    thread_root_id: str | None = None,
 ) -> ChangeRequest:
-    """A change held, with its notice posted, by a process other than the
-    sweep's, and past its expiry."""
+    """A change held, with its notice posted (in the thread `thread_root_id`,
+    or at the root), by a process other than the sweep's, and past its
+    expiry."""
     elsewhere = AgentRequests(session_factory=session_factory)
-    request = _request()
+    request = _request(thread_root_id=thread_root_id)
     await elsewhere.hold_change_async(room_id, request)
     await elsewhere.note_notice_async(room_id, "builder", "n-1", "$notice")
     async with session_factory() as session:
@@ -146,6 +151,24 @@ async def test_an_expired_request_is_announced_once_under_its_notice(
     ]
     lapsed = await protocol.agent_requests.lapsed_change_async(room_id, "builder")
     assert lapsed is not None and lapsed.nonce == "n-1"
+
+
+async def test_an_expired_request_in_a_thread_is_announced_in_that_thread(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Under the thread's root, beside the notice, not under the notice,
+    which is itself a reply there."""
+    room_id = await _room(session_factory)
+    await _held_and_lapsed(session_factory, room_id, thread_root_id="$asked")
+    admin = _Admin()
+
+    await announce_lapses(_protocol(session_factory, admin))  # type: ignore[arg-type]
+
+    [post] = admin.posts
+    assert post["thread_root_id"] == "$asked"
+    assert post["extra_content"][AGENT_CHANGE_SETTLED_KEY]["notice_event_id"] == (
+        "$notice"
+    )
 
 
 async def test_a_fresh_loop_announces_what_was_held_before_it_started(

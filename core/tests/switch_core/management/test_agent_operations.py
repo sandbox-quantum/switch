@@ -1621,7 +1621,7 @@ class TestTheOwnerConfirms:
             "nonce": waiting.nonce,
             "owner_id": waiting.owner_id,
             "owner": "ada",
-            "text": waiting_text(waiting),
+            "text": waiting_text(waiting, "ada"),
             "expires_at": change["expires_at"],
         }
         assert change["text"].endswith("Only ada can approve")
@@ -1756,7 +1756,7 @@ class TestTheOwnerConfirms:
             "agent": "builder",
             "nonce": nonce,
             "state": "waiting",
-            "text": waiting_text(waiting),
+            "text": waiting_text(waiting, "ada"),
             "brief": "Reopened for 10 minutes.",
             "expires_at": int(
                 (agent_admin._wall_now() + timedelta(minutes=10)).timestamp()

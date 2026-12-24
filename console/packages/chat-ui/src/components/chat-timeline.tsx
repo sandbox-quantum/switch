@@ -388,7 +388,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         : []
     )
   );
-  /** Switch's answers under each notice that moved nothing on (a refusal), by notice. */
+  /**
+   * Switch's answers that moved nothing on (a refusal), by the thread they are in: a notice's
+   * own, or the one it sits in when it was posted inside a thread, where its presses go too.
+   */
   const agentChangeAnswers = new Map<string, number>();
   for (const message of timeline.messages)
     if (message.sender.kind === 'system' && message.threadRootId && !message.agentChangeSettled)
@@ -704,9 +707,11 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   <AgentChangeButtons
                     change={message.agentChange}
                     state={agentChangeStates.get(message.messageId) ?? null}
-                    answers={agentChangeAnswers.get(message.messageId) ?? 0}
+                    answers={agentChangeAnswers.get(message.threadRootId ?? message.messageId) ?? 0}
                     disabled={disabled}
-                    onSend={(body) => sendPresetPrompt(body, message.messageId)}
+                    onSend={(body) =>
+                      sendPresetPrompt(body, message.threadRootId ?? message.messageId)
+                    }
                   />
                 )}
               </div>

@@ -3049,12 +3049,12 @@ async def _reopen_agent_change(
     await host.reply_command(
         room.room_id,
         f"Reopened the change {lapsed.requested_by} asked for to `{name}`. "
-        + owner_can_reply(reopened.request),
+        + owner_can_reply(reopened.request, reopened.request.owner_name),
         thread_root_id=event.thread_id,
         extra_content=settled_extra(
             reopened.request,
             state="waiting",
-            text=waiting_text(reopened.request),
+            text=waiting_text(reopened.request, reopened.request.owner_name),
             brief=f"Reopened for {_CHANGE_MINUTES} minutes.",
             expires_at=reopened.expires_at,
         ),

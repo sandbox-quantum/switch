@@ -309,6 +309,19 @@ version of their own to them without also giving them a release of their own.
   logged and never fails a sign-in.
 
 #### Changed
+- **An agent's request for approval is posted in the thread it was asked
+  in, and tags the approver.** A change to its settings or model, a room
+  setting, a service, an addressing rule, a skill, a plug-in going live, an
+  agent's deletion or a secret is posted in the thread of the turn the agent
+  is working on, at the room's root for a turn a root message started, and at
+  the root when the thread can't be told (no turn under way, or turns in
+  several threads). What follows it goes there too: "Expired", "a newer
+  request replaced it" and a secret's answer to the agent. The request
+  mentions the owner through the account they linked on the room's messaging
+  app, so they are notified, and names them where they linked none; a
+  deletion tags the agent's owner. Editing the request to say how it ended
+  mentions nobody again. Switch Console shows such a mention as the person's
+  name.
 - **A turn's Slack status is one flat list of its steps again.** The collapsed
   line names the newest step still running and how long the whole turn has
   run, with no count of other tasks. Opened, it lists every step in the order
@@ -7734,6 +7747,12 @@ version of their own to them without also giving them a release of their own.
 ## switch-console
 
 ### [Unreleased]
+
+#### Fixed
+- **A request for approval posted inside a thread keeps working in a chat.**
+  Approve, Drop and Ask again go into that thread, and the buttons come back
+  when Switch answers there without deciding the request, as they do for a
+  request at the room's root.
 
 ### [0.43.0] - 2026-12-23
 

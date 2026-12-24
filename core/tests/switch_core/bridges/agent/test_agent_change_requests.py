@@ -552,6 +552,13 @@ class TestHeldChanges:
         req = replace(_request(), apply=None, nonce="n-1", notice_event_id="$e")
         assert ChangeRequest.from_payload(req.to_payload()) == req
 
+    def test_the_thread_it_was_posted_in_round_trips(self) -> None:
+        req = replace(_request(), apply=None, thread_root_id="$asked")
+        assert ChangeRequest.from_payload(req.to_payload()) == req
+        payload = req.to_payload()
+        del payload["thread_root_id"]
+        assert ChangeRequest.from_payload(payload).thread_root_id is None
+
     def test_the_notice_is_noted_on_its_own_request_only(self) -> None:
         requests = AgentRequests()
         requests.hold_change("room-1", replace(_request(), nonce="n-1"))
@@ -595,7 +602,7 @@ class TestTheNoticeText:
             "anyone",
         )
 
-        assert waiting_text(req) == (
+        assert waiting_text(req, "Ada") == (
             "🛠️ **triage** wants to change **builder**\n\n"
             "- bypass mode on: every tool runs without asking anyone (was: off)\n"
             "- auto mode off (was: on)\n"
@@ -611,7 +618,7 @@ class TestTheNoticeText:
     def test_typed_says_what_to_send_and_for_how_long(self) -> None:
         req = _agent_change(_changes(), "owner_and_owner_agents")
 
-        assert typed_text(req) == (
+        assert typed_text(req, "Ada") == (
             "🛠️ **triage** wants to change **builder**\n\n"
             "- who may address it: its owner and the owner's agents "
             "(was: only its owner)\n"
@@ -619,12 +626,25 @@ class TestTheNoticeText:
             "within 10 minutes."
         )
 
+    def test_a_tagged_owner_is_named_by_the_tag_it_is_given(self) -> None:
+        req = _agent_change(_changes(), "owner_and_owner_agents")
+
+        assert waiting_text(req, "@ada.mm").endswith("\nOnly @ada.mm can approve")
+        assert typed_text(req, "@ada.mm").endswith(
+            "\n@ada.mm can reply `!agent-change builder confirm` or `… drop` "
+            "within 10 minutes."
+        )
+        assert "@" not in ended_text(
+            req, "✅ **Approved by Ada** · builder was changed"
+        )
+        assert "@" not in expired_text(req)
+
     def test_a_folder_back_in_the_machines_own_workspace_says_so(self) -> None:
         req = replace(
             _agent_change(_changes(directory="/srv"), None),
             before={"directory": None},
         )
-        assert "(was: its machine's own workspace for it)" in waiting_text(req)
+        assert "(was: its machine's own workspace for it)" in waiting_text(req, "Ada")
 
     def test_ended_shows_the_change_and_the_result_but_not_what_it_replaced(
         self,

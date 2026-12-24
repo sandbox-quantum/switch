@@ -103,6 +103,12 @@ AGENT_CHANGE_KEY = "com.switch.agent_change"
 # seconds, waiting only}, so the notice can be edited to that state.
 AGENT_CHANGE_SETTLED_KEY = "com.switch.agent_change_settled"
 
+# On an agent's request for a person's approval (a change, a secret, a
+# deletion) that tags them by their account on the room's platform:
+# {"handle": the account written as `@handle` in the text, "name": their
+# Switch name}, for Switch Console to show the name in place of the handle.
+APPROVER_MENTION_KEY = "com.switch.approver_mention"
+
 
 class OnBehalfOf(NamedTuple):
     """Whose authority a platform message carries.
