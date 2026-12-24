@@ -182,6 +182,8 @@ def protocol_service(
         keyring=TEST_KEYRING,
         third_party_avatars_enabled=True,
         https_hosts=frozenset(),
+        # Skills off: a room's payload carries no room skill index.
+        feature_flags={},
     )
     svc.telemetry = None
     svc.event_buffer = db_buffer_on(session_factory)

@@ -310,6 +310,10 @@ export class SkillDelivery {
     store: PieceStore | null
   ): Promise<Delivered> {
     const { pool, own, rooms, known } = poolOf(definition);
+    // A host that can't read pieces takes skills inline, for every session
+    // alike, so it gets only the agent's own: a room's skills would reach
+    // sessions in every room. They stay with `read_skill` there.
+    const wanted = store ? pool : own.flatMap((at) => (pool[at] ? [pool[at]] : []));
     // Started, by reconcile's plan or not (its owner's restart, a wake): what
     // this delivery leaves due is woken for again.
     this.parked.delete(agentId);
@@ -334,7 +338,7 @@ export class SkillDelivery {
 
     const got = new Map<string, SkillPiece>();
     const failed = new Map<string, PieceFailure['code']>();
-    const needed = uniqueRefs(pool).filter((entry) => !present.has(entry.digest));
+    const needed = uniqueRefs(wanted).filter((entry) => !present.has(entry.digest));
     for (let at = 0; at < needed.length; at += PARALLEL_DOWNLOADS) {
       await Promise.all(
         needed.slice(at, at + PARALLEL_DOWNLOADS).map(async (entry) => {
@@ -369,12 +373,22 @@ export class SkillDelivery {
     const standIn = new Map<string, string>();
     const previousNames = new Map<PieceFailure['code'], Set<string>>();
     const missingNames = new Map<PieceFailure['code'], Set<string>>();
-    for (const entry of pool) {
+    for (const [at, entry] of wanted.entries()) {
       const code = failed.get(entry.digest);
       if (code === undefined) continue;
-      const before = store
-        ? had?.skills.find((ref) => ref.name === entry.name && present.has(ref.digest))
-        : undefined;
+      // Only the same skill's old version: one of its name in each scope it
+      // is in now (own, or that room), never another room's of that name.
+      const scopes = scopesOf({ own, rooms }, store ? at : -1);
+      const before =
+        store && had
+          ? had.skills.find(
+              (ref, hadAt) =>
+                ref.name === entry.name &&
+                present.has(ref.digest) &&
+                scopes.length > 0 &&
+                scopes.every((scope) => scopesOf(had!, hadAt).includes(scope))
+            )
+          : undefined;
       const names = before ? previousNames : missingNames;
       if (before) standIn.set(entry.digest, before.digest);
       if (!names.has(code)) names.set(code, new Set());
@@ -398,7 +412,7 @@ export class SkillDelivery {
 
     if (!store) {
       const skills: ManagedSkill[] = [];
-      for (const entry of pool) {
+      for (const entry of wanted) {
         const piece = got.get(entry.digest);
         const skill = piece && skillOfPiece(piece);
         if (skill) skills.push(skill);
@@ -475,6 +489,19 @@ export class SkillDelivery {
     this.problems.set(agentId, [problem]);
     return { kind: 'wait', problem };
   }
+}
+
+/** The scopes an index entry is in: `own`, and each room by id. */
+function scopesOf(
+  index: { own: readonly number[]; rooms?: Record<string, readonly number[]> | undefined },
+  at: number
+): string[] {
+  return [
+    ...(index.own.includes(at) ? ['own'] : []),
+    ...Object.entries(index.rooms ?? {})
+      .filter(([, list]) => list.includes(at))
+      .map(([room]) => `room:${room}`),
+  ];
 }
 
 function uniqueRefs<T extends SkillRef>(refs: T[]): T[] {

@@ -1068,7 +1068,7 @@ describe('a login fronted by the provider gateway', () => {
       provider: 'claude',
       revision: '1',
       kind: 'api-key',
-      credential: 'sk-ant-api03-REAL',
+      credential: 'sk-ant-api03-REAL_CREDENTIAL',
     };
     await reconcile(assignment(agent()), {
       ...deps(),
@@ -1088,7 +1088,7 @@ describe('a login fronted by the provider gateway', () => {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:41000',
       ANTHROPIC_API_KEY: 'swpg_opaque',
     });
-    expect(JSON.stringify(launched.template)).not.toContain('REAL');
+    expect(JSON.stringify(launched.template)).not.toContain('REAL_CREDENTIAL');
     // Still in a process of its own, as any given login.
     expect(launched.options.isolation).toBe('isolated');
   });
@@ -1099,7 +1099,7 @@ describe('a login fronted by the provider gateway', () => {
       provider: 'codex',
       revision: '1',
       kind: 'auth-json',
-      credential: '{"tokens":{"access_token":"REAL"}}',
+      credential: '{"tokens":{"access_token":"REAL_CREDENTIAL"}}',
     };
     const config =
       'model_provider = "switch_gateway"\nmodel_providers.switch_gateway = { name = "Switch provider gateway", base_url = "http://127.0.0.1:41000/backend-api/codex", env_key = "OPENAI_API_KEY", wire_api = "responses" }\n';
@@ -1113,7 +1113,7 @@ describe('a login fronted by the provider gateway', () => {
     const launched = runtime.launches()[0]!;
     expect(launched.template.start.input.env).toMatchObject({ OPENAI_API_KEY: 'swpg_opaque' });
     expect(launched.template.execution!.codexConfig.startsWith(config)).toBe(true);
-    expect(JSON.stringify(launched.template)).not.toContain('REAL');
+    expect(JSON.stringify(launched.template)).not.toContain('REAL_CREDENTIAL');
   });
 
   it('with the gateway on, a login it can’t front isn’t put in the environment at all', async () => {

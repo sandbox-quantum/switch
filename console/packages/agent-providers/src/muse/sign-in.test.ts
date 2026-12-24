@@ -2,7 +2,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkMuseSignIn, MUSE_LOGIN, museAuthFilePath } from './sign-in';
+import {
+  checkMuseSignIn,
+  MUSE_CONFIG_HOME_ENV,
+  MUSE_LOGIN,
+  museAuthFilePath,
+  museAuthFilePaths,
+} from './sign-in';
 
 const tempDirs: string[] = [];
 
@@ -81,6 +87,62 @@ describe('checkMuseSignIn', () => {
       cwd: dir,
       env: { HOME: dir, XDG_CONFIG_HOME: dir },
     });
+    expect(result.status).toBe('unauthenticated');
+  });
+
+  it('reports authenticated from ~/.config/muse when no XDG dir is set', async () => {
+    const dir = await makeTempDir();
+    const authPath = join(dir, '.config', 'muse', 'auth.json');
+    await mkdir(join(dir, '.config', 'muse'), { recursive: true });
+    await writeFile(
+      authPath,
+      JSON.stringify({ schema_version: 1, providers: { meta: { access_token: 'tok' } } }),
+      'utf8'
+    );
+
+    const result = await checkMuseSignIn({
+      binaryPath: 'muse',
+      cwd: dir,
+      env: { HOME: dir, USERPROFILE: dir, APPDATA: join(dir, 'AppData', 'Roaming') },
+    });
+    expect(result.status).toBe('authenticated');
+  });
+
+  it('ignores ~/.config/muse when XDG_CONFIG_HOME points elsewhere', async () => {
+    const dir = await makeTempDir();
+    await mkdir(join(dir, '.config', 'muse'), { recursive: true });
+    await writeFile(
+      join(dir, '.config', 'muse', 'auth.json'),
+      JSON.stringify({ schema_version: 1, providers: { meta: { access_token: 'tok' } } }),
+      'utf8'
+    );
+
+    const result = await checkMuseSignIn({
+      binaryPath: 'muse',
+      cwd: dir,
+      env: { HOME: dir, XDG_CONFIG_HOME: join(dir, 'xdg') },
+    });
+    expect(result.status).toBe('unauthenticated');
+  });
+
+  it('prefers SWITCH_MUSE_CONFIG_HOME over XDG_CONFIG_HOME and ~/.config/muse', async () => {
+    const dir = await makeTempDir();
+    const givenDir = join(dir, 'given');
+    await mkdir(join(dir, '.config', 'muse'), { recursive: true });
+    await writeFile(
+      join(dir, '.config', 'muse', 'auth.json'),
+      JSON.stringify({ schema_version: 1, providers: { meta: { access_token: 'tok' } } }),
+      'utf8'
+    );
+
+    const env = {
+      HOME: dir,
+      XDG_CONFIG_HOME: join(dir, 'xdg'),
+      [MUSE_CONFIG_HOME_ENV]: givenDir,
+    };
+    expect(museAuthFilePaths(env)).toEqual([join(givenDir, 'muse', 'auth.json')]);
+    expect(museAuthFilePath(env)).toBe(join(givenDir, 'muse', 'auth.json'));
+    const result = await checkMuseSignIn({ binaryPath: 'muse', cwd: dir, env });
     expect(result.status).toBe('unauthenticated');
   });
 

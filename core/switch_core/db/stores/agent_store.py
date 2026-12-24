@@ -273,11 +273,19 @@ class AgentStore:
         await SkillStore().detach_all_from_agent(session, agent_id)
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))
-        await session.execute(
-            delete(room_agents).where(room_agents.c.agent_id == agent_id)
+        rooms = await session.execute(
+            delete(room_agents)
+            .where(room_agents.c.agent_id == agent_id)
+            .returning(room_agents.c.room_id)
         )
+        room_ids = set(rooms.scalars().all())
         await session.delete(agent)
         await session.flush()
+        # An owner who took part in a room only through this agent has left
+        # it: their private skills there come off.
+        from switch_core.db.stores.room_store import RoomStore
+
+        await RoomStore().drop_private_skills_of_absent_owners(session, room_ids)
 
     # ── Tool CRUD ─────────────────────────────────────────────────────────────
 

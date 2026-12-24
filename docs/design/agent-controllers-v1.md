@@ -106,10 +106,15 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     `definition.skill_index` (`{skills: [{name, digest, bytes}], own: [index]}`), names and
     digests only, and no `definition.skills`; any other controller gets the bodies inline in
     `definition.skills`, as before. The ETag differs between the two shapes.
+  - One that also reports `skills.rooms` (sent only beside `skills.pieces`) gets the room
+    skills each agent gets in its index too: pooled with its own in `skills`, and a `rooms`
+    map of indexes into it by room id, which its sessions in each room get on disk beside the
+    agent's own. Never inline. The ETag differs again once an index carries `rooms`.
 - `GET  /v1/management/controllers/{id}/agents/{agent_id}/skills/{digest}`
   - One skill as a piece: `{name, digest, files: [{path, bytes}]}`, each file's bytes in
     base64 and `SKILL.md` among them. A piece's content never changes for its digest.
-  - Only for an agent placed on this controller and a digest that agent is delivered now;
+  - Only for an agent placed on this controller and a digest that agent is delivered now
+    (its own skills, or for a `skills.rooms` controller its room skills);
     anything else is `404 not_found`. `503` (retryable) when the skill's stored files can't be
     read right now.
 - `PUT  /v1/management/controllers/{id}/status`

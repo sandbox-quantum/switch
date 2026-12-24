@@ -79,6 +79,10 @@ class _UncountedBuffer:
         return None
 
 
+async def _records_nothing(*_: object) -> None:
+    return None
+
+
 def _protocol(
     registry: AgentConnectionRegistry,
     store: _RecordingSessionStore,
@@ -124,6 +128,10 @@ def _protocol(
         return {"items": [_ITEM], "item_types": [_ITEM_TYPE]}
 
     return SimpleNamespace(
+        # Skills off: the room payload carries no room skill index.
+        config=SimpleNamespace(feature_flags={}),
+        # Recorded in the database by the real agent core; not here.
+        note_rooms_used=_records_nothing,
         connections=registry,
         event_buffer=_UncountedBuffer(),
         agent_session_store=store,
@@ -254,3 +262,45 @@ async def test_connecting_tells_the_caller_the_rooms_items(harness: Any) -> None
 
     assert result["items"] == [_ITEM]
     assert result["item_types"] == [_ITEM_TYPE]
+
+
+@pytest.mark.asyncio
+async def test_connecting_records_the_room_used_before_reading_its_skills(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This connect can bring the room inside the agent's counts, so its use
+    is recorded first, and the skills listed are what it gets after."""
+    order: list[str] = []
+
+    async def noted(*_: object) -> None:
+        order.append("recorded the room used")
+
+    async def listed(*_: object) -> list[Any]:
+        order.append("read the room's skills")
+        return []
+
+    protocol = definitions.get_protocol()
+    monkeypatch.setattr(protocol, "note_rooms_used", noted, raising=False)
+    monkeypatch.setattr(definitions, "_room_skills_for", listed)
+    _open(harness.registry, "session-one")
+
+    await _connect_as("session-one")
+
+    assert order == ["recorded the room used", "read the room's skills"]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_recording_the_room_used_doesnt_fail_the_connect(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fails(*_: object) -> None:
+        raise RuntimeError("database away")
+
+    protocol = definitions.get_protocol()
+    monkeypatch.setattr(protocol, "note_rooms_used", fails, raising=False)
+    _open(harness.registry, "session-one")
+
+    result = await _connect_as("session-one")
+
+    assert result["room_id"] == ROOM
+    assert "Could not record that agent" in caplog.text

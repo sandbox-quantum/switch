@@ -764,6 +764,10 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
     assert zulip.posted()[-1]["topic"] == topic
 
 
+def _user_named(user_id: int) -> str:
+    return f"user{user_id}"
+
+
 @pytest.mark.parametrize(
     ("content", "topic"),
     [
@@ -777,6 +781,18 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
         ("Use ~/bin and a > b", "Use ~/bin and a > b"),
         ("**Bold**, *it*, ~~gone~~ and ***both***", "Bold, it, gone and both"),
         ("ask @_**Alice|5** and @**Bob**", "ask @Alice and @Bob"),
+        (
+            "Hi! Mention @**|5** to get my attention.",
+            "Hi! Mention @user5 to get my attention.",
+        ),
+        ("ask @_**|7** and @**A|B** now", "ask @user7 and @A|B now"),
+        (
+            "ask @\u200b**|99** and @\u200b**Ann Lee|12** now",
+            "ask @user99 and @Ann Lee now",
+        ),
+        ("ask @_*devs* and @*ops* now", "ask @devs and @ops now"),
+        ("\u2714 Deployed to prod", "Deployed to prod"),
+        ("\u2714 \u2714 twice", "twice"),
         ("| a | b |\n|---|---|\n| 1 | 2 |", "a | b"),
         ("|  just one cell  |  \t", "just one cell"),
         ("---\nafter the rule", "after the rule"),
@@ -803,7 +819,77 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
 def test_a_new_topic_reads_as_the_post_does_where_zulip_shows_it(
     content: str, topic: str
 ) -> None:
-    assert ztext.new_topic(content, 60) == topic
+    assert ztext.new_topic(content, 60, _user_named) == topic
+
+
+def test_a_mention_in_a_quote_is_silent_and_one_in_code_is_none() -> None:
+    """Zulip silences every mention in a quote, `>` lines and `quote` fences
+    alike, and reads none in code; a spoiler's stand."""
+    seen: list[tuple[str, int | None, bool]] = []
+
+    def target(name: str, user_id: int | None, silent: bool) -> str:
+        seen.append((name, user_id, silent))
+        return f"<{user_id}{'s' if silent else ''}>"
+
+    raw = (
+        "@**|1** said:\n"
+        "```quote\n@**|2** please\n```\n"
+        "> @**|3** too\n"
+        "```python\n@**|4**\n```\n"
+        "```spoiler Ask\n@**|5**\n```\n"
+        "and `@**|6**` @**|7**"
+    )
+    assert ztext.translate_inbound(raw, target) == (
+        "<1> said:\n"
+        "```quote\n<2s> please\n```\n"
+        "> <3s> too\n"
+        "```python\n@**|4**\n```\n"
+        "```spoiler Ask\n<5>\n```\n"
+        "and `@**|6**` <7>"
+    )
+    assert [user_id for _, user_id, _ in seen] == [1, 2, 3, 5, 7]
+
+
+def test_an_edit_cut_to_fit_cuts_between_words() -> None:
+    room = 200 - len(ztext.EDIT_CUT_MARKER)
+    content = "w" * (room - 4) + " " + "@**|12345** and more after it " * 10
+    cut = ztext.fit_edit(content, 200)
+    assert len(cut) <= 200 and cut.endswith(ztext.EDIT_CUT_MARKER)
+    kept = cut.removesuffix(ztext.EDIT_CUT_MARKER)
+    assert kept == content[: len(kept)]
+    assert kept.count("@**") == kept.count("@**|12345**")
+
+
+def test_a_channel_named_with_markup_is_linked_by_its_id() -> None:
+    assert ztext.channel_link("ops", "https://z.example.com", 3) == "#**ops**"
+    assert ztext.channel_link("a*b > c", "https://z.example.com/", 3) == (
+        "[#a&#42;b &gt; c](https://z.example.com/#narrow/channel/3)"
+    )
+    assert ztext.channel_link("[x] & $$y", "https://z.example.com", 4) == (
+        "[#&#91;x&#93; &amp; &#36;&#36;y](https://z.example.com/#narrow/channel/4)"
+    )
+
+
+def test_a_polls_question_reads_without_markup() -> None:
+    assert ztext.unmarked(
+        "Deploy **prod** per [PR 7](https://x.example/7), `now`, @**|5**?",
+        _user_named,
+    ) == ("Deploy prod per PR 7, now, @user5?")
+
+
+def test_a_mention_by_id_alone_is_read_as_one_by_its_id() -> None:
+    """Switch writes `@**|id**`: it names nobody by name, and its id is the
+    person's, not part of a name."""
+    seen: list[tuple[str, int | None, bool]] = []
+
+    def target(name: str, user_id: int | None, silent: bool) -> str:
+        seen.append((name, user_id, silent))
+        return f"<{user_id}>"
+
+    raw = "hi @**|5**, @_**|6** and @**Bob|7**"
+    assert ztext.translate_inbound(raw, target) == "hi <5>, <6> and <7>"
+    assert seen == [("", 5, False), ("", 6, True), ("Bob", 7, False)]
+    assert ztext.mentioned_names(raw) == ["Bob"]
 
 
 @pytest.mark.parametrize(
@@ -815,7 +901,7 @@ def test_naming_a_topic_takes_no_longer_than_reading_its_line(line: str) -> None
     """A topic is named on the event loop, and core lets a line this long
     through: naming it costs time in step with the line, not its square."""
     started = time.perf_counter()
-    ztext.new_topic(line, 60)
+    ztext.new_topic(line, 60, _user_named)
     assert time.perf_counter() - started < 0.5
 
 
@@ -824,7 +910,7 @@ def test_naming_a_topic_takes_no_longer_than_reading_its_line(line: str) -> None
 def test_whatever_an_agent_writes_names_a_topic_zulip_takes_as_written(
     content: str, limit: int
 ) -> None:
-    topic = ztext.new_topic(content, limit)
+    topic = ztext.new_topic(content, limit, _user_named)
     assert topic and topic == topic.strip() and len(topic) <= limit
     assert topic not in ("general chat", "(no topic)")
     for char in topic:
@@ -1536,6 +1622,31 @@ def test_only_a_known_persons_own_name_outside_code_becomes_a_mention() -> None:
     assert adapter._render_outbound("@**|5** @**|9** @**Ann Lee**") == (
         "@**|5** @​**|9** @​**Ann Lee**"
     )
+    escaped = "@\u200b**|5** stays as escaped"
+    assert adapter._render_outbound(escaped) == escaped
+    assert adapter._render_outbound(adapter._render_outbound(escaped)) == escaped
+
+
+def test_code_keeps_its_mentions_as_written() -> None:
+    """Zulip notifies and pages nobody from code, so it is left as written,
+    where a hidden character would break copying it."""
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    code = "`@**all**` and `@**Ann Lee**`\n```\n@**all** @**Bob**\n```"
+    assert adapter.translate_outbound(code) == code
+    assert adapter.translate_outbound("@**all** and @**Bob**") == (
+        "@\u200ball and @\u200b**Bob**"
+    )
+    spoiler = "```spoiler Hidden\n@**Bob** and @**all**\n```"
+    assert adapter.translate_outbound(spoiler) == (
+        "```spoiler Hidden\n@\u200b**Bob** and @\u200ball\n```"
+    )
+
+
+def test_the_bot_hears_its_name_in_any_case() -> None:
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter._bot_name = "Switch Bot"
+    assert adapter._mentions_bot("hey @**switch bot**, look")
+    assert not adapter._mentions_bot("hey @**switch**, look")
 
 
 def test_a_name_whose_lowercase_is_longer_is_still_a_mention() -> None:

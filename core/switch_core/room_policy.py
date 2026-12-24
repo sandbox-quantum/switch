@@ -121,6 +121,7 @@ RoomAction = Literal[
     "delete_document",
     "set_alias",
     "agent_settings",
+    "skills",
 ]
 
 # What each action needs. This is the matrix the room permissions proposal
@@ -151,6 +152,10 @@ RULES: dict[RoomAction, Tier] = {
     "set_alias": Tier.ROOM_ADMIN,
     # An agent's settings in this room, such as whether it hears joins.
     "agent_settings": Tier.ROOM_ADMIN,
+    # Library skills on the room: loaded into every agent in it, so room
+    # configuration like its instructions, not a resource anyone in the room
+    # attaches. A skill's owner in the room may take their own skill off.
+    "skills": Tier.ROOM_ADMIN,
 }
 
 # Actions where owning the thing acted on is enough on its own.
@@ -159,7 +164,7 @@ _OWN_THING_SUFFICES: frozenset[RoomAction] = frozenset(
 )
 
 # Actions where owning the thing acted on is enough if you are in the room.
-_OWN_THING_IN_ROOM_SUFFICES: frozenset[RoomAction] = frozenset({"unlink"})
+_OWN_THING_IN_ROOM_SUFFICES: frozenset[RoomAction] = frozenset({"unlink", "skills"})
 
 _MEMBERSHIP_ACTIONS: frozenset[RoomAction] = frozenset(
     {"add_agent", "add_person", "remove_member", "remove_owner"}
@@ -182,6 +187,7 @@ _VERBS: dict[RoomAction, str] = {
     "delete_document": "delete this room's documents",
     "set_alias": "set or remove aliases in this room",
     "agent_settings": "change an agent's settings in this room",
+    "skills": "add or remove skills in this room",
 }
 
 _OWN_THING_HINT: dict[RoomAction, str] = {
@@ -190,6 +196,7 @@ _OWN_THING_HINT: dict[RoomAction, str] = {
     "agent_settings": ", or the agent's own owner for their agent",
     "delete_document": ", or the document's creator",
     "unlink": ", or the resource's owner if they are in the room",
+    "skills": ", or the skill's owner to remove their own skill",
 }
 
 

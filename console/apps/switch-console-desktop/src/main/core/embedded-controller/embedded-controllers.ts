@@ -205,4 +205,9 @@ export const embeddedControllerService = new EmbeddedControllerService({
     if (flags.additional_agent_providers) return true;
     return flags.agent_secrets && servesAgentSecrets(server);
   },
+  localAppsEnabled: async (serverId) => {
+    const server = await getServer(serverId);
+    if (!server) return false;
+    return (await featureFlagsService.current(server)).flags.local_apps;
+  },
 });

@@ -142,8 +142,10 @@ export const hostAskSchema = z.discriminatedUnion('type', [
     restartTurnId: z.string().min(1).max(200).optional(),
   }),
   /**
-   * The room's own instructions, answered with `{ instructions }` ('' for a
-   * room with none). Refused unless the session still attends `roomId`.
+   * The room's own instructions and its skills for this agent, answered with
+   * `{ instructions, skills }` ('' for a room with no instructions; `skills`
+   * null where the server has skills off). Refused unless the session still
+   * attends `roomId`.
    */
   z.object({
     type: z.literal('room-instructions'),

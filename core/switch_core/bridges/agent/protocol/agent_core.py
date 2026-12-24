@@ -145,6 +145,7 @@ from switch_core.events import (
 from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
+from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
 from switch_core.plugins.relay import kept_store_url, relay_url
@@ -180,6 +181,7 @@ from switch_core.room_wide_mention import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.skills_service import note_rooms_used
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
@@ -4128,6 +4130,34 @@ class AgentCore:
             owns_target=owns_target,
         )
         return room
+
+    async def note_rooms_used(
+        self, tenant_id: str, agent_id: str, room_ids: set[str]
+    ) -> None:
+        """The agent's sessions were just placed in `room_ids`: record when,
+        for which of its rooms' skills it gets first (`note_rooms_used`).
+        Nothing is written where skills are off."""
+        if not skills_enabled(self.config.feature_flags):
+            return
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            await note_rooms_used(session, agent_id, room_ids)
+            await session.commit()
+
+    async def require_room_skills_action(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        room_id: str,
+        *,
+        owns_target: bool = False,
+    ) -> Room:
+        """Authorize changing a room's skills on the calling agent's behalf:
+        its owner a room owner or admin, or, to take their own skill off,
+        in the room (`room_policy`'s `skills`). Raises as
+        `_require_room_action` does."""
+        return await self._require_room_action(
+            session, agent_id, room_id, "skills", owns_target=owns_target
+        )
 
     async def _owner_writes_room(
         self, session: AsyncSession, agent_id: str, room_id: str

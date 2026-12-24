@@ -132,6 +132,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "room_links": "deleted",
     "room_packages": "deleted",
     "room_references": "deleted",
+    "room_user_skills": "deleted",
     "room_items": "deleted",
     "room_roles": "deleted",
     "room_schedules": "deleted",

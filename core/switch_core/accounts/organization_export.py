@@ -162,6 +162,7 @@ EXPORTED: dict[str, Scope] = {
     "room_documents": "workspace",
     "room_packages": "workspace",
     "room_references": "workspace",
+    "room_user_skills": "workspace",
     "room_items": "workspace",
     "room_skills": "workspace",
     "clients": "workspace",

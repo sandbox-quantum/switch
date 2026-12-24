@@ -36,6 +36,7 @@ import {
 import { consentNeeds, type DefinitionContext, type DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
+import { LOCAL_APPS_MCP_FILE_ENV, readLocalAppMcpServers } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
 import { boxModelProvidersFor, modelProviderOf } from './model-logins';
 import { type OperationDeps, processPendingOperations } from './operations';
@@ -779,6 +780,7 @@ export async function runController(
         }
       ),
     givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
+    localAppMcp: (agentId) => readLocalAppMcpServers(process.env[LOCAL_APPS_MCP_FILE_ENV], agentId),
     forgetAgent: (agentId) => {
       boxed?.forgetAgent(agentId);
       relay.unregister(agentId);

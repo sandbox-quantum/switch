@@ -31,18 +31,16 @@ auth:
     # (measured), so a reconnect does not end the new sign-in.
     revocation_discovered: true
   # An MCP token works only with Linear's MCP server: Linear's GraphQL API
-  # answers it 401 (measured). The server's whoami tool is not read-only,
-  # and a `read` sign-in does not list it. get_user is read-only and is
-  # listed with `read` and with `read write`. Linear documents "me" as a value of its query argument
-  # ("User ID, name, email, or \"me\""). get_user "me" returned one user, the
-  # signed-in one, also next to a member named "me" (measured). The same
-  # login has a different user id in each Linear workspace, so the id alone
-  # names the account.
+  # answers it 401 (measured). GetCurrentUser is read-only, needs no argument,
+  # and answers { user: { id, name, timezone, status } } by default
+  # (measured). It returns the email only when asked with an object `select`,
+  # which identity arguments cannot carry, so the label is the user's name.
+  # The same login has a different user id in each Linear workspace, so the
+  # id alone names the account.
   identity:
-    mcp_tool: get_user
-    arguments: { query: me }
-    account_id: id
-    label: email
+    mcp_tool: GetCurrentUser
+    account_id: user.id
+    label: user.name
 # Linear's access tokens live 86100 s, the first one and each refreshed one
 # (measured expires_in). An agent's copy may outlive its grant by up to that
 # long, though agents still ask again hourly.
@@ -56,8 +54,11 @@ access:
   # Switch asks for the write level on every connect, and a grant is on or
   # off, so a connection can read and write. The read level is what Linear
   # enforces for `read` alone: such a token lists only the read-only tools
-  # (measured). Not asked for: `admin` (workspace settings, teams, members),
-  # which an agent has no reason to change.
+  # (measured). Not asked for: `admin` (workspace settings), which an agent
+  # has no reason to change. A write token still lists the tools that add and
+  # remove team members and change their roles (measured); without `admin`,
+  # Linear does not count a workspace admin as owner of every team, so they
+  # act only as far as the person's own team role allows.
   read:
     scopes: [read]
   write:

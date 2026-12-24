@@ -11,10 +11,26 @@ That is why this does not go through the general authorization service.
 
 from __future__ import annotations
 
+from typing import Protocol
+
 from switch_core.db.models import Skill
 
 
-def can_read_skill(skill: Skill, user_id: str, *, sharing_on: bool) -> bool:
+class SkillAccessFacts(Protocol):
+    """What the read rule looks at: satisfied by `Skill` and by a room
+    attachment's summary (`room_skills.RoomSkill`)."""
+
+    @property
+    def owner_id(self) -> str: ...
+
+    @property
+    def read_visibility(self) -> str: ...
+
+    @property
+    def is_kept_copy(self) -> bool: ...
+
+
+def can_read_skill(skill: SkillAccessFacts, user_id: str, *, sharing_on: bool) -> bool:
     """Whether `user_id` may use the skill: read it, attach it, have it
     delivered to an agent of theirs (the agent's owner is the user).
 

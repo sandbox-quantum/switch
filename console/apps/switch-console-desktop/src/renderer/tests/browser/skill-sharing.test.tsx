@@ -32,6 +32,7 @@ const rpcMock = vi.hoisted(() => ({
   updateSkill: vi.fn(),
   listSkills: vi.fn(),
   listAgentSkills: vi.fn(),
+  listAgentRoomSkills: vi.fn(),
   shareSkill: vi.fn(),
   unshareSkill: vi.fn(),
   duplicateSkill: vi.fn(),
@@ -194,6 +195,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   navBox.current = null;
   rpcMock.getSkillLimits.mockResolvedValue(DEFAULT_SKILL_LIMITS);
+  rpcMock.listAgentRoomSkills.mockResolvedValue([]);
   rpcMock.listSkills.mockResolvedValue([]);
   rpcMock.getSkillSharingSetting.mockResolvedValue({ membersCanShareSkills: true });
   rpcMock.listSkillRemovalNotices.mockResolvedValue([]);

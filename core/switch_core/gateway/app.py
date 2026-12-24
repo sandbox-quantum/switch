@@ -111,6 +111,7 @@ from switch_core.gateway.room_groups import router as room_groups_router
 from switch_core.gateway.room_items import router as room_items_router
 from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
+from switch_core.gateway.room_skills import router as room_skills_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.gateway.routing import router as routing_router
@@ -425,6 +426,7 @@ def create_gateway_app(
     app.include_router(documents_router, tags=["documents"])
     if skills_enabled(config.feature_flags):
         app.include_router(skills_router, tags=["skills"])
+        app.include_router(room_skills_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])
