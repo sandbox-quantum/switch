@@ -6,8 +6,11 @@ in), one per agent and secret name, case aside, until the owner gives the
 secret (`put_secret_grant` takes it) or declines it, or it lapses after
 `REQUEST_DAYS`. The room is told only that the agent asked and who can
 answer: the name and purpose stay with the owner, in Switch Console and the
-audit log. The answer reaches the agent as an admin notice addressed to it
-alone (`notice_addressed_to`), naming only the request id.
+audit log. The notice is posted in the thread the agent's turn answers, and
+names the owner by their account on the room's platform where they have one,
+so it notifies them. The answer reaches the agent as an admin notice
+addressed to it alone (`notice_addressed_to`), naming only the request id,
+in the notice's thread (`thread_root_id`).
 """
 
 from __future__ import annotations
@@ -55,6 +58,9 @@ class SecretRequest:
     purpose: str
     requested_at: datetime
     expires_at: datetime
+    # The thread the room was told of it in: where its answer is posted.
+    # None for a request told of before Switch kept it, answered at the root.
+    thread_root_id: str | None
 
     def state(self, state: str) -> dict[str, str]:
         """`SECRET_REQUEST_STATE_KEY` on a notice about this request."""
@@ -94,6 +100,7 @@ def _request(
         purpose=payload["purpose"],
         requested_at=datetime.fromisoformat(payload["requested_at"]),
         expires_at=expires_at,
+        thread_root_id=payload.get("thread_root_id"),
     )
 
 
@@ -287,10 +294,11 @@ ANSWER_HERE = (
 )
 
 
-def requested_text(agent_label: str, owner_name: str) -> str:
-    """What the room is told: who asked and who can answer, nothing private."""
+def requested_text(agent_label: str, owner: str) -> str:
+    """What the room is told: who asked and who can answer, nothing private.
+    `owner` names the owner as `Approver.tagged` does."""
     return (
-        f"{agent_label} asked its owner for a secret. Only {owner_name} can "
+        f"{agent_label} asked its owner for a secret. Only {owner} can "
         f"{ANSWER_IN_CONSOLE}"
     )
 
@@ -340,15 +348,19 @@ async def post_notice(
     transport_room_id: str,
     body: str,
     *,
+    thread_root_id: str | None,
     addressed_to: str | None,
     asking: str | None,
     state: dict[str, str],
-) -> None:
-    """Post `body` in the room as Switch, addressed to the agent
-    `addressed_to` alone when given, or telling the room of the request
-    `asking`, which a platform that opens forms draws an Answer button for;
-    `state` is `SecretRequest.state`. Raises when it could not be posted."""
-    extra: dict[str, object] = {SECRET_REQUEST_STATE_KEY: state}
+    extra_content: dict[str, object],
+) -> str:
+    """Post `body` in the room as Switch, in the thread `thread_root_id`
+    (None: at the root), addressed to the agent `addressed_to` alone when
+    given, or telling the room of the request `asking`, which a platform
+    that opens forms draws an Answer button for; `state` is
+    `SecretRequest.state`, and `extra_content` rides beside it. Returns the
+    notice's event id; raises when it could not be posted."""
+    extra: dict[str, object] = {**extra_content, SECRET_REQUEST_STATE_KEY: state}
     if addressed_to is not None:
         # The agent answers nothing on Switch's behalf and no machine is woken.
         extra |= {AUTO_REPLY_FLAG: True, SECRET_REQUEST_FOR_KEY: addressed_to}
@@ -358,11 +370,31 @@ async def post_notice(
         transport_room_id,
         body,
         message_type=AdminMessageType.AGENT_SECRET_REQUEST,
-        thread_root_id=None,
+        thread_root_id=thread_root_id,
         extra_content=extra,
     )
     if posted is None:
         raise RuntimeError("The room refused Switch's notice.")
+    return posted
+
+
+async def note_thread(
+    session: AsyncSession, request: SecretRequest, thread_root_id: str
+) -> None:
+    """Keep the thread the room was told of `request` in, for its answer."""
+    await session.execute(
+        update(PendingAgentRequest)
+        .where(
+            PendingAgentRequest.tenant_id == require_tenant_id(),
+            PendingAgentRequest.kind == KIND,
+            PendingAgentRequest.payload["request_id"].astext == request.request_id,
+        )
+        .values(
+            payload=PendingAgentRequest.payload.op("||")(
+                func.jsonb_build_object("thread_root_id", thread_root_id)
+            )
+        )
+    )
 
 
 async def tell_answer(
@@ -391,10 +423,12 @@ async def tell_answer(
             client_lifecycle,
             room.transport_room_id,
             answer_text(request.request_id, granted),
+            thread_root_id=request.thread_root_id,
             addressed_to=request.agent_id,
             asking=None,
             state=request.state("granted" if granted else "declined")
             | {"brief": brief},
+            extra_content={},
         )
     except Exception:
         logger.error(

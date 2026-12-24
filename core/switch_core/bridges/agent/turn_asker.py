@@ -10,6 +10,9 @@ When that can't be told (no session or room named, no turn reported yet, or one
 no message started), the caller falls back to the narrower rule: allow only an
 agent nobody other than its owner and their agents can address, where none of
 those agents takes requests from anyone else either.
+
+`turn_thread` reads the same turns for the thread they answer, which is where
+a request the agent makes for its owner's approval is posted.
 """
 
 from __future__ import annotations
@@ -138,6 +141,44 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
         elif principal.kind == "agent" or principal.user_ids != [owner_id]:
             return "someone else"
     return "owner"
+
+
+async def turn_thread(session: AsyncSession, agent: Agent, room_id: str) -> str | None:
+    """The thread the calling session's turn under way in `room_id` answers,
+    as its root's message id, for a request the turn makes to be posted
+    there. The turns read are those `turn_asker` reads, in that room, leaving
+    out any unchanged for `TURN_STALE`. None for a turn a root message
+    started, and when that can't be told: no session named, no turn under
+    way there, or turns under way in more than one thread."""
+    bound = current_call_context()
+    caller = bound.session if bound is not None else None
+    if caller is None:
+        return None
+    rows = AgentSessionActivityItem
+    if caller.placed_by_controller:
+        if caller.room_id is None:
+            return None
+        scope = rows.room_id == caller.room_id
+    else:
+        scope = rows.session_id == caller.id
+    turns = (
+        await session.execute(
+            select(rows.thread_id, rows.message_id).where(
+                rows.tenant_id == require_tenant_id(),
+                rows.agent_id == agent.id,
+                rows.kind == "turn",
+                rows.status.in_(_TURN_UNDER_WAY),
+                rows.room_id == room_id,
+                rows.updated_at > func.now() - TURN_STALE,
+                scope,
+            )
+        )
+    ).all()
+    threads = {
+        None if thread_id in (None, message_id) else thread_id
+        for thread_id, message_id in turns
+    }
+    return threads.pop() if len(threads) == 1 else None
 
 
 async def open_agent_it_answers(

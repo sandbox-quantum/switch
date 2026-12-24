@@ -18,7 +18,9 @@ advanced settings and instructions, never what it may do); and making a
 version of a plug-in Switch hosts live (`request_plugin_version_live`),
 which installs or changes a plug-in for the whole workspace and is held
 under the plug-in's name (`plugin_target`), not an agent's. It is posted in the room the
-asking agent is connected to and kept in Postgres (`AgentRequests`) until the
+asking agent is connected to, in the thread its turn there answers
+(`turn_thread`), tagging the owner by their account on the room's platform
+where they have one (`approver_in`), and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
 answers in time is announced as expired by the lapse sweep
@@ -46,7 +48,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -59,6 +61,7 @@ from switch_core.addressing import (
     parse_policy,
 )
 from switch_core.agent_display_name import agent_label_with_identifier
+from switch_core.approver_mention import approver_in
 from switch_core.bridges.agent.protocol.agent_core import VALID_AGENT_NAME_RE
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
 from switch_core.bridges.agent.protocol.agent_management import (
@@ -67,6 +70,7 @@ from switch_core.bridges.agent.protocol.agent_management import (
     ManagedAgentChanges,
     NewManagedAgent,
 )
+from switch_core.bridges.agent.turn_asker import turn_thread
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import (
     AGENT_CHANGE_KEY,
@@ -814,30 +818,33 @@ def _bullets(lines: Sequence[str]) -> str:
     return "".join(f"- {line}\n" for line in lines)
 
 
-def waiting_text(request: ChangeRequest) -> str:
+def waiting_text(request: ChangeRequest, owner: str) -> str:
     """The notice while it waits, where the platform draws its Approve and
-    Drop buttons and its expiry beside them."""
+    Drop buttons and its expiry beside them. `owner` is how it names the
+    owner: tagged when it is first posted (`Approver.tagged`), by name in
+    an edit, which notifies nobody again."""
     return (
         f"{_heading(request, past=False)}\n\n{_bullets(_waiting_lines(request))}\n"
-        f"Only {request.owner_name} can approve"
+        f"Only {owner} can approve"
     )
 
 
-def owner_can_reply(request: ChangeRequest) -> str:
-    """What the owner types to answer `request` while it waits, and by when."""
+def owner_can_reply(request: ChangeRequest, owner: str) -> str:
+    """What the owner, named `owner`, types to answer `request` while it
+    waits, and by when."""
     return (
-        f"{request.owner_name} can reply `{confirm_with(request.agent_name)}` or "
+        f"{owner} can reply `{confirm_with(request.agent_name)}` or "
         f"`… drop` within {_CHANGE_MINUTES} minutes."
     )
 
 
-def typed_text(request: ChangeRequest) -> str:
+def typed_text(request: ChangeRequest, owner: str) -> str:
     """The notice while it waits, as text that says what to type: the room
     message itself, read by agents and on every platform that draws no
-    buttons."""
+    buttons. `owner` as for `waiting_text`."""
     return (
         f"{_heading(request, past=False)}\n\n{_bullets(_waiting_lines(request))}\n"
-        + owner_can_reply(request)
+        + owner_can_reply(request, owner)
     )
 
 
@@ -932,22 +939,34 @@ def _requests(protocol: AgentCore) -> AgentRequests:
     return protocol.agent_requests
 
 
+class AskedIn(NamedTuple):
+    """Where an agent asks: the asking agent, the transport id of the room,
+    the thread its turn under way there answers (`turn_thread`; None for the
+    room's root) and the platform bridging the room, if any."""
+
+    caller: Agent
+    transport_room_id: str
+    thread_root_id: str | None
+    bridge_id: str | None
+
+
 async def _caller_and_room(
     protocol: AgentCore, caller_id: str, room_id: str
-) -> tuple[Agent, str]:
-    """The asking agent, and the transport id of the room it asks in.
+) -> AskedIn:
+    """Where the agent `caller_id` asks, in `room_id`.
 
     Raises `RoomReadOnly` for a frozen or archived room: it takes no
     command, so the owner could never confirm a request held there."""
     async with protocol.session_factory() as session:
         caller = await protocol.agent_store.get(session, caller_id)
         room = await protocol.room_store.get(session, room_id)
-    if caller is None:
-        raise ValueError(f"Unknown agent: {caller_id}")
-    if room is None:
-        raise ValueError(f"Room not found: {room_id}")
-    require_postable(room)
-    return caller, room.transport_room_id
+        if caller is None:
+            raise ValueError(f"Unknown agent: {caller_id}")
+        if room is None:
+            raise ValueError(f"Room not found: {room_id}")
+        require_postable(room)
+        thread_root_id = await turn_thread(session, caller, room_id)
+    return AskedIn(caller, room.transport_room_id, thread_root_id, room.bridge_id)
 
 
 async def suspension_refusal(
@@ -1024,7 +1043,8 @@ async def hold_change(
 
     Raises `ChangeAlreadyWaiting` while another change to the agent waits."""
     tenant_id = require_tenant_id()
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     async with protocol.session_factory() as session:
         target = await protocol.agent_store.get(session, agent_id)
     if target is None:
@@ -1053,7 +1073,7 @@ async def hold_change(
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=confirming,
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1108,7 +1128,8 @@ async def hold_new_agent(
             "lowercase letters, digits, '.', '-' and '_', starting with a "
             "letter or digit."
         )
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     async with protocol.session_factory() as session:
         if await protocol.agent_store.get_by_name_insensitive(session, spec.name):
             raise ValueError(
@@ -1123,7 +1144,7 @@ async def hold_new_agent(
     result = await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=confirming,
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1168,7 +1189,8 @@ async def hold_service_grant(
     """Hold, for its owner to confirm in `room_id`, giving `agent` the
     owner's own connection to `service`, which `apply` makes, and return
     what the asking agent is told."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     summary = [
         f"use {owner.name}'s {_shown(service)} connection, "
         f"access {_shown(access or 'default')}"
@@ -1178,7 +1200,7 @@ async def hold_service_grant(
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("service",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1314,7 +1336,8 @@ async def hold_skill_attach(
 ) -> dict[str, Any]:
     """Hold, for its owner to confirm in `room_id`, attaching another member's
     shared skill that has files besides `SKILL.md` to `agent`."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     scripts_note = " (includes scripts)" if has_scripts else ""
     shown_owner = _shown(skill_owner_label)
     summary = [
@@ -1334,7 +1357,7 @@ async def hold_skill_attach(
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("skill",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1384,14 +1407,15 @@ async def hold_addressing_rule(
     talk to `agent`, and return what the asking agent is told. `who` names
     the people and agents it lets in (empty for anyone) and `where` says the
     rooms, both in words for the notice."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     itself = caller.id == agent.id
     label = agent_label_with_identifier(agent.display_name, agent.name)
     subjects = ", ".join(_shown(name) for name in who) if who else "anyone"
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("addressing_rule",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1438,12 +1462,13 @@ async def hold_room_settings(
     """Hold, for its owner to confirm in `room_id`, `agent` running in that
     room with `settings` (None: as it does everywhere) in place of `was`, the
     ones it has there now, and return what the asking agent is told."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     label = agent_label_with_identifier(agent.display_name, agent.name)
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("room_settings",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1650,12 +1675,13 @@ async def hold_plugin_version_live(
     `going` describes live, and return what the asking agent is told. It is
     held under the plug-in (`plugin_target`), so it waits beside any change
     to the asking agent itself."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     version = going.version
     result = await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=(PLUGIN_VERSION_LIVE,),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1706,13 +1732,24 @@ async def _hold(
     protocol: AgentCore,
     *,
     room_id: str,
-    transport_room_id: str,
+    asked: AskedIn,
     confirming: Sequence[str],
     request: ChangeRequest,
 ) -> dict[str, Any]:
+    """Hold `request`, and post its notice in the thread the asking agent's
+    turn answers, tagging the owner by their account on the room's platform
+    (`approver_in`)."""
     tenant_id = require_tenant_id()
     waiting = _requests(protocol)
-    request = replace(request, nonce=secrets.token_urlsafe(9))
+    async with protocol.session_factory() as session:
+        approver = await approver_in(
+            session, request.owner_id, request.owner_name, asked.bridge_id
+        )
+    request = replace(
+        request,
+        nonce=secrets.token_urlsafe(9),
+        thread_root_id=asked.thread_root_id,
+    )
     held = await waiting.hold_change_async(room_id, request)
     extra: dict[str, object] = {
         UI_CONTENT_KEY: notice_card(request.nonce),
@@ -1721,9 +1758,10 @@ async def _hold(
             "nonce": request.nonce,
             "owner_id": request.owner_id,
             "owner": request.owner_name,
-            "text": waiting_text(request),
+            "text": waiting_text(request, approver.tagged),
             "expires_at": int(held.expires_at.timestamp()),
         },
+        **approver.content(),
     }
     if held.replaced is not None:
         extra |= (
@@ -1744,10 +1782,10 @@ async def _hold(
     try:
         posted = (
             await admin.send_admin(
-                transport_room_id,
-                typed_text(request),
+                asked.transport_room_id,
+                typed_text(request, approver.tagged),
                 message_type=AdminMessageType.AGENT_LIFECYCLE,
-                thread_root_id=None,
+                thread_root_id=asked.thread_root_id,
                 extra_content=extra,
             )
             if admin is not None
@@ -1935,8 +1973,9 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
 
 async def announce_lapses(protocol: AgentCore) -> None:
     """One pass of the lapse sweep: every change nobody answered in time is
-    claimed and announced as expired in its room, threaded under its notice,
-    which the announcement edits to say so and offer Ask again.
+    claimed and announced as expired in its room, in its notice's thread
+    (under the notice, for one posted at the root), and the announcement
+    edits the notice to say so and offer Ask again.
 
     A tenant whose admin actor this process lacks keeps its requests for one
     that has it. A request whose room is frozen or archived stays claimed
@@ -1986,7 +2025,7 @@ async def _announce_lapse(
             f"{request.owner_name} can reopen it for {_CHANGE_MINUTES} minutes "
             f"with `!{CONFIRM_COMMAND} {request.agent_name} again`.",
             message_type=AdminMessageType.AGENT_LIFECYCLE,
-            thread_root_id=request.notice_event_id,
+            thread_root_id=request.thread_root_id or request.notice_event_id,
             extra_content=settled_extra(
                 request,
                 state="expired",

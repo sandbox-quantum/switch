@@ -519,7 +519,8 @@ names, or the e-mail of the Switch
 account of someone in the workspace, which is how to name a person with no
 chat app) and `agent_names`, or `anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
 means every room, which `anyone` cannot have. Switch posts the rule in your
-connected room and the owner approves it there (Approve, or `!agent-change
+connected room, in the thread you are working in, tagging the owner, who
+approves it there (Approve, or `!agent-change
 <name> confirm`, within ten minutes); it is added to the agent's rules and
 replaces none. Say what it lets in, and do not report it as done. When the
 owner is not in the room or wants to edit the rule first, `suggest_agent_rule`
@@ -544,7 +545,8 @@ up or restarts. Nobody needs to send `!reset`, so do not ask for one.
 - **For yourself everywhere, you ask.** Call `request_own_settings` with
   `model`, `advanced_config` (merged over your own) or `instructions` (they
   replace yours); what you leave out stays as it is. As for a room, nothing
-  changes until your owner approves it in your connected room, and it needs
+  changes until your owner approves it in your connected room (the request
+  is posted in the thread you are working in and tags them), and it needs
   no "can manage agents". A room where you have settings of your own keeps
   them. It is refused for an agent Switch does not run, a setting your
   provider does not take, and `permissionMode`, `tools`, `disallowedTools`,
@@ -558,7 +560,8 @@ up or restarts. Nobody needs to send `!reset`, so do not ask for one.
   `model`, `advanced_config` (keys from `get_advanced_config`) or
   `instructions`; what you leave out stays as the room has it. `reset=true`,
   alone, asks to run here as you do everywhere. Nothing changes yet: Switch
-  posts the request in your connected room and your owner approves it there
+  posts the request in your connected room, in the thread you are working
+  in, tagging your owner, who approves it there
   (Approve, or `!agent-change <your name> confirm`, within ten minutes).
   Say what it changes, and do not report it as done. It needs no "can manage
   agents". It is refused for an agent Switch does not run, a setting your
@@ -713,6 +716,15 @@ session details; use the Switch messaging tools for explicit room replies.
   it up; Switch keeps its own progress line and notices beside the message
   there for the same reason. `connect_to_room` names the platform a room is
   bridged to. Everywhere else, thread as described above.
+- **A request for your owner's approval goes in the thread you are working
+  in.** Whatever you ask your owner to approve (a rule, your settings, a
+  service, a plug-in going live, an agent's deletion, a secret), Switch posts
+  it in the thread of the message you are answering, at the room's root when
+  that message is at the root, and tags your owner there through their chat
+  account (by name when they have none on that platform). What follows it
+  (Approved, Expired, a secret's answer to you) goes in the same thread. With
+  no message under way, or messages under way in more than one thread, it goes
+  at the root. You pass no `thread_id` for it.
 - **A message can be deleted or edited after you received it.** When someone
   deletes their post on a bridged platform, Switch deletes it too: it is gone
   from `read_context`, and replying with its id as `thread_id` fails with
@@ -957,7 +969,8 @@ the limit. Don't retry, and don't split the work to get round it.
   your owner's agents cannot address yet), or `instructions` for an agent that
   has bypass on (`auto_approve`, or `permissionMode: "bypassPermissions"`)
   once the call is made. That is not made by the call:
-  Switch posts it in your connected room (connect to one first), with the
+  Switch posts it in your connected room (connect to one first), in the
+  thread you are working in, tagging your owner, with the
   other managed fields of the same call, and it waits for your owner to press
   the notice's Approve or Drop button (Slack, Discord, Teams, Telegram,
   Mattermost, Switch Console; on Zulip, a vote in the poll under the
@@ -1025,7 +1038,8 @@ the limit. Don't retry, and don't split the work to get round it.
   only work from the account they were issued for.
 - **`request_agent_deletion`** — ask for another of your owner's agents to be
   deleted. It deletes nothing: Switch posts the request in your connected
-  room, and only the agent's owner or a workspace admin can carry it out by
+  room, in the thread you are working in, tagging the agent's owner, and
+  only the agent's owner or a workspace admin can carry it out by
   sending `!delete-agent <name> confirm` within two minutes. Needs "can
   manage agents"; refused for yourself and for an agent that can manage
   agents. Confirm with the person asking first, then tell them what to send.
@@ -1381,7 +1395,8 @@ which one is live and each preview address.
 everyone gets: it installs the plug-in from that version's manifest, or changes
 the installed one to it, and going back to an older version is the same call.
 It changes nothing by itself. Switch posts a notice in the room you are
-connected to, saying what the version changes, and your owner approves it
+connected to, in the thread you are working in, tagging your owner, saying
+what the version changes, and your owner approves it
 there with the notice's Approve button or `!agent-change plugin:<slug>
 confirm`, within ten minutes. Only your owner can; tell them what it changes
 and how to approve it, and do not report it as done until Switch says it was
@@ -1817,7 +1832,8 @@ ui-avatars.com is not accepted.
   take it away. They need "can manage agents", reach only your owner's own
   agents, and hand over your owner's access, so propose first and wait for a
   yes. `set_agent_service` grants nothing itself: it is posted in the room
-  you are connected to and waits for your owner to send `!agent-change
+  you are connected to, in the thread you are working in, tagging your
+  owner, and waits for your owner to send `!agent-change
   <name> confirm` there (or press Approve) within ten minutes, as for
   `update_agent_detail` above, so tell them what to send or press.
   `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
@@ -1840,8 +1856,8 @@ ui-avatars.com is not accepted.
   need; Switch makes it a file when the value has several lines, a key block
   or JSON, and a variable otherwise. It only asks:
   no tool takes or returns a value, and never ask anyone to paste one into a
-  room. The room is told only that you asked, with no name and no purpose;
-  only your owner can answer, right where you asked: in a Switch Console chat
+  room. The room is told only that you asked, with no name and no purpose, in the
+  thread you are working in, tagging your owner; only your owner can answer, right where you asked: in a Switch Console chat
   they get a form under the notice, and on Slack and Discord the notice has an
   Answer button that opens one. Tell them to fill in that form, and never to
   paste the key into the chat. The Slack and Discord form is weaker than
@@ -1850,7 +1866,7 @@ ui-avatars.com is not accepted.
   `granted` when you already hold it; asking again while one waits returns
   the same request, moved to the room you ask in now, which gets the notice
   (and its form or Answer button). When your owner answers you get a message addressed to
-  you naming the request id: then call `list_my_secrets`, or poll it. A
+  you naming the request id, in the notice's thread: then call `list_my_secrets`, or poll it. A
   secret given while your session runs reaches it without a restart: it
   appears as the file `$SWITCH_SECRETS_DIR/<NAME>` by the time
   `list_my_secrets` answers, or within half a minute, and you are told when
