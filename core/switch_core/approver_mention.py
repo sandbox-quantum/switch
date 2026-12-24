@@ -1,7 +1,8 @@
 """How an agent's request for a person's approval names that person: by the
-account they have claimed on the room's platform, written `@handle` so the
-platform notifies them, or by their Switch name where they have claimed none
-there (`claimed_handle`)."""
+account they have confirmed is theirs on the room's platform, written
+`@handle` so the platform notifies them, or by their Switch name where they
+have confirmed none there (`claimed_handle`). A claim never confirmed isn't
+trusted to reach them: it may be someone else's account."""
 
 from __future__ import annotations
 
@@ -45,5 +46,5 @@ async def approver_in(
     `bridge_id` (None for a room no platform bridges) names them."""
     if bridge_id is None:
         return Approver(name=name, handle=None)
-    claimed = await ExternalUserStore().get_by_user(session, user_id)
+    claimed = await ExternalUserStore().get_verified_by_user(session, user_id)
     return Approver(name=name, handle=claimed_handle(claimed, bridge_id))
