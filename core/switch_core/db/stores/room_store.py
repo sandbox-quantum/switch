@@ -558,7 +558,10 @@ class RoomStore:
             .scalar_subquery()
         )
         result = await session.execute(
-            select(Room.id, newest).where(Room.id.in_(room_ids))
+            select(Room.id, newest).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+            )
         )
         return {room_id: at for room_id, at in result.all() if at is not None}
 
@@ -572,6 +575,7 @@ class RoomStore:
             return set()
         result = await session.execute(
             select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
                 Room.id.in_(room_ids),
                 involves(user_id),
                 exists().where(

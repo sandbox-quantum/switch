@@ -414,6 +414,8 @@ class TestRoomStoreQueryTenantScoping:
             with pytest.raises(TenantNotBoundError):
                 await store.get_all(mock_session)
             with pytest.raises(TenantNotBoundError):
+                await store.get_all(mock_session, include_archived=True)
+            with pytest.raises(TenantNotBoundError):
                 await store.list_readable(mock_session, reader)
             with pytest.raises(TenantNotBoundError):
                 await store.page_readable(
@@ -454,6 +456,10 @@ class TestRoomStoreQueryTenantScoping:
             with pytest.raises(TenantNotBoundError):
                 await store.person_room_ids(mock_session, "user-1", ["room-1"])
             with pytest.raises(TenantNotBoundError):
+                await store.last_message_at(mock_session, ["room-1"])
+            with pytest.raises(TenantNotBoundError):
+                await store.admin_room_ids(mock_session, "user-1", ["room-1"])
+            with pytest.raises(TenantNotBoundError):
                 await store.rooms_of_agents(
                     mock_session, ["agent-1"], readable_by(operator)
                 )
@@ -467,6 +473,7 @@ class TestRoomStoreQueryTenantScoping:
         mock_result = MagicMock()
         mock_result.scalars.return_value.all.return_value = []
         mock_result.tuples.return_value = []
+        mock_result.all.return_value = []
         mock_session.execute.return_value = mock_result
 
         reader = Principal("user-1", is_admin=False, is_operator=False)
@@ -522,12 +529,15 @@ class TestRoomStoreQueryTenantScoping:
             await store.visible_names(mock_session, ["room-1"], readable_by(operator))
             await store.involved_room_ids(mock_session, "user-1", ["room-1"])
             await store.person_room_ids(mock_session, "user-1", ["room-1"])
+            await store.last_message_at(mock_session, ["room-1"])
+            await store.admin_room_ids(mock_session, "user-1", ["room-1"])
             await store.rooms_of_agents(
                 mock_session, ["agent-1"], readable_by(operator)
             )
             await store.get_all(mock_session)
+            await store.get_all(mock_session, include_archived=True)
 
-        assert mock_session.execute.call_count == 18
+        assert mock_session.execute.call_count == 21
         for call in mock_session.execute.call_args_list:
             stmt = call[0][0]
             compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
@@ -635,11 +645,9 @@ class TestRoomStoreQueryTenantScoping:
                 await store.visible_names(verify, all_room_ids, readable_by(operator))
             ) == {own_id, own_private_id}
             assert await store.involved_room_ids(verify, user_id, all_room_ids) == {
-                own_id,
                 own_private_id,
             }
             assert await store.person_room_ids(verify, user_id, all_room_ids) == {
-                own_id,
                 own_private_id,
             }
             assert {r.id for r in await store.get_all(verify)} == {
@@ -660,3 +668,38 @@ class TestRoomStoreQueryTenantScoping:
                 other_id,
                 other_private_id,
             }
+
+    async def test_get_all_returns_only_bound_tenants_rooms_with_and_without_archived(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = RoomStore()
+        other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            own_active = await _make_room(session, "!own-active:switch.local")
+            own_archived = await _make_room(session, "!own-archived:switch.local")
+            await store.set_archived(session, own_archived.id, True)
+            own_active_id, own_archived_id = own_active.id, own_archived.id
+            await session.commit()
+
+        async with tenant_session(session_factory, other_tenant) as other_session:
+            other_active = await _make_room(other_session, "!other-active:switch.local")
+            other_archived = await _make_room(
+                other_session, "!other-archived:switch.local"
+            )
+            await store.set_archived(other_session, other_archived.id, True)
+            other_active_id, other_archived_id = other_active.id, other_archived.id
+            await other_session.commit()
+
+        async with session_factory() as verify:
+            assert {r.id for r in await store.get_all(verify)} == {own_active_id}
+            assert {
+                r.id for r in await store.get_all(verify, include_archived=True)
+            } == {own_active_id, own_archived_id}
+
+        async with tenant_session(session_factory, other_tenant) as verify:
+            assert {r.id for r in await store.get_all(verify)} == {other_active_id}
+            assert {
+                r.id for r in await store.get_all(verify, include_archived=True)
+            } == {other_active_id, other_archived_id}
