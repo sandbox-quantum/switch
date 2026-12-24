@@ -3,6 +3,7 @@ import {
   generateSealingKeyPair,
   openProviderLogin,
   sealedLoginSchema,
+  sealingKeyFingerprint,
   sealingKeyId,
   sealProviderLogin,
 } from './sealed-login';
@@ -55,8 +56,14 @@ describe('sealed provider logins', () => {
     ).toThrow(/does not open/);
   });
 
+  it('gives a key a fingerprint of eight groups of its SHA-256', () => {
+    expect(sealingKeyFingerprint(Buffer.alloc(32).toString('base64'))).toBe(
+      '6668 7aad f862 bd77 6c8f c18b 8e9f 8e20'
+    );
+  });
+
   it('names a key by the same id Core computes', () => {
-    // sha256 of 32 zero bytes, as core/switch_core/management/sealed_logins.key_id gives it.
+    // sha256 of 32 zero bytes, as core/switch_core/sealed_envelope.key_id gives it.
     expect(sealingKeyId(Buffer.alloc(32).toString('base64'))).toBe('66687aadf862bd77');
   });
 });

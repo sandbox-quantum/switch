@@ -89,9 +89,19 @@ export class FakeCore {
   enrollmentCode = 'enrollment-code-placeholder';
   tokenLifetimeMs = 60 * 60 * 1000;
   reportWithinS = 60;
+  /** What `connection_state` names as `attached_report_within_s`; left out while undefined. */
+  attachedReportWithinS: number | undefined = undefined;
   heartbeatIntervalS = 0.05;
   revoked = false;
+  /**
+   * The controller's owner is suspended: refused with 403 `account_suspended`
+   * on everything but the assignment, as Switch refuses it, and let in again
+   * with the same credential once this is cleared.
+   */
+  ownerSuspended = false;
   assignment: Assignment = { revision: 0, agents: [] };
+  /** What a skill piece download answers, by digest: its body, sent with no length when `chunked`. */
+  skillPieces = new Map<string, { body: string; chunked?: boolean }>();
   /** Each agent's rooms, as `agent.attached` carries them. */
   readonly rooms = new Map<string, string[]>();
   /** Each agent's buffer head, where an agent opened at `"head"` starts. */
@@ -100,6 +110,10 @@ export class FakeCore {
   readonly statusReports: StatusReport[] = [];
   readonly operations = new Map<string, Operation & { state: string }>();
   readonly results = new Map<string, OperationResult>();
+  /** Each operation's progress reports, in order. */
+  readonly progress = new Map<string, unknown[]>();
+  /** A code its owner sent an operation, handed over once on its next progress. */
+  readonly signInCodes = new Map<string, string>();
   readonly opens: Record<string, AgentCursor>[] = [];
   readonly beats: Record<string, number>[] = [];
   /** The machine's name and description, as `PATCH .../controllers/{id}` changes them. */
@@ -110,6 +124,10 @@ export class FakeCore {
   readonly sealedLogins = new Map<string, { revision: number; sealed: unknown }>();
   /** What status responses name as `controller_release`; left out while undefined. */
   controllerRelease: unknown = undefined;
+  /** What status responses name as `feature_flags`; left out while undefined. */
+  featureFlags: unknown = undefined;
+  /** What status responses name as `offered_providers`; left out while undefined, as from a server predating it. */
+  offeredProviders: readonly string[] | undefined = undefined;
   /** Answers the next request to a path with this, once. */
   readonly scripted: { method: string; path: string; status: number; body: unknown }[] = [];
   /** What `GET .../media` sends, in these chunks; `waitBetween` holds back all but the first. */
@@ -214,6 +232,7 @@ export class FakeCore {
     const bearer = socket.headers.Authorization?.replace(/^Bearer /, '') ?? '';
     if (this.revoked) return refuse(401, 'controller_revoked');
     if (!this.tokens.has(bearer)) return refuse(401, 'token_expired');
+    if (this.ownerSuspended) return refuse(403, 'account_suspended');
     const connection = this.connections.get(url.searchParams.get('connection_id') ?? '');
     if (!connection) return refuse(404, 'unknown_connection');
     if (connection.superseded) return refuse(409, 'taken_over');
@@ -223,6 +242,9 @@ export class FakeCore {
       controller_id: this.controllerId,
       assignment_revision: this.assignment.revision,
       report_within_s: this.reportWithinS,
+      ...(this.attachedReportWithinS === undefined
+        ? {}
+        : { attached_report_within_s: this.attachedReportWithinS }),
       connection_id: connection.id,
       generation: connection.generation,
       heartbeat_interval_s: this.heartbeatIntervalS,
@@ -270,6 +292,33 @@ export class FakeCore {
   revoke(): void {
     this.revoked = true;
     this.push('credential.revoked', {});
+  }
+
+  /**
+   * Suspends the controller's owner as Switch does: its assignment moves on
+   * with every agent stopped and it is nudged to pull it, then its stream is
+   * ended saying why.
+   */
+  suspendOwner(): void {
+    this.setAssignment({
+      revision: this.assignment.revision + 1,
+      agents: this.assignment.agents.map((entry) => ({ ...entry, desired_state: 'stopped' })),
+    });
+    this.ownerSuspended = true;
+    for (const stream of this.streams.keys()) {
+      stream.deliver('assignment.changed', { revision: this.assignment.revision });
+      stream.deliver('evicted', {
+        code: 'account_suspended',
+        reason: 'the account this controller belongs to is suspended',
+      });
+      stream.end(1000);
+    }
+  }
+
+  /** Lifts the owner's suspension; `assignment` is what the controller pulls next. */
+  liftOwnerSuspension(assignment: Assignment): void {
+    this.assignment = assignment;
+    this.ownerSuspended = false;
   }
 
   addOperation(operation: Operation): void {
@@ -363,6 +412,7 @@ export class FakeCore {
       if (this.revoked) return this.refuse(res, 401, 'controller_revoked');
       if ((body as { credential?: string }).credential !== this.credential)
         return this.refuse(res, 401, 'invalid_credential');
+      if (this.ownerSuspended) return this.refuse(res, 403, 'account_suspended');
       const token = `access-token-${++this.issued}`;
       this.tokens.add(token);
       return this.json(res, 200, {
@@ -374,6 +424,8 @@ export class FakeCore {
     const bearer = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
     if (this.revoked) return this.refuse(res, 401, 'controller_revoked');
     if (!this.tokens.has(bearer)) return this.refuse(res, 401, 'token_expired', true);
+    if (this.ownerSuspended && !(method === 'GET' && url.pathname === `${base}/assignment`))
+      return this.refuse(res, 403, 'account_suspended');
 
     if (method === 'POST' && url.pathname === `${streamBase}/connection`) {
       const cursors = (body as { cursors: Record<string, AgentCursor> }).cursors;
@@ -425,9 +477,26 @@ export class FakeCore {
       new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/provider-credentials/([^/]+)$`)
     );
     if (method === 'GET' && given) {
-      const login = this.sealedLogins.get(given[1]!);
+      // A box model login's id (`model:<model provider>`) comes encoded.
+      const provider = decodeURIComponent(given[1]!);
+      const login = this.sealedLogins.get(provider);
       if (!login) return this.refuse(res, 404, 'provider_login_missing');
-      return this.json(res, 200, { provider: given[1], ...login });
+      return this.json(res, 200, { provider, ...login });
+    }
+    const piece = /\/agents\/[^/]+\/skills\/([0-9a-f]{64})$/.exec(url.pathname);
+    if (method === 'GET' && piece && url.pathname.startsWith(`${base}/agents/`)) {
+      const answer = this.skillPieces.get(piece[1]!);
+      if (!answer) return this.refuse(res, 404, 'not_found');
+      if (answer.chunked) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        for (let at = 0; at < answer.body.length; at += 16 * 1024)
+          res.write(answer.body.slice(at, at + 16 * 1024));
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(answer.body);
+      return;
     }
     if (method === 'GET' && url.pathname === `${base}/assignment`) {
       const etag = `"${this.assignment.revision}"`;
@@ -446,6 +515,10 @@ export class FakeCore {
         ...(this.controllerRelease === undefined
           ? {}
           : { controller_release: this.controllerRelease }),
+        ...(this.featureFlags === undefined ? {} : { feature_flags: this.featureFlags }),
+        ...(this.offeredProviders === undefined
+          ? {}
+          : { offered_providers: this.offeredProviders }),
       });
     }
     if (method === 'GET' && url.pathname === `${base}/operations`) {
@@ -474,9 +547,27 @@ export class FakeCore {
         this.results.set(entry.id, result);
         entry.state = result.outcome;
       }
+      if (operation[2] === 'progress') {
+        if (entry.state === 'cancelled') return this.refuse(res, 410, 'cancelled');
+        this.progress.set(entry.id, [...(this.progress.get(entry.id) ?? []), body]);
+        const code = this.signInCodes.get(entry.id);
+        if (code !== undefined) {
+          this.signInCodes.delete(entry.id);
+          return this.json(res, 200, { input: { code } });
+        }
+      }
       res.writeHead(204);
       res.end();
       return;
+    }
+    const kept = url.pathname.match(/^\/v1\/management\/operations\/([^/]+)\/provider-login$/);
+    if (method === 'PUT' && kept) {
+      const entry = this.operations.get(decodeURIComponent(kept[1]!));
+      if (!entry || entry.state !== 'claimed') return this.refuse(res, 409, 'validation_error');
+      const provider = String(entry.params.provider);
+      const revision = (this.sealedLogins.get(provider)?.revision ?? 0) + 1;
+      this.sealedLogins.set(provider, { revision, sealed: (body as { sealed: unknown }).sealed });
+      return this.json(res, 200, { provider, revision });
     }
 
     // Acting as an agent: the agent comes from the header, and must be bound here.

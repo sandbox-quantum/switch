@@ -49,9 +49,10 @@ import json
 MESSAGE_CHANNEL = "switch_message"
 
 # Set for one transaction by a writer that announces its rows itself, after
-# its commit (`announcer.py`): the triggers on `messages` and `agent_events`
-# then send nothing for that transaction. A writer that sets it must announce
-# every row of either table it writes in that transaction.
+# its commit (`announcer.py`): the triggers on `messages`, `agent_events` and
+# `session_activity_items` then send nothing for that transaction. A writer
+# that sets it must announce every row of those tables it writes in that
+# transaction.
 WRITER_ANNOUNCES_SETTING = "switch.writer_announces"
 SET_WRITER_ANNOUNCES = f"set_config('{WRITER_ANNOUNCES_SETTING}', 'on', true)"
 

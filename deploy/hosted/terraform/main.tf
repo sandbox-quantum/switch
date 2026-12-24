@@ -13,7 +13,12 @@ resource "aws_security_group" "worker" {
   name_prefix = "${local.prefix}-"
   description = "Isolated hosted workers: no inbound access; HTTP(S) egress"
   vpc_id      = aws_vpc.worker.id
-  tags        = local.tags
+  # No inline `egress` here: egress is managed by the standalone
+  # aws_vpc_security_group_egress_rule resources, and setting it inline (even
+  # to []) makes this resource strip those rules on every other apply.
+  # The provider already removes AWS's default allow-all egress on create.
+  # egress      = []
+  tags = local.tags
 }
 resource "aws_vpc_security_group_egress_rule" "worker" {
   for_each          = toset(["80", "443"])
@@ -66,7 +71,10 @@ resource "aws_iam_role_policy" "controller" {
       "${local.ec2_arn_base}:subnet/${aws_subnet.worker.id}",
       "${local.ec2_arn_base}:security-group/${aws_security_group.worker.id}"
     ] },
-    { Sid       = "CreateManagedLaunchResources", Effect = "Allow", Action = ["ec2:RunInstances"], Resource = ["${local.ec2_arn_base}:instance/*", "${local.ec2_arn_base}:network-interface/*"],
+    { Sid       = "CreateManagedLaunchResources", Effect = "Allow", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*",
+      Condition = { StringEquals = { "aws:RequestTag/switch:installation-id" = var.installation_id, "aws:RequestTag/switch:managed-by" = "switch-hosted-controller", "ec2:InstanceType" = var.allowed_instance_types, "ec2:MetadataHttpTokens" = "required" }, Null = { "aws:RequestTag/switch:machine-id" = "false" } }
+    },
+    { Sid       = "CreateManagedNetworkInterface", Effect = "Allow", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:network-interface/*",
       Condition = { StringEquals = { "aws:RequestTag/switch:installation-id" = var.installation_id, "aws:RequestTag/switch:managed-by" = "switch-hosted-controller" }, Null = { "aws:RequestTag/switch:machine-id" = "false" } }
     },
     { Sid = "CreateManagedRoot", Effect = "Allow", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:volume/*",
@@ -89,13 +97,12 @@ resource "aws_iam_role_policy" "controller" {
       Condition = { StringEquals = { "ec2:CreateAction" = ["RunInstances", "CreateVolume"], "aws:RequestTag/switch:installation-id" = var.installation_id, "aws:RequestTag/switch:managed-by" = "switch-hosted-controller" }, Null = { "aws:RequestTag/switch:machine-id" = "false" } }
     },
     { Sid       = "ManageOwned", Effect = "Allow", Action = ["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances", "ec2:AttachVolume", "ec2:DeleteVolume"], Resource = ["${local.ec2_arn_base}:instance/*", "${local.ec2_arn_base}:volume/*"],
-      Condition = { StringEquals = { "ec2:ResourceTag/switch:installation-id" = var.installation_id, "ec2:ResourceTag/switch:managed-by" = "switch-hosted-controller", "ec2:ResourceTag/switch:purpose" = ["worker", "data"] }, Null = { "ec2:ResourceTag/switch:machine-id" = "false" } }
+      Condition = { StringEquals = { "aws:ResourceTag/switch:installation-id" = var.installation_id, "aws:ResourceTag/switch:managed-by" = "switch-hosted-controller", "aws:ResourceTag/switch:purpose" = ["worker", "data"] }, Null = { "aws:ResourceTag/switch:machine-id" = "false" } }
     },
     { Sid       = "PreserveAttachedData", Effect = "Allow", Action = ["ec2:ModifyInstanceAttribute"], Resource = "${local.ec2_arn_base}:instance/*",
-      Condition = { StringEquals = { "ec2:ResourceTag/switch:installation-id" = var.installation_id, "ec2:ResourceTag/switch:managed-by" = "switch-hosted-controller", "ec2:ResourceTag/switch:purpose" = ["worker", "data"], "ec2:Attribute" = "blockDeviceMapping" }, Null = { "ec2:ResourceTag/switch:machine-id" = "false" } }
+      Condition = { StringEquals = { "aws:ResourceTag/switch:installation-id" = var.installation_id, "aws:ResourceTag/switch:managed-by" = "switch-hosted-controller", "aws:ResourceTag/switch:purpose" = ["worker", "data"], "ec2:Attribute" = "blockDeviceMapping" }, Null = { "aws:ResourceTag/switch:machine-id" = "false" } }
     },
     { Sid = "PassOnlyMachineRole", Effect = "Allow", Action = ["iam:PassRole"], Resource = aws_iam_role.machine.arn, Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } } },
-    { Sid = "DenyUnapprovedType", Effect = "Deny", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*", Condition = { StringNotEquals = { "ec2:InstanceType" = var.allowed_instance_types } } },
-    { Sid = "RequireMetadataTokens", Effect = "Deny", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*", Condition = { StringNotEquals = { "ec2:MetadataHttpTokens" = "required" } } }
+    { Sid = "RequireMetadataTokens", Effect = "Deny", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*", Condition = { StringNotEqualsIfExists = { "ec2:MetadataHttpTokens" = "required" } } }
   ] })
 }

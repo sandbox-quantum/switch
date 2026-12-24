@@ -48,6 +48,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.gateway import auth as gateway_auth
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.agents import router as agents_router
@@ -115,7 +116,7 @@ class _RunningClients:
     def __init__(self, by_agent: dict[str, Any]) -> None:
         self._by_agent = by_agent
 
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return self._by_agent.get(agent_id)
 
     def get(self, client_id: str) -> Any:
@@ -221,6 +222,20 @@ class _CollabLifecycle:
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
     async def check_edited_connection_config(self, **_: Any) -> None:
         self._calls.record("platform credential check")
 
@@ -258,6 +273,8 @@ class _Protocol:
         self.room_role_store = RoomRoleStore()
         self.agent_store = AgentStore()
         self.connections = SimpleNamespace(live_connection_ids=lambda: set())
+        # Skills off: room detail leaves `can_attach_skills` out.
+        self.config = SimpleNamespace(feature_flags={})
         self._calls = calls
         self._session_factory = session_factory
 
@@ -282,13 +299,16 @@ def _config() -> SimpleNamespace:
         gateway_tenant_choice_enabled=False,
         gateway_password_login_enabled=True,
         gateway_signup_open=True,
+        gateway_signup_mode="default_tenant",
         gateway_signup_max_per_hour=100,
         gateway_signup_refused_header=None,
         gateway_admin_email="admin@example.invalid",
-        decision_routing_enabled=False,
         decision_endpoint_url=None,
         decision_api_key=None,
-        decision_bedrock_enabled=False,
+        feature_flags={"switch_cloud": False},
+        deployment_kind="self_hosted",
+        default_routing=RoutingMode.FOLLOW_UPS,
+        hosted_pool_size=0,
         **LOGIN_LIMIT_DEFAULTS,
     )
 
@@ -328,6 +348,7 @@ def _app(
         gw_deps.get_agent_store: AgentStore,
         gw_deps.get_config: _config,
         hosted_settings: lambda: None,
+        gw_deps.get_email_confirmation_mailer: lambda: None,
     }
     app.dependency_overrides.update(overrides)
     return tracker.wrap(app)
@@ -343,6 +364,7 @@ def _client(app: Any, user: User) -> httpx.AsyncClient:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -503,9 +525,6 @@ class TestRoomRoutes:
         async with _client(app, user) as client:
             responses = [
                 await client.patch(f"/rooms/{room.id}", json={"name": "renamed"}),
-                await client.put(
-                    f"/rooms/{room.id}/protection", json={"protection_config": {}}
-                ),
                 await client.put(
                     f"/rooms/{room.id}/observe", json={"observe_config": {}}
                 ),

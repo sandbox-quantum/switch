@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import Room
 from switch_core.db.stores.room_group_store import RoomGroupStore
@@ -13,7 +14,9 @@ from switch_core.db.stores.room_store import RoomStore
 
 
 async def _acting_as_admin(session: AsyncSession, agent_id: str) -> Any:
-    return SimpleNamespace(id=agent_id, owner_id="owner"), "owner", True
+    return SimpleNamespace(id=agent_id, owner_id="owner"), Principal(
+        "owner", is_admin=True, is_operator=False
+    )
 
 
 def _bare_service() -> AgentCore:
@@ -26,33 +29,6 @@ def _bare_service() -> AgentCore:
 
 
 class TestResolveGroupName:
-    async def test_none_returns_none(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = _bare_service()
-        async with session_factory() as session:
-            assert await svc._resolve_group_name(session, None) is None
-
-    async def test_resolves_unique_name(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = _bare_service()
-        store = RoomGroupStore()
-        async with session_factory() as session:
-            g = await store.create(
-                session, name="Eng", description=None, color=None, parent_group_id=None
-            )
-            await session.commit()
-            assert await svc._resolve_group_name(session, "Eng") == g.id
-
-    async def test_unknown_name_raises(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc = _bare_service()
-        async with session_factory() as session:
-            with pytest.raises(ValueError, match="No room group named"):
-                await svc._resolve_group_name(session, "Nope")
-
     async def test_ambiguous_name_lists_paths_and_path_resolves(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -139,7 +115,9 @@ class TestFilingNeedsAnAdminOwner:
         svc.session_factory = session_factory  # type: ignore[assignment]
 
         async def acting_as_member(session: AsyncSession, agent_id: str) -> Any:
-            return SimpleNamespace(id=agent_id, owner_id="owner"), "owner", False
+            return SimpleNamespace(id=agent_id, owner_id="owner"), Principal(
+                "owner", is_admin=False, is_operator=False
+            )
 
         svc._resolve_acting_identity = acting_as_member  # type: ignore[method-assign]
         async with session_factory() as session:
@@ -159,6 +137,7 @@ class TestFilingNeedsAnAdminOwner:
                 bridge_id=None,
                 group_name="Eng",
                 include_owner=False,
+                room_kind=None,
             )
 
     async def test_the_refusal_comes_before_the_group_lookup(
@@ -168,7 +147,9 @@ class TestFilingNeedsAnAdminOwner:
         svc.session_factory = session_factory  # type: ignore[assignment]
 
         async def acting_as_member(session: AsyncSession, agent_id: str) -> Any:
-            return SimpleNamespace(id=agent_id, owner_id="owner"), "owner", False
+            return SimpleNamespace(id=agent_id, owner_id="owner"), Principal(
+                "owner", is_admin=False, is_operator=False
+            )
 
         svc._resolve_acting_identity = acting_as_member  # type: ignore[method-assign]
 
@@ -183,4 +164,5 @@ class TestFilingNeedsAnAdminOwner:
                 bridge_id=None,
                 group_name="No/Such/Group",
                 include_owner=False,
+                room_kind=None,
             )

@@ -7,7 +7,7 @@
  * shared prefix. That only holds if no scenario ever builds a raw name itself,
  * so every name goes through {@link NameScope.name}.
  *
- * Names are `e2e-<runId><scope>-<role>`: the run, then a letter per scenario so
+ * Names are `e2e-<runId><scope>-<role>`: the run, then a character per scenario so
  * two scenarios can both ask for a `sender` without colliding, then what the
  * thing is for.
  */
@@ -17,7 +17,9 @@ export const ARTIFACT_PREFIX = 'e2e-';
 
 /**
  * The whole shape of a name {@link NameScope.name} builds: the prefix, a
- * six-character run id, a scope letter, then the role. The cleanup script
+ * six-character run id, a scope letter, then the role. A name in a digit
+ * scope (see `SCOPE_LETTERS`) does not match: widened to digits, the shape
+ * would match names people type, such as `e2e-test123-bot`. The cleanup script
  * deletes by this, not by the prefix alone: people name their own test
  * agents and rooms `e2e-…` on a shared deployment too, and those are not the
  * harness's to remove.
@@ -42,7 +44,15 @@ export function shortId(): string {
   return Math.random().toString(36).slice(2, 8).padEnd(6, '0');
 }
 
-const SCOPE_LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+// The letters come first (26 wipeable scopes, one character each); a run of
+// more scenarios than letters goes on to single digits (10 more) and then
+// two-digit codes (`00`..`99`, 100 more). Names in digit scopes are not
+// recognised by the scheduled wipe (`NameScope.wipeable`), so only a stack
+// thrown away after the run may use them.
+const SCOPE_CODES: readonly string[] = [
+  ...'abcdefghijklmnopqrstuvwxyz0123456789',
+  ...Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0')),
+];
 
 export class RunContext {
   readonly runId: string;
@@ -57,12 +67,17 @@ export class RunContext {
 
   /** A fresh set of names for one scenario (or one setup), distinct from every other scope's. */
   scope(): NameScope {
-    const letter = SCOPE_LETTERS[this.scopes];
-    if (letter === undefined) {
-      throw new Error(`Run ${this.runId} ran out of name scopes (${SCOPE_LETTERS.length}).`);
+    const code = SCOPE_CODES[this.scopes];
+    if (code === undefined) {
+      throw new Error(`Run ${this.runId} ran out of name scopes (${SCOPE_CODES.length}).`);
     }
     this.scopes += 1;
-    return new NameScope(this.runId, letter);
+    return new NameScope(this.runId, code);
+  }
+
+  /** How many scopes this run has handed out. */
+  get scopesTaken(): number {
+    return this.scopes;
   }
 
   /** Whether a name belongs to this run. */
@@ -79,6 +94,15 @@ export class NameScope {
   constructor(runId: string, letter: string) {
     this.runId = runId;
     this.letter = letter;
+  }
+
+  /**
+   * Whether the scheduled wipe recognises this scope's names
+   * (`isHarnessArtifact`): false for a digit scope, whose leftovers only a
+   * stack thrown away after the run clears.
+   */
+  get wipeable(): boolean {
+    return /^[a-z]$/.test(this.letter);
   }
 
   /**

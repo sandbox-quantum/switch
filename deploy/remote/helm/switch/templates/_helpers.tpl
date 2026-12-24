@@ -46,8 +46,63 @@ Secret of its own.
 the admin is seeded without a password.
 */}}
 {{- define "switch.adminPasswordRequired" -}}
-{{- $passwordLogin := or (not .Values.switchCore.oidc.enabled) .Values.switchCore.oidc.passwordLoginEnabled }}
+{{- $passwordLogin := or (not .Values.switchCore.oidc.enabled) (include "switch.passwordLoginEnabled" .) }}
 {{- if $passwordLogin }}true{{ end }}
+{{- end }}
+
+{{/*
+"true" when Switch's own password form is on: switchCore.oidc.passwordLoginEnabled
+as set, or, unset, off under organizationDirectory.mode workos (WorkOS holds
+every password there) and on otherwise. Mirrors switch-core's own default
+(config.py).
+*/}}
+{{- define "switch.passwordLoginEnabled" -}}
+{{- $set := .Values.switchCore.oidc.passwordLoginEnabled }}
+{{- if kindIs "invalid" $set }}
+{{- if ne .Values.switchCore.organizationDirectory.mode "workos" }}true{{ end }}
+{{- else if $set }}true{{ end }}
+{{- end }}
+
+{{/*
+How single sign-on works, once switchCore.oidc.enabled turns it on: "oidc"
+(the generic OIDC client) or "workos" (WorkOS AuthKit). The checks mirror the
+ones switch-core makes at startup (config.py), so a bad combination fails the
+render instead of a pod.
+*/}}
+{{- define "switch.signInProvider" -}}
+{{- $provider := .Values.switchCore.signIn.provider }}
+{{- if not (has $provider (list "oidc" "workos")) }}
+{{- fail (printf "switchCore.signIn.provider must be oidc or workos. Got %q." $provider) }}
+{{- end }}
+{{- if and (eq $provider "workos") (not .Values.switchCore.oidc.enabled) }}
+{{- fail "switchCore.signIn.provider workos needs switchCore.oidc.enabled, which turns single sign-on on." }}
+{{- end }}
+{{- if and (ne $provider "workos") .Values.switchCore.signIn.workosClientId }}
+{{- fail "switchCore.signIn.workosClientId is for switchCore.signIn.provider workos. For member changes alone, set switchCore.organizationDirectory.workosClientId." }}
+{{- end }}
+{{- $provider }}
+{{- end }}
+
+{{/*
+WORKOS_CLIENT_ID: the AuthKit application people sign in through, which
+member changes use too. Named in signIn.workosClientId or
+organizationDirectory.workosClientId; both may be set only alike.
+*/}}
+{{- define "switch.workosClientId" -}}
+{{- $signIn := .Values.switchCore.signIn.workosClientId }}
+{{- $directory := .Values.switchCore.organizationDirectory.workosClientId }}
+{{- if and $signIn $directory (ne $signIn $directory) }}
+{{- fail "switchCore.signIn.workosClientId and switchCore.organizationDirectory.workosClientId name different AuthKit applications, but sign-in and member changes use one: set it in signIn.workosClientId alone." }}
+{{- end }}
+{{- $signIn | default $directory }}
+{{- end }}
+
+{{/*
+"true" when WORKOS_API_KEY must be set: signing in through AuthKit, or
+keeping organizations in WorkOS.
+*/}}
+{{- define "switch.workosApiKeyRequired" -}}
+{{- if or (eq (include "switch.signInProvider" .) "workos") (eq .Values.switchCore.organizationDirectory.mode "workos") }}true{{ end }}
 {{- end }}
 
 {{/*
@@ -80,11 +135,11 @@ GATEWAY_ADMIN_PASSWORD: {{ required "secrets.gatewayAdminPassword is required wh
 {{- else if .Values.secrets.gatewayAdminPassword }}
 GATEWAY_ADMIN_PASSWORD: {{ .Values.secrets.gatewayAdminPassword | b64enc | quote }}
 {{- end }}
-{{- if .Values.switchCore.oidc.enabled }}
+{{- if and .Values.switchCore.oidc.enabled (eq (include "switch.signInProvider" .) "oidc") }}
 GATEWAY_OIDC_CLIENT_SECRET: {{ required "secrets.gatewayOidcClientSecret is required when switchCore.oidc.enabled" .Values.secrets.gatewayOidcClientSecret | b64enc | quote }}
 {{- end }}
-{{- if eq .Values.switchCore.organizationDirectory.mode "workos" }}
-WORKOS_API_KEY: {{ required "secrets.workosApiKey is required when switchCore.organizationDirectory.mode is workos" .Values.secrets.workosApiKey | b64enc | quote }}
+{{- if include "switch.workosApiKeyRequired" . }}
+WORKOS_API_KEY: {{ required "secrets.workosApiKey is required when switchCore.signIn.provider or switchCore.organizationDirectory.mode is workos" .Values.secrets.workosApiKey | b64enc | quote }}
 {{- end }}
 {{- if and .Values.switchCore.smtp.enabled (or .Values.switchCore.smtp.username .Values.switchCore.smtp.usernameFromSecret) }}
 GATEWAY_SMTP_PASSWORD: {{ required "secrets.gatewaySmtpPassword is required when an SMTP username is set" .Values.secrets.gatewaySmtpPassword | b64enc | quote }}
@@ -358,19 +413,6 @@ Usage: {{ include "switch.decisionTokenEnv" (dict "root" . "name" "DECISION_API_
     secretKeyRef:
       name: {{ include "switch.decisionTokenSecret" .root }}
       key: {{ .root.Values.decision.token.existingSecretKey }}
-{{- end }}
-
-{{/*
-Whether workspaces may choose Haiku on Bedrock (DECISION_BEDROCK_ENABLED).
-Non-empty for yes, nothing for no.
-*/}}
-{{- define "switch.decisionBedrockEnabled" -}}
-{{- if or .Values.switchCore.decision.bedrockEnabled (and .Values.decision.enabled .Values.decision.bedrock.enabled) -}}
-{{- if not (include "switch.decisionEndpointUrl" .) -}}
-{{- fail "switchCore.decision.bedrockEnabled needs a decision service to run Haiku on Bedrock in: set decision.enabled or switchCore.decision.endpointUrl." -}}
-{{- end -}}
-true
-{{- end -}}
 {{- end }}
 
 {{/*
@@ -824,6 +866,22 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       optional: true
       {{- end }}
 {{- if .Values.switchCore.oidc.enabled }}
+{{- if eq (include "switch.signInProvider" .) "workos" }}
+{{- $oidc := .Values.switchCore.oidc }}
+{{- if or $oidc.issuerUrl $oidc.clientId }}
+{{- fail "switchCore.signIn.provider workos signs in through AuthKit, not the generic OIDC client: leave switchCore.oidc.issuerUrl and switchCore.oidc.clientId empty." }}
+{{- end }}
+{{- if $oidc.loginOptions }}
+{{- fail "switchCore.oidc.loginOptions is not used with switchCore.signIn.provider workos: AuthKit's own page offers the ways to sign in, and going around it skips what it handles (email verification, multi-factor sign-in, an organization's own single sign-on)." }}
+{{- end }}
+{{- if not (include "switch.workosClientId" .) }}
+{{- fail "switchCore.signIn.provider workos needs switchCore.signIn.workosClientId, the AuthKit application people sign in through." }}
+{{- end }}
+- name: GATEWAY_SIGN_IN_PROVIDER
+  value: "workos"
+- name: GATEWAY_OIDC_REDIRECT_URL
+  value: {{ required "switchCore.oidc.redirectUrl is required with switchCore.signIn.provider workos: https://<dashboard host>/gateway/auth/oidc/callback, registered on the AuthKit application" $oidc.redirectUrl | quote }}
+{{- else }}
 - name: GATEWAY_OIDC_ISSUER_URL
   value: {{ required "switchCore.oidc.issuerUrl is required when oidc.enabled" .Values.switchCore.oidc.issuerUrl | quote }}
 - name: GATEWAY_OIDC_CLIENT_ID
@@ -839,8 +897,6 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- end }}
 - name: GATEWAY_OIDC_SCOPES
   value: {{ $oidcScopes | quote }}
-- name: GATEWAY_OIDC_PROVIDER_LABEL
-  value: {{ .Values.switchCore.oidc.providerLabel | quote }}
 {{- with .Values.switchCore.oidc.loginOptions }}
 - name: GATEWAY_OIDC_LOGIN_OPTIONS
   value: {{ toJson . | quote }}
@@ -849,19 +905,34 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: GATEWAY_OIDC_REDIRECT_URL
   value: {{ .Values.switchCore.oidc.redirectUrl | quote }}
 {{- end }}
+{{- end }}
+{{- /* The default label names the generic client's protocol, which means
+nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */}}
+{{- $providerLabel := .Values.switchCore.oidc.providerLabel }}
+{{- if and (eq (include "switch.signInProvider" .) "workos") (eq $providerLabel "OIDC") }}
+{{- $providerLabel = "SSO" }}
+{{- end }}
+- name: GATEWAY_OIDC_PROVIDER_LABEL
+  value: {{ $providerLabel | quote }}
 {{- if not .Values.switchCore.oidc.requireEmailVerified }}
 - name: GATEWAY_OIDC_REQUIRE_EMAIL_VERIFIED
   value: "false"
 {{- end }}
-{{- if not .Values.switchCore.oidc.passwordLoginEnabled }}
 - name: GATEWAY_PASSWORD_LOGIN_ENABLED
-  value: "false"
-{{- end }}
+  value: {{ include "switch.passwordLoginEnabled" . | eq "true" | quote }}
 {{- end }}
 - name: GATEWAY_SIGNUP_ENABLED
   value: {{ .Values.switchCore.signupEnabled | quote }}
 - name: GATEWAY_SIGNUP_MAX_PER_HOUR
   value: {{ .Values.switchCore.signupMaxPerHour | quote }}
+{{- if .Values.switchCore.allowAccountDeletion }}
+- name: GATEWAY_ALLOW_ACCOUNT_DELETION
+  value: "true"
+{{- end }}
+{{- if .Values.switchCore.allowTestAccountReset }}
+- name: GATEWAY_ALLOW_TEST_ACCOUNT_RESET
+  value: "true"
+{{- end }}
 {{- $signupMode := .Values.switchCore.signup.mode }}
 {{- if not (has $signupMode (list "default_tenant" "invite_only" "open")) }}
 {{- fail (printf "switchCore.signup.mode must be one of default_tenant, invite_only, open. Got %q." $signupMode) }}
@@ -885,6 +956,48 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: FEATURE_FLAGS_ENABLED
   value: {{ join "," . | quote }}
 {{- end }}
+{{- with .Values.switchCore.skills }}
+{{- if ne (toString .uploadMaxBytes) "" }}
+- name: SKILL_UPLOAD_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.uploadMaxBytes" "value" .uploadMaxBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillBytes) "" }}
+- name: SKILL_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillBytes" "value" .maxSkillBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxFileBytes) "" }}
+- name: SKILL_MAX_FILE_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxFileBytes" "value" .maxFileBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxTotalBytes) "" }}
+- name: SKILL_MAX_TOTAL_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxTotalBytes" "value" .maxTotalBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxExtraFiles) "" }}
+- name: SKILL_MAX_EXTRA_FILES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxExtraFiles" "value" .maxExtraFiles "min" 0) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillsPerAgent) "" }}
+- name: SKILL_MAX_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerAgent" "value" .maxSkillsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillsPerRoom) "" }}
+- name: SKILL_MAX_PER_ROOM
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerRoom" "value" .maxSkillsPerRoom "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxRoomSkillsPerAgent) "" }}
+- name: SKILL_MAX_ROOM_SKILLS_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxRoomSkillsPerAgent" "value" .maxRoomSkillsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillRoomsPerAgent) "" }}
+- name: SKILL_MAX_SKILL_ROOMS_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillRoomsPerAgent" "value" .maxSkillRoomsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .pieceDigestCacheEntries) "" }}
+- name: SKILL_PIECE_DIGEST_CACHE_ENTRIES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.pieceDigestCacheEntries" "value" .pieceDigestCacheEntries "min" 0) | quote }}
+{{- end }}
+{{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES
   value: {{ toJson . | quote }}
@@ -893,21 +1006,20 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: SERVICE_ACCESS_PROFILES
   value: {{ toJson . | quote }}
 {{- end }}
+{{- with .Values.switchCore.serviceAppsInReview }}
+- name: SERVICE_APPS_IN_REVIEW
+  value: {{ toJson . | quote }}
+{{- end }}
 {{- with .Values.switchCore.serviceSignInRedirect }}
 - name: SERVICE_SIGN_IN_REDIRECT
   value: {{ toJson . | quote }}
 {{- end }}
-{{- if .Values.switchCore.allowNonExpiringKeys }}
+{{- with .Values.switchCore.allowNonExpiringKeys }}
 - name: ALLOW_NON_EXPIRING_KEYS
-  value: "true"
+  value: {{ if kindIs "slice" . }}{{ join "," . | quote }}{{ else }}"true"{{ end }}
 {{- end }}
-{{- if has "follow_the_conversation" .Values.switchCore.featureFlags.enabled }}
 - name: FOLLOW_THE_CONVERSATION_WINDOW_SECONDS
   value: {{ .Values.switchCore.followTheConversation.windowSeconds | quote }}
-{{- end }}
-{{- if and (has "decision_routing" .Values.switchCore.featureFlags.enabled) (not (has "follow_the_conversation" .Values.switchCore.featureFlags.enabled)) }}
-{{- fail "The decision_routing feature flag needs follow_the_conversation in switchCore.featureFlags.enabled as well; switch-core refuses to start without it." }}
-{{- end }}
 {{- with include "switch.decisionEndpointUrl" . }}
 - name: DECISION_ENDPOINT_URL
   value: {{ . | quote }}
@@ -927,12 +1039,27 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       name: {{ .Values.switchCore.decision.apiKey.existingSecret }}
       key: {{ .Values.switchCore.decision.apiKey.existingSecretKey }}
 {{- end }}
-{{- if include "switch.decisionBedrockEnabled" . }}
-- name: DECISION_BEDROCK_ENABLED
-  value: "true"
-{{- end }}
 {{- with .Values.switchCore.decision.timeoutSeconds }}
 - name: DECISION_TIMEOUT_SECONDS
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerFailures }}
+- name: DECISION_BREAKER_FAILURES
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerCooloffSeconds }}
+- name: DECISION_BREAKER_COOLOFF_S
+  value: {{ . | quote }}
+{{- end }}
+{{- $defaultRouting := .Values.switchCore.decision.defaultRouting }}
+{{- if and (not $defaultRouting) (eq (toString .Values.switchCore.decision.autoRouteDefaultOn) "false") }}
+{{- $defaultRouting = "follow_ups" }}
+{{- end }}
+{{- with $defaultRouting }}
+{{- if not (has . (list "auto_route" "follow_ups" "mentions_only")) }}
+{{- fail (printf "switchCore.decision.defaultRouting must be auto_route, follow_ups or mentions_only. Got %q." .) }}
+{{- end }}
+- name: DECISION_DEFAULT_ROUTING
   value: {{ . | quote }}
 {{- end }}
 {{- if not (or .Values.gateway.enabled .Values.switchCore.serveDashboard) }}
@@ -956,6 +1083,8 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
   value: {{ required "switchCore.smtp.from is required when smtp.enabled" .from | quote }}
 - name: GATEWAY_INVITE_EMAILS_PER_DAY
   value: {{ .emailsPerDayPerWorkspace | quote }}
+- name: GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY
+  value: {{ .emailConfirmationsPerDay | quote }}
 {{- if and .username .usernameFromSecret }}
 {{- fail "switchCore.smtp.username and switchCore.smtp.usernameFromSecret are mutually exclusive: set one." }}
 {{- end }}
@@ -979,10 +1108,16 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- end }}
 - name: GATEWAY_COOKIE_SECURE
   value: {{ .Values.switchCore.cookieSecure | quote }}
+{{- $forwardedAllowIps := .Values.switchCore.forwardedAllowIps | default "127.0.0.1" }}
+{{- if has "*" (splitList "," (nospace $forwardedAllowIps)) }}
+{{- fail "switchCore.forwardedAllowIps must not be \"*\": it would let any caller forge its client address. Name the ingress or load balancer's source CIDR(s)." }}
+{{- end }}
+- name: FORWARDED_ALLOW_IPS
+  value: {{ $forwardedAllowIps | quote }}
 - name: SWITCH_LOG_LEVEL
   value: {{ .Values.switchCore.logLevel | default "INFO" | quote }}
 - name: LOG_FORMAT
-  value: {{ .Values.switchCore.logging.format | quote }}
+  value: {{ .Values.switchCore.logging.format | default "json" | quote }}
 - name: LOG_LEVEL
   value: {{ .Values.switchCore.logging.rootLevel | quote }}
 - name: TENANT_ID
@@ -1007,6 +1142,10 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- end }}
 - name: TELEMETRY_INTERNAL
   value: {{ .Values.switchCore.telemetry.internal | quote }}
+{{- with .Values.switchCore.telemetry.excludedWorkspaces }}
+- name: TELEMETRY_EXCLUDED_WORKSPACES
+  value: {{ . | toJson | quote }}
+{{- end }}
 {{- end }}
 - name: THIRD_PARTY_AVATARS_ENABLED
   value: {{ .Values.switchCore.thirdPartyAvatars.enabled | quote }}
@@ -1020,9 +1159,27 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: FRONTEND_BASE_URL
   value: {{ .Values.switchCore.frontendBaseUrl | quote }}
 {{- end }}
+{{- if .Values.switchCore.trustAppUrl }}
+- name: TRUST_APP_URL
+  value: {{ .Values.switchCore.trustAppUrl | quote }}
+{{- end }}
+{{- if .Values.switchCore.trustApiUrl }}
+- name: TRUST_API_URL
+  value: {{ .Values.switchCore.trustApiUrl | quote }}
+{{- end }}
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
+{{- end }}
+{{- with .Values.switchCore.tlsTerminatedHosts }}
+- name: TLS_TERMINATED_HOSTS
+  value: {{ toJson . | quote }}
+{{- end }}
+- name: PLUGIN_RELAY_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
+{{- with .Values.plugins.appsUrl }}
+- name: PLUGIN_APPS_URL
+  value: {{ . | quote }}
 {{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}
@@ -1084,6 +1241,13 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: TEAMS_APP_NAME
   value: {{ . | quote }}
 {{- end }}
+{{- with .Values.switchCore.teamsApp.partnerId }}
+{{- if not (kindIs "string" .) }}
+{{- fail "switchCore.teamsApp.partnerId must be a string: quote it in a values file, or pass it with --set-string, since a bare number can lose its digits" }}
+{{- end }}
+- name: TEAMS_APP_PARTNER_ID
+  value: {{ . | quote }}
+{{- end }}
 {{- if eq .Values.switchCore.teamsApp.credential "secret" }}
 - name: TEAMS_APP_CLIENT_SECRET
   valueFrom:
@@ -1137,6 +1301,113 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       name: {{ include "switch.secretName" . }}
       key: TELEGRAM_APP_WEBHOOK_SECRET
 {{- end }}
+{{- include "switch.skillStorageEnv" . }}
+{{- end }}
+
+{{/*
+Optional S3 object storage for skill blobs (switchCore.skills.storage).
+Emits nothing when at default values (mode: database and no s3 settings), so
+the default chart render stays unchanged.
+*/}}
+{{- define "switch.skillStorageEnv" -}}
+{{- $storage := (.Values.switchCore.skills | default dict).storage | default dict -}}
+{{- $mode := $storage.mode | default "database" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $bucket := $s3.bucket | default "" -}}
+{{- $prefix := $s3.prefix | default "" -}}
+{{- $region := $s3.region | default "" -}}
+{{- $endpointUrl := $s3.endpointUrl | default "" -}}
+{{- $addressingStyle := $s3.addressingStyle | default "" -}}
+{{- $allowInsecure := $s3.allowInsecureEndpoint | default false -}}
+{{- $kmsKeyId := $s3.kmsKeyId | default "" -}}
+{{- $cacheMaxBytes := $s3.cacheMaxBytes -}}
+{{- $credentialsSecret := $s3.credentialsSecret | default "" -}}
+{{- if not (has $mode (list "database" "s3")) -}}
+{{- fail (printf "switchCore.skills.storage.mode must be \"database\" or \"s3\". Got %q." $mode) -}}
+{{- end -}}
+{{- if and (eq $mode "s3") (not $bucket) -}}
+{{- fail "switchCore.skills.storage.s3.bucket is required when switchCore.skills.storage.mode is \"s3\"." -}}
+{{- end -}}
+{{- if $prefix -}}
+{{- $cleanPrefix := $prefix | trim | trimSuffix "/" -}}
+{{- if hasPrefix "/" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not start with '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if contains "//" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '//'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if and $cleanPrefix (not (regexMatch "^[A-Za-z0-9._/-]+$" $cleanPrefix)) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix may contain only letters, digits, '.', '_', '-', and '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if has ".." (splitList "/" $cleanPrefix) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '..'. Got %q." $prefix) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $addressingStyle (not (has $addressingStyle (list "auto" "path" "virtual"))) -}}
+{{- fail (printf "switchCore.skills.storage.s3.addressingStyle must be \"auto\", \"path\", or \"virtual\". Got %q." $addressingStyle) -}}
+{{- end -}}
+{{- $cacheMaxBytesStr := "" -}}
+{{- if and (not (kindIs "invalid" $cacheMaxBytes)) (ne (toString $cacheMaxBytes) "") -}}
+{{- $cacheMaxBytesStr = include "switch.skillLimitInt" (dict "name" "switchCore.skills.storage.s3.cacheMaxBytes" "value" $cacheMaxBytes "min" 0) -}}
+{{- end -}}
+{{- $saAnnotations := (.Values.switchCore.serviceAccount | default dict).annotations | default dict -}}
+{{- if and $credentialsSecret (index $saAnnotations "eks.amazonaws.com/role-arn") -}}
+{{- fail "switchCore.skills.storage.s3.credentialsSecret cannot be combined with switchCore.serviceAccount.annotations[\"eks.amazonaws.com/role-arn\"]: static AWS keys override IRSA. Use one or the other." -}}
+{{- end -}}
+{{- if or (eq $mode "s3") $bucket $credentialsSecret }}
+- name: SKILL_STORAGE
+  value: {{ $mode | quote }}
+{{- with $bucket }}
+- name: SKILL_S3_BUCKET
+  value: {{ . | quote }}
+{{- end }}
+{{- with $prefix }}
+- name: SKILL_S3_PREFIX
+  value: {{ . | quote }}
+{{- end }}
+{{- with $region }}
+- name: SKILL_S3_REGION
+  value: {{ . | quote }}
+{{- end }}
+{{- with $endpointUrl }}
+- name: SKILL_S3_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $addressingStyle }}
+- name: SKILL_S3_ADDRESSING_STYLE
+  value: {{ . | quote }}
+{{- end }}
+{{- if $allowInsecure }}
+- name: SKILL_S3_ALLOW_INSECURE_ENDPOINT
+  value: "true"
+{{- end }}
+{{- with $kmsKeyId }}
+- name: SKILL_S3_KMS_KEY_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $cacheMaxBytesStr }}
+- name: SKILL_S3_CACHE_MAX_BYTES
+  value: {{ . | quote }}
+{{- end }}
+{{- if $credentialsSecret }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_ACCESS_KEY_ID
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SECRET_ACCESS_KEY
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SESSION_TOKEN
+      optional: true
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -1181,13 +1452,27 @@ to Microsoft (a federated credential, so no secret) is mounted.
 {{- end }}
 
 {{/*
+The wait-for init containers' own security context. They run as the user
+their pod runs as (its securityContext), so they need no image user of their
+own: busybox's nc and wget work as anyone.
+*/}}
+{{- define "switch.waitSecurityContext" -}}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+{{- end }}
+
+{{/*
 Wait-for init container template.
 Usage: {{ include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" "5432") }}
 */}}
 {{- define "switch.waitFor" -}}
 - name: wait-for-{{ .name }}
-  image: busybox:1.36
+  image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until nc -z {{ .host }} {{ .port }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+  {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*
@@ -1196,8 +1481,9 @@ Usage: {{ include "switch.waitForHttp" (dict "name" "gateway" "url" "http://host
 */}}
 {{- define "switch.waitForHttp" -}}
 - name: wait-for-{{ .name }}
-  image: busybox:1.36
+  image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until wget -q --spider {{ .url }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+  {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*
@@ -1272,7 +1558,9 @@ render instead of a pod.
 */}}
 {{- define "switch.organizationDirectoryEnv" -}}
 {{- $directory := .Values.switchCore.organizationDirectory }}
-{{- $changes := list $directory.membersServiceUrl $directory.workosClientId $directory.workosRedirectUrl | compact }}
+{{- if $directory.workosRedirectUrl }}
+{{- fail "switchCore.organizationDirectory.workosRedirectUrl is gone: member changes use the admin's own sign-in, so there is no second sign-in to come back to. Remove it, and its redirect URI from the AuthKit application." }}
+{{- end }}
 {{- if not (has $directory.mode (list "local" "workos")) }}
 {{- fail (printf "switchCore.organizationDirectory.mode must be local or workos. Got %q." $directory.mode) }}
 {{- end }}
@@ -1280,28 +1568,88 @@ render instead of a pod.
 {{- if not .Values.switchCore.oidc.enabled }}
 {{- fail "switchCore.organizationDirectory.mode workos needs switchCore.oidc.enabled, against the same WorkOS environment: the sign-in is what names the person there." }}
 {{- end }}
-{{- if ne .Values.switchCore.signup.mode "invite_only" }}
-{{- fail "switchCore.organizationDirectory.mode workos needs switchCore.signup.mode invite_only: a customer's organization is linked by an operator, not created by whoever signs up." }}
+{{- if ne (include "switch.signInProvider" .) "workos" }}
+{{- fail "switchCore.organizationDirectory.mode workos needs switchCore.signIn.provider workos: people sign in through the WorkOS environment's AuthKit, as in every product that shares it." }}
 {{- end }}
-{{- if and $changes (lt (len $changes) 3) }}
-{{- fail "switchCore.organizationDirectory.membersServiceUrl, workosClientId and workosRedirectUrl are set together, or not at all." }}
+{{- if eq .Values.switchCore.signup.mode "default_tenant" }}
+{{- fail "switchCore.organizationDirectory.mode workos cannot be combined with switchCore.signup.mode default_tenant; use invite_only or open." }}
 {{- end }}
 - name: ORGANIZATION_DIRECTORY
   value: "workos"
+{{- with $directory.membersServiceUrl }}
+- name: MEMBERS_SERVICE_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- else if or $directory.membersServiceUrl $directory.workosClientId }}
+{{- fail "switchCore.organizationDirectory.membersServiceUrl and workosClientId are for mode workos." }}
+{{- end }}
+{{- include "switch.workosEnv" . }}
+{{- end }}
+
+{{/*
+WORKOS_API_KEY and WORKOS_CLIENT_ID, for sign-in through AuthKit and for
+organizations kept in WorkOS alike.
+*/}}
+{{- define "switch.workosEnv" -}}
+{{- if include "switch.workosApiKeyRequired" . }}
 - name: WORKOS_API_KEY
   valueFrom:
     secretKeyRef:
       name: {{ include "switch.secretName" . }}
       key: WORKOS_API_KEY
-{{- if $changes }}
-- name: MEMBERS_SERVICE_URL
-  value: {{ $directory.membersServiceUrl | quote }}
+{{- end }}
+{{- with include "switch.workosClientId" . }}
 - name: WORKOS_CLIENT_ID
-  value: {{ $directory.workosClientId | quote }}
-- name: WORKOS_REDIRECT_URL
-  value: {{ $directory.workosRedirectUrl | quote }}
+  value: {{ . | quote }}
 {{- end }}
-{{- else if $changes }}
-{{- fail "switchCore.organizationDirectory.membersServiceUrl, workosClientId and workosRedirectUrl are for mode workos." }}
 {{- end }}
+
+{{/*
+Validate and render a switchCore.skills.* integer limit without Go float64
+scientific notation. Refuses non-numeric strings (e.g. "10m", "abc"),
+fractional floats, and values below `min`.
+*/}}
+{{- define "switch.skillLimitInt" -}}
+{{- $v := .value -}}
+{{- $name := .name -}}
+{{- $min := int64 .min -}}
+{{- if kindIs "string" $v -}}
+  {{- if not (regexMatch "^[0-9]+$" $v) -}}
+    {{- fail (printf "%s must be a plain integer (got %q)" $name $v) -}}
+  {{- end -}}
+{{- else if not (or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v)) -}}
+  {{- fail (printf "%s must be an integer (got %T)" $name $v) -}}
+{{- end -}}
+{{- $n := int64 $v -}}
+{{- if and (kindIs "float64" $v) (ne (float64 $n) $v) -}}
+  {{- fail (printf "%s must be a whole integer (got %v)" $name $v) -}}
+{{- end -}}
+{{- if lt $n $min -}}
+  {{- fail (printf "%s must be at least %d (got %d)" $name $min $n) -}}
+{{- end -}}
+{{- printf "%d" $n -}}
+{{- end }}
+
+{{/*
+Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
+ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
+*/}}
+{{/*
+The managed Ingress's proxy-body-size: the larger of the skills upload size
+(switch.skillsProxyBodySize) and what agents may send a plug-in's store
+through Switch's relay (plugins.relayMaxBytes), each rounded up to MiB plus 1.
+*/}}
+{{- define "switch.ingressProxyBodySize" -}}
+{{- $skills := int64 (trimSuffix "m" (include "switch.skillsProxyBodySize" .)) -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024)) -}}
+{{- $relay := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" (max $skills $relay) -}}
+{{- end }}
+
+{{- define "switch.skillsProxyBodySize" -}}
+{{- $skills := .Values.switchCore.skills | default dict -}}
+{{- $raw := $skills.uploadMaxBytes | default 26214400 -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "switchCore.skills.uploadMaxBytes" "value" $raw "min" 1)) -}}
+{{- $mib := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" $mib -}}
 {{- end }}

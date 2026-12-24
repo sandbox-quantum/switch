@@ -1,20 +1,23 @@
 /**
- * A workspace's decision routing on the Admin page: which setting applies
- * (its own or the server's default), the backends the server can run, a key
- * shown only by its last four characters, a save that shows what the server
- * stored, a return to the server default, and a test of the values as
- * entered, showing the pick, confidence and latency or why it failed.
+ * Settings → Message routing as Console draws it: the routing every room
+ * that hasn't chosen its own follows, and where Auto-route's picks come from.
+ * The model is the server's. On a self-hosted server the workspace may use
+ * its own endpoint instead, tested before it is saved; on Switch Cloud there
+ * is no endpoint and no model to pick. Each state saves a screenshot under
+ * the app's gitignored `build/acceptance/message-routing/`.
  */
+import type { DecisionSettings } from '@switch-console/chat-ui/contracts/decision-routing';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DecisionSettings } from '@shared/core/switch-servers/switch-servers';
+import { page } from 'vitest/browser';
 
 const switchServers = vi.hoisted(() => ({
   getDecisionSettings: vi.fn(),
   updateDecisionSettings: vi.fn(),
-  clearDecisionSettings: vi.fn(),
   testDecisionSettings: vi.fn(),
+  getDefaultRouting: vi.fn(),
+  setDefaultRouting: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -22,62 +25,41 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: { switchServers },
 }));
 
+import '@renderer/index.css';
 import { DecisionRoutingSection } from '@renderer/features/admin/decision-routing-section';
+import { ThemeContext } from '@renderer/lib/providers/theme-provider';
 
-const SERVER_DEFAULT: DecisionSettings = {
-  source: 'server_default',
-  effective: {
-    backend: 'endpoint',
-    endpoint: 'http://decision:8230',
-    threshold: null,
-    available: true,
-    reason: null,
-  },
-  workspace: null,
-  serverDefault: { configured: true, endpoint: 'http://decision:8230', hasApiKey: false },
-  options: { haikuAnthropic: true, haikuBedrock: false },
+const SHOTS = '../../../../build/acceptance/message-routing';
+
+const SELF_HOSTED: DecisionSettings = {
+  backend: 'server_default',
+  endpoint: null,
+  hasKey: false,
+  threshold: null,
+  endpointAllowed: true,
+  serverDefault: { label: 'Qwen3 235B (Bedrock)', model: 'qwen3-235b' },
 };
 
-const OWN_HAIKU: DecisionSettings = {
-  ...SERVER_DEFAULT,
-  source: 'workspace',
-  effective: {
-    backend: 'haiku_anthropic',
-    endpoint: null,
-    threshold: 0.4,
-    available: true,
-    reason: null,
-  },
-  workspace: {
-    backend: 'haiku_anthropic',
-    endpoint: null,
-    threshold: 0.4,
-    hasApiKey: true,
-    apiKeyLast4: 'AwcA',
-    apiKeyUnreadable: false,
-    updatedAt: '2026-10-27T10:00:00Z',
-  },
-};
+const CLOUD: DecisionSettings = { ...SELF_HOSTED, endpointAllowed: false };
 
-const NO_SERVICE: DecisionSettings = {
-  ...SERVER_DEFAULT,
-  effective: {
-    backend: 'none',
-    endpoint: null,
-    threshold: null,
-    available: false,
-    reason:
-      'Auto-route needs a decision service. A workspace admin can set one up in Switch Console → Settings → Message routing.',
-  },
-  serverDefault: { configured: false, endpoint: null, hasApiKey: false },
-  options: { haikuAnthropic: false, haikuBedrock: false },
+const OWN_ENDPOINT: DecisionSettings = {
+  ...SELF_HOSTED,
+  backend: 'endpoint',
+  endpoint: 'https://decide.example.com',
+  hasKey: true,
+  threshold: 0.6,
 };
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-beforeEach(() => {
+beforeEach(async () => {
+  await page.viewport(1000, 1400);
   for (const mock of Object.values(switchServers)) mock.mockReset();
+  switchServers.getDefaultRouting.mockResolvedValue({
+    kind: 'loaded',
+    routing: { mode: null, serverDefault: null },
+  });
 });
 
 afterEach(async () => {
@@ -92,38 +74,59 @@ async function render(settings: DecisionSettings | { kind: string }): Promise<HT
     'kind' in settings ? settings : { kind: 'loaded', settings }
   );
   container = document.createElement('div');
+  container.style.width = '820px';
+  container.style.padding = '24px';
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(async () => root!.render(<DecisionRoutingSection workspaceId="ws-1" />));
+  await act(async () =>
+    root!.render(
+      <ThemeContext.Provider
+        value={{
+          theme: 'emlight',
+          effectiveTheme: 'emlight',
+          setTheme: () => {},
+          toggleTheme: () => {},
+        }}
+      >
+        <DecisionRoutingSection workspaceId="ws-1" />
+      </ThemeContext.Provider>
+    )
+  );
   for (let i = 0; i < 5; i++) await act(async () => await Promise.resolve());
   return container;
 }
 
-/** A backend choice's own name, beside its radio and above its hint. */
-function choiceName(label: HTMLLabelElement): string {
-  return label.querySelector(':scope > span:last-child > span:first-child')?.textContent ?? '';
+async function shot(el: HTMLElement, name: string): Promise<void> {
+  for (const node of el.querySelectorAll<HTMLElement>('*')) node.style.transition = 'none';
+  await page.screenshot({ path: `${SHOTS}/${name}.png`, element: el });
 }
 
-function choices(el: HTMLElement): string[] {
-  return [...el.querySelectorAll('label')]
-    .filter((label) => label.querySelector('[role="radio"]'))
-    .map(choiceName);
-}
-
-async function choose(el: HTMLElement, choice: string) {
-  const label = [...el.querySelectorAll('label')].find(
-    (candidate) => candidate.querySelector('[role="radio"]') && choiceName(candidate) === choice
-  );
-  if (!label) throw new Error(`no choice ${choice}`);
-  await act(async () => label.querySelector<HTMLElement>('[role="radio"]')!.click());
-}
-
-function button(el: HTMLElement, text: string | RegExp): HTMLButtonElement {
-  const found = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-    typeof text === 'string' ? b.textContent?.trim() === text : text.test(b.textContent ?? '')
-  );
-  if (!found) throw new Error(`no button ${text}`);
+function radio(el: HTMLElement, name: string | RegExp): HTMLElement {
+  const found = [...el.querySelectorAll<HTMLElement>('[role="radio"]')].find((candidate) => {
+    const text =
+      document.getElementById(candidate.getAttribute('aria-labelledby') ?? '')?.textContent ?? '';
+    return typeof name === 'string' ? text === name : name.test(text);
+  });
+  if (!found) throw new Error(`no choice ${name}`);
   return found;
+}
+
+function radios(el: HTMLElement, group: string): string[] {
+  const holder = el.querySelector(`[aria-label="${group}"][role="radiogroup"]`);
+  return [...(holder?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].map(
+    (candidate) =>
+      document.getElementById(candidate.getAttribute('aria-labelledby') ?? '')?.textContent ?? ''
+  );
+}
+
+function checked(el: HTMLElement, name: string | RegExp): boolean {
+  return radio(el, name).getAttribute('aria-checked') === 'true';
+}
+
+function button(el: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...el.querySelectorAll<HTMLButtonElement>('button')].find(
+    (b) => b.textContent?.trim() === text
+  );
 }
 
 async function type(field: HTMLInputElement, value: string) {
@@ -134,275 +137,180 @@ async function type(field: HTMLInputElement, value: string) {
   });
 }
 
-function field(el: HTMLElement, id: string): HTMLInputElement {
-  const input = el.querySelector<HTMLInputElement>(`#${id}`);
-  if (!input) throw new Error(`no field ${id}`);
-  return input;
-}
+it('on Switch Cloud shows the default routing and the model, with nothing to pick', async () => {
+  const el = await render(CLOUD);
+  await vi.waitFor(() => expect(el.textContent).toContain('Switch chooses the model.'));
 
-it('says the server default applies, what it is, and offers Haiku but not Bedrock', async () => {
-  const el = await render(SERVER_DEFAULT);
-
-  expect(switchServers.getDecisionSettings).toHaveBeenCalledWith('ws-1');
-  expect(el.textContent).toContain(
-    'This workspace uses the server default: self-hosted decision service (http://decision:8230).'
-  );
-  expect(choices(el)).toEqual([
-    'Use server default',
-    'None',
-    'Self-hosted endpoint',
-    'Haiku (Anthropic API)',
+  expect(radios(el, 'Default routing')).toEqual([
+    'Server default',
+    'Auto-route',
+    'Follow-ups',
+    'Mentions only',
   ]);
-  expect(el.textContent).toContain('Haiku on Bedrock isn’t offered');
-  // Nothing to save while the server default is chosen and applies.
-  expect(button(el, 'Save').disabled).toBe(true);
-  expect(
-    [...el.querySelectorAll('button')].some((b) => b.textContent === 'Use server default')
-  ).toBe(false);
-});
-
-it('explains why Haiku is missing, and why auto-route is unavailable, on a server without a decision service', async () => {
-  const el = await render(NO_SERVICE);
-
-  expect(choices(el)).toEqual(['Use server default', 'None', 'Self-hosted endpoint']);
-  expect(el.textContent).toContain('this server has none configured');
-  expect(el.textContent).toContain('none — this server has no decision service configured');
-  expect(el.querySelector('[role="alert"]')?.textContent).toContain(
-    'Auto-route needs a decision service.'
+  expect(checked(el, 'Server default')).toBe(true);
+  expect(el.textContent).toContain(
+    'Auto-route uses Qwen3 235B (Bedrock). Switch chooses the model.'
   );
-  expect(button(el, 'Test').disabled).toBe(true);
+  expect(el.textContent).toContain('Model qwen3-235b.');
+  expect(el.querySelector('#decision-endpoint')).toBeNull();
+  expect(button(el, 'Test')).toBeUndefined();
+  expect(button(el, 'Save')).toBeUndefined();
+  expect(el.textContent).not.toMatch(/Haiku|Gemini|d3-mini|Your own endpoint/);
+  await shot(el, '01-cloud-server-default');
 });
 
-it('shows the workspace’s own setting and a stored key only by its last four characters', async () => {
-  const el = await render(OWN_HAIKU);
-
-  expect(el.textContent).toContain('This workspace’s own setting applies: Haiku (Anthropic API).');
-  expect(el.textContent).toContain('(set, ending in AwcA)');
-  expect(field(el, 'decision-key').value).toBe('');
-  expect(field(el, 'decision-threshold').value).toBe('0.4');
-  expect(button(el, 'Use server default')).toBeTruthy();
-});
-
-it('says a key it can no longer read is unreadable, and still lets a new one be saved', async () => {
-  const el = await render({
-    ...OWN_HAIKU,
-    workspace: { ...OWN_HAIKU.workspace!, apiKeyLast4: null, apiKeyUnreadable: true },
+it('changes the workspace default, and shows what the server stored', async () => {
+  switchServers.setDefaultRouting.mockResolvedValue({
+    kind: 'saved',
+    routing: { mode: 'follow_ups', serverDefault: null },
   });
+  const el = await render(CLOUD);
+  await vi.waitFor(() => expect(radios(el, 'Default routing').length).toBe(4));
 
-  expect(el.textContent).toContain('set but unreadable — enter a new key to replace it');
-  expect(button(el, 'Save').disabled).toBe(true);
-  await type(field(el, 'decision-key'), 'fake-key');
-  expect(button(el, 'Save').disabled).toBe(false);
-});
+  await act(async () => radio(el, 'Follow-ups').click());
 
-it('saves a self-hosted endpoint, then shows what the server stored', async () => {
-  const stored: DecisionSettings = {
-    ...SERVER_DEFAULT,
-    source: 'workspace',
-    effective: {
-      backend: 'endpoint',
-      endpoint: 'https://decide.example',
-      threshold: 0.5,
-      available: true,
-      reason: null,
-    },
-    workspace: {
-      backend: 'endpoint',
-      endpoint: 'https://decide.example',
-      threshold: 0.5,
-      hasApiKey: false,
-      apiKeyLast4: null,
-      apiKeyUnreadable: false,
-      updatedAt: '2026-10-27T10:00:00Z',
-    },
-  };
-  switchServers.updateDecisionSettings.mockResolvedValue({ kind: 'saved', settings: stored });
-  const el = await render(SERVER_DEFAULT);
-
-  await choose(el, 'Self-hosted endpoint');
-  expect(button(el, 'Save').disabled).toBe(true);
-  await type(field(el, 'decision-endpoint'), 'https://decide.example');
-  await type(field(el, 'decision-threshold'), '0.5');
-  await act(async () => button(el, 'Save').click());
-
-  expect(switchServers.updateDecisionSettings).toHaveBeenCalledWith({
+  expect(switchServers.setDefaultRouting).toHaveBeenCalledWith({
     workspaceId: 'ws-1',
-    backend: 'endpoint',
-    endpoint: 'https://decide.example',
-    threshold: 0.5,
+    mode: 'follow_ups',
   });
-  await vi.waitFor(() =>
-    expect(el.textContent).toContain(
-      'This workspace’s own setting applies: Self-hosted endpoint (https://decide.example).'
-    )
-  );
-  expect(el.textContent).toContain('Saved.');
+  await vi.waitFor(() => expect(checked(el, 'Follow-ups')).toBe(true));
+  await shot(el, '02-cloud-default-follow-ups');
+
+  switchServers.setDefaultRouting.mockResolvedValue({
+    kind: 'saved',
+    routing: { mode: null, serverDefault: null },
+  });
+  await act(async () => radio(el, 'Server default').click());
+  expect(switchServers.setDefaultRouting).toHaveBeenLastCalledWith({
+    workspaceId: 'ws-1',
+    mode: null,
+  });
+  await vi.waitFor(() => expect(checked(el, 'Server default')).toBe(true));
 });
 
-it('holds a threshold outside 0 to 1, and shows a refusal from the server in its words', async () => {
-  switchServers.updateDecisionSettings.mockResolvedValue({
-    kind: 'invalid',
-    message: 'threshold: Input should be less than or equal to 1',
-  });
-  const el = await render(SERVER_DEFAULT);
-  await choose(el, 'Self-hosted endpoint');
-  await type(field(el, 'decision-endpoint'), 'https://decide.example');
+it('on a self-hosted server offers the server’s model or an own endpoint', async () => {
+  const el = await render(SELF_HOSTED);
+  await vi.waitFor(() => expect(el.textContent).toContain('the model this server runs'));
 
-  await type(field(el, 'decision-threshold'), '1.5');
-  expect(el.textContent).toContain('The threshold must be between 0 and 1.');
-  expect(button(el, 'Save').disabled).toBe(true);
-
-  await type(field(el, 'decision-threshold'), '1');
-  await act(async () => button(el, 'Save').click());
-  await vi.waitFor(() =>
-    expect(el.textContent).toContain(
-      'Not saved — threshold: Input should be less than or equal to 1'
-    )
-  );
-  expect(el.textContent).toContain('This workspace uses the server default');
+  expect(radios(el, 'Where decisions come from')).toEqual([
+    'This server’s model: Qwen3 235B (Bedrock)',
+    'Your own endpoint',
+  ]);
+  expect(checked(el, /^This server’s model/)).toBe(true);
+  expect(button(el, 'Save')!.disabled).toBe(true);
+  expect(button(el, 'Test')!.disabled).toBe(false);
+  await shot(el, '03-self-hosted-server-default');
 });
 
-it('returns the workspace to the server default', async () => {
-  switchServers.clearDecisionSettings.mockResolvedValue({
-    kind: 'cleared',
-    settings: SERVER_DEFAULT,
-  });
-  const el = await render(OWN_HAIKU);
-
-  await act(async () => button(el, 'Use server default').click());
-
-  expect(switchServers.clearDecisionSettings).toHaveBeenCalledWith('ws-1');
-  await vi.waitFor(() =>
-    expect(el.textContent).toContain('This workspace uses the server default')
-  );
-});
-
-it('tests the unsaved values and shows the pick, confidence and latency', async () => {
+it('tests and saves an own endpoint on a self-hosted server', async () => {
   switchServers.testDecisionSettings.mockResolvedValue({
     kind: 'tested',
     outcome: {
       ok: true,
       agent: 'deploy-bot',
-      modelChoice: 'deploy-bot',
-      confidence: 0.91,
+      modelChoice: 'A',
+      confidence: 0.93,
       latencyMs: 420,
       backend: 'endpoint',
       error: null,
     },
   });
-  const el = await render(SERVER_DEFAULT);
-  await choose(el, 'Self-hosted endpoint');
-  await type(field(el, 'decision-endpoint'), 'https://decide.example');
+  switchServers.updateDecisionSettings.mockResolvedValue({ kind: 'saved', settings: OWN_ENDPOINT });
+  const el = await render(SELF_HOSTED);
+  await vi.waitFor(() => expect(radios(el, 'Where decisions come from').length).toBe(2));
 
-  await act(async () => button(el, 'Test').click());
-
-  expect(switchServers.testDecisionSettings).toHaveBeenCalledWith({
-    workspaceId: 'ws-1',
+  await act(async () => radio(el, 'Your own endpoint').click());
+  await type(
+    el.querySelector<HTMLInputElement>('#decision-endpoint')!,
+    'https://decide.example.com'
+  );
+  await type(el.querySelector<HTMLInputElement>('#decision-key')!, 'placeholder-key');
+  await act(async () => button(el, 'Test')!.click());
+  await vi.waitFor(() =>
+    expect(el.textContent).toContain('Picked deploy-bot · confidence 0.93 · 0.42 s')
+  );
+  const input = {
     backend: 'endpoint',
-    endpoint: 'https://decide.example',
+    endpoint: 'https://decide.example.com',
+    apiKey: 'placeholder-key',
     threshold: null,
-  });
-  expect(switchServers.updateDecisionSettings).not.toHaveBeenCalled();
-  await vi.waitFor(() =>
-    expect(el.querySelector('[aria-label="Test result"]')?.textContent).toBe(
-      'Picked deploy-bot · confidence 0.91 · 0.42 s'
-    )
+  };
+  expect(switchServers.testDecisionSettings).toHaveBeenCalledWith({ workspaceId: 'ws-1', input });
+  await shot(el, '04-self-hosted-own-endpoint-tested');
+
+  await act(async () => button(el, 'Save')!.click());
+  expect(switchServers.updateDecisionSettings).toHaveBeenCalledWith({ workspaceId: 'ws-1', input });
+  await vi.waitFor(() => expect(el.textContent).toContain('Saved.'));
+  expect(el.textContent).toContain(
+    'Auto-route asks this workspace’s own endpoint (https://decide.example.com).'
   );
+  expect(el.textContent).toContain('(a key is stored)');
+  await shot(el, '05-self-hosted-own-endpoint-saved');
 });
 
-it('tests the server default it uses', async () => {
-  switchServers.testDecisionSettings.mockResolvedValue({
-    kind: 'tested',
-    outcome: {
-      ok: true,
-      agent: null,
-      modelChoice: 'none',
-      confidence: 0.2,
-      latencyMs: 380,
-      backend: 'endpoint',
-      error: null,
+it('says plainly when the server refuses an own endpoint, and then hides it', async () => {
+  switchServers.updateDecisionSettings.mockResolvedValue({
+    kind: 'refused',
+    refusal: { code: 'endpoint_not_allowed', message: 'endpoint_not_allowed' },
+  });
+  const el = await render(SELF_HOSTED);
+  await vi.waitFor(() => expect(radios(el, 'Where decisions come from').length).toBe(2));
+  switchServers.getDecisionSettings.mockResolvedValue({ kind: 'loaded', settings: CLOUD });
+
+  await act(async () => radio(el, 'Your own endpoint').click());
+  await type(
+    el.querySelector<HTMLInputElement>('#decision-endpoint')!,
+    'https://decide.example.com'
+  );
+  await act(async () => button(el, 'Save')!.click());
+
+  await vi.waitFor(() =>
+    expect(el.textContent).toContain(
+      'Not saved — This server doesn’t let a workspace use its own endpoint. Auto-route uses the server’s model.'
+    )
+  );
+  expect(el.querySelector('#decision-endpoint')).toBeNull();
+  await shot(el, '06-endpoint-refused');
+});
+
+it('says the server chooses the model when it refuses a model choice', async () => {
+  switchServers.updateDecisionSettings.mockResolvedValue({
+    kind: 'refused',
+    refusal: {
+      code: 'backend_not_offered',
+      message: 'The decision model is chosen by the server.',
     },
   });
-  const el = await render(SERVER_DEFAULT);
+  const el = await render(OWN_ENDPOINT);
+  await vi.waitFor(() => expect(radios(el, 'Where decisions come from').length).toBe(2));
 
-  await act(async () => button(el, 'Test').click());
+  await act(async () => radio(el, /^This server’s model/).click());
+  await act(async () => button(el, 'Save')!.click());
 
-  expect(switchServers.testDecisionSettings).toHaveBeenCalledWith({
-    workspaceId: 'ws-1',
-    backend: 'default',
-  });
   await vi.waitFor(() =>
-    expect(el.querySelector('[aria-label="Test result"]')?.textContent).toBe(
-      'Picked nobody (none) · confidence 0.20 · 0.38 s'
+    expect(el.textContent).toContain(
+      'Not saved — This server chooses the model, so it can’t be changed here.'
     )
   );
 });
 
-it('tests the server default before returning to it, whatever the workspace saved', async () => {
-  switchServers.testDecisionSettings.mockResolvedValue({
-    kind: 'tested',
-    outcome: {
-      ok: true,
-      agent: 'deploy-bot',
-      modelChoice: 'deploy-bot',
-      confidence: 0.8,
-      latencyMs: 300,
-      backend: 'default',
-      error: null,
-    },
-  });
-  const el = await render(OWN_HAIKU);
-  await choose(el, 'Use server default');
-
-  await act(async () => button(el, 'Test').click());
-
-  expect(switchServers.testDecisionSettings).toHaveBeenCalledWith({
-    workspaceId: 'ws-1',
-    backend: 'default',
-  });
-  await vi.waitFor(() =>
-    expect(el.querySelector('[aria-label="Test result"]')?.textContent).toBe(
-      'Picked deploy-bot · confidence 0.80 · 0.30 s'
-    )
-  );
-  expect(switchServers.clearDecisionSettings).not.toHaveBeenCalled();
-});
-
-it('shows why a test failed, saving nothing', async () => {
-  switchServers.testDecisionSettings.mockResolvedValue({
-    kind: 'tested',
-    outcome: {
-      ok: false,
-      agent: null,
-      modelChoice: null,
-      confidence: null,
-      latencyMs: null,
-      backend: 'haiku_anthropic',
-      error: { code: 'key_refused', message: 'The Anthropic API refused the key.' },
-    },
-  });
-  const el = await render(SERVER_DEFAULT);
-  await choose(el, 'Haiku (Anthropic API)');
-  await type(field(el, 'decision-key'), 'sk-wrong');
-
-  await act(async () => button(el, 'Test').click());
-
-  expect(switchServers.testDecisionSettings).toHaveBeenCalledWith(
-    expect.objectContaining({ backend: 'haiku_anthropic', apiKey: 'sk-wrong' })
-  );
-  await vi.waitFor(() =>
-    expect(el.querySelector('[aria-label="Test result"]')?.textContent).toBe(
-      'Test failed — The Anthropic API refused the key.'
-    )
-  );
-  expect(switchServers.updateDecisionSettings).not.toHaveBeenCalled();
-});
-
-it('tells a member who is not the workspace’s admin that it is theirs to change', async () => {
+it('says so when it cannot read message routing, rather than drawing a guess', async () => {
+  switchServers.getDefaultRouting.mockResolvedValue({ kind: 'forbidden' });
   const el = await render({ kind: 'forbidden' });
 
-  expect(el.textContent).toContain(
-    'Only an admin of this workspace can view or change its decision routing.'
+  await vi.waitFor(() =>
+    expect(el.textContent).toContain(
+      'Only an admin of this workspace can view or change its message routing.'
+    )
   );
-  expect(el.querySelector('[role="radio"]')).toBeNull();
+});
+
+it('leaves out what an older server has no route for', async () => {
+  switchServers.getDefaultRouting.mockResolvedValue({ kind: 'unsupported' });
+  const el = await render({ kind: 'unsupported' });
+
+  await vi.waitFor(() =>
+    expect(el.textContent).toContain('Auto-route isn’t available on this server.')
+  );
+  expect(el.textContent).not.toContain('Default routing for rooms');
 });

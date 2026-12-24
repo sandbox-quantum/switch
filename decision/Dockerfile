@@ -2,7 +2,7 @@
 # CPU-only. The self-hosted model runs in its own container (for example the
 # llama.cpp server image on a GPU node); point LLAMACPP_URL at it. No model
 # weights are baked into this image.
-FROM python:3.12.11-slim-bookworm
+FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /usr/local/bin/uv
 WORKDIR /app

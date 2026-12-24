@@ -153,21 +153,15 @@ class MessagingInstallStore:
         state_id: str,
         platform: str,
         window: timedelta,
-        proposed_in: str | None = None,
+        proposed_in: str,
     ) -> MessagingInstallState:
-        """Record the approver's Connect or Cancel on a redeemed state, or raise.
+        """Record a chat admin's answer to a claim's proposal, or raise.
 
-        One statement for the same reason as `redeem_state`: two submissions
-        of the same confirmation page must not both go through. Only a state
-        redeemed within `window` can be decided, and with `proposed_in` only
-        one proposed in that chat.
+        One statement for the same reason as `redeem_state`: two answers to
+        the same proposal must not both go through. Only a state redeemed
+        within `window`, and proposed in `proposed_in`, can be decided.
         """
         now = datetime.now(UTC)
-        proposed = (
-            ()
-            if proposed_in is None
-            else (MessagingInstallState.proposed_chat_id == proposed_in,)
-        )
         result = await session.execute(
             update(MessagingInstallState)
             .where(
@@ -177,7 +171,7 @@ class MessagingInstallStore:
                 MessagingInstallState.consumed_at.is_not(None),
                 MessagingInstallState.consumed_at > now - window,
                 MessagingInstallState.decided_at.is_(None),
-                *proposed,
+                MessagingInstallState.proposed_chat_id == proposed_in,
             )
             .values(decided_at=now)
             .returning(MessagingInstallState)

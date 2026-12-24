@@ -8,7 +8,7 @@ import { SteerNotSentError } from '../adapter';
 import type { ProviderAdapter } from '../adapter';
 import type { ProviderRuntimeEvent } from '../events';
 import { abandonWaits, announcing, changed, until } from '../testing/until';
-import { HostedSession } from './session-host';
+import { HostedSession, unreadSteeredNotice } from './session-host';
 
 // The waits have no deadline of their own (see `until`), so this is the one
 // clock: long enough for a slow disk, short enough that a host that never
@@ -151,6 +151,10 @@ function message(commandId: string, delivery: 'queue' | 'steer'): Command {
   };
 }
 
+function fromRoom(command: Command, roomId: string): Command {
+  return { ...command, origin: { ...command.origin, surface: 'switch-web', roomId } };
+}
+
 describe('mid-turn steering', () => {
   const roots: string[] = [];
   const hosts: HostedSession[] = [];
@@ -176,6 +180,7 @@ describe('mid-turn steering', () => {
     return { ...fixture, root, host };
   }
 
+  /** @property steering.capability-respected */
   it('steers a message sent mid-turn into the running turn', async () => {
     const { host, sent, complete } = await start({ steering: true });
     expect((await host.command(message('first', 'queue'))).status).toBe('applied');
@@ -198,6 +203,41 @@ describe('mid-turn steering', () => {
     // Finishing the turn does not send the steered message again as a turn.
     expect(sent).toEqual(['first', 'correction']);
     expect(host.snapshot().turns).toHaveLength(1);
+  });
+
+  it('tells the room when a turn stopped before reading a message steered into it', async () => {
+    const { host, emit } = await start({ steering: true });
+    await host.command(message('first', 'queue'));
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+    await host.command(message('correction', 'steer'));
+
+    emit({
+      type: 'turn.completed',
+      turnId: 'first',
+      outcome: 'interrupted',
+      usage: [],
+      unreadSteered: 1,
+    });
+
+    await until(() =>
+      expect(
+        host.snapshot().notices.find((notice) => notice.code === 'STEERED_UNREAD')
+      ).toMatchObject({
+        level: 'warning',
+        message:
+          "1 message sent while I was working wasn't read before the turn stopped; send it again if it still matters.",
+      })
+    );
+  });
+
+  it('says nothing about steered messages when the provider read them', async () => {
+    const { host, complete } = await start({ steering: true });
+    await host.command(message('first', 'queue'));
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+    await host.command(message('correction', 'steer'));
+    complete('first');
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+    expect(host.snapshot().notices.some((notice) => notice.code === 'STEERED_UNREAD')).toBe(false);
   });
 
   it('advertises steering from the provider, not from a config saved before it could', async () => {
@@ -227,6 +267,7 @@ describe('mid-turn steering', () => {
     expect(cannot.host.snapshot().session.capabilities.input).toBe('queue');
   });
 
+  /** @property steering.turn-end-race-no-loss */
   it('runs a steered message as the next turn when no turn is running', async () => {
     const { host, sent } = await start({ steering: true });
 
@@ -302,6 +343,7 @@ describe('mid-turn steering', () => {
     expect(sent).toEqual(['first', 'correction']);
   });
 
+  /** @property steering.capability-respected */
   it('refuses a steered message for a provider that cannot steer', async () => {
     const { host, sent } = await start({ steering: false });
     await host.command(message('first', 'queue'));
@@ -314,6 +356,7 @@ describe('mid-turn steering', () => {
     expect(host.snapshot().turns.map((turn) => turn.turnId)).toEqual(['first']);
   });
 
+  /** @property steering.capability-respected */
   it('keeps queueing behind a running turn on a provider that cannot steer', async () => {
     const { host, sent, complete } = await start({ steering: false });
     await host.command(message('first', 'queue'));
@@ -559,5 +602,155 @@ describe('mid-turn steering', () => {
     emit({ type: 'user-input.resolved', requestId: 'confirm' });
     complete('first');
     await until(() => expect(sent).toEqual(['first', 'aside']));
+  });
+
+  describe('a room message passed as context', () => {
+    const origin = {
+      surface: 'switch-web' as const,
+      actorId: '@someone:test',
+      roomId: 'room',
+      threadId: null,
+      messageId: '$said',
+    };
+    const offer = (host: HostedSession, contextId = 'context-1') =>
+      host.offerContext({ contextId, text: 'what the room said', origin });
+
+    it('joins the running turn, shown there without a delivery', async () => {
+      const { host, sent, complete } = await start({ steering: true });
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+
+      expect(await offer(host)).toBe(true);
+
+      expect(sent).toEqual(['first', 'context-1']);
+      const item = host.snapshot().items.find((entry) => entry.itemId === 'context-context-1');
+      expect(item).toMatchObject({
+        turnId: 'first',
+        kind: 'user-message',
+        text: 'what the room said',
+        origin,
+      });
+      expect(item?.delivery).toBeUndefined();
+      complete('first');
+      await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+      expect(host.snapshot().turns).toHaveLength(1);
+      expect(sent).toEqual(['first', 'context-1']);
+    });
+
+    it('is dropped from a turn another room asked for, or a private one', async () => {
+      const elsewhere = await start({ steering: true });
+      await elsewhere.host.command(fromRoom(message('first', 'queue'), 'another-room'));
+      await until(() => expect(elsewhere.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(elsewhere.host)).toBe(false);
+      expect(elsewhere.sent).toEqual(['first']);
+
+      const own = await start({ steering: true });
+      await own.host.command(message('first', 'queue'));
+      await until(() => expect(own.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(own.host)).toBe(false);
+      expect(own.sent).toEqual(['first']);
+      expect(own.host.snapshot().items.some((item) => item.itemId.startsWith('context-'))).toBe(
+        false
+      );
+    });
+
+    it('is dropped when no turn is running or the provider cannot steer', async () => {
+      const idle = await start({ steering: true });
+      expect(await offer(idle.host)).toBe(false);
+      expect(idle.sent).toEqual([]);
+
+      const cannot = await start({ steering: false });
+      await cannot.host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(cannot.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(cannot.host)).toBe(false);
+      expect(cannot.sent).toEqual(['first']);
+    });
+
+    it('is dropped while the turn waits on an answer, which it would read as one', async () => {
+      const { host, emit, sent } = await start({ steering: true });
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+      emit({
+        type: 'user-input.requested',
+        turnId: 'first',
+        requestId: 'confirm',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Confirm',
+            question: 'Create it?',
+            options: [{ label: 'Create it', value: 'create' }],
+            multiSelect: false,
+            allowCustomAnswer: false,
+          },
+        ],
+      });
+      await until(() => expect(host.snapshot().requests[0]?.state).toBe('open'));
+
+      expect(await offer(host)).toBe(false);
+      expect(sent).toEqual(['first']);
+    });
+
+    it('is dropped quietly when the turn refuses it, and said when nobody knows', async () => {
+      const refused = await start({ steering: true, steerMode: 'refuse' });
+      await refused.host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(refused.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(refused.host)).toBe(false);
+      expect(refused.host.snapshot().notices).toEqual([]);
+      expect(refused.host.snapshot().turns).toHaveLength(1);
+
+      const unknown = await start({ steering: true, steerMode: 'unknown' });
+      await unknown.host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(unknown.host.snapshot().turns[0]?.status).toBe('running'));
+      expect(await offer(unknown.host)).toBe(false);
+      expect(unknown.host.snapshot().notices.map((notice) => notice.code)).toEqual([
+        'CONTEXT_UNKNOWN',
+      ]);
+      expect(unknown.host.snapshot().turns).toHaveLength(1);
+    });
+
+    it('is not counted among the unread messages a stopped turn asks to have sent again', async () => {
+      const { host, emit } = await start({ steering: true });
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+      await host.command(fromRoom(message('correction', 'steer'), 'room'));
+      expect(await offer(host)).toBe(true);
+
+      // The provider reads oldest first: of two unread, one was sent by someone.
+      emit({
+        type: 'turn.completed',
+        turnId: 'first',
+        outcome: 'interrupted',
+        usage: [],
+        unreadSteered: 2,
+      });
+
+      await until(() =>
+        expect(
+          host.snapshot().notices.find((notice) => notice.code === 'STEERED_UNREAD')?.message
+        ).toBe(unreadSteeredNotice(1))
+      );
+    });
+
+    it('says nothing to send again when only context went unread', async () => {
+      const { host, emit } = await start({ steering: true });
+      await host.command(fromRoom(message('first', 'queue'), 'room'));
+      await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+      await host.command(fromRoom(message('correction', 'steer'), 'room'));
+      expect(await offer(host)).toBe(true);
+
+      emit({
+        type: 'turn.completed',
+        turnId: 'first',
+        outcome: 'interrupted',
+        usage: [],
+        unreadSteered: 1,
+      });
+
+      await until(() => expect(host.snapshot().turns[0]?.status).toBe('interrupted'));
+      expect(host.snapshot().notices.some((notice) => notice.code === 'STEERED_UNREAD')).toBe(
+        false
+      );
+    });
   });
 });

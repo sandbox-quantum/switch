@@ -20,9 +20,12 @@ somewhere else between the check and the connection.
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import re
 import socket
+import ssl
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -35,13 +38,31 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 # Never reachable, whatever the operator lists: link-local covers the AWS,
-# GCP and Azure metadata endpoints, and the other two are metadata endpoints
-# outside it.
+# GCP and Azure metadata endpoints, the next two are metadata endpoints
+# outside it, and NAT64 / IPv4-translated prefixes can embed private or
+# link-local IPv4 addresses while still passing Python's `is_global`.
 _ALWAYS_BLOCKED_NETWORKS: tuple[IPNetwork, ...] = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("fd00:ec2::254/128"),
     ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("::ffff:0:0:0/96"),
+)
+# Global-unicast IPv6 allowlist and special-purpose exclusions mirroring
+# Console's `vendor-mcp.ts` SSRF checks.
+_IPV6_GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
+_IPV6_NON_PUBLIC: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("2001::/32"),  # Teredo
+    ipaddress.IPv6Network("2001:2::/48"),  # Benchmarking
+    ipaddress.IPv6Network("2001:10::/28"),  # ORCHID
+    ipaddress.IPv6Network("2001:20::/28"),  # ORCHIDv2
+    ipaddress.IPv6Network("2001:db8::/32"),  # Documentation
+    ipaddress.IPv6Network("2002::/16"),  # 6to4
+)
+_IPV4_NON_PUBLIC: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("192.88.99.0/24"),  # 6to4 relay anycast
 )
 _ALWAYS_BLOCKED_HOSTNAMES = frozenset({"metadata.google.internal"})
 
@@ -98,10 +119,19 @@ class OutboundPolicy:
             allowed_hostnames=frozenset(hostnames), allowed_networks=tuple(networks)
         )
 
+    def _is_public(self, address: IPAddress) -> bool:
+        if not address.is_global:
+            return False
+        if isinstance(address, ipaddress.IPv4Address):
+            return not any(address in network for network in _IPV4_NON_PUBLIC)
+        return address in _IPV6_GLOBAL_UNICAST and not any(
+            address in network for network in _IPV6_NON_PUBLIC
+        )
+
     def _refusal(self, hostname: str, address: IPAddress) -> str | None:
         if any(address in network for network in _ALWAYS_BLOCKED_NETWORKS):
             return f"{hostname} resolves to {address}, a link-local or metadata address"
-        if address.is_global:
+        if self._is_public(address):
             return None
         if hostname in self.allowed_hostnames:
             return None
@@ -187,19 +217,27 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.AsyncNetworkStream:
         addresses = await self._policy.resolve(host, port)
+        # `timeout` bounds the whole connect, not each address: a name with
+        # several unreachable addresses would otherwise take that long once
+        # per address, outlasting whoever is waiting for the answer.
+        deadline = None if timeout is None else time.monotonic() + timeout
         failure: Exception | None = None
         for address in addresses:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                break
             try:
                 return await self._inner.connect_tcp(
                     address,
                     port,
-                    timeout=timeout,
+                    timeout=remaining,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
-        assert failure is not None
+        if failure is None:
+            raise httpcore.ConnectTimeout(f"connecting to {host} timed out")
         raise failure
 
     async def connect_unix_socket(
@@ -212,6 +250,18 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
 
     async def sleep(self, seconds: float) -> None:
         await self._inner.sleep(seconds)
+
+
+@functools.cache
+def _ssl_context(verify: bool) -> ssl.SSLContext:
+    """The TLS context every guarded client with this setting shares.
+
+    Building one reads the CA bundle from disk, which takes milliseconds of
+    blocking work, and a caller may build a client per agent: hundreds in a
+    row stall the event loop for seconds. A context holds no per-connection
+    state, so one serves them all.
+    """
+    return httpx.create_ssl_context(verify=verify, trust_env=False)
 
 
 def guarded_transport(
@@ -227,14 +277,15 @@ def guarded_transport(
     TLS still verifies against the hostname, because httpcore sends the URL's
     host as SNI whatever address the socket connected to.
     """
-    transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False)
+    ssl_context = _ssl_context(verify)
+    transport = httpx.AsyncHTTPTransport(verify=ssl_context, trust_env=False)
     # httpx exposes no way to hand its pool a network backend, so the pool it
     # built is replaced with an equivalent one that has ours.
     # `test_outbound.py` makes a real request through this client and would
     # fail if httpx stopped routing connections through `_pool`.
     limits = _POOL_LIMITS
     transport._pool = httpcore.AsyncConnectionPool(
-        ssl_context=httpx.create_ssl_context(verify=verify, trust_env=False),
+        ssl_context=ssl_context,
         max_connections=limits.max_connections,
         max_keepalive_connections=limits.max_keepalive_connections,
         keepalive_expiry=limits.keepalive_expiry,

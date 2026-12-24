@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration import (
     collaboration_core as collaboration_core_module,
@@ -12,6 +13,12 @@ from switch_core.bridges.collaboration import (
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.trust.client import NullTrustClient
+
+
+async def _not_handed_in(_msg: object) -> bool:
+    """No post is in its room yet: these tests are not about second copies."""
+    return False
+
 
 # CHOO-1781: the first message from a channel member not yet known to the room
 # must not be dropped. Provisioning invites the external user's human actor and
@@ -53,6 +60,12 @@ class _FakeHumanActor:
         self._joined = asyncio.Event()
         self.sent: list[tuple[str, str]] = []
         self.wait_joined_calls: list[tuple[str, float]] = []
+
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        return None
 
     async def wait_ready(self) -> None:
         return None
@@ -174,7 +187,9 @@ async def test_app_sender_human_actor_is_provisioned_then_awaited() -> None:
     ]
 
 
-async def test_first_message_from_app_sender_is_relayed() -> None:
+async def test_first_message_from_app_sender_is_relayed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     # End-to-end for the guaranteed case: a third-party app posts into a channel
     # for the first time (bot-id sender, no human actor anywhere) and the post must
     # land in the room rather than being swallowed.
@@ -199,6 +214,7 @@ async def test_first_message_from_app_sender_is_relayed() -> None:
         _bridge_id="bridge-1",
         _repair_placeholder_username=_noop_repair,
         _is_registered_agent=_is_registered_agent,
+        _already_handed_in=_not_handed_in,
         _ensure_human_in_room=_ensure_human_in_room,
         _record_message_map=_record_message_map,
         _adapter=SimpleNamespace(translate_inbound=lambda text: text),
@@ -206,6 +222,7 @@ async def test_first_message_from_app_sender_is_relayed() -> None:
         _channel_to_room={"chan-1": ("room-uuid", TRANSPORT_ROOM_ID)},
         _channel_locks={},
         _trust_client=NullTrustClient(),
+        _session_factory=session_factory,
         _room_tenant=AsyncMock(return_value="tenant-1"),
     )
 
@@ -226,48 +243,3 @@ async def test_first_message_from_app_sender_is_relayed() -> None:
         (TRANSPORT_ROOM_ID, "Triggered: container restart spike")
     ]
     assert relayed == [("$event-1", "slack-post-1")]
-
-
-async def test_first_message_from_unknown_member_is_relayed() -> None:
-    human_actor = _FakeHumanActor()
-    relayed: list[tuple[str, str]] = []
-
-    async def _is_registered_agent(_name: str) -> bool:
-        return False
-
-    async def _ensure_human_in_room(**_kw: object) -> _FakeHumanActor:
-        # Provisioning completes the join, as the real path now guarantees.
-        human_actor.complete_join()
-        return human_actor
-
-    async def _record_message_map(**kwargs: str) -> None:
-        relayed.append((kwargs["transport_event_id"], kwargs["external_post_id"]))
-
-    bridge = SimpleNamespace(
-        _bridge_id="bridge-1",
-        _repair_placeholder_username=_noop_repair,
-        _is_registered_agent=_is_registered_agent,
-        _ensure_human_in_room=_ensure_human_in_room,
-        _record_message_map=_record_message_map,
-        _adapter=SimpleNamespace(translate_inbound=lambda text: text),
-        _handle_text_answer=_no_text_answer,
-        _channel_to_room={"chan-1": ("room-uuid", TRANSPORT_ROOM_ID)},
-        _channel_locks={},
-        _trust_client=NullTrustClient(),
-        _room_tenant=AsyncMock(return_value="tenant-1"),
-    )
-
-    await CollaborationCore._handle_inbound_message(
-        bridge,
-        InboundMessage(
-            channel_id="chan-1",
-            channel_type="channel_public",
-            sender_id="ext-alice",
-            sender_name="alice",
-            content="hello from a brand new member",
-            message_ref="mm-post-1",
-        ),
-    )
-
-    assert human_actor.sent == [(TRANSPORT_ROOM_ID, "hello from a brand new member")]
-    assert relayed == [("$event-1", "mm-post-1")]

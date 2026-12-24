@@ -1,11 +1,17 @@
+import { pieceOf, pieceSize } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AccessTokens,
   ControllerApiError,
   ControllerClient,
   enroll,
+  isCredentialRefused,
+  isRevoked,
+  isTakenOver,
+  isUpgradeRequired,
   normalizeServerUrl,
   PROTOCOL_HEADER,
+  SkillPieceError,
 } from './api';
 import { ConfigurationError } from './errors';
 import { silentLogger } from './log';
@@ -277,6 +283,57 @@ describe('errors', () => {
   });
 });
 
+// Core answers 403 `workspace_not_enabled` when agent management isn't on for
+// the controller's workspace (`management_tenant_ids`). A code this controller
+// doesn't know is a plain refusal: raised as it came, not retried with a new
+// token, and never read as revoked, replaced, taken over or too old.
+describe('a refusal code the controller does not know', () => {
+  const refusal = {
+    error: {
+      code: 'workspace_not_enabled',
+      message: "Agent management isn't turned on for this workspace on this server.",
+      retryable: false,
+    },
+  };
+
+  it('is raised as it came, with no second token exchange', async () => {
+    const { client: api } = client();
+    await api.pendingOperations();
+    core.scripted.push({
+      method: 'GET',
+      path: `/v1/management/controllers/${core.controllerId}/operations`,
+      status: 403,
+      body: refusal,
+    });
+    const error = await api.pendingOperations().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ControllerApiError);
+    expect(error).toMatchObject({ status: 403, code: 'workspace_not_enabled', retryable: false });
+    expect(core.tokensIssued).toBe(1);
+    for (const terminal of [isRevoked, isCredentialRefused, isTakenOver, isUpgradeRequired])
+      expect(terminal(error)).toBe(false);
+  });
+
+  it('is raised as it came from enrollment too', async () => {
+    core.scripted.push({
+      method: 'POST',
+      path: '/v1/management/controllers/enroll',
+      status: 403,
+      body: refusal,
+    });
+    await expect(
+      enroll(fetch, core.url, {
+        proof: { kind: 'enrollment_code', code: 'swce_x' },
+        controller: {
+          kind: 'daemon',
+          name: 'box',
+          platform: { os: 'linux', arch: 'x64', os_version: '6.1' },
+          version: '0.1.0',
+        },
+      })
+    ).rejects.toMatchObject({ status: 403, code: 'workspace_not_enabled' });
+  });
+});
+
 describe('the controller connection', () => {
   it('opens a connection declaring itself and its cursors, then attaches its socket', async () => {
     core.setAssignment(assignment);
@@ -354,6 +411,92 @@ describe('the machine', () => {
   });
 });
 
+describe('the restart notice', () => {
+  const path = () =>
+    `/v1/management/controllers/${core.controllerId}/agents/agent-1/restart-notice`;
+
+  it('asks Switch to post the line for a turn, and sends no text of its own', async () => {
+    core.scripted.push({ method: 'POST', path: path(), status: 200, body: { event_id: '$n' } });
+    const outcome = await client().client.restartNotice('agent-1', {
+      roomId: 'room-1',
+      threadId: '$thread',
+      turnId: 'cut-off',
+    });
+    expect(outcome).toBe('posted');
+    expect(core.requests.filter((r) => r.path === path()).map((r) => r.body)).toEqual([
+      { room_id: 'room-1', thread_id: '$thread', turn_id: 'cut-off' },
+    ]);
+  });
+
+  it('answers unsupported from a server that predates the route', async () => {
+    core.scripted.push({
+      method: 'POST',
+      path: path(),
+      status: 404,
+      body: { detail: 'Not Found' },
+    });
+    expect(
+      await client().client.restartNotice('agent-1', {
+        roomId: 'room-1',
+        threadId: null,
+        turnId: 'cut-off',
+      })
+    ).toBe('unsupported');
+  });
+
+  it("raises Switch's own refusal, such as an agent this controller doesn't run", async () => {
+    core.scripted.push({
+      method: 'POST',
+      path: path(),
+      status: 404,
+      body: {
+        error: {
+          code: 'not_found',
+          message: 'No agent of this controller has that id.',
+          retryable: false,
+        },
+      },
+    });
+    const error = await client()
+      .client.restartNotice('agent-1', { roomId: 'room-1', threadId: null, turnId: 'cut-off' })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 404, code: 'not_found' });
+  });
+});
+
+describe('the reset-refused notice', () => {
+  const path = () => `/v1/management/controllers/${core.controllerId}/agents/agent-1/reset-refused`;
+
+  it('asks Switch to tell the room a reset could not be done, and sends no text of its own', async () => {
+    core.scripted.push({ method: 'POST', path: path(), status: 200, body: { event_id: '$n' } });
+    const outcome = await client().client.resetRefused('agent-1', {
+      roomId: 'room-1',
+      threadId: '$thread',
+      commandId: 'reset-1',
+    });
+    expect(outcome).toBe('posted');
+    expect(core.requests.filter((r) => r.path === path()).map((r) => r.body)).toEqual([
+      { room_id: 'room-1', thread_id: '$thread', command_id: 'reset-1' },
+    ]);
+  });
+
+  it('answers unsupported from a server that predates the route, so the caller skips it quietly', async () => {
+    core.scripted.push({
+      method: 'POST',
+      path: path(),
+      status: 404,
+      body: { detail: 'Not Found' },
+    });
+    expect(
+      await client().client.resetRefused('agent-1', {
+        roomId: 'room-1',
+        threadId: null,
+        commandId: 'reset-1',
+      })
+    ).toBe('unsupported');
+  });
+});
+
 describe('operations', () => {
   it('lists, claims, renews and reports', async () => {
     const { client: api } = client();
@@ -371,7 +514,16 @@ describe('operations', () => {
       status: 409,
       code: 'already_claimed',
     });
-    await api.operationProgress('op-1', 'working');
+    expect(await api.operationProgress('op-1', { message: 'working' })).toBeNull();
+    core.signInCodes.set('op-1', 'abc#def');
+    expect(
+      await api.operationProgress('op-1', {
+        message: 'waiting',
+        sign_in: { url: 'https://claude.ai/oauth/authorize', needs_code: true },
+      })
+    ).toEqual({ code: 'abc#def' });
+    expect(await api.operationProgress('op-1', { message: 'checking' })).toBeNull();
+    expect(core.progress.get('op-1')).toHaveLength(3);
     await api.operationResult('op-1', { outcome: 'succeeded' });
     expect(core.results.get('op-1')).toEqual({ outcome: 'succeeded' });
     expect(core.requests.at(-1)!.headers['idempotency-key']).toBe('result-op-1');
@@ -403,3 +555,40 @@ function statusReport() {
     agents: [],
   };
 }
+
+describe('downloading a skill piece', () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n', files: { 'a.md': 'a' } });
+  const ref = { name: piece.name, digest: piece.digest, bytes: pieceSize(piece) };
+  const body = (files: Map<string, Buffer>) =>
+    JSON.stringify({
+      name: piece.name,
+      digest: piece.digest,
+      files: [...files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+    });
+
+  it('takes the piece its digest names', async () => {
+    core.skillPieces.set(piece.digest, { body: body(new Map(piece.files)) });
+    const got = await client().client.skillPiece('agent-1', ref);
+    expect(got).toEqual({ name: piece.name, digest: piece.digest, files: piece.files });
+  });
+
+  it('reports a piece that came back as something else, or malformed, as a fetch failure', async () => {
+    const other = new Map(piece.files);
+    other.set('a.md', Buffer.from('b'));
+    core.skillPieces.set(piece.digest, { body: body(other) });
+    await expect(client().client.skillPiece('agent-1', ref)).rejects.toMatchObject({
+      code: 'fetch_failed',
+    });
+    core.skillPieces.set(piece.digest, { body: '{"name": ' });
+    await expect(client().client.skillPiece('agent-1', ref)).rejects.toMatchObject({
+      code: 'fetch_failed',
+    });
+  });
+
+  it('stops reading a body with no length once it passes what its index allows', async () => {
+    core.skillPieces.set(piece.digest, { body: 'x'.repeat(200 * 1024), chunked: true });
+    const refused = client().client.skillPiece('agent-1', ref);
+    await expect(refused).rejects.toBeInstanceOf(SkillPieceError);
+    await expect(refused).rejects.toMatchObject({ code: 'too_large' });
+  });
+});

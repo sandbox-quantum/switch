@@ -1,6 +1,4 @@
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import InfoOutlined from "@mui/icons-material/InfoOutlined";
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
+import { Info, Trash2, Unlink } from "lucide-react";
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../../components/ConfirmDialog";
@@ -9,15 +7,11 @@ import InfoTip from "../../../components/InfoTip";
 import SuccessSnackbar from "../../../components/SuccessSnackbar";
 import PageBanner from "../../../components/PageBanner";
 import type { RowAction } from "../../../components/RowActionsMenu";
-import {
-  type OrganizationDevices,
-  type ProviderInfo,
-  fetchOrganizationDevices,
-  fetchProviders,
-  providerLabel,
-  removeOrganizationDevice,
-  unmanageOrganizationAgent,
-} from "../../../data/management";
+import { providerLabel } from "../../../data/management";
+import type { OrganizationDevices } from "@switch-console/switch-client/contracts/management";
+import type { ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../../data/clients";
+import { type RestOf, useCloudRests, withListedRests } from "../../devices/cloudRests";
 import DeviceDetailsDialog from "../../devices/DeviceDetailsDialog";
 import DevicesTable, { type DeviceTableRow } from "../../devices/DevicesTable";
 import ManagedAgentsTable, { type ManagedAgentTableRow } from "../../devices/ManagedAgentsTable";
@@ -36,8 +30,9 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function deviceRows(data: OrganizationDevices | null): DeviceRow[] {
-  return data?.devices ?? [];
+/** Each device as a row, with why it rests when it is a resting Switch Cloud device. */
+function deviceRows(data: OrganizationDevices | null, restOf: RestOf): DeviceRow[] {
+  return (data?.devices ?? []).map((device) => ({ ...device, rest: restOf(device) }));
 }
 
 function agentRows(data: OrganizationDevices | null): AgentRow[] {
@@ -73,7 +68,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
   const load = useCallback(async () => {
     const mine = ++latest.current;
     try {
-      const loaded = await fetchOrganizationDevices();
+      const loaded = await managementClient.organizationDevices();
       if (mine !== latest.current) return;
       setData(loaded);
       setLoadError(null);
@@ -90,20 +85,22 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
   }, [load]);
 
   useEffect(() => {
-    fetchProviders().then(setProviders, (err) =>
+    managementClient.providers().then(setProviders, (err) =>
       setProvidersError(`Couldn't load the list of agent providers, so they show by id: ${errorMessage(err)}`),
     );
   }, []);
 
   const label = useCallback((provider: string) => providerLabel(providers, provider), [providers]);
-  const devices = useMemo(() => deviceRows(data), [data]);
+  const ownRestOf = useCloudRests();
+  const restOf = useMemo(() => withListedRests(data?.devices, ownRestOf), [data, ownRestOf]);
+  const devices = useMemo(() => deviceRows(data, restOf), [data, restOf]);
   const agents = useMemo(() => agentRows(data), [data]);
 
   const deviceActions = useCallback((row: DeviceTableRow): RowAction[] => {
     const actions: RowAction[] = [
       {
         label: "Details",
-        icon: <InfoOutlined fontSize="small" />,
+        icon: <Info size={18} />,
         onClick: () => {
           setDetailsOf(row as DeviceRow);
           setDetailsOpen(true);
@@ -113,7 +110,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
     if (row.can_remove || row.type === "cloud") {
       actions.push({
         label: "Remove",
-        icon: <DeleteOutline fontSize="small" />,
+        icon: <Trash2 size={18} />,
         destructive: true,
         disabledReason: row.can_remove ? null : CLOUD_MANAGED,
         onClick: () => {
@@ -131,7 +128,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
         ? [
             {
               label: "Stop managing",
-              icon: <LinkOffOutlined fontSize="small" />,
+              icon: <Unlink size={18} />,
               onClick: () => {
                 setUnmanaging(row as AgentRow);
                 setUnmanageOpen(true);
@@ -186,6 +183,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
           </Stack>
           <ManagedAgentsTable
             rows={agents}
+            restOf={restOf}
             showOwner
             showWorkspace
             providerLabel={label}
@@ -206,7 +204,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
       <Box sx={{ mb: 3 }}>
         <Typography variant="h5">Devices</Typography>
         <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 1 }}>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Computers running an agents controller across {organizationName}.
           </Typography>
           <InfoTip>
@@ -269,7 +267,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await removeOrganizationDevice(removing.workspace_id, removing.id);
+            await managementClient.removeOrganizationDevice(removing.workspace_id, removing.id);
           } finally {
             void load();
           }
@@ -292,7 +290,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
         onConfirm={async () => {
           if (!unmanaging) return;
           try {
-            await unmanageOrganizationAgent(unmanaging.workspace_id, unmanaging.agent_id);
+            await managementClient.unmanageOrganizationAgent(unmanaging.workspace_id, unmanaging.agent_id);
           } finally {
             void load();
           }

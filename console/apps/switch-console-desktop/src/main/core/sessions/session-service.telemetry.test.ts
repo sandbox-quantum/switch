@@ -28,6 +28,9 @@ vi.mock('./operations/createSession', () => ({ createSession: hoisted.createSess
 vi.mock('@main/core/agents/getAgentById', () => ({ getAgentById: hoisted.getAgentById }));
 vi.mock('@main/core/locations/store', () => ({ getLocationById: hoisted.getLocationById }));
 vi.mock('@main/core/telemetry/telemetry-service', () => ({ trackEvent: hoisted.trackEvent }));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async (id: string | null) => (id === null ? 'unknown' : 'external')),
+}));
 
 // Provisioning reads the session row through the query builder before it can
 // get as far as anything else, so the chain has to be walkable — otherwise the
@@ -103,7 +106,8 @@ describe('a session start that fails', () => {
         agent_type: 'codex',
         location: 'local',
         entry_point: 'sidebar',
-      })
+      }),
+      expect.anything()
     );
   });
 
@@ -134,7 +138,8 @@ describe('a session start that fails', () => {
         agent_type: 'unknown',
         location: 'unknown',
         failure_reason: 'agent_not_found',
-      })
+      }),
+      expect.anything()
     );
   });
 
@@ -164,7 +169,8 @@ describe('a session start that fails', () => {
 
     expect(hoisted.trackEvent).toHaveBeenCalledWith(
       'session_started',
-      expect.objectContaining({ connected_to_room: false })
+      expect.objectContaining({ connected_to_room: false }),
+      expect.anything()
     );
   });
 
@@ -177,7 +183,8 @@ describe('a session start that fails', () => {
 
     expect(hoisted.trackEvent).toHaveBeenCalledWith(
       'session_started',
-      expect.objectContaining({ has_initial_prompt: false })
+      expect.objectContaining({ has_initial_prompt: false }),
+      expect.anything()
     );
   });
 

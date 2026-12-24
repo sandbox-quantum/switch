@@ -39,6 +39,7 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import TypeAdapter
 
+from switch_core.accounts.suspension import agent_suspended_message
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED
 from switch_core.bridges.agent.api.operations import (
     call_operation,
@@ -124,6 +125,7 @@ async def answer(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> dict[str, Any]:
     """Run one call a controller sent on its socket, and return the frame
     that answers it: every call is answered, a failure with 500 as over
@@ -134,7 +136,11 @@ async def answer(
         return _result(id_, 400, {"detail": str(exc)})
     try:
         return await _run(
-            call, principal=principal, protocol=protocol, authenticator=authenticator
+            call,
+            principal=principal,
+            protocol=protocol,
+            authenticator=authenticator,
+            switch_url=switch_url,
         )
     except Exception:
         logger.exception("A call to %s on a controller's socket failed", call.operation)
@@ -147,12 +153,15 @@ async def _run(
     principal: ControllerPrincipal,
     protocol: AgentCore,
     authenticator: ManagementAuthenticator,
+    switch_url: str,
 ) -> dict[str, Any]:
     id_ = call.id
     try:
         controller = await authenticator.current(principal)
     except ControllerAuthError as exc:
-        return _result(id_, 401, error_body(exc.code, exc.message, retryable=False))
+        return _result(
+            id_, exc.status_code, error_body(exc.code, exc.message, retryable=False)
+        )
     binding = authenticator.presence.binding(call.agent_id)
     if (
         binding is None
@@ -176,6 +185,16 @@ async def _run(
                 reason_codes.WORKSPACE_ARCHIVED, WORKSPACE_ARCHIVED, retryable=False
             ),
         )
+    if await authenticator.agent_suspended(controller.tenant_id, call.agent_id):
+        return _result(
+            id_,
+            403,
+            error_body(
+                reason_codes.AGENT_SUSPENDED,
+                agent_suspended_message(call.agent_id),
+                retryable=False,
+            ),
+        )
 
     with (
         tenant_scope(controller.tenant_id),
@@ -195,6 +214,7 @@ async def _run(
                 agent_id=call.agent_id,
                 connection_id=session_key,
                 session=caller,
+                switch_url=switch_url,
             )
         except HTTPException as exc:
             return _result(id_, exc.status_code, {"detail": exc.detail})

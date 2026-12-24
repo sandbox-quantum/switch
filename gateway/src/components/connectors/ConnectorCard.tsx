@@ -6,7 +6,8 @@ import BrandTile from "./BrandTile";
 export interface CatalogueConnector {
   slug: string;
   name: string;
-  category: string;
+  /** Null for a custom connector filed under none. */
+  category: string | null;
   description: string;
   /** Who makes it, where the page's list says; search matches it too. */
   publisher?: string | null;
@@ -27,6 +28,7 @@ export default function ConnectorCard({
   connector,
   badges,
   meta,
+  note,
   onOpen,
   trailing,
 }: {
@@ -34,6 +36,8 @@ export default function ConnectorCard({
   badges?: ReactNode;
   /** One muted line under the description: the category, a vendor, a count. */
   meta?: ReactNode;
+  /** A muted sentence under that line, wrapped rather than cut off. */
+  note?: ReactNode;
   onOpen?: () => void;
   trailing?: ReactNode;
 }) {
@@ -49,14 +53,25 @@ export default function ConnectorCard({
           make the grid ragged, and the full text is on the profile. */}
       <Typography
         variant="body2"
-        color="text.secondary"
-        sx={{ mt: 0.5, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}
+        sx={{
+          color: "text.secondary",
+          mt: 0.5,
+          display: "-webkit-box",
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: "vertical",
+          overflow: "hidden",
+        }}
       >
         {connector.description}
       </Typography>
       {meta && (
-        <Typography variant="caption" color="text.secondary" component="p" noWrap sx={{ mt: 1 }}>
+        <Typography variant="caption" component="p" noWrap sx={{ color: "text.secondary", mt: 1 }}>
           {meta}
+        </Typography>
+      )}
+      {note && (
+        <Typography variant="caption" component="p" sx={{ color: "text.secondary", mt: 0.5 }}>
+          {note}
         </Typography>
       )}
     </>

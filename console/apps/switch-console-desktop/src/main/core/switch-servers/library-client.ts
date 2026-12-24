@@ -25,6 +25,7 @@ type LibraryItemJson = {
   id: string;
   owner_id: string;
   owner_name?: string | null;
+  owner_in_workspace?: boolean;
   read_visibility: string;
   write_visibility: string;
   name: string;
@@ -71,6 +72,7 @@ export function mapLibraryItem(kind: LibraryKind, r: LibraryItemJson): LibraryIt
     instructions: r.instructions ?? '',
     ownerId: r.owner_id,
     ownerName: r.owner_name ?? null,
+    ownerInWorkspace: r.owner_in_workspace ?? true,
     readVisibility: visibility(r.read_visibility),
     writeVisibility: visibility(r.write_visibility),
     type: kind === 'references' ? (r.type ?? null) : null,

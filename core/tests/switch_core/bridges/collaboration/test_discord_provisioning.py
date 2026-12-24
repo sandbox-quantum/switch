@@ -79,6 +79,8 @@ class _FakeClient:
     ) -> None:
         self._guild = guild
         self._channels = channels or {}
+        self.user = _FakeMember(42)
+        self.application_id = 42
 
     def get_guild(self, guild_id: int) -> _FakeGuild | None:
         return self._guild if guild_id == self._guild.id else None
@@ -240,7 +242,9 @@ def test_private_chat_channel_is_private_and_lets_its_person_in() -> None:
 
 def test_private_chat_refused_for_missing_permission_names_the_fix() -> None:
     adapter = _adapter()
-    _wire(adapter, _RefusingGuild())
+    guild = _RefusingGuild()
+    guild.members[7] = _FakeMember(7)
+    _wire(adapter, guild)
 
     with pytest.raises(BridgeOperationError) as raised:
         _open_private_chat(adapter)
@@ -306,29 +310,64 @@ class _ChannelKeepingGuild(_FakeGuild):
         return member
 
 
-def test_private_chat_its_person_cant_be_let_into_is_removed_and_says_why() -> None:
+def test_private_chat_lets_its_person_in_as_the_channel_is_made() -> None:
     adapter = _adapter()
     guild = _ChannelKeepingGuild(refuse_permissions=True)
     guild.members[7] = _FakeMember(7)
     _wire(adapter, guild)
 
-    with pytest.raises(BridgeOperationError) as raised:
-        _open_private_chat(adapter)
+    _open_private_chat(adapter)
 
-    message = str(raised.value)
-    assert "would not add ada to private channel #switch-buddy-ada" in message
-    assert "Manage Roles" in message
-    assert guild.channels[0].deleted
+    overwrites = guild.created[0]["overwrites"]
+    assert overwrites[guild.members[7]].view_channel is True
+    assert overwrites[guild.me].view_channel is True
+    # Nothing is changed after it's made: no second call to fail.
+    assert guild.channels[0].permission_grants == []
 
 
-def test_private_chat_for_someone_not_in_the_server_is_removed_and_says_why() -> None:
+def test_private_chat_for_someone_not_in_the_server_makes_no_channel() -> None:
     adapter = _adapter()
     guild = _ChannelKeepingGuild()
     _wire(adapter, guild)
 
     with pytest.raises(BridgeOperationError, match="ada isn't a member"):
         _open_private_chat(adapter, user_id=8)
-    assert guild.channels[0].deleted
+    assert guild.created == []
+
+
+class _UncachedGuild(_FakeGuild):
+    """A server fetched over REST: discord.py knows no `me` for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.me = None  # type: ignore[assignment]
+
+
+class _UncachedClient(_FakeClient):
+    def get_guild(self, guild_id: int) -> _FakeGuild | None:
+        return None
+
+    async def fetch_guild(self, guild_id: int) -> Any:
+        return self._guild
+
+
+def test_a_private_channel_on_an_uncached_server_still_lets_the_bot_in() -> None:
+    adapter = _adapter()
+    guild = _UncachedGuild()
+    guild.members[7] = _FakeMember(7)
+    adapter._connection._client = _UncachedClient(guild)  # type: ignore[assignment]
+
+    _open_private_chat(adapter)
+    _run(adapter.create_channel("room", "t", channel_type="channel_private"))
+
+    for created in guild.created:
+        bots = [
+            target
+            for target, overwrite in created["overwrites"].items()
+            if isinstance(target, discord.Object) and overwrite.view_channel
+        ]
+        assert [bot.id for bot in bots] == [42]
+        assert bots[0].type is discord.Member
 
 
 def test_create_group_or_direct_channel_rejected() -> None:

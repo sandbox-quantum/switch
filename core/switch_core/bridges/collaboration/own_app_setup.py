@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 import httpx
 
 from switch_core.bridges.agent.commands import commands_for
+from switch_core.bridges.collaboration.slack.api_base import slack_api_base_url
 from switch_core.bridges.collaboration.slack.install import BOT_SCOPES
 
 SLACK_API = "https://slack.com/api"
@@ -30,8 +31,22 @@ SLACK_CREATE_APP = "https://api.slack.com/apps"
 #: What the app is called in Slack; Slack allows 35 characters.
 SLACK_APP_NAME = "Agent Switch"
 
-#: The message events Switch reads, in every kind of conversation the bot is in.
-SLACK_BOT_EVENTS = ("message.channels", "message.groups", "message.im", "message.mpim")
+#: The events Switch reads: messages, with their edits and deletions, in every
+#: kind of conversation the bot is in, a channel being deleted or archived, and
+#: reactions, which are only counted (`message_reaction`) and never relayed.
+SLACK_BOT_EVENTS = (
+    "message.channels",
+    "message.groups",
+    "message.im",
+    "message.mpim",
+    "channel_deleted",
+    "channel_archive",
+    "group_deleted",
+    "group_archive",
+    "reaction_added",
+    "reaction_removed",
+    "app_home_opened",
+)
 
 #: Slack refuses a slash command description longer than this.
 _SLACK_DESCRIPTION_MAX = 100
@@ -51,19 +66,23 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "interrupt-all-agents": "Stop every agent's current turn here",
     "list-agents": "List the agents here",
     "agents-status": "Show each agent's status",
+    "usage": "Show how full an agent's context is",
     "roles": "List roles and who holds them",
     "list-documents": "List the room's documents",
     "list-references": "List the room's references",
     "list-aliases": "List agent aliases here",
-    "follow-ups": "Turn follow-ups on or off",
-    "auto-route": "Let Switch pick who answers untagged messages",
-    "assign-agent": "Send every message here to one agent",
-    "unassign-agent": "Stop sending every message to one agent",
+    "routing": "Choose how untagged messages reach agents",
+    "follow-ups": "Set routing to Follow-ups or Mentions only",
+    "auto-route": "Set routing to Auto-route or Follow-ups",
+    "agent-change": "Confirm or drop a change an agent asked for",
+    "assign-agent": "Set routing to One agent",
+    "unassign-agent": "Return routing to the workspace default",
     "add-room-admin": "Make someone a room admin",
     "remove-room-admin": "Remove a room admin",
     "list-room-admins": "Show the room's owner and admins",
     "set-alias": "Give an agent a room alias",
     "remove-alias": "Remove a room alias",
+    "agent-settings": "Set an agent's settings in this room",
     "invite-agent": "Add an agent to this room",
     "remove-agent": "Remove an agent from this room",
     "remove-user": "Remove a person from this room",
@@ -225,8 +244,15 @@ async def check_slack(
             f"Slack refused the app-level token ({socket.get('error', 'unknown error')}). "
             "Check it has the connections:write scope and that Socket Mode is on."
         )
+    # An app installed across an Enterprise org is one connection for every
+    # workspace an Org Admin adds it to, so the org is what it claims.
+    workspace_id = (
+        str(auth.get("enterprise_id") or auth["team_id"])
+        if auth.get("is_enterprise_install")
+        else str(auth["team_id"])
+    )
     return SlackCheck(
-        workspace_id=str(auth["team_id"]),
+        workspace_id=workspace_id,
         workspace_name=str(auth.get("team", "")),
         bot_name=str(auth.get("user", "")),
     )
@@ -244,9 +270,10 @@ async def _slack_call_with_scopes(
 ) -> tuple[dict[str, Any], set[str] | None]:
     """Slack's answer, and the token's scopes from its `x-oauth-scopes`
     header (None when Slack did not send it)."""
+    base = (slack_api_base_url() or f"{SLACK_API}/").rstrip("/")
     try:
         response = await http.post(
-            f"{SLACK_API}/{method}", headers={"Authorization": f"Bearer {token}"}
+            f"{base}/{method}", headers={"Authorization": f"Bearer {token}"}
         )
     except httpx.HTTPError as error:
         raise SetupCheckError(f"Could not reach Slack: {error}") from error

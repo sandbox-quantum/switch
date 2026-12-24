@@ -46,9 +46,10 @@ class Purpose(StrEnum):
     OIDC_LOGIN_COOKIE = "gateway-oidc-login-cookie"
     AT_REST = "at-rest-encryption"
     INSTALL_STATE = "messaging-install-state"
-    INSTALL_CONFIRM = "messaging-install-confirm"
     BRIDGE_CALLBACK = "collaboration-callback"
     TEAMS_CLIENT_STATE = "teams-graph-client-state"
+    EMAIL_CONFIRMATION = "gateway-email-confirmation"
+    PLUGIN_PUBLISH_PASS = "plugin-publish-pass"
 
 
 class KeyringError(ValueError):

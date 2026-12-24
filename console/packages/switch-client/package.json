@@ -1,0 +1,37 @@
+{
+  "name": "@switch-console/switch-client",
+  "version": "0.2.0",
+  "private": true,
+  "description": "A client for Switch's gateway: rooms, messages, live updates, agent activity and the stores that hold them, with no UI",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Switch Console Contributors"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./contracts/*": "./src/contracts/*.ts",
+    "./client/*": "./src/client/*.ts",
+    "./stores/*": "./src/stores/*.ts",
+    "./model/*": "./src/model/*.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsdown && node scripts/package.mjs",
+    "test": "vitest run",
+    "lint": "sh -c 'root=$(cd ../.. && pwd); cd \"$root/apps/switch-console-desktop\" && pnpm exec oxlint --config .oxlintrc.json \"$root/packages/switch-client/src\"'",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "tsgo --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "mobx": "^7.1.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@typescript/native-preview": "7.0.0-dev.20260609.1",
+    "tsdown": "^0.22.2",
+    "vitest": "^5.1.2"
+  }
+}

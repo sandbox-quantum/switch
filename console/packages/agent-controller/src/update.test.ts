@@ -1,5 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { installPrefix, isNewer, latestRelease, releasesRepository } from './update';
+import {
+  compareVersions,
+  installPrefix,
+  isNewer,
+  latestRelease,
+  onSameLine,
+  releaseLine,
+  releasesRepository,
+  UnreadableVersionError,
+} from './update';
 
 function release(tag: string, extra: Partial<{ draft: boolean; prerelease: boolean }> = {}) {
   const version = tag.replace('switch-agent-controller-v', '');
@@ -20,6 +30,35 @@ function release(tag: string, extra: Partial<{ draft: boolean; prerelease: boole
 const answering = (body: unknown, status = 200) =>
   (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
 
+describe('version order and release lines, against the vectors the server reads too', () => {
+  const vectors = JSON.parse(
+    readFileSync(
+      new URL('../../../../properties/contracts/controller-release-vectors.json', import.meta.url),
+      'utf8'
+    )
+  ) as {
+    order: { a: string; b: string; order: -1 | 0 | 1 | null }[];
+    lines: { version: string | null; line: 'stable' | 'prerelease' | null }[];
+    named: { running: string | null; named: string; named_to_it: boolean }[];
+  };
+
+  it.each(vectors.order)('$a against $b: $order', ({ a, b, order }) => {
+    if (order === null) expect(() => compareVersions(a, b)).toThrow(UnreadableVersionError);
+    else expect(Math.sign(compareVersions(a, b))).toBe(order);
+  });
+
+  it.each(vectors.lines)('$version is on the $line line', ({ version, line }) => {
+    expect(releaseLine(version)).toBe(line);
+  });
+
+  it.each(vectors.named)(
+    'a controller on $running is named $named: $named_to_it',
+    ({ running, named, named_to_it }) => {
+      expect(onSameLine(running, named)).toBe(named_to_it);
+    }
+  );
+});
+
 describe('isNewer', () => {
   it('compares x.y.z numerically, and never ranks a version it cannot read', () => {
     expect(isNewer('0.10.0', '0.9.9')).toBe(true);
@@ -39,6 +78,39 @@ describe('isNewer', () => {
     expect(isNewer('0.31.1-rc.1', '0.31.1-dev.99.g1')).toBe(true);
     expect(isNewer('1.0.0-alpha.1', '1.0.0-alpha')).toBe(true);
     expect(isNewer('1.0.0-alpha', '1.0.0-alpha')).toBe(false);
+  });
+});
+
+describe('compareVersions', () => {
+  it('ranks canary builds by their number, and before the release they preview', () => {
+    expect(compareVersions('0.32.0-canary.3', '0.32.0-canary.2')).toBeGreaterThan(0);
+    expect(compareVersions('0.32.0-canary.10', '0.32.0-canary.9')).toBeGreaterThan(0);
+    expect(compareVersions('0.32.0-canary.rc.1', '0.32.0-canary.9')).toBeGreaterThan(0);
+    expect(compareVersions('0.32.0', '0.32.0-canary.10')).toBeGreaterThan(0);
+    expect(compareVersions('0.32.0-canary.1', '0.31.5')).toBeGreaterThan(0);
+    expect(compareVersions('0.32.0-canary.2', '0.32.0-canary.3')).toBeLessThan(0);
+    expect(compareVersions('0.32.0-canary.2', '0.32.0-canary.2')).toBe(0);
+  });
+
+  it('says which version it cannot read, rather than ranking it', () => {
+    for (const [candidate, current, unreadable] of [
+      ['0.32.0', '1.2', '1.2'],
+      ['0.32.0', '0.31.0+build.5', '0.31.0+build.5'],
+      ['0.32.0', '0.31.0-canary_1', '0.31.0-canary_1'],
+      ['v0.32.0', '0.31.0', 'v0.32.0'],
+    ] as const) {
+      let thrown: unknown;
+      try {
+        compareVersions(candidate, current);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(UnreadableVersionError);
+      expect((thrown as UnreadableVersionError).version).toBe(unreadable);
+      expect((thrown as Error).message).toBe(
+        `'${unreadable}' is not a version this controller can compare: it is not x.y.z or x.y.z-<prerelease>.`
+      );
+    }
   });
 });
 

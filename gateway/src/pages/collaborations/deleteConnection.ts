@@ -1,11 +1,6 @@
-import {
-  ApiError,
-  type BridgeDetail,
-  type InstalledApp,
-  deleteBridge,
-  disconnectApp,
-  fetchInstalledApps,
-} from "../../data/api";
+import type { BridgeDetail, InstalledApp } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 
 /**
  * Platforms whose app connection holds many chats, each an install of its
@@ -20,6 +15,22 @@ export function mayHoldChats(bridge: BridgeDetail): boolean {
   return CHAT_PLATFORMS.has(bridge.bridge_type);
 }
 
+/**
+ * The live installs that keep `bridge` from being deleted, which are
+ * disconnected instead: the server refuses to delete a connection an install
+ * created, and disconnecting the install removes it. None for a Telegram
+ * connection, whose chats deleting it disconnects first.
+ */
+export function installsBacking(
+  bridge: BridgeDetail,
+  installs: readonly InstalledApp[],
+): InstalledApp[] {
+  if (mayHoldChats(bridge)) return [];
+  return installs.filter(
+    (i) => i.bridge_id === bridge.bridge_id && i.status === "active",
+  );
+}
+
 /** The chats still connected through `bridge`; none for any connection but a
  *  Switch Telegram app's. */
 export async function connectedChats(
@@ -28,7 +39,7 @@ export async function connectedChats(
   if (!mayHoldChats(bridge)) return [];
   let installs: InstalledApp[];
   try {
-    installs = await fetchInstalledApps();
+    installs = await messagingClient.installedApps();
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(`Could not read which chats are still connected, so nothing was deleted: ${reason}`);
@@ -53,11 +64,11 @@ export async function connectedChats(
 export async function deleteConnection(bridge: BridgeDetail): Promise<void> {
   for (const chat of await connectedChats(bridge)) {
     try {
-      await disconnectApp(chat.id);
+      await messagingClient.disconnectApp(chat.id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) continue;
       throw e;
     }
   }
-  await deleteBridge(bridge.bridge_id);
+  await messagingClient.deleteBridge(bridge.bridge_id);
 }

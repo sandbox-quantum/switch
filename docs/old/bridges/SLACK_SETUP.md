@@ -1,6 +1,6 @@
 # Slack collaboration bridge setup
 
-> Historical setup guide. The native stream renderer and `agent_sessions` setting described below have been removed. Use the [current Slack setup guide](../../official/deploy/messaging-apps/slack.md) for SDK activity and permission cards.
+> Historical setup guide. The native stream renderer and `agent_sessions` setting described below have been removed. Use the [current Slack setup guide](https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps/slack) for SDK activity and permission cards.
 
 
 Connects a Slack workspace to Switch. A **single Slack app** (one bot) backs
@@ -78,6 +78,7 @@ You need one Slack app for the whole bridge. There are two ways to create it —
             { "command": "/unlink-account", "description": "List or remove the Switch users this chat account is linked to", "usage_hint": "[name]", "should_escape": true },
             { "command": "/rename-agent", "description": "Rename an agent (owner or admin)", "usage_hint": "@agent-name new-name [Display Name]", "should_escape": true },
             { "command": "/delete-agent", "description": "Delete an agent (owner or admin)", "usage_hint": "@agent-name [confirm]", "should_escape": true },
+            { "command": "/agent-change", "description": "Confirm or drop a change an agent asked to make to one of your agents", "usage_hint": "@agent-name [confirm|drop]", "should_escape": true },
             { "command": "/agents-greet", "description": "Have agents in the room introduce themselves", "should_escape": false },
             { "command": "/room-url", "description": "Show the frontend URL for this room", "should_escape": false },
             { "command": "/follow-ups", "description": "Turn follow-ups without an @ on or off for this room", "usage_hint": "on | off", "should_escape": false },
@@ -91,7 +92,6 @@ You need one Slack app for the whole bridge. There are two ways to create it —
             "bot": [
                 "files:read",
                 "files:write",
-                "assistant:write",
                 "channels:history",
                 "channels:manage",
                 "channels:read",
@@ -121,7 +121,14 @@ You need one Slack app for the whole bridge. There are two ways to create it —
                 "message.groups",
                 "message.im",
                 "message.mpim",
-                "subteam_updated"
+                "subteam_updated",
+                "channel_deleted",
+                "channel_archive",
+                "group_deleted",
+                "group_archive",
+                "reaction_added",
+                "reaction_removed",
+                "app_home_opened"
             ]
         },
         "interactivity": {
@@ -189,10 +196,56 @@ Fields (`SlackConnectionConfig`):
 | --- | --- | --- |
 | `bot_token` | yes | Bot User OAuth token (`xoxb-…`) — outbound Web API. |
 | `app_token` | yes | App-level token (`xapp-…`, `connections:write`) — Socket Mode. |
-| `workspace_id` | yes | Slack workspace/team id (`T…`). |
+| `workspace_id` | yes | Slack workspace/team id (`T…`), or the Enterprise org id (`E…`) for an app installed across an org. |
+| `home_workspace_id` | no | Only for an app installed across an Enterprise org and added to more than one of its workspaces: the workspace (`T…`) Switch makes new channels and agent user groups in. |
 
 On save the bridge starts its Socket Mode session immediately. Add the app to a
 channel (or create a bridged room) to start relaying.
+
+## One app for a whole Enterprise org
+
+On Slack Enterprise Grid one app can serve every workspace in the org. It does
+not need to be distributed publicly: that is only for apps other companies
+install. Making the app org-ready turns on Slack's private distribution, which
+lets it be added to any workspace in your own org and nowhere else.
+
+1. In the app's settings, open **Org Level Apps** and choose **Opt-in**. The app
+   needs at least one bot scope first, which the manifest above gives it.
+2. Under **Collaborators**, add an Org Admin. They install the app to the org
+   and then choose which workspaces it is added to. Until they add it to one,
+   it reaches none.
+3. Opting in means installing the app again, so its bot token changes. Put the
+   new `xoxb-…` token on the bridge. The app-level token stays the same.
+4. Set `workspace_id` to the org's id (`E…`). If the app is in more than one
+   workspace, set `home_workspace_id` to the one Switch should make new
+   channels and agent user groups in. Switch checks it is one the app was
+   added to.
+
+One app also means one set of slash commands, so the clash described under
+[Interactivity and slash commands](#interactivity-and-slash-commands) goes away.
+People can run them only in workspaces the app was added to. Agent user groups
+are made in the home workspace, and Slack's `@` menu offers the groups of every
+workspace in the org, so agent names autocomplete everywhere the app is.
+
+### Moving channels over from another Switch app
+
+If another Switch app in the same org already serves some channels, add the new
+app to each of them (`/invite @Agent Switch`). The channel's room moves over to
+the new app instead of a second room being made. Its agents, history and
+threads come with it, its people are carried across with their linked
+accounts, and a room named after the old app's channel takes the new app's
+name. Messages that reach the old app in that channel after the move are left
+alone, and a slash command it gets there says to type the `!` command instead.
+The move happens when the app is added, so an app that was already in the
+channel before your Switch server could do this has to be removed from it and
+added again.
+
+Direct messages with the old app cannot move, because they are conversations
+with that app's bot. People start a new one with the new app.
+
+Once every channel has moved, delete the old app's bridge in Switch. Deleting a
+bridge deletes every room still on it, history included, so check that its
+room list is empty (or holds only direct messages you are happy to lose) first.
 
 ## App configuration reference
 
@@ -241,8 +294,8 @@ feature **removes access to the app for workspace guests** and turns every DM
 with it into a thread. The switch from the older `assistant_view` to
 `agent_view` is **irreversible**, and a distributed app needs re-review. A
 workspace with external collaborators as guests loses them — for no Switch
-feature. Strip `features.agent_view` and the `assistant:write` scope from the
-manifest before pasting it unless something other than Switch wants them.
+feature. Strip `features.agent_view` from the manifest before pasting it unless
+something other than Switch wants it (`assistant:write` is already omitted).
 
 On the from-scratch path this is the **Agents** toggle in the app's settings
 rather than a scope you tick.
@@ -320,6 +373,24 @@ by id, so the bridges pool what they mint and read each other's, which is what
 keeps an agent taggable from either workspace. It follows that both workspaces
 must be bridged to the **same** Switch server; two servers cannot see each
 other's groups, and a mention that crossed between them stays unresolved.
+
+**Leftovers from deleted connections are switched off.** Because the `@` menu
+shows every workspace's groups side by side, a group a deleted connection left
+on shows its agent a second time, and once that app is uninstalled nothing can
+change its groups but another app in the org. So each Slack connection that
+stays switches those off, in every workspace its token reaches: as soon as
+another connection of the same Switch workspace is deleted, and every hour. It
+switches off a second group for an agent that already has this connection's,
+when the connection that made it no longer exists or is this one, and this
+connection's own groups for deleted agents. It never touches a workspace's own groups, groups of a
+connection that still exists, or groups it cannot trace to an agent and a
+connection, such as another Switch server's or ones from before groups named
+their connection. Those are counted in the log ("cannot be traced … left
+alone"); disable them in Slack if nobody needs them. It goes at about 20 groups
+a minute, Slack's limit, and a workspace that refuses (no permission, not on a
+paid plan, not granted to an org-wide app) is named once in the log and skipped.
+A connection with a workspace token reaches only its own workspace, so to clear
+up after a deleted connection elsewhere in the org, keep an org-wide one.
 
 ### Knowing an agent is working
 
@@ -404,7 +475,15 @@ Subscribe the **bot** to (no request URL is needed with Socket Mode):
   Slack, so Switch can put it back (see *Agent name autocomplete*). Optional:
   without it, the repair waits for the next bridge start.
 - `message.channels`, `message.groups`, `message.im`, `message.mpim` — inbound
-  messages in public/private channels, DMs, and group DMs.
+  messages in public/private channels, DMs, and group DMs, and their edits and
+  deletions, which the room's copy follows.
+- `channel_deleted`, `group_deleted` — a bridged channel deleted in Slack
+  deletes the room's messages.
+- `channel_archive`, `group_archive` — a bridged channel archived in Slack
+  unlinks the room and keeps its messages.
+- `reaction_added`, `reaction_removed` — counted in product telemetry (which
+  common emoji, and whether it was on an agent's message or a person's) when
+  telemetry is on; never relayed into the room. Optional.
 
 A message that tags the app itself is recognised from these `message.*` events
 (the bridge detects its own bot mention inline), so a separate `app_mention`
@@ -414,6 +493,17 @@ subscription is not required.
 
 Enable **Interactivity** and add the `/…` slash commands (the full set is in the
 manifest) so Switch's in-room commands work from Slack.
+
+Use one Switch app per Slack workspace, or one for the whole Enterprise Grid org
+([One app for a whole Enterprise org](#one-app-for-a-whole-enterprise-org)). Slack does
+not namespace slash commands: where several apps there register the same
+command, Slack gives it to the app installed most recently, whichever app is in
+the channel. So with two Switch apps, `/invite-agent` reaches only the newer
+one. In a channel that app isn't in, it replies that it isn't there and
+suggests typing `!invite-agent @agent-name`, which every app in the channel
+receives, and a `/link-account` code issued by the other app is refused. If you
+keep several apps, keep the slash commands on one and delete them from the
+others' manifests.
 
 ## Notes
 

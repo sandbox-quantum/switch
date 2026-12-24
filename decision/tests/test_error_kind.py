@@ -63,7 +63,7 @@ HTTP_IDS = ["llamacpp", "systemone", "ollama"]
         (lambda r: httpx.Response(404, text="model not found"), "model_unavailable"),
         (lambda r: httpx.Response(401, text="no token"), "backend_refused"),
         (lambda r: httpx.Response(403, text="forbidden"), "backend_refused"),
-        (lambda r: httpx.Response(429, text="slow down"), "backend_refused"),
+        (lambda r: httpx.Response(429, text="slow down"), "throttled"),
         (lambda r: httpx.Response(200, text="<html>"), "model_server_error"),
         (lambda r: httpx.Response(200, json={"unexpected": 1}), "model_server_error"),
     ],
@@ -140,7 +140,7 @@ _REQUEST = httpx.Request("POST", "https://api.anthropic.test/v1/messages")
         (anthropic.APITimeoutError(request=_REQUEST), "model_server_timeout"),
         (_status(anthropic.AuthenticationError, 401), "backend_refused"),
         (_status(anthropic.PermissionDeniedError, 403), "backend_refused"),
-        (_status(anthropic.RateLimitError, 429), "backend_refused"),
+        (_status(anthropic.RateLimitError, 429), "throttled"),
         (_status(anthropic.NotFoundError, 404), "model_unavailable"),
         (_status(anthropic.OverloadedError, 529), "model_unavailable"),
         (_status(anthropic.InternalServerError, 500), "model_server_error"),
@@ -213,7 +213,9 @@ def _client_error(code: str) -> ClientError:
         (ReadTimeoutError(endpoint_url="https://bedrock.test"), "model_server_timeout"),
         (_client_error("AccessDeniedException"), "backend_refused"),
         (_client_error("UnrecognizedClientException"), "backend_refused"),
-        (_client_error("ThrottlingException"), "backend_refused"),
+        (_client_error("ThrottlingException"), "throttled"),
+        (_client_error("ServiceQuotaExceededException"), "throttled"),
+        (_client_error("ExpiredTokenException"), "backend_refused"),
         (_client_error("ResourceNotFoundException"), "model_unavailable"),
         (_client_error("ModelNotReadyException"), "model_unavailable"),
         (_client_error("ModelTimeoutException"), "model_server_timeout"),
@@ -229,6 +231,8 @@ def _client_error(code: str) -> ClientError:
         "access-denied",
         "bad-key",
         "throttled",
+        "quota-exceeded",
+        "expired-token",
         "model-not-found",
         "model-not-ready",
         "model-timeout",
@@ -290,7 +294,7 @@ def _google_error(status: int, reason: str) -> dict:
             lambda r: httpx.Response(403, json=_google_error(403, "ACCESS_DENIED")),
             "backend_refused",
         ),
-        (lambda r: httpx.Response(429, text="quota"), "backend_refused"),
+        (lambda r: httpx.Response(429, text="quota"), "throttled"),
         (
             lambda r: httpx.Response(
                 404, json={"error": {"code": "not_found", "message": "no model"}}
@@ -353,4 +357,5 @@ def test_a_failure_body_names_only_kinds_from_the_fixed_set():
         "model_unavailable",
         "credentials_missing",
         "backend_refused",
+        "throttled",
     }

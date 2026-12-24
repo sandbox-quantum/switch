@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -7,6 +8,13 @@ import pytest
 
 from switch_core.bridges.collaboration.models import RetireOutcome
 from switch_core.room_service import RoomService
+from switch_core.tenant_context import tenant_scope
+
+
+@pytest.fixture(autouse=True)
+def _bind_room_tenant() -> Iterator[None]:
+    with tenant_scope("room-tenant"):
+        yield
 
 
 class _FakeSessionCM:
@@ -119,7 +127,13 @@ def _build_service(
     svc._client_lifecycle = _FakeClientLifecycle(clients)  # type: ignore[assignment]
     svc._provisioning = _FakeProvisioning(events)  # type: ignore[assignment]
     svc._room_cache = _FakeRoomCache()  # type: ignore[assignment]
+    svc._record_room_change = _audit_unrecorded  # type: ignore[method-assign]
     return svc, room_store
+
+
+async def _audit_unrecorded(*_: Any) -> None:
+    """The fake session holds no rows; recording the deletion is tested
+    against Postgres (`test_room_audit_events.py`)."""
 
 
 class TestDeleteRoom:

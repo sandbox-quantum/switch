@@ -1,4 +1,4 @@
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { ExternalLink } from "lucide-react";
 import {
   Alert,
   Button,
@@ -9,7 +9,7 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 
 interface Props {
   /** The bridge to add to a chat, or null when the dialog is closed. */
@@ -32,17 +32,17 @@ export default function AddToChatDialog({ bridge, onClose }: Props) {
       <DialogContent>
         <Stack spacing={2.5} sx={{ mt: 0.5 }}>
           {links.map((link) => (
-            <Stack key={link.key} spacing={1} alignItems="flex-start">
+            <Stack key={link.key} spacing={1} sx={{ alignItems: "flex-start" }}>
               <Button
                 variant="contained"
-                startIcon={<OpenInNewOutlined />}
+                startIcon={<ExternalLink size="1em" />}
                 href={link.url}
                 target="_blank"
                 rel="noreferrer noopener"
               >
                 {link.label}
               </Button>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {link.description}
               </Typography>
             </Stack>

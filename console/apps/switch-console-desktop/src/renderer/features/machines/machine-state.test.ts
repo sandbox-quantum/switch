@@ -1,3 +1,12 @@
+import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
+import {
+  arrangeMachines,
+  lastContact,
+  machineCategory,
+  placedAgents,
+  platformLabel,
+  sessionsLabel,
+} from '@switch-console/chat-ui/model/device-state';
 import { describe, expect, it } from 'vitest';
 import type {
   MachineDetail,
@@ -7,27 +16,26 @@ import type {
 } from '@shared/core/managed-agents/managed-agents';
 import {
   addDeviceRefusal,
-  arrangeMachines,
+  devicesIn,
   controllerRelease,
   emptyCategoryText,
-  lastContact,
-  machineCategory,
   machineConnection,
   machineNotices,
-  placedAgents,
   moveTarget,
   namesakeLabel,
-  platformLabel,
-  sessionsLabel,
 } from './machine-state';
 
-function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail {
+type ShownMachine = MachineDetail & { rest: MachineRest | null };
+
+function machine(patch: Partial<ShownMachine> & { id: string }): ShownMachine {
   return {
     name: patch.id,
+    rest: null,
     kind: 'daemon',
     state: 'online',
     providers: [],
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     workspacesDir: null,
     os: null,
@@ -41,6 +49,7 @@ function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail 
       disconnectReason: null,
     },
     release: null,
+    releaseWithheld: null,
     updatedBy: null,
     update: null,
     resources: null,
@@ -54,6 +63,32 @@ function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail 
 }
 
 describe('machineConnection', () => {
+  it('shows the Switch Cloud machine asleep, muted, where it would read as offline', () => {
+    const asleep = machine({
+      id: 'cloud',
+      kind: 'ec2',
+      cloud: true,
+      state: 'offline',
+      rest: 'asleep',
+    });
+    expect(machineConnection(asleep)).toEqual({
+      label: 'Asleep',
+      tone: 'idle',
+      title: 'Wakes on the next message.',
+    });
+    expect(machineNotices(asleep, null)).toEqual([
+      { key: 'connection', tone: 'idle', title: 'Asleep', body: 'Wakes on the next message.' },
+    ]);
+    expect(machineConnection({ ...asleep, rest: 'waking' })).toMatchObject({
+      label: 'Waking up',
+      tone: 'warning',
+    });
+    expect(machineConnection({ ...asleep, rest: null })).toMatchObject({
+      label: 'Offline',
+      tone: 'problem',
+    });
+  });
+
   it('says why an offline machine went', () => {
     const shown = machineConnection(
       machine({
@@ -80,7 +115,7 @@ describe('machineConnection', () => {
   it('calls a machine the server says is online online, with no connection recorded yet', () => {
     const online = machine({ id: 'm', state: 'online', connection: null });
     expect(machineConnection(online)).toEqual({ label: 'Online', tone: 'ok', title: 'Connected.' });
-    expect(machineNotices(online).map((notice) => notice.key)).not.toContain('connection');
+    expect(machineNotices(online, null).map((notice) => notice.key)).not.toContain('connection');
   });
 });
 
@@ -156,7 +191,7 @@ describe('arrangeMachines', () => {
 
 describe('machineNotices', () => {
   it('has nothing to say about a healthy machine', () => {
-    expect(machineNotices(machine({ id: 'm' }))).toEqual([]);
+    expect(machineNotices(machine({ id: 'm' }), null)).toEqual([]);
   });
 
   it('says a machine is offline, and why', () => {
@@ -169,7 +204,8 @@ describe('machineNotices', () => {
           disconnectedAt: '2026-10-01T11:00:00Z',
           disconnectReason: 'heartbeat_lapsed',
         },
-      })
+      }),
+      null
     );
     expect(notice).toMatchObject({ key: 'connection', tone: 'problem', title: 'Offline' });
     expect(notice!.body).toContain('its connection stopped responding');
@@ -182,7 +218,8 @@ describe('machineNotices', () => {
         state: 'revoked',
         revokedAt: '2026-10-02T10:00:00Z',
         release: { wanted: '1.1.0', running: '1.0.0', current: false },
-      })
+      }),
+      null
     );
     expect(notices.map((n) => n.title)).toEqual(['Removed']);
   });
@@ -214,10 +251,29 @@ describe('machineNotices', () => {
             loginHelps: true,
           },
         ],
-      })
+      }),
+      null
     );
     expect(notices.map((n) => n.key)).toEqual(['release', 'providers']);
     expect(notices[1]!.body).toBe('acme: login expired');
+  });
+
+  it('flags a provider never signed in only when an agent on the machine runs on it', () => {
+    const signedOut = (provider: string) => ({
+      provider,
+      ready: false,
+      problem: 'not logged in',
+      detail: null,
+      version: null,
+      authSource: null,
+      checkedAt: null,
+      loginHelps: true,
+    });
+    const box = machine({ id: 'm', providers: [signedOut('acme'), signedOut('other')] });
+    expect(machineNotices(box, null)).toEqual([]);
+    expect(machineNotices(box, new Set())).toEqual([]);
+    const [notice] = machineNotices(box, new Set(['acme']));
+    expect(notice).toMatchObject({ key: 'providers', body: 'acme: not logged in' });
   });
 });
 
@@ -252,7 +308,7 @@ describe('moveTarget', () => {
   };
 
   it('takes an agent on a connected machine with its provider signed in', () => {
-    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude')).toMatchObject({
+    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude', null, [])).toMatchObject({
       selectable: true,
       tone: 'ok',
     });
@@ -260,17 +316,70 @@ describe('moveTarget', () => {
 
   it('refuses what Switch refuses: offline, not installed, signed out', () => {
     expect(
-      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude')
+      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude', null, [])
     ).toMatchObject({
       selectable: false,
       line: 'Offline. Bring it online to move agents here.',
     });
-    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude').selectable).toBe(false);
+    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null, []).selectable).toBe(
+      false
+    );
     for (const problem of ['not installed', 'not logged in', 'login expired'])
       expect(
-        moveTarget(machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }), 'claude')
-          .selectable
+        moveTarget(
+          machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }),
+          'claude',
+          null,
+          []
+        ).selectable
       ).toBe(false);
+  });
+
+  it('takes a sleeping Switch Cloud machine, which the move wakes', () => {
+    expect(
+      moveTarget(
+        machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline', providers: [ready] }),
+        'claude',
+        'asleep',
+        []
+      )
+    ).toEqual({
+      selectable: true,
+      tone: 'ok',
+      line: 'Wakes for the move.',
+    });
+  });
+
+  it('refuses a Switch Cloud machine put away, which only its owner starts', () => {
+    expect(
+      moveTarget(
+        machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline', providers: [ready] }),
+        'claude',
+        'put-away',
+        []
+      )
+    ).toEqual({
+      selectable: false,
+      tone: 'idle',
+      line: 'Asleep. It can take agents once it is up.',
+    });
+  });
+
+  it('takes a machine without the provider when another offered one runs there', () => {
+    const codex = { ...ready, provider: 'codex' };
+    const offered = [
+      { id: 'claude', name: 'Claude Code' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'cursor', name: 'Cursor' },
+    ];
+    expect(moveTarget(machine({ id: 'm', providers: [codex] }), 'claude', null, offered)).toEqual({
+      selectable: true,
+      tone: 'warning',
+      line: 'No Claude Code here: runs with Codex instead.',
+    });
+    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null, offered)).toMatchObject({
+      selectable: false,
+    });
   });
 
   it('lets a sign-in not checked yet through, as Switch does', () => {
@@ -280,7 +389,9 @@ describe('moveTarget', () => {
           id: 'm',
           providers: [{ ...ready, ready: false, problem: 'login not checked yet' }],
         }),
-        'claude'
+        'claude',
+        null,
+        []
       )
     ).toMatchObject({ selectable: true, tone: 'warning' });
   });
@@ -387,6 +498,7 @@ describe('namesakeLabel', () => {
     state: 'offline',
     providers: [],
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     workspacesDir: null,
     os: 'macos',
@@ -412,5 +524,20 @@ describe('namesakeLabel', () => {
     const alone = device('alone');
     expect(namesakeLabel(own, [own, alone], NOW)).toBeNull();
     expect(namesakeLabel(alone, [alone, device('gone', { state: 'revoked' })], NOW)).toBeNull();
+  });
+});
+
+describe('devicesIn', () => {
+  const machines = [
+    machine({ id: 'zeta' }),
+    machine({ id: 'here', local: { kind: 'this-computer' } }),
+    machine({ id: 'gone', state: 'revoked' }),
+    machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline' }),
+    machine({ id: 'alpha', state: 'offline' }),
+  ];
+
+  it('puts Switch Cloud apart from the other devices, never this computer or a removed one', () => {
+    expect(devicesIn(machines, 'cloud').map((m) => m.id)).toEqual(['cloud']);
+    expect(devicesIn(machines, 'others').map((m) => m.id)).toEqual(['alpha', 'zeta']);
   });
 });

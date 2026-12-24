@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.db.models import Room, User, room_agents
 from switch_core.db.stores.room_store import RoomStore
 from tests.switch_core.gateway.agent_route_harness import add_agent
@@ -36,8 +37,7 @@ async def _page_names(
     store: RoomStore,
     session: AsyncSession,
     *,
-    reader_id: str | None,
-    reader_is_admin: bool,
+    reader: Principal,
     agent_id: str,
     limit: int,
 ) -> list[str]:
@@ -47,8 +47,7 @@ async def _page_names(
         name_contains=None,
         limit=limit,
         after=None,
-        reader_id=reader_id,
-        reader_is_admin=reader_is_admin,
+        reader=reader,
         member_agent_id=agent_id,
     )
     return [r.name for r in rooms]
@@ -80,8 +79,7 @@ async def test_an_agent_sees_its_owners_rooms_and_its_own_and_no_other(
         assert await _page_names(
             store,
             session,
-            reader_id=alice.id,
-            reader_is_admin=False,
+            reader=Principal(alice.id, is_admin=False, is_operator=False),
             agent_id=agent.id,
             limit=3,
         ) == ["own", "public", "joined"]
@@ -90,25 +88,31 @@ async def test_an_agent_sees_its_owners_rooms_and_its_own_and_no_other(
         assert await _page_names(
             store,
             session,
-            reader_id=None,
-            reader_is_admin=False,
+            reader=Principal(None, is_admin=False, is_operator=False),
             agent_id=agent.id,
             limit=10,
         ) == ["public", "joined"]
 
+        # The operator's agent sees every room; administering the workspace
+        # adds nothing.
         assert await _page_names(
             store,
             session,
-            reader_id=alice.id,
-            reader_is_admin=True,
+            reader=Principal(alice.id, is_admin=True, is_operator=True),
             agent_id=agent.id,
             limit=10,
         ) == ["hidden-first", "own", "public", "joined", "hidden"]
+        assert await _page_names(
+            store,
+            session,
+            reader=Principal(alice.id, is_admin=True, is_operator=False),
+            agent_id=agent.id,
+            limit=10,
+        ) == ["own", "public", "joined"]
 
         unpaged = await store.list_visible_to_agent(
             session,
-            reader_id=alice.id,
-            reader_is_admin=False,
+            reader=Principal(alice.id, is_admin=False, is_operator=False),
             member_agent_id=agent.id,
             include_archived=False,
         )

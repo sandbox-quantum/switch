@@ -6,6 +6,7 @@ import {
   managementErrorCode,
   managementErrorMessage,
 } from '@main/core/switch-servers/gateway-client';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import { entryPointOf } from '@main/core/telemetry/narrow';
 import { trackEventAt } from '@main/core/telemetry/telemetry-service';
@@ -35,6 +36,7 @@ export const newManagedAgentService = new NewManagedAgentService({
         return { kind: 'created', switchAgentId: await createManagedAgent(server, body) };
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
+        if (managementErrorCode(error) === 'machine_starting') return { kind: 'starting' };
         const failure = managedCreateFailureOf({
           kind: error.kind,
           status: error.status,
@@ -47,18 +49,21 @@ export const newManagedAgentService = new NewManagedAgentService({
     }),
   reportCreate: (input, failure_reason) => {
     const at = Date.now();
-    void managedAgentLocator(input.serverId).then((locate) =>
-      trackEventAt(
-        'agent_created',
-        {
-          agent_type: agentTypeOf(input.providerId),
-          location: locate(input.machineId),
-          outcome: failure_reason === 'none' ? 'success' : 'failure',
-          failure_reason,
-          entry_point: entryPointOf(input.entryPoint),
-        },
-        at
-      )
+    void Promise.all([managedAgentLocator(input.serverId), serverKindById(input.serverId)]).then(
+      ([locate, server_kind]) =>
+        trackEventAt(
+          'agent_created',
+          {
+            agent_type: agentTypeOf(input.providerId),
+            location: locate(input.machineId),
+            outcome: failure_reason === 'none' ? 'success' : 'failure',
+            failure_reason,
+            entry_point: entryPointOf(input.entryPoint),
+            server_kind,
+          },
+          at,
+          { serverId: input.serverId }
+        )
     );
   },
   thrownFailure: (error) =>

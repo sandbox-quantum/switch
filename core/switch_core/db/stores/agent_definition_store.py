@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -23,6 +24,9 @@ class Placement:
     desired_state: str
     controller_name: str | None
     controller_revoked_at: datetime | None
+    # Whether the agent is suspended (`accounts/suspension.py`), which stops
+    # its binding as an archived workspace does.
+    agent_suspended: bool
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,7 @@ def _placement_hash() -> ColumnElement[int]:
         AgentDefinition.desired_state,
         func.coalesce(AgentController.name, ""),
         cast(AgentController.revoked_at.is_not(None), Text),
+        cast(Agent.suspended_at.is_not(None), Text),
     )
 
 
@@ -93,6 +98,24 @@ class AgentDefinitionStore:
             )
         )
         return result.scalar_one_or_none()
+
+    async def providers_of(
+        self, session: AsyncSession, tenant_id: str, agent_ids: Collection[str]
+    ) -> dict[str, str]:
+        """The provider of each agent among `agent_ids` that has a definition
+        (the managed ones), by agent id."""
+        if not agent_ids:
+            return {}
+        result = await session.execute(
+            select(AgentDefinition.agent_id, AgentDefinition.definition).where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id.in_(agent_ids),
+            )
+        )
+        return {
+            agent_id: str(definition.get("provider"))
+            for agent_id, definition in result.all()
+        }
 
     async def list_for_owner(
         self, session: AsyncSession, tenant_id: str, owner_id: str
@@ -172,9 +195,12 @@ class AgentDefinitionStore:
                 AgentDefinition.desired_state,
                 AgentController.name,
                 AgentController.revoked_at,
+                Agent.suspended_at,
                 func.count().over(),
                 func.sum(_placement_hash()).over(),
             )
+            .select_from(AgentDefinition)
+            .join(Agent, _agent_of())
             .outerjoin(AgentController, _placed_on())
             .where(*_placed_in(tenant_id))
         )
@@ -188,10 +214,20 @@ class AgentDefinitionStore:
                 desired_state=desired_state,
                 controller_name=name,
                 controller_revoked_at=revoked_at,
+                agent_suspended=suspended_at is not None,
             )
-            for agent_id, controller_id, desired_state, name, revoked_at, _, _ in rows
+            for (
+                agent_id,
+                controller_id,
+                desired_state,
+                name,
+                revoked_at,
+                suspended_at,
+                _,
+                _,
+            ) in rows
         ]
-        return placements, (int(rows[0][5]), int(rows[0][6]))
+        return placements, (int(rows[0][6]), int(rows[0][7]))
 
     async def devices(
         self, session: AsyncSession, tenant_id: str
@@ -227,6 +263,7 @@ class AgentDefinitionStore:
         result = await session.execute(
             select(func.count(), func.coalesce(func.sum(_placement_hash()), 0))
             .select_from(AgentDefinition)
+            .join(Agent, _agent_of())
             .outerjoin(AgentController, _placed_on())
             .where(*_placed_in(tenant_id))
         )
@@ -275,6 +312,37 @@ class AgentDefinitionStore:
             raise LookupError(f"No definition for agent: {agent_id}")
         return row
 
+    async def bump_revisions(
+        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
+    ) -> list[AgentDefinition]:
+        """Increment `revision` for every managed agent definition in `agent_ids`
+        so controllers re-apply their session template (e.g. after attached
+        Library skills change)."""
+        if not agent_ids:
+            return []
+        result = await session.execute(
+            update(AgentDefinition)
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id.in_(agent_ids),
+            )
+            .values(revision=AgentDefinition.revision + 1)
+            .returning(AgentDefinition)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+        return list(result.scalars().all())
+
+    async def agent_suspended(
+        self, session: AsyncSession, tenant_id: str, agent_id: str
+    ) -> bool:
+        """Whether the agent is suspended (`accounts/suspension.py`)."""
+        suspended_at = await session.scalar(
+            select(Agent.suspended_at).where(
+                Agent.tenant_id == tenant_id, Agent.id == agent_id
+            )
+        )
+        return suspended_at is not None
+
     async def delete(
         self, session: AsyncSession, tenant_id: str, agent_id: str
     ) -> None:
@@ -286,6 +354,12 @@ class AgentDefinitionStore:
             )
             .execution_options(synchronize_session=False)
         )
+
+
+def _agent_of() -> ColumnElement[bool]:
+    return (Agent.tenant_id == AgentDefinition.tenant_id) & (
+        Agent.id == AgentDefinition.agent_id
+    )
 
 
 def _placed_on() -> ColumnElement[bool]:

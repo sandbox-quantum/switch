@@ -3,11 +3,19 @@ import type {
   McpServerConfig,
   PermissionMode,
   SDKAssistantMessage,
+  SDKAssistantMessageError,
   SDKRateLimitInfo,
   SDKResultMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { McpServerSpec, RuntimeMode } from '../adapter';
-import type { ItemType, RequestType, TurnOutcome, UsageLimit, UserInputQuestion } from '../events';
+import type {
+  ItemType,
+  RequestType,
+  TurnErrorKind,
+  TurnOutcome,
+  UsageLimit,
+  UserInputQuestion,
+} from '../events';
 import { mcpApprovalContent } from '../mcp-approval';
 
 const COMMAND_TOOLS = new Set(['Bash', 'BashOutput', 'KillShell', 'KillBash']);
@@ -16,6 +24,12 @@ const WEB_TOOLS = new Set(['WebSearch', 'WebFetch']);
 const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 
 const MCP_PREFIX = 'mcp__';
+
+/**
+ * The model name the Claude Code CLI gives assistant messages it writes
+ * itself. The SDK does not export it.
+ */
+const SYNTHETIC_MODEL = '<synthetic>';
 
 /**
  * Every mode names its permission mode, so the CLI never falls back to the
@@ -81,6 +95,20 @@ export function toolNameForItem(toolName: string, input: Record<string, unknown>
   return toolName;
 }
 
+/**
+ * What a call is for, in the agent's own words: the `description` Claude gives
+ * a shell command or a subagent. Other tools' `description` inputs are content
+ * (an issue's body, a commit message), not a description of the call.
+ */
+export function toolDescription(
+  toolName: string,
+  input: Record<string, unknown>
+): string | undefined {
+  if (!COMMAND_TOOLS.has(toolName) && !SUBAGENT_TOOLS.has(toolName)) return undefined;
+  const description = stringField(input, 'description')?.trim();
+  return description ? truncate(description) : undefined;
+}
+
 export function toolTitle(toolName: string, input: Record<string, unknown>): string {
   if (COMMAND_TOOLS.has(toolName)) {
     const command = stringField(input, 'command') ?? stringField(input, 'description');
@@ -97,6 +125,18 @@ export function toolTitle(toolName: string, input: Record<string, unknown>): str
   if (WEB_TOOLS.has(toolName)) {
     const target = stringField(input, 'query') ?? stringField(input, 'url');
     return target ? truncate(target) : toolName;
+  }
+  if (toolName === 'Skill') {
+    const raw = stringField(input, 'skill');
+    const skill = raw?.startsWith('switch-skills:') ? raw.slice('switch-skills:'.length) : raw;
+    return skill ? `Skill: ${truncate(skill)}` : toolName;
+  }
+  if (mcpToolParts(toolName)?.tool === 'read_skill') {
+    const name = stringField(input, 'name');
+    const path = stringField(input, 'path');
+    if (name) {
+      return path ? `read_skill: ${truncate(`${name}/${path}`)}` : `read_skill: ${truncate(name)}`;
+    }
   }
   return toolName;
 }
@@ -184,10 +224,11 @@ export function isUsageLimitText(text: string): boolean {
 /**
  * The text of an assistant message the CLI wrote in place of a reply because
  * the account's usage limit was reached, or undefined when it is not one. The
- * CLI marks such a message with `error`; its text is the notice.
+ * CLI marks such a message with `error` or writes it as a synthetic message;
+ * its text is the notice. A model's own reply is never read as one.
  */
 export function usageLimitNotice(message: SDKAssistantMessage): string | undefined {
-  if (message.error === undefined) return undefined;
+  if (message.error === undefined && message.message.model !== SYNTHETIC_MODEL) return undefined;
   const text = assistantText(message);
   return isUsageLimitText(text) ? text : undefined;
 }
@@ -199,6 +240,37 @@ export function usageLimitNotice(message: SDKAssistantMessage): string | undefin
  */
 export function rateLimitErrorText(message: SDKAssistantMessage): string | undefined {
   return message.error === 'rate_limit' ? assistantText(message) : undefined;
+}
+
+/**
+ * Why a failed turn failed, from the error type the CLI flagged on its last
+ * assistant message and the HTTP status of the API error behind the result,
+ * or null when neither says (the host then reads the message).
+ */
+export function claudeErrorKind(
+  flagged: SDKAssistantMessageError | null,
+  apiStatus: number | null
+): TurnErrorKind | null {
+  switch (flagged) {
+    case 'authentication_failed':
+    case 'oauth_org_not_allowed':
+    case 'account_on_hold':
+    case 'billing_error':
+      return 'auth';
+    case 'rate_limit':
+      return 'rate_limited';
+    case 'overloaded':
+    case 'server_error':
+      return 'overloaded';
+    default:
+      break;
+  }
+  if (apiStatus === null) return null;
+  if (apiStatus === 429) return 'rate_limited';
+  if (apiStatus === 401 || apiStatus === 403) return 'auth';
+  if (apiStatus === 413) return 'too_large';
+  if (apiStatus >= 500) return 'overloaded';
+  return null;
 }
 
 /**
@@ -285,33 +357,67 @@ export function parseAskUserQuestionInput(input: Record<string, unknown>): Parse
 }
 
 /**
- * Claude expands `${NAME}` references in MCP configuration against the CLI's
- * environment before starting a stdio server. Keep forwarded values in that
- * environment: the Agent SDK serializes this configuration into `--mcp-config`,
- * where resolving them here would expose credentials in the process argv.
+ * The session's MCP servers as Claude Code takes them, and the environment to
+ * start it with.
+ *
+ * The Agent SDK serializes this configuration into `--mcp-config`, on the
+ * CLI's command line, which other users on the machine can read (`ps`,
+ * `/proc/<pid>/cmdline`). So no header or environment value of a server is
+ * written there: each goes into the CLI's environment under a variable of its
+ * own, and the configuration names it as `${NAME}`, which Claude Code expands
+ * from that environment when it starts a stdio server and when it sends an
+ * HTTP request. A stdio server's `envVars` are in the environment already and
+ * are named as they are.
  */
-export function toMcpServerConfig(
-  spec: McpServerSpec,
+export function claudeMcpLaunch(
+  specs: Record<string, McpServerSpec>,
   env: Record<string, string>
-): McpServerConfig {
-  if (spec.transport === 'stdio') {
-    const forwarded: Record<string, string> = {};
-    for (const name of spec.envVars ?? []) {
-      if (env[name] !== undefined) forwarded[name] = `\${${name}}`;
+): { mcpServers: Record<string, McpServerConfig>; env: Record<string, string> } {
+  const launchEnv = { ...env };
+  const reference = (server: string, key: string, value: string): string => {
+    const base = `SWITCH_MCP_${envSegment(server)}_${envSegment(key)}`;
+    let name = base;
+    for (let n = 2; name in launchEnv; n++) name = `${base}_${n}`;
+    launchEnv[name] = value;
+    return `\${${name}}`;
+  };
+  const mcpServers: Record<string, McpServerConfig> = {};
+  for (const [server, spec] of Object.entries(specs)) {
+    if (spec.transport === 'stdio') {
+      const named: Record<string, string> = {};
+      for (const name of spec.envVars ?? []) {
+        if (env[name] !== undefined) named[name] = `\${${name}}`;
+      }
+      for (const [name, value] of Object.entries(spec.env ?? {}))
+        named[name] = reference(server, name, value);
+      mcpServers[server] = {
+        type: 'stdio',
+        command: spec.command,
+        args: spec.args,
+        ...(Object.keys(named).length > 0 ? { env: named } : {}),
+      };
+      continue;
     }
-    const resolved = { ...forwarded, ...spec.env };
-    return {
-      type: 'stdio',
-      command: spec.command,
-      args: spec.args,
-      ...(Object.keys(resolved).length > 0 ? { env: resolved } : {}),
+    mcpServers[server] = {
+      type: 'http',
+      url: spec.url,
+      ...(spec.headers
+        ? {
+            headers: Object.fromEntries(
+              Object.entries(spec.headers).map(([name, value]) => [
+                name,
+                reference(server, name, value),
+              ])
+            ),
+          }
+        : {}),
     };
   }
-  return {
-    type: 'http',
-    url: spec.url,
-    ...(spec.headers ? { headers: spec.headers } : {}),
-  };
+  return { mcpServers, env: launchEnv };
+}
+
+function envSegment(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
 }
 
 export function textFromToolResultContent(content: unknown): string | undefined {

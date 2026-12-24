@@ -77,7 +77,10 @@ def _adapter(
     http = vendor.client()
     client = StaticClient(
         OAuthClientCredentials(
-            STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+            STATIC_CLIENT_ID,
+            STATIC_CLIENT_SECRET,
+            authentication=None,
+            pinned_choices={},
         )
     )
     return OAuthAdapter(_definition(text), client, http), http
@@ -89,6 +92,7 @@ def _request(resources: dict | None = None) -> IssueRequest:
         access="write",
         reach={"scopes": ["read:items", "write:items"]},
         resources=resources or {},
+        pasted=False,
     )
 
 
@@ -285,7 +289,9 @@ class TestIntrospection:
         adapter = OAuthAdapter(
             _definition(INTROSPECTED),
             StaticClient(
-                OAuthClientCredentials("public-client", None, authentication=None)
+                OAuthClientCredentials(
+                    "public-client", None, authentication=None, pinned_choices={}
+                )
             ),
             http,
         )
@@ -336,7 +342,10 @@ class TestIntrospection:
         http = httpx.AsyncClient(transport=httpx.MockTransport(record))
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         adapter = OAuthAdapter(_definition(INTROSPECTED), client, http)
@@ -439,6 +448,156 @@ class TestIntrospection:
         assert vendor.introspections == []
 
 
+class TestRevocationDomain:
+    """From #1747: a vendor that revokes only on each customer's own host."""
+
+    INSTANCE = "https://acme.my.example.test"
+    ENTRY = STATIC.replace(
+        "    registration: static\n",
+        "    registration: static\n"
+        f"    revocation_url: {ISSUER}/revoke\n"
+        "    revocation_domain: example.test\n",
+    )
+    SHARED = STATIC.replace(
+        "    registration: static\n",
+        f"    registration: static\n    revocation_url: {ISSUER}/revoke\n",
+    )
+
+    async def test_revokes_on_the_customers_host(self, vendor) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        assert secret.values["instance_url"] == self.INSTANCE
+        assert await adapter.revoke_connection(secret, "oauth") is True
+        assert [r["token"] for r in vendor.revoked] == [secret.values["refresh_token"]]
+
+    async def test_keeps_the_host_through_a_refresh_that_names_none(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        vendor.instance_url = None
+        renewed = await adapter.refresh(secret)
+        assert renewed.values["instance_url"] == self.INSTANCE
+
+    @pytest.mark.parametrize(
+        ("instance", "says"),
+        [
+            ("https://attacker.test", "outside example.test"),
+            ("https://example.test.attacker.test", "outside example.test"),
+            ("http://acme.my.example.test", "https"),
+            ("https://attacker.test\\.example.test", "outside example.test"),
+            ("https://attacker.test%2F.example.test", "outside example.test"),
+        ],
+        ids=[
+            "another domain",
+            "the domain as a prefix",
+            "plain http",
+            "a backslash in the host",
+            "an escaped slash in the host",
+        ],
+    )
+    async def test_refuses_any_other_host_at_sign_in(
+        self, vendor, instance: str, says: str
+    ) -> None:
+        vendor.instance_url = instance
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        with pytest.raises(ServiceAdapterError, match=says):
+            await _sign_in(adapter, vendor)
+
+    async def test_refuses_a_refresh_that_names_another_host(self, vendor) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        vendor.instance_url = "https://attacker.test"
+        with pytest.raises(ServiceAdapterError, match="outside example.test"):
+            await adapter.refresh(secret)
+
+    async def test_sends_nothing_to_a_stored_host_outside_the_domain(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        tampered = ConnectionSecret(
+            {**secret.values, "instance_url": "https://attacker.test"}
+        )
+        with pytest.raises(ServiceAdapterError, match="outside example.test"):
+            await adapter.revoke_connection(tampered, "oauth")
+        assert vendor.revoked == []
+
+    async def test_a_redirect_from_the_shared_host_is_not_a_revocation(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.SHARED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="302"):
+            await adapter.revoke_connection(secret, "oauth")
+        assert vendor.revoked == []
+
+
+LISTED = STATIC.replace(
+    "    account_id: account.id\n    label: account.email\n",
+    "    account_id: 0.id\n    label: 0.name\n",
+)
+
+
+class TestAnAccountInAList:
+    async def test_reads_the_one_account_the_list_holds(self, vendor) -> None:
+        vendor.identity_answer = [{"id": "org-1", "name": "Ada's org"}]
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        identity = await adapter.identify(secret.access_token or "", {})
+        assert (identity.account_id, identity.label) == ("org-1", "Ada's org")
+
+    @pytest.mark.parametrize("count", [0, 2])
+    async def test_a_list_without_exactly_one_account_is_refused(
+        self, vendor, count
+    ) -> None:
+        vendor.identity_answer = [
+            {"id": f"org-{n}", "name": f"Org {n}"} for n in range(count)
+        ]
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(
+            ServiceAdapterError, match=f"answered with {count} accounts"
+        ):
+            await adapter.identify(secret.access_token or "", {})
+
+    async def test_an_object_where_a_list_is_named_names_no_account(
+        self, vendor
+    ) -> None:
+        vendor.identity_answer = {"id": "org-1", "name": "Ada's org"}
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="did not name the account"):
+            await adapter.identify(secret.access_token or "", {})
+
+    async def test_a_list_inside_the_answer_is_indexed_too(self, vendor) -> None:
+        vendor.identity_answer = {"data": {"orgs": [{"id": 42, "name": "Ada"}]}}
+        adapter, _ = _adapter(
+            vendor,
+            STATIC.replace(
+                "    account_id: account.id\n    label: account.email\n",
+                "    account_id: data.orgs.0.id\n    label: data.orgs.0.name\n",
+            ),
+        )
+        secret = await _sign_in(adapter, vendor)
+        identity = await adapter.identify(secret.access_token or "", {})
+        assert (identity.account_id, identity.label) == ("42", "Ada")
+
+    async def test_an_answer_that_is_neither_object_nor_list_is_refused(
+        self, vendor
+    ) -> None:
+        vendor.identity_answer = "org-1"
+        adapter, _ = _adapter(vendor, LISTED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="not a JSON object or list"):
+            await adapter.identify(secret.access_token or "", {})
+
+
 class TestRefresh:
     async def test_a_rotating_refresh_spends_the_old_token(self, vendor) -> None:
         adapter, _ = _adapter(vendor)
@@ -493,7 +652,9 @@ class TestRefresh:
             "client_secret_basic"
         ]
         client = StaticClient(
-            OAuthClientCredentials(STATIC_CLIENT_ID, unusual, authentication=None)
+            OAuthClientCredentials(
+                STATIC_CLIENT_ID, unusual, authentication=None, pinned_choices={}
+            )
         )
         adapter = OAuthAdapter(_definition(), client, vendor.client())
         secret = await _sign_in(adapter, vendor)
@@ -588,17 +749,68 @@ class TestCommandLineTool:
         assert [r["token"] for r in vendor.revoked] == [secret.values["refresh_token"]]
         assert not any("mcp.example.test" in path for path in vendor.paths)
 
-    async def test_hands_out_the_owners_token(self, vendor) -> None:
-        adapter, _ = _adapter(vendor, CLI_ENTRY)
+
+UNDATED = CLI_ENTRY.replace(
+    "    token_url: https://auth.example.test/token\n",
+    "    token_url: https://auth.example.test/token\n"
+    f"    introspection_url: {ISSUER}/introspect\n"
+    "    token_expiry: introspection\n",
+)
+
+
+class TestExpiryFromIntrospection:
+    """A vendor whose token answer names no expiry (Salesforce's opaque
+    tokens): the token's `exp` is asked for at the introspection endpoint."""
+
+    async def test_a_sign_in_takes_its_expiry_from_introspection(self, vendor) -> None:
+        vendor.undated = True
+        adapter, _ = _adapter(vendor, UNDATED)
+        before = time.time()
         secret = await _sign_in(adapter, vendor)
-        issued = await adapter.issue(
-            AccessToken(
-                secret.access_token or "", datetime.now(UTC) + timedelta(minutes=50)
-            ),
-            _request(),
-        )
-        assert issued.token == secret.access_token
-        assert issued.revocable is False
+        assert before + 3590 < secret.expires_at < time.time() + 3601
+        [asked] = vendor.introspections
+        assert asked["token"] == secret.access_token
+        assert asked["client_id"] == STATIC_CLIENT_ID
+
+    async def test_a_refresh_asks_again_for_the_new_token(self, vendor) -> None:
+        vendor.undated = True
+        adapter, _ = _adapter(vendor, UNDATED)
+        secret = await _sign_in(adapter, vendor)
+        renewed = await adapter.refresh(secret)
+        assert [asked["token"] for asked in vendor.introspections] == [
+            secret.access_token,
+            renewed.access_token,
+        ]
+        assert renewed.expires_at > time.time() + 3590
+
+    async def test_a_token_answer_that_names_its_expiry_is_refused(
+        self, vendor
+    ) -> None:
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="says when its access token"):
+            await _sign_in(adapter, vendor)
+        assert vendor.introspections == []
+
+    async def test_an_answer_without_an_expiry_is_refused(self, vendor) -> None:
+        vendor.undated = True
+        vendor.introspected["exp"] = "soon"
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="did not say when"):
+            await _sign_in(adapter, vendor)
+
+    async def test_an_expiry_already_past_is_refused(self, vendor) -> None:
+        vendor.undated = True
+        vendor.introspected["exp"] = int(time.time()) - 5
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="did not say when"):
+            await _sign_in(adapter, vendor)
+
+    async def test_a_refused_introspection_is_said(self, vendor) -> None:
+        vendor.undated = True
+        vendor.fail[f"{ISSUER}/introspect"] = (403, {"error": "forbidden"})
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="would not say when"):
+            await _sign_in(adapter, vendor)
 
 
 class TestChoices:
@@ -609,7 +821,10 @@ class TestChoices:
         sites = FakeSites("example.test", "eu.example.test")
         client = StaticClient(
             OAuthClientCredentials(
-                STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                STATIC_CLIENT_ID,
+                STATIC_CLIENT_SECRET,
+                authentication=None,
+                pinned_choices={},
             )
         )
         definition = _definition(
@@ -721,7 +936,7 @@ class TestDisconnect:
         secret = await _sign_in(adapter, vendor)
         with pytest.raises(
             ConnectionNotRevocable,
-            match="so it still works. Remove Switch under Connected apps in Example.",
+            match="^Remove Switch under Connected apps in Example.$",
         ):
             await adapter.revoke_connection(secret, "oauth")
         assert vendor.revoked == []
@@ -782,6 +997,75 @@ class TestWhereTheMetadataIs:
             "https://mcp.example.test/.well-known/oauth-protected-resource/v1/mcp"
             in vendor.paths
         )
+
+    @pytest.mark.parametrize(
+        "metadata_url",
+        [
+            "https://attacker.example/metadata.json",
+            "https://mcp.example.test:8443/resource-metadata/v1",
+            "https://mcp.example.test:99999/resource-metadata/v1",
+        ],
+    )
+    async def test_refuses_resource_metadata_on_another_origin(
+        self, vendor, metadata_url
+    ) -> None:
+        def respond(request: httpx.Request) -> httpx.Response:
+            if (
+                f"{request.url.scheme}://{request.url.host}{request.url.path}"
+                == MCP_URL
+            ):
+                vendor.paths.append(MCP_URL)
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": f'Bearer resource_metadata="{metadata_url}"'
+                    },
+                )
+            return vendor.handle(request)
+
+        base, _ = _adapter(vendor)
+        adapter = OAuthAdapter(
+            _definition(),
+            base._client,
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        with pytest.raises(
+            ServiceAdapterError, match="names resource metadata on another origin"
+        ) as raised:
+            await adapter.endpoints({})
+        assert metadata_url not in str(raised.value)
+        assert vendor.paths == [MCP_URL]
+
+    async def test_accepts_resource_metadata_with_default_port_and_uppercase_host(
+        self, vendor
+    ) -> None:
+        vendor.resource_metadata_path = "/resource-metadata/v1"
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if (
+                f"{request.url.scheme}://{request.url.host}{request.url.path}"
+                == MCP_URL
+            ):
+                vendor.paths.append(MCP_URL)
+                return httpx.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": (
+                            'Bearer resource_metadata="https://MCP.EXAMPLE.TEST:443/resource-metadata/v1"'
+                        )
+                    },
+                )
+            return vendor.handle(request)
+
+        base, _ = _adapter(vendor)
+        adapter = OAuthAdapter(
+            _definition(),
+            base._client,
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        endpoints = await adapter.endpoints({})
+        assert endpoints.token == f"{ISSUER}/token"
+        assert "https://mcp.example.test/resource-metadata/v1" in vendor.paths
 
     async def test_asks_for_consent_where_the_catalog_says_to(self, vendor) -> None:
         adapter, _ = _adapter(
@@ -945,6 +1229,26 @@ class TestAdvertisedResource:
         endpoints = await _advertising_adapter(vendor, _UNSET).endpoints({})
         assert endpoints.resource == MCP_URL
 
+    async def test_names_no_resource_where_the_entry_omits_it(self, vendor) -> None:
+        adapter = OAuthAdapter(
+            _definition(
+                STATIC.replace(
+                    "    redirect: [loopback, core]\n",
+                    "    redirect: [loopback, core]\n    omit_resource: true\n",
+                )
+            ),
+            _adapter(vendor)[0]._client,
+            _advertising(vendor, "https://mcp.example.test"),
+        )
+        assert (await adapter.endpoints({})).resource is None
+        secret = await _sign_in(adapter, vendor)
+        await adapter.refresh(secret)
+        assert "resource" not in vendor.authorizations[-1]
+        assert [request.get("resource") for request in vendor.token_requests] == [
+            None,
+            None,
+        ]
+
 
 class TestThroughTheBroker:
     async def test_agents_renewing_at_once_refresh_a_rotating_sign_in_once(
@@ -1000,8 +1304,11 @@ class TestThroughTheBroker:
                     tool_mode="deny",
                     tools=[],
                     resources={},
+                    chosen_resources={},
                     account_id="acct-1",
                     created_by=owner.id,
+                    destructive_mode="off",
+                    allowed_destructive_tools=[],
                 )
             await session.commit()
 
@@ -1075,7 +1382,7 @@ class TestThroughTheBroker:
             warning = await broker.disconnect(session, owner.id, "example")
 
         assert warning is not None
-        assert "cannot revoke it, so it still works" in warning
+        assert warning == "Remove Switch under Connected apps in Example."
         assert "could not revoke" not in warning
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
         assert vendor.revoked == []
@@ -1101,7 +1408,7 @@ class TestTheShippedGitLabEntry:
                         "token_type": "Bearer",
                         "expires_in": 7200,
                         "refresh_token": "example-refresh",
-                        "scope": "mcp read_api read_user",
+                        "scope": "mcp api read_user",
                     },
                 )
             return httpx.Response(404)
@@ -1112,28 +1419,32 @@ class TestTheShippedGitLabEntry:
             definition,
             StaticClient(
                 OAuthClientCredentials(
-                    STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                    STATIC_CLIENT_ID,
+                    STATIC_CLIENT_SECRET,
+                    authentication=None,
+                    pinned_choices={},
                 )
             ),
             httpx.AsyncClient(transport=httpx.MockTransport(gitlab)),
         )
-        for level in (definition.access.read, definition.access.write):
-            url = await adapter.authorization_url(
-                redirect_uri=REDIRECT,
-                state="s",
-                code_challenge=s256("verifier"),
-                scopes=level.scopes,
-                choices={},
-            )
-            query = parse_qs(urlsplit(url).query)
-            assert url.startswith("https://gitlab.com/oauth/authorize?")
-            assert query["scope"] == [" ".join(level.scopes)]
-            assert "resource" not in query
+        scopes = definition.access.write.scopes
+        assert scopes is not None
+        url = await adapter.authorization_url(
+            redirect_uri=REDIRECT,
+            state="s",
+            code_challenge=s256("verifier"),
+            scopes=scopes,
+            choices={},
+        )
+        query = parse_qs(urlsplit(url).query)
+        assert url.startswith("https://gitlab.com/oauth/authorize?")
+        assert query["scope"] == [" ".join(scopes)]
+        assert "resource" not in query
         signed_in = await adapter.exchange_code(
             code="example-code",
             verifier="verifier",
             redirect_uri=REDIRECT,
-            scopes=definition.access.read.scopes,
+            scopes=scopes,
             choices={},
         )
         await adapter.refresh(signed_in.secret)

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import PROMPT_TOKEN_PREFIX
+from switch_core.account_links import PROMPT_TOKEN_PREFIX, prompt_offer_value
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import (
@@ -37,7 +37,9 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.user_store import UserStore
+from tests.buddy_chat_rooms import BuddyChatBridges, room_service
 
 from .dummy_platform.adapter import (
     DummyChatAdapter,
@@ -50,6 +52,7 @@ _STORE = ExternalUserStore()
 class _Adapter:
     def __init__(self) -> None:
         self.answers: list[tuple[InboundCommand, str]] = []
+        self.dashboard_base_url: str | None = None
 
     async def answer_command(self, command: InboundCommand, text: str) -> None:
         self.answers.append((command, text))
@@ -124,14 +127,18 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
 
     bridge = SimpleNamespace(
         _bridge_id=world.bridge_id,
+        _bridge_type="slack",
         _bridge_tenant_id=TENANT_ZERO_ID,
         _session_factory=world.session_factory,
         _external_user_store=_STORE,
         _user_store=UserStore(),
+        _room_service=room_service(world.session_factory, BuddyChatBridges()),
+        _receipts=MessagingEventReceiptStore(),
         _adapter=adapter,
         _channel_to_room={},
         _create_room_for_channel=_no_room,
         _remember_lobby_sender=_remember_nobody,
+        _lobby_commands={},
     )
     bridge._handle_account_command = CollaborationCore._handle_account_command.__get__(
         bridge
@@ -324,6 +331,73 @@ class TestLinkAccount:
         assert adapter.answers[0][1] == LINK_USAGE
 
 
+class TestACommandPostRunsOnce:
+    """A command post is handed on again when its bridge reads its channel
+    back after moving between processes, or when the platform sends it again.
+    The first run used the code up, so a second would refuse it."""
+
+    @staticmethod
+    def _posted(code: str) -> InboundCommand:
+        return InboundCommand(
+            channel_id="D-self",
+            channel_type="lobby",
+            sender_id="U-ada",
+            sender_name="ada",
+            command="link-account",
+            args=code,
+            message_ref="D-self:5.0",
+        )
+
+    async def test_a_command_post_handed_on_again_runs_once(
+        self, world: _World
+    ) -> None:
+        bridge, adapter = _bridge(world)
+        posted = self._posted(await _code(world))
+
+        await CollaborationCore._handle_inbound_command(bridge, posted)
+        await CollaborationCore._handle_inbound_command(bridge, posted)
+
+        assert await _verified(world)
+        [(_, text)] = adapter.answers
+        assert "Linked this Acme Slack account (ada)" in text
+
+    async def test_a_command_post_whose_run_failed_runs_again(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The post is claimed with the work, so a run that fails before it
+        commits does not leave the post claimed and the command never run."""
+        bridge, adapter = _bridge(world)
+        posted = self._posted(await _code(world))
+        confirm = collaboration_core.confirm_with_code
+
+        async def the_database_goes_away(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the database went away")
+
+        monkeypatch.setattr(
+            collaboration_core, "confirm_with_code", the_database_goes_away
+        )
+        with pytest.raises(RuntimeError):
+            await CollaborationCore._handle_inbound_command(bridge, posted)
+        monkeypatch.setattr(collaboration_core, "confirm_with_code", confirm)
+        await CollaborationCore._handle_inbound_command(bridge, posted)
+
+        assert await _verified(world)
+        [(_, text)] = adapter.answers
+        assert "Linked this Acme Slack account (ada)" in text
+
+    async def test_a_command_with_no_post_runs_each_time(self, world: _World) -> None:
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account")
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account")
+        )
+
+        assert [text for _, text in adapter.answers] == [LINK_USAGE, LINK_USAGE]
+
+
 class TestOnlyTheServerWithTheLinkAnswers:
     """A code typed in a channel reaches every Switch server whose app is
     there. Only the one it was issued on should answer it."""
@@ -448,6 +522,29 @@ class TestUnlinkAccount:
         )
 
         assert adapter.answers[0][1] == NOT_LINKED
+
+
+class TestTheAnswerPointsBackToSwitch:
+    async def test_linking_and_unlinking_end_with_the_dashboard_page(
+        self, world: _World
+    ) -> None:
+        code = await _code(world)
+        bridge, adapter = _bridge(world)
+        adapter.dashboard_base_url = "https://switch.example/"
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("unlink-account", "Ada")
+        )
+
+        linked, unlinked = (text for _command_, text in adapter.answers)
+        back = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"
+        assert linked.startswith("✅ Linked this Acme Slack account (ada)")
+        # Back to the page saying it is linked, for the app it was linked in.
+        assert linked.endswith(f"{back}?linked={world.bridge_id}")
+        assert unlinked == f"Unlinked this account from Switch user **Ada**.{back}"
 
 
 class _PrivateDummy(DummyChatAdapter):
@@ -589,9 +686,11 @@ class TestPromptPresses:
             action_id=position_action(2),
             value=f"{PROMPT_TOKEN_PREFIX}abc",
         )
+        vote = press.model_copy(update={"value": prompt_offer_value([17, 42, 83])})
 
         await CollaborationCore._handle_inbound_interaction(bridge, press)
+        await CollaborationCore._handle_inbound_interaction(bridge, vote)
 
-        assert answered == [press]
+        assert answered == [press, vote]
         # Bound to the connection it arrived on, one workspace of the platform.
-        assert bound_to == ["bridge-1"]
+        assert bound_to == ["bridge-1", "bridge-1"]

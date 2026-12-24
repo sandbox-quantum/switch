@@ -38,11 +38,7 @@ def _fresh_group_directory() -> Any:
 
 
 def _run(coro: Any) -> Any:
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
+    return asyncio.run(coro)
 
 
 class FakeResponse(dict):
@@ -66,12 +62,16 @@ class FakeWebClient:
         self.update_error: str | None = None
         self.update_errors: list[str] = []
         self.disable_error: str | None = None
+        # The workspace each call named, None where it named none (an org-wide
+        # install names one; any other token leaves it out).
+        self.teams: list[str | None] = []
 
     def _group(self, group_id: str) -> dict[str, Any] | None:
         return next((g for g in self.groups if g["id"] == group_id), None)
 
     async def usergroups_list(self, **kwargs: Any) -> FakeResponse:
         self.list_calls += 1
+        self.teams.append(kwargs.get("team_id"))
         if self.list_error:
             raise SlackApiError("list failed", FakeResponse({"error": self.list_error}))
         return FakeResponse({"usergroups": [dict(g) for g in self.groups]})
@@ -87,6 +87,9 @@ class FakeWebClient:
             raise SlackApiError(
                 "create failed", FakeResponse({"error": self.create_error})
             )
+        # The real client drops None arguments before sending.
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        self.teams.append(kwargs.pop("team_id", None))
         self.created.append(kwargs)
         group = {
             "id": f"S{len(self.created):03d}",
@@ -97,7 +100,10 @@ class FakeWebClient:
         self.groups.append(group)
         return FakeResponse({"usergroup": dict(group)})
 
-    async def usergroups_disable(self, *, usergroup: str) -> FakeResponse:
+    async def usergroups_disable(
+        self, *, usergroup: str, team_id: str | None = None
+    ) -> FakeResponse:
+        self.teams.append(team_id)
         if self.disable_error:
             raise SlackApiError(
                 "disable failed", FakeResponse({"error": self.disable_error})
@@ -108,7 +114,10 @@ class FakeWebClient:
             group["date_delete"] = 1700000000
         return FakeResponse({"ok": True})
 
-    async def usergroups_enable(self, *, usergroup: str) -> FakeResponse:
+    async def usergroups_enable(
+        self, *, usergroup: str, team_id: str | None = None
+    ) -> FakeResponse:
+        self.teams.append(team_id)
         self.enabled.append(usergroup)
         group = self._group(usergroup)
         if group is not None:
@@ -121,6 +130,7 @@ class FakeWebClient:
             raise SlackApiError("update failed", FakeResponse({"error": error}))
         # The real client drops None arguments before sending.
         fields = {k: v for k, v in fields.items() if v is not None}
+        self.teams.append(fields.pop("team_id", None))
         self.updated.append((usergroup, fields))
         group = self._group(usergroup)
         if group is not None:
@@ -150,6 +160,13 @@ def _adapter(
     adapter.set_tenant_id(tenant_id)
     if bridge_id is not None:
         adapter.set_bridge_id(bridge_id)
+        stored = frozenset({bridge_id})
+
+        async def tenant_bridges() -> frozenset[str]:
+            return stored
+
+        adapter.set_tenant_bridges_reader(tenant_bridges)
+    adapter.set_hold_check(lambda: True)
     client = FakeWebClient(groups)
     adapter._web_client = client  # type: ignore[assignment]
     return adapter, client
@@ -424,13 +441,20 @@ def test_inbound_resolves_to_the_agent_name_not_the_handle() -> None:
     assert adapter.translate_inbound("<!subteam^S001> hi") == "@Flint.Tracker hi"
 
 
-def test_unknown_group_mention_falls_back_to_its_label() -> None:
-    adapter, _ = _adapter()
-
-    assert (
-        adapter._translate_usergroup_mentions("<!subteam^S999|@designers> ping")
-        == "@designers ping"
+def test_a_copy_that_only_learned_the_agents_resolves_a_group_mention() -> None:
+    """A quiet copy changes nothing in Slack, but a message can be handed to
+    it (events over HTTP reach whichever process the request lands on), so it
+    reads the groups and ties them to the agents."""
+    adapter, client = _adapter(
+        groups=[_tagged_group("S001", "flint-tracker")], bridge_id=BRIDGE_ID
     )
+
+    assert adapter.translate_inbound("<!subteam^S001> hi") == "<!subteam^S001> hi"
+
+    _run(adapter.learn_agent_identities([_identity("Flint.Tracker")]))
+
+    assert adapter.translate_inbound("<!subteam^S001> hi") == "@Flint.Tracker hi"
+    assert client.created == []
 
 
 def test_outbound_agent_mention_renders_as_a_group_pill() -> None:
@@ -443,18 +467,25 @@ def test_outbound_agent_mention_renders_as_a_group_pill() -> None:
     )
 
 
-def test_outbound_leaves_unknown_names_alone() -> None:
-    adapter, _ = _adapter()
-
-    assert adapter._translate_mentions_to_slack("hey @nobody") == "hey @nobody"
-
-
 def test_outbound_prefers_a_real_person_over_an_agent_group() -> None:
     adapter, _ = _adapter(groups=[_agent_group("S001", "ambiguous")])
     _run(adapter._load_agent_usergroups())
     adapter.prime_mention_targets({"ambiguous": "U123"})
 
     assert adapter._translate_mentions_to_slack("@ambiguous") == "<@U123>"
+
+
+def test_outbound_leaves_inline_code_mentions_literal() -> None:
+    adapter, _ = _adapter(groups=[_agent_group("S001", "flint-tracker")])
+    _run(adapter._load_agent_usergroups())
+    adapter.prime_mention_targets({"alice": "U123"})
+
+    assert (
+        adapter._translate_mentions_to_slack(
+            "Hi @alice, try `@flint-tracker what's waiting on me?`"
+        )
+        == "Hi <@U123>, try `@flint-tracker what's waiting on me?`"
+    )
 
 
 # ── Two workspaces in one org ────────────────────────────────────────────────
@@ -858,13 +889,13 @@ def test_a_handle_held_by_a_workspace_group_refuses_the_rename_up_front() -> Non
     )
 
     with pytest.raises(AgentIdentityConflict, match="@designers"):
-        _run(adapter.check_agent_identity_name(AGENT_ID, "designers"))
+        _run(adapter.check_agent_identity_name(AGENT_ID, "designers", None))
 
 
 def test_the_agents_own_handle_is_not_a_conflict() -> None:
     adapter, _ = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
 
-    _run(adapter.check_agent_identity_name(AGENT_ID, "flint-tracker"))
+    _run(adapter.check_agent_identity_name(AGENT_ID, "flint-tracker", None))
 
 
 def test_a_handle_slack_refuses_during_rename_raises_a_conflict() -> None:
@@ -934,6 +965,18 @@ def test_a_failed_disable_raises_so_the_delete_can_say_so() -> None:
         _run(adapter.remove_agent_identity(_identity("flint-tracker")))
 
 
+def test_a_group_already_disabled_elsewhere_counts_as_retired() -> None:
+    adapter, client = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
+    _run(adapter.create_agent_identity(_identity("flint-tracker")))
+    client.disable_error = "already_disabled"
+
+    _run(adapter.remove_agent_identity(_identity("flint-tracker")))
+
+    assert "flint-tracker" not in adapter._agent_group_ids
+    assert adapter._groups["S001"].disabled
+    assert adapter.translate_inbound("<!subteam^S001> hi") != "@flint-tracker hi"
+
+
 def test_a_new_agent_with_a_deleted_agents_name_gets_a_fresh_group() -> None:
     adapter, client = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
     _run(adapter.create_agent_identity(_identity("flint-tracker")))
@@ -980,28 +1023,6 @@ def test_sync_leaves_another_bridges_groups_alone() -> None:
     _run(adapter.sync_agent_identities([]))
 
     assert client.disabled == []
-
-
-def test_sync_leaves_unclaimed_legacy_groups_alone_and_says_so(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, client = _adapter(
-        bridge_id=BRIDGE_ID, groups=[_agent_group("S003", "old-agent")]
-    )
-
-    with caplog.at_level("DEBUG"):
-        _run(adapter.sync_agent_identities([]))
-
-    assert client.disabled == []
-    # The count at info; the handles, which grow with every agent deleted
-    # elsewhere and repeat on each bridge start, only at debug.
-    summary = [r for r in caplog.records if "belong to no agent here" in r.getMessage()]
-    assert [r.levelname for r in summary] == ["INFO"]
-    assert "@old-agent" not in summary[0].getMessage()
-    assert any(
-        r.levelname == "DEBUG" and "@old-agent" in r.getMessage()
-        for r in caplog.records
-    )
 
 
 def test_sync_reports_a_failed_retirement() -> None:

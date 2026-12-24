@@ -54,12 +54,13 @@ import functools
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn, Protocol, cast
 
+from antithesis.assertions import always, sometimes
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -92,6 +93,10 @@ from switch_core.bridges.agent.protocol.positions import (
     room_of,
     room_source,
 )
+from switch_core.bridges.agent.protocol.room_context import (
+    RoomContext,
+    read_room_context,
+)
 from switch_core.bridges.agent.protocol.types import AgentEvent
 from switch_core.clients.admin_messages import platform_replies_in_channel
 from switch_core.db.models import TICKET_FLOOR as TICKET_FLOOR
@@ -116,6 +121,7 @@ from switch_core.db.session_scope import (
     shared_tenant_session,
     tenant_session,
 )
+from switch_core.messaging_platforms import threads_share_context_named
 from switch_core.observability.catalogue import (
     AGENT_BUFFER_SCAN_DURATION,
     AGENT_BUFFER_SCANNED,
@@ -249,19 +255,59 @@ class CursorExpiredError(Exception):
 
 
 def is_notifiable(event: AgentEvent) -> bool:
-    """Whether an event is addressed at the agent rather than ambient context.
+    """Whether an event is for the agent itself rather than the room's conversation.
 
-    Addressed messages and the room_join / room_leave events the agent is
-    configured to listen for. Excludes conversation and admin command events.
-    This is the `addressed` delivery filter: a supervising connection watching
-    every room wants only these, while a session in a single room wants
-    everything.
+    Addressed messages, the messages passed to an agent as context while it
+    works (`MessagePayload.context`), and the room_join / room_leave events
+    the agent is configured to listen for. Excludes conversation and admin
+    command events. This is the `addressed` delivery filter: a supervising
+    connection watching every room wants only these, while a session in a
+    single room wants everything.
     """
     if event.type == "message":
-        return getattr(event.payload, "addressed", False)
+        return getattr(event.payload, "addressed", False) or getattr(
+            event.payload, "context", False
+        )
     if event.type in ("room_join", "room_leave"):
         return getattr(event.payload, "listening", False)
     return False
+
+
+def is_context(event: AgentEvent) -> bool:
+    """Whether an event is a message passed to the agent as context while it
+    works (`MessagePayload.context`)."""
+    return event.type == "message" and getattr(event.payload, "context", False)
+
+
+def _without_context(
+    own_events: list[BufferedEvent], rooms: Collection[str]
+) -> list[BufferedEvent]:
+    """`own_events` less the context passed to the agent in `rooms`, whose
+    conversation the reader also reads: it would get those messages twice.
+    A context event stores no message key, so the conversation read does not
+    leave its message out as it does an addressed one's."""
+    return [
+        item
+        for item in own_events
+        if not (item.room_id in rooms and is_context(item.event))
+    ]
+
+
+def is_asked(event: AgentEvent) -> bool:
+    """Whether an event is a message the agent is asked, rather than one
+    passed to it as context while it works (`MessagePayload.context`)."""
+    return event.type == "message" and getattr(event.payload, "addressed", False)
+
+
+def hands_room_context(event: AgentEvent) -> bool:
+    """Whether an event is a message the agent is asked in a room whose people
+    read its threads as one conversation, by the platform the message names
+    as it was written (`MessagePayload.platform`): only those are handed the
+    room's messages (`room_context.py`), so a hand-over in any other room
+    reads nothing more."""
+    return is_asked(event) and threads_share_context_named(
+        getattr(event.payload, "platform", None)
+    )
 
 
 @dataclass(frozen=True)
@@ -381,7 +427,7 @@ _UNREAD_IN_ROOM_SQL = text(
              coalesce((
                SELECT m.seq FROM messages m
                WHERE m.room_id = :room_id AND m.sent_at < :cutoff
-               ORDER BY m.sent_at DESC
+               ORDER BY m.sent_at DESC, m.seq DESC
                LIMIT 1
              ), 0) AS window_start,
              coalesce((
@@ -400,7 +446,7 @@ _UNREAD_IN_ROOM_SQL = text(
         AND m.seq <= :through
         AND m.seq > 0
         AND m.event_type = 'm.room.message'
-        AND m.sender_id <> b.me
+        AND (m.sender_id <> b.me OR m.content ? 'com.switch.cross_room_post')
         AND NOT EXISTS (
           SELECT 1 FROM agent_events e
           WHERE e.agent_id = :agent_id
@@ -721,6 +767,11 @@ class EventBuffer:
             )
             return None
         await savepoint.commit()
+        sometimes(
+            len(stored) < len(events),
+            "reached: an event is not stored for an agent that left the room or already has it",
+            {"room_id": room_id, "events": len(events), "stored": len(stored)},
+        )
         return {agent_id: int(seq) for agent_id, seq in stored.items()}
 
     def _claim(self, tenant_id: str, agent_id: str) -> Any:
@@ -746,7 +797,8 @@ class EventBuffer:
     def _own_event_insert(values: Any) -> Any:
         """An insert into `agent_events` of the row `values` selects, that
         does nothing when an event from the same source is already stored
-        (`uq_agent_events_source`), and returns the stored number."""
+        (`uq_agent_events_source`), and returns the stored number.
+        """
         return (
             insert(AgentEventRow)
             .from_select(
@@ -1315,6 +1367,16 @@ class EventBuffer:
                 past.append(room_id)
         return clamped, sorted(past)
 
+    async def room_window_start_in(
+        self, session: AsyncSession, tenant_id: str, room_id: str
+    ) -> int:
+        """The `messages.seq` of the newest row in `room_id` older than the
+        retention window (or 0 if none), read inside a caller's own session."""
+        cutoff = self.retention_cutoff()
+        return max(
+            await session.scalar(_window_start(tenant_id, room_id, cutoff)) or 0, 0
+        )
+
     async def room_window_starts(
         self, tenant_id: str, room_ids: set[str]
     ) -> dict[str, int]:
@@ -1331,7 +1393,9 @@ class EventBuffer:
         async with tenant_session(self._session_factory, tenant_id) as session:
             return {
                 room_id: max(
-                    await session.scalar(_window_start(room_id, cutoff)) or 0, 0
+                    await session.scalar(_window_start(tenant_id, room_id, cutoff))
+                    or 0,
+                    0,
                 )
                 for room_id in room_ids
             }
@@ -1748,6 +1812,7 @@ class EventBuffer:
         looked: Position = {}
         if len(own_events) < limit and bound > after:
             looked[OWN_EVENTS] = bound
+        own_events = _without_context(own_events, conversation_rooms)
         conversation = await self.read_conversation(
             tenant_id,
             agent_id,
@@ -1848,6 +1913,27 @@ class EventBuffer:
                     agent_id,
                     room_id,
                     baseline=_room_head(room_id),
+                    occupant=Reader(id=reader_id, is_session=False),
+                ).on_conflict_do_nothing(
+                    index_elements=[AgentRoomRead.agent_id, AgentRoomRead.room_id]
+                )
+            )
+            await session.commit()
+
+    async def ensure_counting_rooms(
+        self, tenant_id: str, agent_id: str, reader_id: str, room_ids: Collection[str]
+    ) -> None:
+        """`ensure_counting` for every room in `room_ids`, in one statement
+        and inside `one_session`, so a connection taking up an agent in many
+        rooms costs what one in a single room does and waits its turn under
+        the buffer's session cap."""
+        if not room_ids:
+            return
+        async with self.one_session(tenant_id) as session:
+            await session.execute(
+                _counting_rooms(
+                    agent_id,
+                    sorted(room_ids),
                     occupant=Reader(id=reader_id, is_session=False),
                 ).on_conflict_do_nothing(
                     index_elements=[AgentRoomRead.agent_id, AgentRoomRead.room_id]
@@ -2036,6 +2122,27 @@ class EventBuffer:
                     )
         return counts
 
+    async def room_context(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        positions: Iterable[tuple[str, int]],
+    ) -> dict[tuple[str, int], RoomContext]:
+        """The room's messages handed over with each message the agent is
+        asked at (room, `messages.seq`) in `positions`, keyed by the pair, for
+        the rooms whose people treat threads as one conversation; positions
+        in any other room are left out (`room_context.py`)."""
+        wanted = list(positions)
+        if not wanted:
+            return {}
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            return await read_room_context(
+                session,
+                agent_id=agent_id,
+                positions=wanted,
+                retention_seconds=self._retention_seconds,
+            )
+
     # ------------------------------------------------------------------
     # Leaving
     # ------------------------------------------------------------------
@@ -2054,6 +2161,11 @@ class EventBuffer:
     # Retention
     # ------------------------------------------------------------------
 
+    def retention_cutoff(self) -> datetime:
+        """The edge of the retention window now: what was created before it
+        is old enough for `expire` to delete."""
+        return datetime.now(UTC) - timedelta(seconds=self._retention_seconds)
+
     async def expire(self, tenant_id: str) -> int:
         """Delete one tenant's own events and tickets older than the retention window.
 
@@ -2063,7 +2175,7 @@ class EventBuffer:
         event stays readable for its window whether or not somebody has already
         consumed it, so a reader that arrives late still sees recent history.
         """
-        cutoff = datetime.now(UTC) - timedelta(seconds=self._retention_seconds)
+        cutoff = self.retention_cutoff()
         async with tenant_session(self._session_factory, tenant_id) as session:
             deleted = (
                 await session.execute(
@@ -2320,6 +2432,7 @@ class EventBuffer:
         moved = merged(position, {OWN_EVENTS: max(through, after)})
         found: list[list[BufferedEvent]] = [own_events]
         if conversation:
+            found = [_without_context(own_events, rooms)]
             said = await self.read_conversation(
                 tenant_id,
                 agent_id,
@@ -2456,6 +2569,11 @@ class EventBuffer:
         own events numbered after `after_seq`, naming the rooms they were in
         and the number to resume after."""
         rooms = await self.rooms_dropped_after(tenant_id, agent_id, after_seq)
+        sometimes(
+            bool(rooms),
+            "reached: a reader resumes from below a drop mark",
+            {"agent_id": agent_id, "after_seq": after_seq},
+        )
         if rooms:
             await self._expired(tenant_id, agent_id, after_seq, rooms)
 
@@ -2474,6 +2592,36 @@ class EventBuffer:
             agent_id, after_seq, oldest, tuple(sorted(rooms)), resume_after
         )
 
+    async def replay_start(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        *,
+        after_seq: int | None,
+        since: datetime,
+        limit: int,
+    ) -> tuple[int, bool] | None:
+        """Where a reader that kept no cursor resumes so it gets the agent's
+        own events numbered after `after_seq` (any, when None) and created
+        after `since`: the number just before the oldest of them, and whether
+        `limit` cut older ones off, keeping the newest `limit`. None when
+        there are none, so the reader starts at its head as before."""
+        query = select(AgentEventRow.seq).where(
+            AgentEventRow.agent_id == agent_id, AgentEventRow.created_at > since
+        )
+        if after_seq is not None:
+            query = query.where(AgentEventRow.seq > after_seq)
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            seqs = (
+                await session.scalars(
+                    query.order_by(AgentEventRow.seq.desc()).limit(limit + 1)
+                )
+            ).all()
+        if not seqs:
+            return None
+        kept = seqs[:limit]
+        return kept[-1] - 1, len(seqs) > limit
+
     async def before_retained(self, tenant_id: str, agent_id: str) -> int:
         """The own-events number just before the agent's oldest one still kept,
         and past every number `expire` deleted.
@@ -2484,16 +2632,29 @@ class EventBuffer:
         placed at 0 would find the deleted numbers ahead of it on every read.
         """
         async with tenant_session(self._session_factory, tenant_id) as session:
-            oldest = await session.scalar(
-                select(func.min(AgentEventRow.seq)).where(
-                    AgentEventRow.agent_id == agent_id
+            # One statement, so a retention pass that commits between two reads
+            # cannot show an oldest kept and a deleted-through from different moments.
+            oldest, dropped_through = (
+                await session.execute(
+                    select(
+                        select(func.min(AgentEventRow.seq))
+                        .where(AgentEventRow.agent_id == agent_id)
+                        .scalar_subquery(),
+                        select(func.max(AgentEventDrop.dropped_through))
+                        .where(AgentEventDrop.agent_id == agent_id)
+                        .scalar_subquery(),
+                    )
                 )
-            )
-            dropped_through = await session.scalar(
-                select(func.max(AgentEventDrop.dropped_through)).where(
-                    AgentEventDrop.agent_id == agent_id
-                )
-            )
+            ).one()
+        always(
+            oldest is None or dropped_through is None or dropped_through < oldest,
+            "delivery.no-silent-loss: retention kept nothing at or below what it recorded deleting",
+            {
+                "agent_id": agent_id,
+                "oldest": oldest,
+                "dropped_through": dropped_through,
+            },
+        )
         return max(dropped_through or 0, (oldest or 0) - 1, 0)
 
 
@@ -2532,14 +2693,47 @@ def _counting(agent_id: str, room_id: str, *, baseline: Any, occupant: Reader) -
     )
 
 
-def _window_start(room_id: str, cutoff: datetime) -> Any:
+def _counting_rooms(agent_id: str, room_ids: list[str], *, occupant: Reader) -> Any:
+    """`_counting` for several rooms at once, each row's baseline its own
+    room's current end. A room that does not exist inserts nothing."""
+    head = (
+        select(func.coalesce(func.max(Message.seq), 0))
+        .where(Message.room_id == Room.id)
+        .scalar_subquery()
+    )
+    return insert(AgentRoomRead).from_select(
+        [
+            AgentRoomRead.tenant_id,
+            AgentRoomRead.agent_id,
+            AgentRoomRead.room_id,
+            AgentRoomRead.caught_up_seq,
+            AgentRoomRead.occupant_id,
+            AgentRoomRead.occupant_is_session,
+        ],
+        select(
+            Room.tenant_id,
+            literal(agent_id),
+            Room.id,
+            head,
+            literal(occupant.id),
+            literal(occupant.is_session),
+        ).where(Room.id.in_(room_ids)),
+    )
+
+
+def _window_start(tenant_id: str, room_id: str, cutoff: datetime) -> Any:
     """A query for the `messages.seq` of the room's newest row sent before
-    `cutoff`. It reads one entry of the room's `sent_at` index instead of
-    scanning every row sent since."""
+    `cutoff`. It reads the room's `sent_at` index from the cutoff back instead
+    of scanning every row sent since. Rows written in one transaction share
+    their `sent_at`, so the last of them by `seq` is the newest."""
     return (
         select(Message.seq)
-        .where(Message.room_id == room_id, Message.sent_at < cutoff)
-        .order_by(Message.sent_at.desc())
+        .where(
+            Message.tenant_id == tenant_id,
+            Message.room_id == room_id,
+            Message.sent_at < cutoff,
+        )
+        .order_by(Message.sent_at.desc(), Message.seq.desc())
         .limit(1)
     )
 

@@ -35,17 +35,19 @@ from switch_core.db.models import (
     ApiKey,
     CollaborationBridge,
     DecisionSettings,
+    IdentitySession,
     MachineWorkspace,
     MessagingInstall,
     OrganizationAppCredential,
     OrganizationTrustSettings,
+    Plugin,
     ProviderConnection,
-    ServerConnector,
     ServiceAppCredential,
     ServiceConnection,
     ServiceOAuthClient,
     ServiceTokenIssuance,
     SignInFlow,
+    TrustInventoryTarget,
     TrustSettings,
 )
 from switch_core.db.session_scope import organization_session, tenant_session
@@ -58,9 +60,6 @@ logger = logging.getLogger(__name__)
 
 _ENCRYPTED_JSON_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (CollaborationBridge, "connection_config"),
-    # Unread since server-side connectors went, but still stored until the
-    # table is dropped, so still kept under the current key.
-    (ServerConnector, "connection_config"),
 )
 _ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (ApiKey, "encrypted_key"),
@@ -68,6 +67,7 @@ _ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (MessagingInstall, "encrypted_bot_token"),
     (ProviderConnection, "encrypted_credential"),
     (MachineWorkspace, "enrollment_code_encrypted"),
+    (Plugin, "encrypted_secret"),
     (ServiceConnection, "encrypted_secret"),
     (ServiceTokenIssuance, "encrypted_token"),
     (SignInFlow, "encrypted_verifier"),
@@ -80,13 +80,15 @@ _ORGANIZATION_ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (OrganizationTrustSettings, "api_key_encrypted"),
 )
 # In tables no tenant holds (`db/rls_ddl.py`, GLOBAL_TABLES), one row set for
-# the whole deployment (`trust_settings`, `service_oauth_clients`,
-# `service_app_credentials`): rewritten
-# once, in a session bound to no tenant, rather than once per tenant.
+# the whole deployment (`trust_settings`, `trust_inventory_targets`,
+# `service_oauth_clients`, `service_app_credentials`, `identity_sessions`):
+# rewritten once, in a session bound to no tenant, rather than once per tenant.
 _GLOBAL_ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (TrustSettings, "api_key_encrypted"),
+    (TrustInventoryTarget, "api_key_encrypted"),
     (ServiceOAuthClient, "encrypted_secret"),
     (ServiceAppCredential, "encrypted_secrets"),
+    (IdentitySession, "encrypted_refresh_token"),
 )
 
 

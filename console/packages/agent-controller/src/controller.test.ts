@@ -1,26 +1,42 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentBridgeEvent } from '@sandboxaq/switch-agent-runtime';
 import { callOperation, SESSION_SELECTOR_HEADERS } from '@sandboxaq/switch-agent-runtime/hosted';
-import { openHubStream, sealProviderLogin } from '@switch-console/agent-providers';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  allowInPolicy,
+  type DeviceConsentNeed,
+  emptyDevicePolicy,
+  openHubStream,
+  pieceOf,
+  pieceSize,
+  sealAgentSecret,
+  sealProviderLogin,
+  writeDevicePolicy,
+} from '@switch-console/agent-providers';
+import { writeNodeCli } from '@switch-console/agent-providers/testing';
+import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ControllerDeps,
   type ControllerExit,
   ensureRelayCredentials,
   runController,
 } from './controller';
+import { DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { adoptIdentity } from './handover';
 import { silentLogger } from './log';
 import { ProviderRechecks } from './provider-rechecks';
 import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
-import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
+import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import { localPieceStore } from './skill-delivery';
+import type { Confirmation } from './start-guard';
+import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
 import { FakeCore } from './testing/fake-core';
@@ -87,11 +103,13 @@ function deps(server = core.url): ControllerDeps {
     log: silentLogger,
     dataDir: dir,
     workspacesFor: () => join(dir, 'workspaces'),
+    devicePolicy: new DevicePolicySource(dir, silentLogger),
     version: '0.1.0',
     deviceId: 'd'.repeat(64),
     updatedBy: 'self',
     selfUpdate: null,
     supervised: false,
+    box: false,
     now: Date.now,
     random: () => 0,
     timing: {
@@ -102,6 +120,7 @@ function deps(server = core.url): ControllerDeps {
       streamIdleMs: 2_000,
       streamInitialBackoffMs: 10,
       streamMaxBackoffMs: 50,
+      streamSuspendedRetryMs: 30,
       eventBufferLimit: 100,
     },
   };
@@ -196,12 +215,137 @@ afterEach(async () => {
   for (const blocker of blockers) blocker.close();
   stop.abort();
   await running?.catch(() => {});
+  vi.useRealTimers();
   await core.stop();
   store.close();
-  rmSync(dir, { recursive: true, force: true });
+  // maxRetries/retryDelay: Windows can hold a just-closed database or watcher
+  // handle open for a little while after this process believes it is done
+  // with it, so an immediate removal can answer EBUSY or ENOTEMPTY briefly.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe('runController', () => {
+  it('reports it delivers secrets wherever it keeps a sealing key, its agents in process or not', async () => {
+    const features = async (overrides: Partial<ControllerDeps>) => {
+      core.statusReports.length = 0;
+      stop = new AbortController();
+      running = runController({ ...deps(), ...overrides }, stop.signal);
+      await waitFor(() => core.statusReports.length > 0, 'a status report');
+      const reported = core.statusReports.at(-1)!.controller.features;
+      stop.abort();
+      await running;
+      running = null;
+      return reported;
+    };
+    const withSecrets = [
+      'provider.login.browser',
+      'skills.isolated',
+      'skills.pieces',
+      'skills.rooms',
+      'provider.login.kiro_choice',
+      'agent.secrets',
+      'controller.unsupervised',
+    ];
+    expect(await features({})).toEqual(withSecrets);
+    runtime.hubSecrets = true;
+    expect(await features({})).toEqual(withSecrets);
+    // A credential handed over with no sealing key: nothing to open secrets with.
+    const memory = new MemorySecretStore(
+      { [CONTROLLER_CREDENTIAL]: core.credential },
+      'handed over on stdin'
+    );
+    expect(await features({ secrets: memory })).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'skills.pieces',
+      'skills.rooms',
+      'provider.login.kiro_choice',
+      'controller.unsupervised',
+    ]);
+  });
+
+  it('opens a secret over the hub for the agent the hub connection is signed for', async () => {
+    runtime.hubSecrets = true;
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const credentials = runtime.credentials.get('agent-1')!;
+    // A runtime whose hosts open secrets over the hub is told which controller does.
+    expect(credentials.controllerId).toBe(core.controllerId);
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const host = new AbortController();
+    const openStream = openHubStream(credentials.hub, undefined, {
+      controllerId: credentials.controllerId!,
+    });
+    openStream({
+      creds: { agentId: 'agent-1', apiEndpoint: credentials.endpoint, token: credentials.token },
+      connectionId: 'hub-host',
+      scope: 'all',
+      filter: 'addressed',
+      rooms: [],
+      onEvent: async () => {},
+      onGap: async () => {},
+      onEvicted: () => {},
+      log: quiet,
+      signal: host.signal,
+    }).start();
+    watchers.push(host);
+    const openSecret = openStream.openSecret!;
+    await waitFor(() => reportsFor('agent-1').at(-1)?.attached === true, 'the host on the hub');
+    expect(await openSecret({ scope, sealed: sealAgentSecret({ publicKey, scope, value }) })).toBe(
+      value
+    );
+    const other = { ...scope, agentId: 'agent-2' };
+    await expect(
+      openSecret({ scope: other, sealed: sealAgentSecret({ publicKey, scope: other, value }) })
+    ).rejects.toThrow(/another agent \(agent-2\)/);
+  });
+
+  it("opens an agent's secret with this machine's key only for this controller and that agent", async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const sealedFor = (sealedScope: typeof scope) => ({
+      scope: sealedScope,
+      sealed: sealAgentSecret({ publicKey, scope: sealedScope, value }),
+    });
+    expect(await openSecret(sealedFor(scope))).toBe(value);
+    // Its sessions' secret files are kept under this controller's own id.
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    // Switch naming another agent or machine is refused before anything is opened.
+    await expect(openSecret(sealedFor({ ...scope, agentId: 'agent-2' }))).rejects.toThrow(
+      /another agent \(agent-2\)/
+    );
+    await expect(
+      openSecret(sealedFor({ ...scope, controllerId: 'controller-other' }))
+    ).rejects.toThrow(/another machine \(controller-other\)/);
+    await expect(runtime.openStream!('agent-2').openSecret!(sealedFor(scope))).rejects.toThrow(
+      /another agent \(agent-1\)/
+    );
+    // An in-process runtime's credentials name no controller: its hosts are handed the opener.
+    expect(runtime.credentials.get('agent-1')!.controllerId).toBeUndefined();
+  });
+
   it('starts the agent pointed at its relay, relays its events, confirms them upstream, and exits when revoked', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -457,8 +601,178 @@ describe('runController', () => {
     expect(codexIn(core.statusReports.at(-1))).toBe(true);
   });
 
+  it('finds a CLI installed while it runs within about a minute, without a recheck', async () => {
+    const locator = new FakeLocator();
+    locator.missing.add('codex');
+    let clock = Date.now();
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController({ ...deps(), locator, now: () => clock }, stop.signal);
+    const codex = () =>
+      core.statusReports.at(-1)?.providers.find((entry) => entry.provider === 'codex');
+    await waitFor(() => codex()?.installed === false, 'codex reported missing');
+
+    locator.missing.delete('codex');
+    // The status poll sweeps every few seconds; the missing check expires within the minute.
+    clock += 60_000;
+    await waitFor(() => codex()?.installed === true, 'codex reported installed');
+    expect(codex()?.version).toBe('1.2.3');
+  });
+
+  it('reads PATH again when Switch asks for one provider’s recheck, so a CLI in a new folder is found', async () => {
+    const first = join(dir, 'bin-first');
+    const added = join(dir, 'bin-added');
+    mkdirSync(first);
+    mkdirSync(added);
+    let path = first;
+    let pathRefreshes = 0;
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(
+      {
+        ...deps(),
+        locator: new PathProviderLocator(() => path, join(dir, 'probe-home')),
+        refreshPath: async () => {
+          pathRefreshes += 1;
+          path = [first, added].join(delimiter);
+        },
+      },
+      stop.signal
+    );
+    const codex = () =>
+      core.statusReports.at(-1)?.providers.find((entry) => entry.provider === 'codex');
+    await waitFor(() => codex()?.installed === false, 'codex reported missing');
+
+    // Installed into a folder the login shell's PATH has only gained since.
+    await writeNodeCli(added, 'codex', 'console.log("codex-cli 0.130.0")');
+    core.addOperation({
+      id: 'op-recheck',
+      kind: 'provider.recheck',
+      agent_id: null,
+      params: { provider: 'codex' },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-recheck',
+      kind: 'provider.recheck',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-recheck'), 'the recheck answered');
+    expect(pathRefreshes).toBe(1);
+    expect(core.results.get('op-recheck')).toMatchObject({
+      outcome: 'succeeded',
+      output: { provider: { provider: 'codex', installed: true, version: '0.130.0' } },
+    });
+    expect(codex()).toMatchObject({ installed: true, version: '0.130.0' });
+  });
+
+  it('says it can restart only when supervised, and refuses a restart run by hand with why', async () => {
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.restart');
+    expect(core.statusReports.at(-1)?.controller.features).toContain('controller.unsupervised');
+    core.addOperation({
+      id: 'op-restart',
+      kind: 'controller.restart',
+      agent_id: null,
+      params: {},
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-restart',
+      kind: 'controller.restart',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-restart'), 'the restart answered');
+    expect(core.results.get('op-restart')).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'not_supervised',
+        message: expect.stringContaining('Restart it on the machine'),
+      },
+    });
+    stop.abort();
+    expect(await running).toBe('stopped');
+
+    stop = new AbortController();
+    const before = core.statusReports.length;
+    running = runController({ ...deps(), supervised: true }, stop.signal);
+    await waitFor(() => core.statusReports.length > before, 'a status report');
+    expect(core.statusReports.at(-1)?.controller.features).toContain('controller.restart');
+    expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.unsupervised');
+  });
+
+  it('makes the cursor provider Grok Build as its server says, and checks the providers again', async () => {
+    const rechecks = new ProviderRechecks();
+    let pathRefreshes = 0;
+    core.setAssignment({ revision: 1, agents: [] });
+    core.featureFlags = { grok_build: true };
+    try {
+      running = runController(
+        {
+          ...deps(),
+          rechecks,
+          refreshPath: async () => {
+            pathRefreshes += 1;
+          },
+        },
+        stop.signal
+      );
+      await waitFor(() => grokBuildEnabled(), 'grok_build turned on');
+      await waitFor(() => pathRefreshes === 1, 'the providers checked again');
+
+      // The next answer turns it off: a recheck reports, and the flag's change checks again.
+      core.featureFlags = { grok_build: false };
+      await rechecks.run();
+      await waitFor(() => !grokBuildEnabled(), 'grok_build turned off');
+      await waitFor(() => pathRefreshes === 3, 'the providers checked again');
+
+      // A server that sends no flags leaves it off, and checks nothing more.
+      core.featureFlags = undefined;
+      await rechecks.run();
+      expect(grokBuildEnabled()).toBe(false);
+      expect(pathRefreshes).toBe(4);
+    } finally {
+      setGrokBuildEnabled(false);
+    }
+  });
+
   it('refuses a recheck while the controller is not running', async () => {
     await expect(new ProviderRechecks().run()).rejects.toThrow(/not connected/);
+  });
+
+  it('applies what the device allows its agents as it changes, and tells Console what waits on it', async () => {
+    const told: DeviceConsentNeed[][] = [];
+    const bypassing = agent(1, { definition: { ...agent(1).definition, auto_approve: true } });
+    core.setAssignment({ revision: 1, agents: [bypassing] });
+    running = runController(
+      { ...deps(), tellConsentNeeds: (needs) => void told.push(needs) },
+      stop.signal
+    );
+    const modes = () =>
+      runtime.launches('agent-1').map((launch) => launch.template.start.input.runtimeMode);
+
+    await waitFor(() => modes().length === 1, 'the agent started');
+    expect(modes()).toEqual(['approval-required']);
+    await waitFor(() => told.at(-1)?.length === 1, 'Console told what waits');
+    expect(told.at(-1)).toEqual([
+      { agentId: 'agent-1', name: 'scout', displayName: null, bypass: true, directory: null },
+    ]);
+    await waitFor(
+      () => reportsFor('agent-1').some((entry) => entry.detail?.includes('has not allowed')),
+      'Switch told the agent asks'
+    );
+
+    await writeDevicePolicy(
+      dir,
+      allowInPolicy(emptyDevicePolicy(), 'agent-1', { bypass: true, directory: null })
+    );
+    await waitFor(() => modes().length === 2, 'the agent given bypass');
+    expect(modes()[1]).toBe('full-access');
+    await waitFor(() => told.at(-1)?.length === 0, 'Console told nothing waits');
+
+    await writeDevicePolicy(dir, emptyDevicePolicy());
+    await waitFor(() => modes().length === 3, 'bypass taken back');
+    expect(modes()[2]).toBe('approval-required');
   });
 
   it('runs pending operations when nudged', async () => {
@@ -618,6 +932,52 @@ describe('runController', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('stops every agent while its owner is suspended, keeps its credential, and starts them once let in again', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+
+    core.suspendOwner();
+    await waitFor(
+      () => runtime.calls.some((call) => call.kind === 'stop' && call.agentId === 'agent-1'),
+      'the agent stopped'
+    );
+    // Held stopped, on disk too, so a restart starts nothing either.
+    const saved = store.cachedAssignment();
+    expect(saved.kind === 'saved' && saved.assignment.agents[0]!.desired_state).toBe('stopped');
+    expect(await secrets.get(CONTROLLER_CREDENTIAL)).toBe(core.credential);
+    expect(store.revokedAt()).toBeNull();
+    expect(runtime.calls).not.toContainEqual({ kind: 'deleteCredentials', agentId: 'agent-1' });
+
+    core.liftOwnerSuspension({ revision: 3, agents: [agent(3)] });
+    await waitFor(() => runtime.launches('agent-1').length === 2, 'the agent started again');
+    expect(await Promise.race([running, delay(50).then(() => 'running')])).toBe('running');
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('starts nothing from its saved assignment while its owner is still suspended', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    core.suspendOwner();
+    await waitFor(() => {
+      const saved = store.cachedAssignment();
+      return saved.kind === 'saved' && saved.assignment.agents[0]!.desired_state === 'stopped';
+    }, 'the stopped assignment saved');
+    stop.abort();
+    expect(await running).toBe('stopped');
+
+    stop = new AbortController();
+    running = runController(deps(), stop.signal);
+    await waitFor(
+      () => core.requests.filter((r) => r.path.endsWith('/token')).length >= 2,
+      'a refused exchange after the restart'
+    );
+    await delay(100);
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+  });
+
   it('exits as revoked when the credential exchange is refused as revoked', async () => {
     core.revoked = true;
     running = runController(deps(), stop.signal);
@@ -712,6 +1072,7 @@ describe('the release Switch names', () => {
       installer,
       download: async () => join(dir, 'never-written.tgz'),
       attempts: { last: () => attempt, save: (saved) => void (attempt = saved) },
+      guard: null,
       supervised: true,
       log: silentLogger,
       now: Date.now,
@@ -731,6 +1092,39 @@ describe('the release Switch names', () => {
     const { updater, installed } = selfUpdate();
     running = runController({ ...deps(), selfUpdate: updater }, stop.signal);
     expect(await running).toBe('restarting');
+    expect(installed).toEqual(['0.2.0']);
+  });
+
+  it('confirms the update to this release before it takes an offer, and takes none until a confirm has run and no revert is under way', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    core.controllerRelease = release;
+    // Three answers are needed. The reports starting up sends may be fewer
+    // when they come close together (a loaded CI runner), and the next
+    // periodic one would be a minute off: a second keeps the test short.
+    core.reportWithinS = 1;
+    const { updater, installed } = selfUpdate();
+    // A confirm that throws is tried again on the next answer, as is one under way.
+    const answers: (Confirmation | Error)[] = [new Error('EACCES'), 'reverting', 'none'];
+    const confirmations: string[] = [];
+    running = runController(
+      {
+        ...deps(),
+        selfUpdate: updater,
+        confirmUpdate: async () => {
+          confirmations.push(`confirm with ${installed.length} installed`);
+          const answer = answers.shift() ?? 'none';
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      },
+      stop.signal
+    );
+    expect(await running).toBe('restarting');
+    expect(confirmations).toEqual([
+      'confirm with 0 installed',
+      'confirm with 0 installed',
+      'confirm with 0 installed',
+    ]);
     expect(installed).toEqual(['0.2.0']);
   });
 
@@ -769,6 +1163,231 @@ describe('the release Switch names', () => {
     health.busy = [];
     expect(await running).toBe('restarting');
     expect(installed).toEqual(['0.2.0']);
+  });
+
+  /**
+   * A controller whose agent's one skill can't be got at first, with only the
+   * status poll ticking, at a clock the test sets (the resync is a minute
+   * away), and every assignment pull and piece download counted.
+   */
+  async function waitingOnASkill() {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const at = { clock: Date.now(), failPulls: false };
+    const piece = pieceOf({ name: 'runbook', content: '# Runbook\n' });
+    const asked: string[] = [];
+    let pulls = 0;
+    const base = deps();
+    const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
+    runtime.skillStore = (agentId) => localPieceStore(join(dir, 'pieces', agentId));
+    const entry = (revision: number, desired_state: 'running' | 'stopped' = 'running') =>
+      agent(revision, {
+        desired_state,
+        definition: {
+          ...agent(revision).definition,
+          skill_index: {
+            skills: [{ name: piece.name, digest: piece.digest, bytes: pieceSize(piece) }],
+            own: [0],
+          },
+        },
+      });
+    core.setAssignment({ revision: 1, agents: [entry(1)] });
+    running = runController(
+      {
+        ...base,
+        timing,
+        now: () => at.clock,
+        fetch: (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url.includes(`/skills/${piece.digest}`)) asked.push(url);
+          if (url.endsWith('/assignment')) {
+            pulls += 1;
+            if (at.failPulls) return Promise.reject(new TypeError('fetch failed'));
+          }
+          return fetch(input, init);
+        },
+      },
+      stop.signal
+    );
+    // Not there yet: the agent starts without it, and the skill waits out its backoff.
+    await waitFor(() => runtime.launches('agent-1').length === 1 && asked.length === 1, 'a launch');
+    expect(runtime.launches('agent-1')[0]!.template.execution?.skillIndex?.skills ?? []).toEqual(
+      []
+    );
+    // Polls until nothing it reports changes, so no reconcile comes from a status change.
+    const poll = async (times: number) => {
+      for (let tick = 0; tick < times; tick++) {
+        vi.advanceTimersByTime(timing.statusPollMs);
+        await delay(50);
+      }
+    };
+    await poll(10);
+    expect(asked).toHaveLength(1);
+    return { at, piece, asked, pulls: () => pulls, entry, poll };
+  }
+
+  it('tries a skill that couldn’t be got again once its backoff is over, without waiting for a resync', async () => {
+    const { at, piece, asked, poll } = await waitingOnASkill();
+    core.skillPieces.set(piece.digest, {
+      body: JSON.stringify({
+        name: piece.name,
+        digest: piece.digest,
+        files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+      }),
+    });
+    at.clock += 31_000;
+    await poll(10);
+    expect(asked).toHaveLength(2);
+    await waitFor(
+      () =>
+        runtime.launches('agent-1').at(-1)!.template.execution?.skillIndex?.skills?.[0]?.digest ===
+        piece.digest,
+      'the agent given the skill',
+      3_000
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('doesn’t wake to pull for a skill retry of an agent it wouldn’t start', async () => {
+    const { at, pulls, entry, poll } = await waitingOnASkill();
+    // Stopped since: its retry stays due, but no reconcile would start it.
+    core.setAssignment({ revision: 2, agents: [entry(2, 'stopped')] });
+    at.clock += 31_000;
+    await poll(10);
+    await waitFor(() => !runtime.observation('agent-1').alive, 'the agent stopped', 3_000);
+    const settled = pulls();
+    for (let round = 0; round < 6; round++) {
+      at.clock += 31_000;
+      await poll(5);
+    }
+    expect(pulls()).toBe(settled);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('wakes for a parked agent’s skill retry again once a start outside the plan tried it', async () => {
+    const { at, piece, asked, poll } = await waitingOnASkill();
+    // Taken over elsewhere: its retry comes due, but no reconcile starts it, so it is parked.
+    const observed = runtime.observation('agent-1');
+    observed.alive = false;
+    observed.takenOver = { at: 'x', reason: 'Console on laptop', connectionId: 'c' };
+    at.clock += 31_000;
+    await poll(10);
+    expect(asked).toHaveLength(1);
+    // Its owner restarts it: a start that isn't a reconcile's plan, and the skill is tried.
+    core.addOperation({
+      id: 'op-restart',
+      kind: 'agent.restart',
+      agent_id: 'agent-1',
+      params: {},
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-restart',
+      kind: 'agent.restart',
+      agent_id: 'agent-1',
+    });
+    await waitFor(() => core.results.has('op-restart') && asked.length === 2, 'the restart');
+    // Until nothing it reports changes, so no reconcile comes from a status change.
+    await poll(10);
+    expect(asked).toHaveLength(2);
+    core.skillPieces.set(piece.digest, {
+      body: JSON.stringify({
+        name: piece.name,
+        digest: piece.digest,
+        files: [...piece.files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+      }),
+    });
+    // Its next try follows its backoff (60 s), not the ten-minute resync.
+    at.clock += 61_000;
+    await poll(10);
+    expect(asked).toHaveLength(3);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('doesn’t wake to pull for a skill retry while the last pull failed', async () => {
+    const { at, pulls, poll } = await waitingOnASkill();
+    at.failPulls = true;
+    at.clock += 31_000;
+    await poll(5);
+    // One try when the retry came due; it failed, so no more every 30 s.
+    const tried = pulls();
+    for (let round = 0; round < 6; round++) {
+      at.clock += 31_000;
+      await poll(5);
+    }
+    expect(pulls()).toBe(tried);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('reports at the attached floor once a report taken after the socket attached went out', async () => {
+    // The status poll runs only when the test ticks it, at a clock the test
+    // set, so each tick's decision is known as soon as it returns. Reports the
+    // controller sends for itself (attaching, a provider check landing) come
+    // whenever they come, so none is counted: each check waits for a report
+    // taken at the clock the tick ran at.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const start = Date.now();
+    let clock = start;
+    const due: unknown[] = [];
+    const base = deps();
+    // Pings are on the faked interval too: the socket must not time out unpinged.
+    const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
+    const log = {
+      ...silentLogger,
+      debug: (message: string, fields?: Record<string, unknown>) => {
+        if (message === 'A periodic status report is due') due.push(fields?.withinS);
+      },
+    };
+    const poll = () => vi.advanceTimersByTime(timing.statusPollMs);
+    const reportedAt = (at: number) =>
+      waitFor(
+        () => core.statusReports.some((report) => report.seq >= at),
+        `a report taken at ${at - start}ms`
+      );
+    // A ping is delivered after `connection_state`, so its answer means the
+    // controller took in what the socket said when it attached.
+    const attachedSocket = async (what: string) => {
+      await waitFor(() => core.streamCount === 1, what);
+      const beats = core.beats.length;
+      vi.advanceTimersByTime(core.heartbeatIntervalS * 1000);
+      await waitFor(() => core.beats.length > beats, `${what}: a ping answered`);
+    };
+    core.reportWithinS = 1;
+    core.attachedReportWithinS = 5;
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController({ ...base, timing, log, now: () => clock }, stop.signal);
+    await attachedSocket('attached');
+    expect(due).toEqual([]);
+
+    // `report_within_s` after attaching: this report settles the socket.
+    clock += 1_100;
+    poll();
+    expect(due).toEqual([1]);
+    await reportedAt(clock);
+    // Past `report_within_s`, short of `attached_report_within_s`.
+    clock += 1_100;
+    poll();
+    clock += 3_400;
+    poll();
+    expect(due).toEqual([1]);
+    // `attached_report_within_s` after the report that settled it.
+    clock += 500;
+    poll();
+    expect(due).toEqual([1, 5]);
+    await reportedAt(clock);
+
+    // A new socket starts over at `report_within_s`.
+    core.closeStreams();
+    await attachedSocket('attached again');
+    clock += 1_100;
+    poll();
+    expect(due).toEqual([1, 5, 1]);
+    await reportedAt(clock);
+    stop.abort();
+    expect(await running).toBe('stopped');
   });
 
   it('is left alone by a controller that does not update itself', async () => {
@@ -818,6 +1437,40 @@ describe('an agent host that outlived the controller on another bundle', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('is taken with its relay token as a bearer, with a warning, until it is restarted onto this bundle', async () => {
+    const warnings: string[] = [];
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(
+      { ...deps(), log: { ...silentLogger, warn: (message) => void warnings.push(message) } },
+      stop.signal
+    );
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { endpoint, token } = runtime.credentials.get('agent-1')!;
+    // Mid-turn on the bundle from before the controller's upgrade: not restarted yet.
+    const observation = runtime.observation('agent-1');
+    observation.outdated = true;
+    observation.health!.placements = { 'session-1': 'room-a' };
+    observation.health!.busy = ['session-1'];
+    const asBearer = () =>
+      fetch(`${endpoint}/agents/agent-1/ops/post_message`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: 'the turn’s reply' }),
+      });
+    expect((await asBearer()).status).toBe(200);
+    expect(
+      warnings.filter((w) => w.startsWith('Took a relay token sent as a bearer'))
+    ).toHaveLength(1);
+
+    observation.health!.busy = [];
+    await waitFor(() => restarts().length === 1, 'the outdated agent host restarted');
+    const refused = await asBearer();
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(await refused.json())).toMatch(/relay_signature_required/);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('is left alone when it runs this controller’s bundle', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -860,7 +1513,7 @@ describe('ensureRelayCredentials', () => {
   it('rewrites the file, keeping its token, when the given login changes', async () => {
     const runtime = new FakeRuntime();
     const { relay } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
     expect(await ensureRelayCredentials('agent-1', login, deps)).toBe(true);
@@ -884,5 +1537,65 @@ describe('ensureRelayCredentials', () => {
       token: 'swlr_1',
       providerLogin: null,
     });
+  });
+
+  it('removes what the agent host wrote of a login withdrawn or replaced, and only then', async () => {
+    const runtime = new FakeRuntime();
+    const { relay } = fakeRelay();
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
+    const forgotten = () => runtime.calls.filter((call) => call.kind === 'forgetProviderLogin');
+    await ensureRelayCredentials('agent-1', null, deps);
+    await ensureRelayCredentials('agent-1', login, deps);
+    await ensureRelayCredentials('agent-1', login, deps);
+    // Given for the first time, or unchanged: nothing to remove.
+    expect(forgotten()).toEqual([]);
+    await ensureRelayCredentials('agent-1', { ...login, revision: '2' }, deps);
+    expect(forgotten()).toHaveLength(1);
+    await ensureRelayCredentials('agent-1', null, deps);
+    expect(forgotten()).toEqual([
+      { kind: 'forgetProviderLogin', agentId: 'agent-1' },
+      { kind: 'forgetProviderLogin', agentId: 'agent-1' },
+    ]);
+    await ensureRelayCredentials('agent-1', null, deps);
+    expect(forgotten()).toHaveLength(2);
+  });
+
+  it('logs a login it could not remove as an error, and still rewrites the file', async () => {
+    const runtime = new FakeRuntime();
+    const { relay } = fakeRelay();
+    const errors: { message: string; fields?: Record<string, unknown> }[] = [];
+    const log = {
+      ...silentLogger,
+      error: (message: string, fields?: Record<string, unknown>) =>
+        void errors.push({ message, fields }),
+    };
+    const deps = { runtime, relay, log, controllerId: 'controller-1' };
+    await ensureRelayCredentials('agent-1', login, deps);
+    runtime.failNextForget = new Error('EACCES: permission denied');
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')?.providerLogin).toBeNull();
+    expect(errors).toEqual([
+      {
+        message: 'Could not remove a provider login Switch no longer gives an agent',
+        fields: { agentId: 'agent-1', provider: 'claude', error: 'EACCES: permission denied' },
+      },
+    ]);
+  });
+
+  it('names this controller in the file only for a runtime that opens secrets over the hub', async () => {
+    const runtime = new FakeRuntime();
+    const { relay } = fakeRelay();
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1' };
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')!.controllerId).toBeUndefined();
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
+    runtime.hubSecrets = true;
+    // Rewritten once, keeping its token, then current.
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(true);
+    expect(runtime.credentials.get('agent-1')).toMatchObject({
+      token: 'swlr_1',
+      controllerId: 'controller-1',
+    });
+    expect(await ensureRelayCredentials('agent-1', null, deps)).toBe(false);
   });
 });

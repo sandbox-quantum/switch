@@ -1,16 +1,21 @@
-import AddIcon from "@mui/icons-material/Add";
-import { Box, Button, Tab, Tabs, Typography } from "@mui/material";
+import { Plus, Upload } from "lucide-react";
+import { Box, Button, Stack, Tab, Tabs, Typography } from "@mui/material";
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
 import PageHeader from "../../components/PageHeader";
+import { useAuth } from "../../data/AuthContext";
+import { SKILLS } from "../../data/featureFlags";
 import CreateDocumentDialog from "./CreateDocumentDialog";
 import CreatePackageDialog from "./CreatePackageDialog";
 import CreateReferenceDialog from "./CreateReferenceDialog";
 import CreateReferenceTypeDialog from "./CreateReferenceTypeDialog";
+import CreateSkillDialog from "./CreateSkillDialog";
 import DocumentsTab from "./DocumentsTab";
+import ImportSkillDialog from "./ImportSkillDialog";
 import PackagesTab from "./PackagesTab";
 import ReferencesTab from "./ReferencesTab";
 import ReferenceTypesTab from "./ReferenceTypesTab";
+import SkillsTab from "./SkillsTab";
 
 // One list drives the tab bar, the URL parameter, the type and the create
 // button's label. They belong together: a tab listed in one and missed in
@@ -20,6 +25,7 @@ const TABS = [
   { value: "references", label: "References", newLabel: "New reference" },
   { value: "types", label: "Reference types", newLabel: "New reference type" },
   { value: "documents", label: "Documents", newLabel: "New document" },
+  { value: "skills", label: "Skills", newLabel: "New skill" },
   { value: "packages", label: "Packages", newLabel: "New package" },
 ] as const;
 
@@ -32,9 +38,12 @@ export default function ResourcesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { hash } = useLocation();
   const tabParam = searchParams.get("tab");
-  const active = TABS.find((t) => t.value === tabParam) ?? TABS[0];
+  const skillsOn = useAuth().capabilities.features[SKILLS];
+  const tabs = skillsOn ? TABS : TABS.filter((t) => t.value !== "skills");
+  const active = tabs.find((t) => t.value === tabParam) ?? TABS[0];
   const tab: ResourceTab = active.value;
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const setTab = (next: ResourceTab) => {
@@ -53,6 +62,12 @@ export default function ResourcesPage() {
     setCreateOpen(false);
     setRefreshKey((k) => k + 1);
     navigate(`/resources/documents/${id}`);
+  };
+
+  const handleSkillCreated = (id: string) => {
+    setCreateOpen(false);
+    setRefreshKey((k) => k + 1);
+    navigate(`/resources/skills/${id}`);
   };
 
   const handlePackageCreated = (id: string) => {
@@ -84,9 +99,24 @@ export default function ResourcesPage() {
         sx={{ mb: 2 }}
         title={<Typography variant="h5">Resources</Typography>}
         actions={
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
-            {active.newLabel}
-          </Button>
+          <Stack direction="row" spacing={1}>
+            {tab === "skills" && (
+              <Button
+                variant="outlined"
+                startIcon={<Upload size="1em" />}
+                onClick={() => setImportOpen(true)}
+              >
+                Import skill
+              </Button>
+            )}
+            <Button
+              variant="contained"
+              startIcon={<Plus size="1em" />}
+              onClick={() => setCreateOpen(true)}
+            >
+              {active.newLabel}
+            </Button>
+          </Stack>
         }
       />
 
@@ -96,9 +126,9 @@ export default function ResourcesPage() {
         variant="scrollable"
         scrollButtons="auto"
         allowScrollButtonsMobile
-        sx={{ mb: 2, borderBottom: 1, borderColor: "divider" }}
+        sx={{ mb: 2, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}
       >
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <Tab key={t.value} label={t.label} value={t.value} />
         ))}
       </Tabs>
@@ -107,6 +137,9 @@ export default function ResourcesPage() {
         {tab === "references" && <ReferencesTab refreshKey={refreshKey} />}
         {tab === "types" && <ReferenceTypesTab refreshKey={refreshKey} />}
         {tab === "documents" && <DocumentsTab refreshKey={refreshKey} />}
+        {tab === "skills" && (
+          <SkillsTab refreshKey={refreshKey} onImport={() => setImportOpen(true)} />
+        )}
         {tab === "packages" && <PackagesTab refreshKey={refreshKey} />}
       </Box>
 
@@ -131,6 +164,27 @@ export default function ResourcesPage() {
           open
           onClose={() => setCreateOpen(false)}
           onCreated={handleDocumentCreated}
+        />
+      )}
+      {createOpen && tab === "skills" && (
+        <CreateSkillDialog
+          open
+          onClose={() => setCreateOpen(false)}
+          onCreated={handleSkillCreated}
+        />
+      )}
+      {importOpen && tab === "skills" && (
+        <ImportSkillDialog
+          open
+          onClose={() => setImportOpen(false)}
+          onImported={(skill) => {
+            setImportOpen(false);
+            handleSkillCreated(skill.id);
+          }}
+          onReimported={(skill) => {
+            setImportOpen(false);
+            handleSkillCreated(skill.id);
+          }}
         />
       )}
       {createOpen && tab === "packages" && (

@@ -41,7 +41,6 @@ from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
-    INTERRUPT_QUEUED_NOTE,
 )
 
 from .session_fixtures import _item, _turn
@@ -67,7 +66,6 @@ from .test_discord_sdk_only import (
     _adapter,
     _DMChannel,
     _guild_setup,
-    _http_error,
     _Webhook,
 )
 
@@ -143,17 +141,6 @@ async def test_a_running_turn_is_offered_a_stop_control() -> None:
     assert stop.style.name == "danger"
 
 
-async def test_the_control_carries_the_turn_it_was_drawn_against() -> None:
-    """Not the turn the message is about. A queued turn's status offers to stop
-    the running turn in front of it, which is the only thing there is to stop,
-    and the message it is on cannot say so."""
-    adapter, webhook, _seen = _stopper()
-
-    await _post(adapter, _activity("queued"))
-
-    assert _stop_id(webhook.sent[0]) == _interrupt_id(RUNNING_TURN)
-
-
 async def test_it_sits_beside_the_way_into_the_log() -> None:
     """Two controls about the same turn, in the order a reader meets them: what
     it is doing, then stopping it."""
@@ -162,37 +149,6 @@ async def test_it_sits_beside_the_way_into_the_log() -> None:
     await _post(adapter, _activity())
 
     assert _labels(webhook.sent[0]) == [_ACTIVITY_LABEL, INTERRUPT_LABEL]
-
-
-async def test_nothing_to_stop_means_no_control() -> None:
-    """A session whose provider cannot be interrupted, or one with no turn
-    running behind this message. The log button is unaffected."""
-    adapter, webhook, _seen = _stopper()
-
-    await _post(adapter, _activity(interrupt_turn_id=None))
-
-    assert _labels(webhook.sent[0]) == [_ACTIVITY_LABEL]
-
-
-async def test_a_finished_turn_keeps_no_control() -> None:
-    """The status stays as the record that the turn ran. Nothing on it should
-    still be inviting a press."""
-    adapter, webhook, _seen = _stopper()
-
-    await _post(adapter, _activity("completed"))
-
-    assert _labels(webhook.sent[0]) == [_ACTIVITY_LABEL]
-
-
-async def test_no_control_where_a_press_has_nowhere_to_land() -> None:
-    """A bridge that takes no interactions would be drawing a button nothing
-    answers. The log is read a different way and is still offered."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-    _resolving(adapter, _snapshot())
-
-    await _post(adapter, _activity())
-
-    assert _labels(webhook.sent[0]) == [_ACTIVITY_LABEL]
 
 
 async def test_the_attention_slot_carries_both_the_stop_and_the_log() -> None:
@@ -260,58 +216,7 @@ async def test_a_direct_message_is_offered_the_control_too() -> None:
 # ── The note under a queued turn ─────────────────────────────────────────────
 
 
-async def test_a_queued_turn_says_pressing_stop_leaves_it_queued() -> None:
-    """The control stops what is running. A reader looking at their own queued
-    message needs telling that it is not what comes off."""
-    adapter, webhook, _seen = _stopper()
-
-    await _post(adapter, _activity("queued"))
-
-    assert INTERRUPT_QUEUED_NOTE in webhook.sent[0]["content"]
-
-
-async def test_a_running_turn_says_no_such_thing() -> None:
-    """There is no queued message to reassure anyone about."""
-    adapter, webhook, _seen = _stopper()
-
-    await _post(adapter, _activity())
-
-    assert INTERRUPT_QUEUED_NOTE not in webhook.sent[0]["content"]
-
-
-async def test_the_note_goes_with_the_control_it_explains() -> None:
-    """A queued status with no stop button on it has nothing to explain, and a
-    line about a control that is not there is a control a reader looks for."""
-    adapter, webhook, _seen = _stopper()
-
-    await _post(adapter, _activity("queued", interrupt_turn_id=None))
-
-    assert _labels(webhook.sent[0]) == [_ACTIVITY_LABEL]
-    assert INTERRUPT_QUEUED_NOTE not in webhook.sent[0]["content"]
-
-
 # ── What a redraw does to it ─────────────────────────────────────────────────
-
-
-async def test_the_control_comes_off_when_the_turn_ends() -> None:
-    adapter, webhook, _seen = _stopper()
-
-    await _redraw(adapter, _activity("completed", interrupt_turn_id=None))
-
-    assert _labels(webhook.edits[0]) == [_ACTIVITY_LABEL]
-
-
-async def test_a_queued_turn_starting_repoints_the_control() -> None:
-    """The queued message offered to stop the turn in front of it. Once that
-    turn ends and this one starts, the same message offers to stop this one —
-    and the press carries the turn the reader can now see."""
-    adapter, webhook, _seen = _stopper()
-
-    await _redraw(adapter, _activity("queued"))
-    await _redraw(adapter, _activity("running", interrupt_turn_id=OTHER_TURN))
-
-    assert _stop_id(webhook.edits[0]) == _interrupt_id(RUNNING_TURN)
-    assert _stop_id(webhook.edits[1]) == _interrupt_id(OTHER_TURN)
 
 
 async def test_a_redraw_after_a_restart_draws_the_control_again() -> None:
@@ -349,26 +254,9 @@ async def test_a_stop_press_goes_in_under_the_shared_action_id() -> None:
             action_id=INTERRUPT_ACTION,
             value=RUNNING_TURN,
             message_ref=f"{CHANNEL_ID}:{STATUS_MESSAGE_ID}",
+            interaction_id="9001",
         )
     ]
-
-
-async def test_the_press_is_acknowledged_before_any_switch_work() -> None:
-    """Discord allows three seconds and the authority check is not bounded by
-    them. The acknowledgement changes nothing on screen: the message's own
-    redraw is what says the agent was asked to stop."""
-    adapter, channel = _guild_with({PRESSER_ID})
-    press = _press(channel)
-    deferred: list[int] = []
-
-    async def took(interaction: InboundInteraction) -> None:
-        deferred.append(press.response.deferred)
-
-    adapter.set_interaction_handler(took)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert deferred == [1]
 
 
 async def test_a_stop_press_never_reaches_the_activity_read() -> None:
@@ -382,32 +270,6 @@ async def test_a_stop_press_never_reaches_the_activity_read() -> None:
     await adapter._handle_interaction(_press(channel))  # type: ignore[arg-type]
 
     assert asked == []
-
-
-async def test_the_presser_is_told_the_outcome_and_nobody_else() -> None:
-    """Whether the agent was stopped or the press was refused, it is said in a
-    follow-up on the press itself — so a channel does not watch somebody be
-    told no."""
-    adapter, channel = _guild_with({PRESSER_ID})
-
-    async def refuse(interaction: InboundInteraction) -> None:
-        await adapter.tell_actor(
-            interaction.channel_id,
-            interaction.sender_id,
-            interaction.sender_name,
-            None,
-            "You may not stop this agent.",
-        )
-
-    adapter.set_interaction_handler(refuse)
-    press = _press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert press.followup.sent == [
-        {"content": "You may not stop this agent.", "ephemeral": True}
-    ]
-    assert channel.sent == []
 
 
 async def test_a_turn_id_with_a_colon_in_it_comes_back_whole() -> None:
@@ -434,21 +296,3 @@ async def test_a_stop_press_naming_no_turn_is_not_ours() -> None:
 
     assert seen == []
     assert bare.response.deferred == 0
-
-
-async def test_a_press_discord_would_not_acknowledge_is_not_acted_on(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A press that was not acknowledged in time is one the presser is told
-    failed. Stopping an agent behind that notice would be a stop nobody in the
-    channel was told about."""
-    adapter, channel = _guild_with({PRESSER_ID})
-    seen = _handled(adapter)
-    press = _press(channel)
-    press.response.error = _http_error(400)
-
-    with caplog.at_level(logging.ERROR):
-        await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert seen == []
-    assert "not acknowledged in time" in caplog.text

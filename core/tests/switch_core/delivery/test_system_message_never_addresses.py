@@ -20,21 +20,28 @@ from types import SimpleNamespace
 
 import pytest
 
-from switch_core.clients.admin_messages import ADMIN_MARKER, admin_extra_content
+from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    RELAY_FAILED_ABOUT_KEY,
+    AdminMessageType,
+    admin_extra_content,
+)
 from switch_core.clients.room_meta import RoomMeta
-from switch_core.delivery.addressing import AddressingResolver
+from switch_core.delivery.addressing import AddressingResolver, SenderPrincipal
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.transport import InboundMessage
 
 
-def _event(body: str, *, admin: bool = False) -> InboundMessage:
+def _event(
+    body: str, *, admin: bool = False, sender: str = "@switch-admin:switch.local"
+) -> InboundMessage:
     content: dict = {"body": body}
     if admin:
         content.update(admin_extra_content(None))
     return InboundMessage(
         room_id="!room:server",
         event_id="$evt",
-        sender="@switch-admin:switch.local",
+        sender=sender,
         timestamp=1,
         content=content,
         body=body,
@@ -45,7 +52,7 @@ def _meta(channel_type: str) -> RoomMeta:
     return RoomMeta(room_id="room-1", name="a room", channel_type=channel_type)
 
 
-def _client(name: str = "flintai-sdk.ts") -> SimpleNamespace:
+def _client(name: str = "flintai-sdk.ts", agent_id: str = "a-1") -> SimpleNamespace:
     """A resolver with the store-backed checks stubbed out, in rooms holding
     one agent.
 
@@ -53,12 +60,21 @@ def _client(name: str = "flintai-sdk.ts") -> SimpleNamespace:
     tests, and what these pin is that the marker beats all three.
     """
     resolver = SimpleNamespace(
-        agent=SimpleNamespace(name=name),
+        agent=SimpleNamespace(id=agent_id, name=name),
         transport_user_id=f"@switch-agent-{name}:switch.local",
     )
 
     async def _no(*_a: object, **_k: object) -> bool:
         return False
+
+    async def _resolve_sender(
+        _session: object,
+        transport_user_id: str,
+        _content: object = None,
+    ) -> SenderPrincipal | None:
+        if transport_user_id == "@switch-admin:switch.local":
+            return SenderPrincipal("platform", "admin-client", [], None)
+        return SenderPrincipal("user", "u-1", [], None)
 
     resolver.mentions_name = lambda **kw: AddressingResolver.mentions_name(
         resolver, **kw
@@ -66,6 +82,7 @@ def _client(name: str = "flintai-sdk.ts") -> SimpleNamespace:
     resolver.addressed_without_lookup = lambda **kw: (
         AddressingResolver.addressed_without_lookup(resolver, **kw)
     )
+    resolver.resolve_sender = _resolve_sender
 
     async def _one_agent_direct_room(
         _session: object, *, room_id: str, channel_type: str | None
@@ -122,13 +139,6 @@ async def test_a_notice_naming_the_agents_present_does_not_tag_them() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_person_tagging_the_agent_in_a_channel_still_addresses_it() -> None:
-    tagged = _event("@flintai-sdk.ts can you look at this")
-
-    assert await _addressed(_client(), tagged, _meta("channel_public")) is True
-
-
-@pytest.mark.asyncio
 async def test_the_marker_alone_is_enough_whatever_type_it_carries() -> None:
     # The type is for per-platform rendering; presence is what means "system".
     from switch_core.clients.admin_messages import AdminMessageType
@@ -138,3 +148,96 @@ async def test_the_marker_alone_is_enough_whatever_type_it_carries() -> None:
     assert ADMIN_MARKER in event.content
 
     assert await _addressed(_client(), event, _meta("direct")) is False
+
+
+def _relay_failed(about: str | None) -> InboundMessage:
+    """The bridge's notice that a message did not reach the messaging app."""
+    event = _event("⚠️ flintai-sdk.ts's message didn't reach Microsoft Teams")
+    event.content.update(admin_extra_content(AdminMessageType.RELAY_FAILED))
+    if about is not None:
+        event.content[RELAY_FAILED_ABOUT_KEY] = about
+    return event
+
+
+@pytest.mark.asyncio
+async def test_a_relay_failure_notice_addresses_the_agent_it_is_about() -> None:
+    # The one admin message that addresses anyone: the agent whose message
+    # people on the platform never saw, which nothing else would tell it.
+    notice = _relay_failed("a-1")
+
+    assert await _addressed(_client(agent_id="a-1"), notice, _meta("channel_public"))
+
+
+@pytest.mark.asyncio
+async def test_a_relay_failure_notice_addresses_nobody_else() -> None:
+    # Not the other agents in the room, and not even in a direct room, where
+    # every other message addresses its agent.
+    notice = _relay_failed("a-1")
+
+    assert not await _addressed(
+        _client("reviewer", agent_id="a-2"), notice, _meta("channel_public")
+    )
+    assert not await _addressed(
+        _client("reviewer", agent_id="a-2"), notice, _meta("direct")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_relay_failure_notice_about_no_agent_addresses_nobody() -> None:
+    # Switch speaking for an agent (its greeting) did not reach the platform:
+    # the room is told, and no agent is woken for what it did not write.
+    assert not await _addressed(_client(), _relay_failed(None), _meta("direct"))
+
+
+@pytest.mark.asyncio
+async def test_the_about_key_without_the_marker_addresses_by_id_nobody() -> None:
+    # Only Switch writes the marker, so only Switch can address this way.
+    event = _event("just chatting")
+    event.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
+
+    assert not await _addressed(_client(agent_id="a-1"), event, _meta("channel_public"))
+
+
+@pytest.mark.asyncio
+async def test_admin_marker_from_non_platform_sender_does_not_suppress_addressing() -> (
+    None
+):
+    # A person or agent injecting ADMIN_MARKER into message content cannot
+    # suppress addressing when tagging an agent or talking in a direct room.
+    tagged = _event("@flintai-sdk.ts help", admin=True, sender="@person:switch.local")
+    direct = _event("hello?", admin=True, sender="@person:switch.local")
+    client = _client()
+
+    assert (
+        client.addressed_without_lookup(
+            agent=client.agent,
+            agent_user_id=client.transport_user_id,
+            channel_type="channel_public",
+            agent_count=1,
+            message=AgentRecipient._as_incoming(tagged),
+        )
+        is None
+    )
+    assert await _addressed(client, tagged, _meta("channel_public")) is True
+    assert await _addressed(client, direct, _meta("direct")) is True
+
+
+@pytest.mark.asyncio
+async def test_relay_failure_marker_from_non_platform_sender_is_ignored() -> None:
+    # A non-platform sender injecting RELAY_FAILED + RELAY_FAILED_ABOUT_KEY
+    # neither addresses the named agent by id nor suppresses a mention.
+    forged = _event("just chatting", sender="@person:switch.local")
+    forged.content.update(admin_extra_content(AdminMessageType.RELAY_FAILED))
+    forged.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
+
+    assert not await _addressed(
+        _client(agent_id="a-1"), forged, _meta("channel_public")
+    )
+
+    tagged_other = _event("@reviewer look at this", sender="@person:switch.local")
+    tagged_other.content.update(admin_extra_content(AdminMessageType.RELAY_FAILED))
+    tagged_other.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
+
+    assert await _addressed(
+        _client("reviewer", agent_id="a-2"), tagged_other, _meta("channel_public")
+    )

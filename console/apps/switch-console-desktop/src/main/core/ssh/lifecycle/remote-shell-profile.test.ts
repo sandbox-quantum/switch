@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import type { IExecutionContext } from '@main/core/execution-context/types';
 import {
@@ -177,6 +178,72 @@ describe('remote shell profile command building', () => {
     expect(command).toContain('echo ready');
   });
 
+  it('escapes embedded single quotes and newlines safely for csh setenv', () => {
+    const command = buildRemoteShellCommandWithPathLookup(
+      {
+        shell: '/bin/tcsh',
+        env: {
+          PATH: '/usr/bin',
+        },
+      },
+      'tcsh',
+      'echo ready',
+      { FOO: "foo'; id; 'bar!\nbaz" }
+    );
+
+    expect(command).toContain(
+      "setenv FOO '\\''foo'\\''\"'\\''\"'\\''; id; '\\''\"'\\''\"'\\''bar\\!\\\nbaz'\\''"
+    );
+  });
+
+  it('escapes embedded single quotes safely in buildRemoteShellCommand', () => {
+    const command = buildRemoteShellCommand(
+      {
+        shell: '/bin/bash',
+        env: {
+          PATH: '/usr/bin:/bin',
+        },
+      },
+      'printf "%s:%s" "$INJECT" "done"',
+      { INJECT: "';id;'" }
+    );
+
+    if (process.platform !== 'win32') {
+      const output = execFileSync('/bin/sh', ['-c', command], { encoding: 'utf-8' });
+      expect(output).toBe("';id;':done");
+    }
+  });
+
+  it('escapes embedded single quotes safely in buildRemoteShellCommandWithPathLookup', () => {
+    const command = buildRemoteShellCommandWithPathLookup(
+      {
+        shell: '/bin/bash',
+        env: {
+          PATH: '/usr/bin:/bin',
+        },
+      },
+      'bash',
+      'printf "%s:%s" "$INJECT" "done"',
+      { INJECT: "';id;'" }
+    );
+
+    if (process.platform !== 'win32') {
+      const output = execFileSync('/bin/sh', ['-c', command], { encoding: 'utf-8' });
+      expect(output).toBe("';id;':done");
+    }
+  });
+
+  it('normalizes untrusted shell names in buildRemoteShellCommandWithPathLookup to /bin/sh', () => {
+    for (const unsafeShell of ['bash; id', '-S', '../../tmp/bash', '/bin/elvish', '']) {
+      const command = buildRemoteShellCommandWithPathLookup(
+        FALLBACK_REMOTE_SHELL_PROFILE,
+        unsafeShell,
+        'echo ok'
+      );
+      expect(command).toBe("'/usr/bin/env' '/bin/sh' -c 'export SHELL='\\''/bin/sh'\\''; echo ok'");
+    }
+  });
+
   it('filters volatile and invalid environment variables from command exports', () => {
     const command = buildRemoteShellCommand(
       {
@@ -221,6 +288,8 @@ describe('remote shell profile command building', () => {
     expect(normalizeRemoteShell('zsh')).toBe('/bin/sh');
     expect(normalizeRemoteShell('/bin/zsh\n')).toBe('/bin/zsh');
     expect(normalizeRemoteShell('/bin/tcsh')).toBe('/bin/sh');
+    expect(normalizeRemoteShell('/bin/../../tmp/bash')).toBe('/bin/sh');
+    expect(normalizeRemoteShell("/tmp/';id;'/bash")).toBe('/bin/sh');
   });
 
   it('preserves fish as a supported remote login shell', () => {

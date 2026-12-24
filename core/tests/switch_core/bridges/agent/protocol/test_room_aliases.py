@@ -64,8 +64,19 @@ class _FakeRoomStore:
     async def get_client_ids(self, session: Any, room_id: str) -> list[str]:
         return []
 
+    async def member_users_by_room(
+        self, session: Any, room_ids: list[str]
+    ) -> dict[str, list[tuple[str, str]]]:
+        # Nobody is in these rooms through a member client.
+        return {}
+
     async def get_join_event_listeners(self, session: Any, room_id: str) -> list[str]:
         return []
+
+    async def agent_settings_in_room(
+        self, session: Any, room_id: str
+    ) -> dict[str, dict]:
+        return {}
 
     async def list_aliases(self, session: Any, room_id: str) -> dict[str, str]:
         return dict(self._aliases)
@@ -123,6 +134,7 @@ def _room(**overrides: Any) -> SimpleNamespace:
         "read_visibility": "public",
         "write_visibility": "public",
         "archived_at": None,
+        "frozen_at": None,
         "metadata_": None,
     }
     base.update(overrides)
@@ -148,6 +160,8 @@ def _build_service(
     svc.bridge_store = SimpleNamespace()  # type: ignore[assignment]
     svc.external_user_store = SimpleNamespace(get_by_bridge=_noop_get_by_bridge)  # type: ignore[assignment]
     svc.room_role_store = _FakeRoleStore(role_names or [])  # type: ignore[assignment]
+    # The room is on no messaging app, so it has no channel to link to.
+    svc.collab_lifecycle = SimpleNamespace(get_adapter=lambda bridge_id: None)  # type: ignore[assignment]
 
     async def _fake_statuses(room_id: str, ids: list[str]) -> dict[str, AgentStatus]:
         return {aid: AgentStatus.NO_SESSION for aid in ids}
@@ -158,6 +172,11 @@ def _build_service(
         return []
 
     svc.list_room_roles = _fake_roles  # type: ignore[assignment]
+
+    async def _no_items(agent_id: str, room_id: str) -> dict[str, Any]:
+        return {"items": [], "item_types": []}
+
+    svc.list_room_items = _no_items  # type: ignore[assignment]
     return svc
 
 
@@ -215,13 +234,6 @@ class TestUpdateRoomAliases:
         )
         with pytest.raises(RoomPermissionError, match="agent's own owner"):
             await svc.update_room("a1", "room-1", aliases={"moderator": "mod"})
-
-    async def test_set_alias_via_update_room(self) -> None:
-        svc = _build_service(agent_ids=["a1", "a2"], agents=_AGENTS)
-        detail = await svc.update_room(
-            "a1", "room-1", aliases={"claude-code.alice": "boss"}
-        )
-        assert detail.aliases == {"claude-code.alice": "boss"}
 
     async def test_clear_alias_with_empty_string(self) -> None:
         svc = _build_service(

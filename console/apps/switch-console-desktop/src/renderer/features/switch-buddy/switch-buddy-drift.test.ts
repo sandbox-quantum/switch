@@ -6,9 +6,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROVIDER_RUNTIMES } from '@switch-console/agent-providers';
+import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { load } from 'js-yaml';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUDDY_ICON_URL } from '@shared/core/agents/switch-buddy';
 
 const runTemplateDocument = vi.hoisted(() => vi.fn());
 const report = vi.hoisted(() => vi.fn());
@@ -23,6 +23,9 @@ vi.mock('@renderer/lib/ipc', () => ({
   },
 }));
 vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
+vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
+  onboardingStore: { rehearsal: false },
+}));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws-1' },
 }));
@@ -76,7 +79,7 @@ describe("switch-buddy's template, as Console uses it", () => {
   });
 
   it("reports every provider Console runs by its own name in the buddy's telemetry", () => {
-    for (const runtime of PROVIDER_RUNTIMES) reportBuddyStep('start', runtime.id);
+    for (const runtime of PROVIDER_RUNTIMES) reportBuddyStep('start', runtime.id, null);
 
     expect(report.mock.calls.map(([, payload]) => payload.provider)).toEqual(
       PROVIDER_RUNTIMES.map((runtime) => runtime.id)

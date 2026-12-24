@@ -1,27 +1,38 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { commandSchema, hasOwnActivity } from '@switch-console/shared/session-v1';
 import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
+import { liveSecretNotice, readSecretGrants, receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
 import { agentHasOwnUser } from './host-permissions';
+import { removeClaudeSkillsPlugin, removeSessionSkillsDir } from './managed-skills';
 import { describeToolsFor } from './mcp-tool-descriptions';
+import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
 import {
   followupCommandId,
+  RESET_ACCEPTED_LINE,
+  RESET_FAILED_LINE,
+  RESET_RESTING_LINE,
   retryRefusal,
   roomControlFollowup,
   roomControlRefusal,
+  SESSION_READY_MS,
 } from './room-control-followup';
 import { SharedRoomInbox, type roomConnectionSchema } from './room-inbox';
 import {
   planAttachments,
   roomCommand,
+  roomContextId,
+  roomContextMessageSchema,
+  roomContextText,
   roomFreshStartCommandId,
   roomMessageSchema,
   type RoomAttachmentSource,
@@ -40,12 +51,14 @@ import {
   type ParentChannel,
   type ParentPort,
 } from './session-channel';
-import { HostedSession } from './session-host';
+import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
+import { removeSessionSecretsAt, writeSessionSecretFile } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
   prepareSharedConfig,
+  readSharedCredentials,
   type SessionServices,
   type SharedHostConfig,
 } from './shared-config';
@@ -60,6 +73,9 @@ import {
   recordToldRoomInstructions,
   roomInstructionsNote,
   roomInstructionsUnreadNote,
+  roomSkillsNote,
+  roomSkillsText,
+  type ToldRooms,
 } from './told-room-instructions';
 import { startVendorClis } from './vendor-cli';
 import {
@@ -71,6 +87,8 @@ import {
 
 /** How long a faulted host waits for its last reports to reach Switch before it stops. */
 const FINAL_REPORT_MS = 5_000;
+/** How many room messages passed in as context are remembered, so a handover does not say them again. */
+const CONTEXT_SEEN_KEPT = 500;
 
 /**
  * A session run on behalf of its agent.
@@ -101,6 +119,8 @@ export type SharedHostOptions = {
   grant?: { roomId: string; messageId: string };
   /** The session continues a native conversation started outside Switch. */
   importHistory: boolean;
+  /** Compact as soon as a turn ends with this many tokens in context; null leaves it to the provider. */
+  compactAtTokens: number | null;
   /** The IPC channel to the process that started this host, or null if none did. */
   parent: ParentChannel | null;
   /** How long the host waits with nothing to do before parking; null never parks. */
@@ -110,14 +130,61 @@ export type SharedHostOptions = {
    * configuration written before they were recorded apart.
    */
   instructions: string | null;
+  /**
+   * The names of the agent's skills this session has as files
+   * (`prepareSharedConfig`), not every one its `skillRefs` asked for: one
+   * that couldn't be read here, or that a repository's own skill outranks,
+   * is left out. A room skill among them is marked installed when the
+   * room's skills are listed, rather than looking like a second copy; one
+   * left out keeps its read_skill pointer. Empty when none.
+   */
+  installedSkills?: readonly string[];
   /** The service tokens this session has been handed, scrubbed from every event it records. */
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
   serviceNotices: ServiceNotices;
+  /** The session's private secrets folder (`SWITCH_SECRETS_DIR`); null where it has none. */
+  secretsDir: string | null;
+  /** Box mode only; absent, the host behaves as on Console's own hosts. */
+  box?: SharedHostBox;
+};
+
+/**
+ * What a box's session host does beyond Console's (`box/shared-host-box`):
+ * its session's restart lines and copy-free reads, judged owner ids for its
+ * state lock, the reset lines in a room, waiting for a resting session that
+ * was started to take a reset, and parking early when its box is short of
+ * memory. Given only in box mode.
+ */
+export type SharedHostBox = {
+  session: SessionHostBox;
+  /** `boxFenceDeadOwner`: fences a dead owner of `lock`, judging the record first. */
+  fenceDeadOwner: (
+    pid: number,
+    group: number | null,
+    startedAt: number | null,
+    lock: string
+  ) => Promise<void>;
+  ticketJudge: TicketJudge;
+  /** How long a reset waits for the session to finish starting; `SESSION_READY_MS` unless a test says otherwise. */
+  sessionReadyMs?: number;
 };
 
 /** How long a session sits idle before its host parks, unless the environment says otherwise. */
-const roomInstructionsAnswerSchema = z.object({ instructions: z.string() });
+const roomInstructionsAnswerSchema = z.object({
+  instructions: z.string(),
+  /** The room's skills for this agent; null where the server has skills off or predates them. */
+  skills: z
+    .array(
+      z.object({
+        name: z.string(),
+        description: z.string(),
+        yours_instead: z.boolean().optional(),
+      })
+    )
+    .nullable()
+    .optional(),
+});
 
 const PARK_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -153,7 +220,7 @@ export type ResetHold = 'none' | 'holding' | 'ended';
  * ended, such as background subagents, counts as a running turn.
  */
 export function sessionBusy(
-  snapshot: Snapshot,
+  snapshot: Readonly<Snapshot>,
   reset: ResetHold,
   roomsPending: number,
   backgroundWork: boolean
@@ -172,9 +239,11 @@ export function sessionBusy(
 }
 
 /**
- * The Switch tools that put something the agent wrote in front of a room.
- * Each posts to the room the session is connected to (only `send_attachment`
- * can name another), so a refusal counts whichever room it was for.
+ * The Switch tools that put something the agent wrote in front of a room: a
+ * turn that called one of them has answered only if the post reached the room
+ * the turn came from. Each posts to the room the session is connected to
+ * unless the call names another (`room_id`); the result says which room it
+ * reached when the server reports it.
  */
 export const ROOM_POSTING_TOOLS = new Set([
   'post_message',
@@ -198,14 +267,17 @@ export function postFailure(name: string, result: unknown): string | null {
   return text || 'Switch refused the post.';
 }
 
-/** Whether a Switch tool result is a post that landed. */
-export function postedToRoom(name: string, result: unknown): boolean {
-  if (!ROOM_POSTING_TOOLS.has(name)) return false;
-  return (
-    typeof result === 'object' &&
-    result !== null &&
-    (result as { isError?: unknown }).isError !== true
-  );
+/**
+ * Whether a Switch tool result is a post that landed: null when it is not,
+ * else the room it reached when the result says (`roomId` absent when not).
+ */
+export function postedToRoom(name: string, result: unknown): { roomId?: string } | null {
+  if (!ROOM_POSTING_TOOLS.has(name)) return null;
+  if (typeof result !== 'object' || result === null) return null;
+  const landed = result as { isError?: unknown; structuredContent?: Record<string, unknown> };
+  if (landed.isError === true) return null;
+  const roomId = landed.structuredContent?.room_id;
+  return typeof roomId === 'string' && roomId ? { roomId } : {};
 }
 
 /**
@@ -233,24 +305,29 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_linked_rooms',
   'list_machines',
   'list_managed_agents',
+  'list_my_secrets',
   'list_participants',
   'list_reference_types',
   'list_references',
   'list_roles',
   'list_room_groups',
   'list_rooms',
+  'list_skills',
   'list_templates',
   'load_internal_documents',
   'read_context',
+  'read_skill',
+  'suggest_agent_rule',
 ]);
 
 /**
- * Whether a Switch tool call did something in Switch: it succeeded, and the
- * tool is not one that only reads. Every call through this session's Switch
- * MCP server is a Switch tool, whatever it is called.
+ * Whether a Switch tool call did something in Switch other than posting to a
+ * room: it succeeded, and the tool is neither read-only nor one of
+ * `ROOM_POSTING_TOOLS` (which are tracked per-room by `postedToRoom` so a post
+ * to another room does not silence the asking room's fallback).
  */
 export function actedInSwitch(name: string, result: unknown): boolean {
-  if (READ_ONLY_SWITCH_TOOLS.has(name)) return false;
+  if (READ_ONLY_SWITCH_TOOLS.has(name) || ROOM_POSTING_TOOLS.has(name)) return false;
   return (
     typeof result === 'object' &&
     result !== null &&
@@ -258,7 +335,15 @@ export function actedInSwitch(name: string, result: unknown): boolean {
   );
 }
 
-class TransportError extends Error {}
+class TransportError extends Error {
+  constructor(
+    message: string,
+    /** Something answered without proving it is the relay, rather than nothing answering. */
+    readonly notProven = false
+  ) {
+    super(message);
+  }
+}
 class RequestError extends Error {
   constructor(
     readonly code: string,
@@ -271,6 +356,12 @@ class RequestError extends Error {
 
 /** How a room control names the session's current generation and turn. */
 const CURRENT = 'current';
+
+/** The leading code of a refusal (`SESSION_STARTING`, `SESSION_BUSY`, ...), or its first word: never the rest. */
+export function refusalCode(message: string | null | undefined): string {
+  const text = (message ?? '').replace(/^Error: /, '');
+  return /^[A-Z][A-Z0-9_]+(?=:|$|\s)/.exec(text)?.[0] ?? /^[A-Za-z_]+/.exec(text)?.[0] ?? 'UNKNOWN';
+}
 
 const approvalOutcomesSchema = z.array(
   z.object({
@@ -330,15 +421,16 @@ export async function runSharedHost(
   ): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetch(`${origin}${route}`, {
+      response = await agentFetch({ token: options.token, agentId }, `${origin}${route}`, {
         method,
-        headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
         signal: AbortSignal.any([callSignal, AbortSignal.timeout(5000)]),
         redirect: 'error',
       });
     } catch (error) {
       if (callSignal.aborted) throw error;
+      if (error instanceof RelayNotProvenError) throw new TransportError(error.message, true);
       throw new TransportError(`Switch unavailable: ${String(error)}`);
     }
     if ([429, 500, 502, 503, 504].includes(response.status))
@@ -370,7 +462,7 @@ export async function runSharedHost(
         return result;
       } catch (error) {
         if (!(error instanceof TransportError)) throw error;
-        if (!disconnected) console.warn(error.message);
+        if (!disconnected) (error.notProven ? console.error : console.warn)(error.message);
         disconnected = true;
         await delay(500, undefined, { signal: callSignal });
       }
@@ -424,8 +516,7 @@ export async function runSharedHost(
       bytes: number
     ): Promise<{ data: Uint8Array; sha256: string }> => {
       const url = `${origin}/agents/${encodeURIComponent(agentId)}/rooms/${encodeURIComponent(source.roomId)}/media?mxc=${encodeURIComponent(source.mxc)}`;
-      const response = await fetch(url, {
-        headers: { authorization: `Bearer ${options.token}` },
+      const response = await agentFetch({ token: options.token, agentId }, url, {
         signal: AbortSignal.any([executionSignal, AbortSignal.timeout(15000)]),
         redirect: 'error',
       });
@@ -458,13 +549,16 @@ export async function runSharedHost(
         ...(parentChannel && options.roomConnection
           ? {
               replyToRoom: async (reply) => {
-                await parentChannel.ask({ type: 'room-reply', ...reply });
+                const answer = await parentChannel.ask({ type: 'room-reply', ...reply });
+                return isAlready(answer) ? 'already' : 'posted';
               },
             }
           : {}),
+        ...(options.box ? { box: options.box.session } : {}),
         session: options.session,
         input: options.input,
         importHistory: options.importHistory,
+        compactAtTokens: options.compactAtTokens,
         resumeOperationId: options.resumeOperationId,
         authenticate: options.authenticate,
         redactions: options.redactions,
@@ -490,13 +584,47 @@ export async function runSharedHost(
     );
     // Every Switch tool call the provider makes goes up this pipe, whatever
     // the provider calls the tool in its own transcript.
+    const SWITCH_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
+    const SWITCH_POST_TITLE =
+      /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+    const MAX_TARGET_ROOM_ID = 200;
+    const answeredTargetRooms = new Map<string, { roomId?: string; failed: boolean }[]>();
+    let connectedRoomId: string | undefined;
     const hosted = host;
     stopHearingTools =
-      parentChannel?.onToolAnswered((name, result) => {
-        if (postedToRoom(name, result)) hosted.agentPostedToRoom();
-        if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
+      parentChannel?.onToolAnswered((name, result, args) => {
+        if (
+          name === 'connect_to_room' &&
+          typeof result === 'object' &&
+          result !== null &&
+          (result as { isError?: unknown }).isError !== true
+        ) {
+          const structured = (result as { structuredContent?: Record<string, unknown> })
+            .structuredContent;
+          const roomFromResult =
+            typeof structured?.room_id === 'string' && structured.room_id.trim()
+              ? structured.room_id.trim()
+              : typeof args?.room_id === 'string' && args.room_id.trim()
+                ? args.room_id.trim()
+                : undefined;
+          if (roomFromResult) connectedRoomId = roomFromResult;
+        }
+        const callRoomId =
+          typeof args?.room_id === 'string' && args.room_id.trim()
+            ? args.room_id.trim().slice(0, MAX_TARGET_ROOM_ID)
+            : undefined;
         const failure = postFailure(name, result);
-        if (failure !== null) hosted.agentPostFailed(failure);
+        if (SWITCH_POST_TOOLS.has(name)) {
+          const queue = answeredTargetRooms.get(name) ?? [];
+          queue.push({ roomId: callRoomId, failed: failure !== null });
+          answeredTargetRooms.set(name, queue);
+        }
+        const posted = postedToRoom(name, result);
+        if (posted) hosted.agentPostedToRoom(posted.roomId);
+        if (actedInSwitch(name, result)) hosted.agentActedInSwitch();
+        if (failure !== null) {
+          hosted.agentPostFailed(failure, callRoomId ?? connectedRoomId);
+        }
       }) ?? null;
 
     options.serviceNotices.attach((message) => host!.serviceFallback(message));
@@ -530,11 +658,91 @@ export async function runSharedHost(
     };
     // Retry new optional fields independently: a server may predate either
     // usage or child progress. Preserve the tool row and its terminal status.
+    // Fields sent on every running turn's row: once refused, left out from
+    // then on rather than refused, and warned about, every two seconds.
+    let refusesDescription = false;
+    let refusesTool = false;
+    let refusesTargetRoom = false;
+    let refusesTokenCount = false;
+    let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
+      const clearOnSuccess =
+        report.kind === 'activity' &&
+        report.row.kind === 'turn' &&
+        report.row.status !== 'queued' &&
+        report.row.status !== 'running';
+      let matchedAnswer: {
+        queue: { roomId?: string; failed: boolean }[];
+        entry: { roomId?: string; failed: boolean };
+      } | null = null;
+      if (
+        report.kind === 'activity' &&
+        report.row.kind === 'tool-activity' &&
+        (report.row.status === 'completed' || report.row.status === 'failed')
+      ) {
+        const bare =
+          SWITCH_POST_TITLE.exec(report.row.tool ?? '')?.[1] ??
+          SWITCH_POST_TITLE.exec(report.row.title)?.[1];
+        const queue = bare ? answeredTargetRooms.get(bare) : undefined;
+        if (queue && queue.length > 0) {
+          const rowRoomId = report.row.target_room_id;
+          const rowFailed = report.row.status === 'failed';
+          // Match terminal reports only: oldest answer for the row's target
+          // room (or oldest overall when the row carries no target), using
+          // outcome only as a tie-break when the row arrives failed. Peek now
+          // and splice only after `send(report)` succeeds so retries keep it.
+          let idx = -1;
+          if (rowRoomId !== undefined) {
+            if (rowFailed) idx = queue.findIndex((e) => e.roomId === rowRoomId && e.failed);
+            if (idx === -1) idx = queue.findIndex((e) => e.roomId === rowRoomId);
+          } else {
+            if (rowFailed) idx = queue.findIndex((e) => e.failed);
+            if (idx === -1) idx = 0;
+          }
+          if (idx !== -1) {
+            const entry = queue[idx]!;
+            matchedAnswer = { queue, entry };
+            const nextRow = {
+              ...report.row,
+              ...(entry.roomId && report.row.target_room_id === undefined
+                ? { target_room_id: entry.roomId }
+                : {}),
+              ...(entry.failed && report.row.status === 'completed' ? { status: 'failed' } : {}),
+            };
+            report = { kind: 'activity', row: nextRow };
+          }
+        }
+      }
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription ||
+          refusesTool ||
+          refusesTargetRoom ||
+          refusesTokenCount ||
+          refusesBackground)
+      ) {
+        const { description, tool, target_room_id, output_tokens, background, ...row } = report.row;
+        report = {
+          kind: 'activity',
+          row: {
+            ...row,
+            ...(description !== undefined && !refusesDescription ? { description } : {}),
+            ...(tool !== undefined && !refusesTool ? { tool } : {}),
+            ...(target_room_id !== undefined && !refusesTargetRoom ? { target_room_id } : {}),
+            ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
+            ...(background !== undefined && !refusesBackground ? { background } : {}),
+          },
+        };
+      }
       for (;;) {
         try {
           await send(report);
+          if (matchedAnswer) {
+            const idx = matchedAnswer.queue.indexOf(matchedAnswer.entry);
+            if (idx !== -1) matchedAnswer.queue.splice(idx, 1);
+          }
+          if (clearOnSuccess) answeredTargetRooms.clear();
           return;
         } catch (error) {
           if (
@@ -543,7 +751,19 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.usage) {
+          if (report.row.context || report.row.compactions) {
+            const { context: _context, compactions: _compactions, ...row } = report.row;
+            console.warn(
+              `Switch does not take how full the context was after turn ${row.turn_id}, so its summary leaves it out: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.error_kind) {
+            const { error_kind: _errorKind, ...row } = report.row;
+            console.warn(
+              `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.usage) {
             const { usage: _usage, ...row } = report.row;
             console.warn(
               `Switch refused the usage of turn ${row.turn_id}, so it is not counted against the workspace: ${error.message}`
@@ -553,6 +773,44 @@ export async function runSharedHost(
             const { delivery, ...row } = report.row;
             console.warn(
               `Switch refused how message ${row.item_id} was delivered, so platforms do not say it was ${delivery}: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (
+            report.row.target_room_id !== undefined &&
+            error.message.includes('target_room_id')
+          ) {
+            const { target_room_id: _targetRoomId, ...row } = report.row;
+            if (error.message.includes('extra_forbidden')) refusesTargetRoom = true;
+            console.warn(
+              `Switch refused the target room of ${row.item_id}, so cross-room post rows are omitted: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.description !== undefined) {
+            const { description: _description, ...row } = report.row;
+            refusesDescription = true;
+            console.warn(
+              `Switch refused the agent's description of ${row.item_id}, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.tool !== undefined) {
+            const { tool: _tool, ...row } = report.row;
+            refusesTool = true;
+            console.warn(
+              `Switch refused the name of the tool ${row.item_id} called, so platforms show none: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.output_tokens !== undefined) {
+            const { output_tokens: _outputTokens, ...row } = report.row;
+            refusesTokenCount = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s token count, so platforms show no token counts: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.background !== undefined) {
+            const { background: _background, ...row } = report.row;
+            refusesBackground = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s background work, so platforms show none: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.subagent) {
@@ -577,7 +835,7 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId)
+          (turnId) => host!.endOf(turnId)
         );
         for (const item of reports) {
           try {
@@ -600,7 +858,7 @@ export async function runSharedHost(
     const applyOutcomes = async (force: boolean) => {
       if (reportingUnsupported) return;
       const woken = waker.takeApprovalWake();
-      const waiting = host!.snapshot().requests.some((r) => r.state === 'open');
+      const waiting = host!.view().requests.some((r) => r.state === 'open');
       // The watcher's wake is the prompt route; the interval only covers a
       // wake that was lost, and only while a person's answer is awaited.
       if (!force && !woken && !(waiting && performance.now() - outcomesCheckedAt >= 5000)) return;
@@ -713,7 +971,7 @@ export async function runSharedHost(
           },
         },
         null,
-        false
+        { told: true, resting: false, direct: false }
       );
     };
     /** Tells the parent whenever the session's busy state changes. */
@@ -729,7 +987,7 @@ export async function runSharedHost(
     };
     const busyNow = (): BusyState =>
       sessionBusy(
-        host!.snapshot(),
+        host!.view(),
         resetHold(),
         rooms?.pending().length ?? 0,
         host!.backgroundWorkRunning
@@ -776,29 +1034,50 @@ export async function runSharedHost(
           `Could not give session ${options.session.sessionId} its changed instructions as a developer message (${error instanceof Error ? error.message : String(error)}); it is told with its next room message instead.`
         );
       }
+    /** Secrets given while the session runs, told with its next room message. */
+    const secretNotes: string[] = [];
+    /**
+     * Room messages passed into a running turn as context, by message id, so
+     * the room's messages handed over with the next one asked leave them out.
+     * Only the latest are kept: a handover brings at most the newest few.
+     */
+    const contextSeen = new Set<string>();
     // ── Telling a conversation the instructions of the rooms it is in ─────
-    let toldRooms = await readToldRoomInstructions(options.root);
-    const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
-      toldRooms = rooms;
-      await recordToldRoomInstructions(options.root, rooms);
+    let toldRooms: ToldRooms = await readToldRoomInstructions(options.root);
+    const roomInstructionsTold = async (told: ToldRooms): Promise<void> => {
+      toldRooms = told;
+      await recordToldRoomInstructions(options.root, told);
     };
     /**
-     * What to tell the conversation about a room's instructions before its
-     * message, and the instructions to record as told once the message runs
+     * What to tell the conversation about a room's instructions and skills
+     * before its message, and what to record as told once the message runs
      * (null when they could not be read, so the next message tries again).
+     * Skills are told as instructions are: with the first message from the
+     * room, and again after the list changes.
      */
     const roomInstructionsFor = async (
       roomId: string
-    ): Promise<{ note: string | null; instructions: string | null }> => {
-      if (!parentChannel || !options.roomConnection) return { note: null, instructions: null };
-      if (!startedHere()) toldRooms = {};
+    ): Promise<{ note: string | null; instructions: string | null; skills: string | null }> => {
+      if (!parentChannel || !options.roomConnection)
+        return { note: null, instructions: null, skills: null };
+      if (!startedHere()) toldRooms = { rooms: {}, skills: {} };
       try {
-        const { instructions } = roomInstructionsAnswerSchema.parse(
+        const answer = roomInstructionsAnswerSchema.parse(
           await parentChannel.ask({ type: 'room-instructions', roomId })
         );
+        // Where the server has skills off (or predates them) nothing is said of them.
+        const skills =
+          answer.skills == null
+            ? null
+            : roomSkillsText(answer.skills, new Set(options.installedSkills ?? []));
+        const notes = [
+          roomInstructionsNote(roomId, answer.instructions, toldRooms.rooms[roomId]),
+          skills === null ? null : roomSkillsNote(roomId, skills, toldRooms.skills[roomId]),
+        ].filter((note) => note !== null);
         return {
-          note: roomInstructionsNote(roomId, instructions, toldRooms[roomId]),
-          instructions,
+          note: notes.length ? notes.join('\n\n') : null,
+          instructions: answer.instructions,
+          skills: skills?.text ?? null,
         };
       } catch (error) {
         executionSignal.throwIfAborted();
@@ -806,14 +1085,48 @@ export async function runSharedHost(
         console.warn(
           `Could not read room ${roomId}'s instructions for session ${options.session.sessionId} (${reason}); the session is told to read them itself.`
         );
-        return { note: roomInstructionsUnreadNote(roomId, reason), instructions: null };
+        return {
+          note: roomInstructionsUnreadNote(roomId, reason),
+          instructions: null,
+          skills: null,
+        };
       }
     };
-    /** Runs a command, answering with what the host recorded for it, or why it did not run. */
+    /**
+     * The session is to park as soon as it is idle: its machine is short of
+     * memory, or it was started only to take a reset while resting.
+     */
+    let parkRequested = false;
+    let parkWhy = 'the machine is short of memory';
+    /**
+     * Waits, up to `limitMs`, for a session that is still starting to finish:
+     * true once it has, false if it is still starting at the limit.
+     */
+    const startedWithin = (limitMs: number): Promise<boolean> => {
+      const starting = () => host!.view().session.status === 'starting';
+      if (!starting()) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          off();
+          resolve(!starting());
+        };
+        const off = host!.onPublished(() => {
+          if (!starting()) finish();
+        });
+        const timer = setTimeout(finish, limitMs);
+      });
+    };
+    /**
+     * Runs a command, answering with what the host recorded for it, or why it
+     * did not run. `room` says how a room control reached it: whether Switch
+     * already told the room, and whether the session was resting; both are
+     * read in box mode only.
+     */
     const run = async (
       value: unknown,
       requesterName: string | null,
-      direct: boolean
+      room: { told: boolean; resting: boolean; direct: boolean }
     ): Promise<CommandStatus | string> => {
       executionSignal.throwIfAborted();
       active();
@@ -832,13 +1145,31 @@ export async function runSharedHost(
       // about a conversation a reset or a restart has since replaced.
       if (command.epoch !== host!.snapshot().session.epoch)
         return 'STALE_EPOCH: the session has been reset or restarted since this command was made.';
-      const owed = followupFor(command, requesterName, direct);
+      const control = followupFor(command, requesterName, room.direct);
+      // Box mode: a resting session's reset is answered with a line, not a
+      // turn: its next reply starts the fresh conversation.
+      const restingReset = options.box !== undefined && room.resting && control?.action === 'reset';
+      const owed = restingReset ? null : control;
       if (owed && !followups().some((record) => record.commandId === command.commandId))
         await state.journal.append(owed);
       const repeated = host!
         .snapshot()
         .commandStatuses.some((entry) => entry.commandId === command.commandId);
+      // Box mode: a session started to take this reset (it was resting)
+      // reports ready a moment after its host is up; handed the reset before
+      // then, the host turned it away as busy and the room read "while I'm
+      // working on a turn". It waits, and one still starting at the limit is
+      // refused with a reason that reads as "couldn't reset".
+      const ready =
+        !options.box ||
+        command.body.type !== 'session.reset' ||
+        repeated ||
+        (await startedWithin(options.box.sessionReadyMs ?? SESSION_READY_MS));
       try {
+        if (!ready)
+          throw new Error(
+            'SESSION_STARTING: the session did not finish starting in time to take the reset.'
+          );
         await host!.command(command);
       } catch (error) {
         await host!.reject(command, error);
@@ -846,9 +1177,54 @@ export async function runSharedHost(
       const status = host!
         .snapshot()
         .commandStatuses.find((entry) => entry.commandId === command.commandId);
-      if (owed && status?.status === 'applied') await sendFollowup(owed);
+      if (options.box) {
+        // A refused reset leaves a trace beyond the room line: ids and the
+        // reason's code only, never the message's own text.
+        if (command.body.type === 'session.reset' && status?.status === 'rejected' && !repeated)
+          console.warn(
+            `Reset ${command.commandId} of session ${command.sessionId} was refused: ${refusalCode(status.message)}.`
+          );
+        /** Says `body` in the room the control was typed in, as the agent. */
+        const tell = (body: string, what: string): Promise<void> =>
+          control && !repeated && parentChannel && options.roomConnection
+            ? parentChannel
+                .ask({
+                  type: 'room-reply',
+                  roomId: control.roomId,
+                  threadId: control.threadId,
+                  body,
+                })
+                .then(
+                  () => undefined,
+                  (error: unknown) =>
+                    console.warn(
+                      `Could not tell room ${control.roomId} that ${what}: ${String(error)}`
+                    )
+                )
+            : Promise.resolve();
+        if (control && status?.status === 'applied') {
+          if (restingReset) {
+            // Said before going back to rest, so the line is not cut off with the host.
+            await tell(RESET_RESTING_LINE, 'its resting session was reset');
+            parkRequested = true;
+            parkWhy = 'it was started only to take a reset while resting';
+            waker.nudge();
+          } else if (control.action === 'reset' && !room.told)
+            void tell(RESET_ACCEPTED_LINE, 'its reset was taken');
+        }
+        if (owed && status?.status === 'applied') await sendFollowup(owed);
+        // A refusal is answered in the room the control was typed in.
+        if (control && status?.status === 'rejected')
+          void tell(
+            control.action === 'reset'
+              ? RESET_FAILED_LINE
+              : roomControlRefusal(control.action, status.message),
+            `its ${control.action} was refused`
+          );
+      } else if (owed && status?.status === 'applied') await sendFollowup(owed);
       // Switch already told the room the control is under way; a refusal is answered there too.
       if (
+        !options.box &&
         owed &&
         status?.status === 'rejected' &&
         !repeated &&
@@ -892,12 +1268,15 @@ export async function runSharedHost(
       // and has been told no room's.
       if (command.body.type === 'session.reset' && status?.status === 'applied') {
         await instructionsTold();
-        await roomInstructionsTold({});
+        await roomInstructionsTold({ rooms: {}, skills: {} });
       }
       return status ?? 'The host did not record the command.';
     };
     /** Turn each room message handed over into the command it amounts to, in order. */
     const admitRoomMessages = async (inbox: SharedRoomInbox): Promise<void> => {
+      // Which attachments the session takes is read from its snapshot, which
+      // an event still being written to disk has not reached yet.
+      if (inbox.pending().length) await host!.published();
       for (const event of inbox.pending()) {
         const message = roomMessageSchema.safeParse(event.event);
         if (!message.success) {
@@ -925,7 +1304,8 @@ export async function runSharedHost(
           }
         }
         const room = await roomInstructionsFor(event.roomId);
-        const preface = [instructionsNote, room.note].filter((note) => note !== null);
+        const told = secretNotes.splice(0);
+        const preface = [instructionsNote, ...told, room.note].filter((note) => note !== null);
         const snapshot = host!.snapshot();
         const command = roomCommand({
           agentId,
@@ -938,18 +1318,25 @@ export async function runSharedHost(
           preface: preface.length ? preface.join('\n\n') : null,
           firstOfConversation: !startedHere(),
           canSteer: snapshot.session.capabilities.input === 'steer',
+          contextSeen,
         });
         if (message.data.payload.routed || message.data.payload.follow_up)
           host!.unaskedRoomTurn(command.commandId);
         // Taken by the host before the delivery is acknowledged: the host's
         // inbox is durable, so a crash between the two runs the message once
         // rather than losing it.
-        const outcome = await run(command, null, false);
+        const outcome = await run(command, null, { told: true, resting: false, direct: false });
         if (typeof outcome !== 'string' && outcome.status !== 'rejected') {
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
-            await roomInstructionsTold({ ...toldRooms, [event.roomId]: room.instructions });
-        }
+            await roomInstructionsTold({
+              rooms: { ...toldRooms.rooms, [event.roomId]: room.instructions },
+              skills:
+                room.skills === null
+                  ? toldRooms.skills
+                  : { ...toldRooms.skills, [event.roomId]: room.skills },
+            });
+        } else secretNotes.unshift(...told);
         await inbox.acknowledge(event);
       }
     };
@@ -979,7 +1366,7 @@ export async function runSharedHost(
           body: { type: 'session.reset' },
         },
         null,
-        false
+        { told: true, resting: false, direct: false }
       );
       if (typeof outcome === 'string')
         throw new Error(`Could not start a fresh conversation for a room message: ${outcome}`);
@@ -996,8 +1383,13 @@ export async function runSharedHost(
     parent?.serve({
       // Busy is announced before the reply, so a parent that has the reply has
       // already heard any change the command made.
-      command: async ({ command, requesterName, direct }) => {
-        const outcome = await run(command, requesterName, direct === true);
+      command: async ({ command, requesterName, roomTold, resting, direct }) => {
+        const outcome = await run(command, requesterName, {
+          // What a box's watcher says of the room; off a box, as Switch always did.
+          told: !options.box || roomTold !== false,
+          resting: options.box !== undefined && resting === true,
+          direct: direct === true,
+        });
         announceBusy();
         if (typeof outcome === 'string') throw new Error(outcome);
         return outcome;
@@ -1011,7 +1403,62 @@ export async function runSharedHost(
         return { accepted: true };
       },
       snapshot: async () => host!.snapshot(),
+      notice: async ({ message }) => host!.serviceFallback(message),
+      'agent-secret': async ({ secret }) => {
+        if (options.secretsDir === null)
+          throw new Error('This session has no secrets folder to write a secret into.');
+        options.redactions.add(secret.value);
+        await writeSessionSecretFile(options.secretsDir, secret.scope.name, secret.value);
+        const notice = liveSecretNotice(secret.scope.name);
+        secretNotes.push(notice);
+        options.serviceNotices.raise(notice);
+        return null;
+      },
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
+      context: async ({ roomId, event }) => {
+        const message = roomContextMessageSchema.safeParse(event);
+        if (!rooms || !message.success) return { taken: false };
+        const { payload } = message.data;
+        // Handed over again when the agent's events are read again from an
+        // earlier point: it is in the turn already.
+        if (contextSeen.has(payload.message_id)) return { taken: true };
+        const taken = await host!.offerContext({
+          contextId: roomContextId(agentId, roomId, payload.message_id),
+          text: roomContextText({ roomId, message: message.data }),
+          origin: {
+            surface: 'switch-web',
+            actorId: payload.sender,
+            roomId,
+            threadId: payload.thread_id ?? null,
+            messageId: payload.message_id,
+          },
+        });
+        if (taken) {
+          contextSeen.add(payload.message_id);
+          for (const id of contextSeen) {
+            if (contextSeen.size <= CONTEXT_SEEN_KEPT) break;
+            contextSeen.delete(id);
+          }
+        }
+        return { taken };
+      },
+      ...(options.box
+        ? {
+            park: async () => {
+              const parking =
+                !host!.backgroundWorkRunning &&
+                host!.view().session.status === 'ready' &&
+                !busyNow().busy;
+              if (parking) {
+                parkRequested = true;
+                parkWhy = 'the machine is short of memory';
+                waker.nudge();
+              }
+              return { parking };
+            },
+            'restart-replies': async () => ({ owed: host!.retryOwedRestartReplies() }),
+          }
+        : {}),
       approvals: async () => {
         active();
         waker.approvalsWaiting();
@@ -1027,6 +1474,7 @@ export async function runSharedHost(
         return busyNow();
       });
       host.onPublished((event) => parent.push(event));
+      host.onSignInRefused(() => parent.signInRefused());
       announceBusy();
       parent.ready();
     }
@@ -1041,8 +1489,11 @@ export async function runSharedHost(
         active();
         return false;
       }
-      if (performance.now() - lastActive < options.parkAfterMs) return false;
-      return host!.snapshot().session.status === 'ready' && !busyNow().busy;
+      if (!parkRequested && performance.now() - lastActive < options.parkAfterMs) return false;
+      const idle = host!.view().session.status === 'ready' && !busyNow().busy;
+      // Work arrived after the request: it is no longer this session's turn to go.
+      if (!idle) parkRequested = false;
+      return idle;
     };
     for (const owed of followups()) {
       const applied = host
@@ -1112,7 +1563,7 @@ export async function runSharedHost(
     let heldForDecision = false;
     while (!executionSignal.aborted) {
       if (reportingFailure) throw reportingFailure;
-      const status = host.snapshot().session.status;
+      const status = host.view().session.status;
       if (status === 'stopped') break;
       if (status === 'error' && !host.resetDecisionPending) {
         // What faulted it, and the turn that ended with it, are what Switch most
@@ -1140,7 +1591,9 @@ export async function runSharedHost(
       announceBusy();
       if (idleEnough()) {
         console.info(
-          `Parking session ${options.session.sessionId} after ${Math.round(options.parkAfterMs! / 1000)} s idle.`
+          parkRequested
+            ? `Parking session ${options.session.sessionId} early: ${parkWhy}.`
+            : `Parking session ${options.session.sessionId} after ${Math.round(options.parkAfterMs! / 1000)} s idle.`
         );
         // Stops answering first: a request that arrives now waits for the
         // exit, which the parent reads as the host being gone and starts it again.
@@ -1200,9 +1653,13 @@ export async function hostSessionProcess(input: {
   servicesChange: string | null;
   /** This host's bundle, which the session's service helpers run from. */
   entrypoint: string;
+  /** Box mode (`box-mode.ts`), passed down from `shared-daemon`; absent is desktop and self-installed machines. */
+  box?: boolean;
   signal: AbortSignal;
 }): Promise<void> {
   const { config } = input;
+  // Box mode's own modules load here and only here, so Console's hosts never load them.
+  const box = input.box ? await import('./box/shared-host-box') : null;
   const parent = connectParent(input.port);
   const describeTools = describeToolsFor(config.start.provider);
   const mcp = await startSessionMcp(parent, describeTools);
@@ -1214,7 +1671,31 @@ export async function hostSessionProcess(input: {
   let endpoint: ServiceEndpointServer | null = null;
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
+  let secretsDir: string | null = null;
+  let failed: { error: unknown } | null = null;
   try {
+    // The parent answers only a host that has said which session it runs.
+    parent.identify({
+      agentId: config.session.agentId,
+      sessionId: config.session.sessionId,
+      hostId: config.session.hostId,
+      epoch: config.session.epoch,
+    });
+    const secrets = await receiveSessionSecrets({
+      sessionId: config.session.sessionId,
+      ask: parent.ask,
+      readGrants: async () => {
+        const credentials = await readSharedCredentials(config);
+        return readSecretGrants({
+          endpoint: credentials.SWITCH_API_ENDPOINT,
+          token: credentials.SWITCH_API_TOKEN,
+          agentId: credentials.SWITCH_AGENT_ID,
+        });
+      },
+      redactions,
+      notices: serviceNotices,
+    });
+    secretsDir = secrets.filesDir;
     const { grants, unavailable } = input.services;
     vendors = await startVendorServers({
       grants,
@@ -1272,9 +1753,15 @@ export async function hostSessionProcess(input: {
       input.services,
       endpoint && { endpoint, execPath: process.execPath, entrypoint: input.entrypoint },
       { ...vendors.specs, ...clis.specs },
-      (secret) => redactions.add(secret)
+      (secret) => redactions.add(secret),
+      secrets.env,
+      box?.sharedConfigBox
     );
     for (const notice of prepared.notices) serviceNotices.raise(notice);
+    if (secrets.filesDir !== null) prepared.input.env.SWITCH_SECRETS_DIR = secrets.filesDir;
+    prepared.input.systemContext = [prepared.input.systemContext, ...secrets.context]
+      .filter(Boolean)
+      .join('\n\n');
     // The people watching see it as a notice; the agent reads it with the
     // context it resumes under, so it does not go looking for tools it no
     // longer has.
@@ -1297,19 +1784,54 @@ export async function hostSessionProcess(input: {
         roomConnection: config.roomConnection,
         grant: config.grant,
         importHistory: config.importHistory ?? false,
+        compactAtTokens: config.compactAtTokens ?? null,
         parent,
         parkAfterMs: parkAfterMs(),
         instructions: config.execution?.instructions ?? null,
+        installedSkills: prepared.installedSkills,
         redactions,
         serviceNotices,
+        secretsDir: secrets.filesDir,
+        ...(box ? { box: box.sharedHostBox } : {}),
       },
       input.adapter,
       input.signal
     );
-  } finally {
-    await clis?.close();
-    await vendors?.close();
-    await endpoint?.close();
-    await mcp.close();
+  } catch (error) {
+    failed = { error };
   }
+  const failures: unknown[] = [];
+  for (const cleanup of [
+    () => removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined),
+    () => removeSessionSkillsDir(input.root).catch(() => undefined),
+    () => (secretsDir === null ? undefined : removeSessionSecretsAt(secretsDir)),
+    () => clis?.close(),
+    () => vendors?.close(),
+    () => endpoint?.close(),
+    () => mcp.close(),
+  ])
+    await Promise.resolve()
+      .then(cleanup)
+      .catch((error: unknown) => failures.push(error));
+  for (const failure of failures)
+    console.error(
+      `Session ${config.session.sessionId} did not clean up after itself: ${failure instanceof Error ? failure.message : String(failure)}`
+    );
+  // The session's own failure is the one thrown; one in cleaning up after it is logged above.
+  if (failed) throw failed.error;
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      `Session ${config.session.sessionId} did not clean up after itself.`
+    );
+}
+
+/** Whether the parent found a `once` room reply already in the room and did not post it. */
+function isAlready(answer: unknown): boolean {
+  return (
+    typeof answer === 'object' &&
+    answer !== null &&
+    (answer as { posted?: unknown }).posted === false
+  );
 }

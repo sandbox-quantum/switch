@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
   CanUseTool,
@@ -11,6 +11,7 @@ import type {
   PermissionResult,
   PermissionUpdate,
   Query,
+  SDKAssistantMessageError,
   SDKMessage,
   SDKResultMessage,
   SDKUserMessage,
@@ -42,6 +43,7 @@ import {
 import type {
   ApprovalDecision,
   ApprovalOption,
+  BackgroundTask,
   ItemStatus,
   ProviderItem,
   ProviderRuntimeEvent,
@@ -51,11 +53,14 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { spawnProvider, stopProvider } from '../provider-process';
 import { CumulativeUsage, mergeUsage } from '../usage';
 import { historyFromClaudeMessages } from './claude-history';
 import {
   approvalContent,
+  claudeErrorKind,
+  claudeMcpLaunch,
   isRecord,
   itemTypeForTool,
   outcomeForResult,
@@ -67,13 +72,14 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
-  toMcpServerConfig,
+  toolDescription,
   toolNameForItem,
   toolTitle,
   truncate,
   usageLimitNotice,
 } from './claude-mapping';
 import { claudeConfigDir, configDirSessionStore, savedConversationPath } from './cli-conversations';
+import { StreamedToolInput } from './streamed-tool-input';
 
 const PROVIDER = 'claude';
 const ASK_USER_QUESTION = 'AskUserQuestion';
@@ -192,6 +198,16 @@ interface ActiveTurn {
   rateLimitText: string | null;
   /** The limit the CLI last reported as rejected in this turn. */
   rejectedLimit: UsageLimit | null;
+  /** The error type the CLI last flagged on one of this turn's messages. */
+  flaggedError: SDKAssistantMessageError | null;
+  /** Tokens written by this turn's messages that have finished streaming. */
+  outputTokensDone: number;
+  /**
+   * The message streaming now: the count the API last gave for it, or, until
+   * it gives one, an estimate from the characters streamed so far.
+   */
+  outputTokensStreaming: number;
+  charactersStreaming: number;
 }
 
 interface TextBlockState {
@@ -199,8 +215,33 @@ interface TextBlockState {
   text: string;
 }
 
+interface StreamedToolState {
+  id: string;
+  name: string;
+  input: StreamedToolInput;
+}
+
+/** A tool call as an activity item, titled from as much of its input as is known. */
+function toolItem(id: string, name: string, input: Record<string, unknown>): ProviderItem {
+  const item: ProviderItem = {
+    id,
+    type: itemTypeForTool(name),
+    status: 'in_progress',
+    title: toolTitle(name, input),
+    toolName: toolNameForItem(name, input),
+    tool: name,
+  };
+  const description = toolDescription(name, input);
+  if (description) item.description = description;
+  return item;
+}
+
 interface SessionState {
   sessionId: string;
+  /** The working directory, symbolic links resolved: a relative attachment path is read from it. */
+  cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
   nativeSessionId: string;
   query: Query;
   drained: Promise<void>;
@@ -221,6 +262,12 @@ interface SessionState {
   toolItems: Map<string, ProviderItem>;
   streamedMessageIds: Set<string>;
   textBlocks: Map<number, TextBlockState>;
+  /**
+   * The tool calls the streaming message has begun and not yet delivered
+   * whole, by content block. Each is already shown, so one the message never
+   * delivers has to be closed.
+   */
+  streamedTools: Map<number, StreamedToolState>;
   streamMessageId: string | null;
   stopping: boolean;
   exited: boolean;
@@ -242,6 +289,11 @@ interface SessionState {
 
 /** Task types that are agents doing work, rather than shells or tool calls. */
 const SUBAGENT_TASK_TYPES = new Set(['local_agent', 'remote_agent', 'local_workflow']);
+
+function backgroundKind(taskType: string): BackgroundTask['kind'] {
+  if (SUBAGENT_TASK_TYPES.has(taskType)) return 'subagent';
+  return taskType === 'local_bash' ? 'shell' : 'other';
+}
 
 function isSubagentTask(task: {
   task_type?: string;
@@ -441,6 +493,35 @@ function sessionSettings(
   };
 }
 
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export class ClaudeAdapter implements ProviderAdapter {
   readonly provider = PROVIDER;
 
@@ -505,11 +586,16 @@ export class ClaudeAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already started.');
     }
 
-    const prompt = new PromptQueue();
-    const mcpServers: Record<string, McpServerConfig> = {};
-    for (const [name, spec] of Object.entries(input.mcpServers)) {
-      mcpServers[name] = toMcpServerConfig(spec, input.env);
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    for (const pluginDir of input.pluginDirs ?? []) {
+      attachmentRoots.push(await realpathOfNearest(resolve(pluginDir)));
     }
+
+    const prompt = new PromptQueue();
+    const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
     const permissionMode = PERMISSION_MODE_BY_RUNTIME_MODE[input.runtimeMode];
     const effort = effortFrom(input.model);
     const executable = resolveClaudeExecutable(this.executablePath, input.env);
@@ -529,7 +615,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const options: Options = {
       cwd: input.cwd,
-      env: input.env,
+      env,
       permissionMode,
       strictMcpConfig: false,
       ...sessionSettings(mcpServers, input.connectorMcpServers),
@@ -552,6 +638,9 @@ export class ClaudeAdapter implements ProviderAdapter {
       ...(effort ? { effort } : {}),
       ...(input.resume ? { resume: nativeSessionId } : { sessionId: nativeSessionId }),
       ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+      ...(input.pluginDirs?.length
+        ? { plugins: input.pluginDirs.map((path) => ({ type: 'local' as const, path })) }
+        : {}),
       // Never recorded: the agent's instructions can change between launches
       // of the same conversation, and a recorded prompt is replayed as-is on
       // every resume (recent Claude Code CLIs record one even with an append),
@@ -575,6 +664,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const session: SessionState = {
       sessionId: input.sessionId,
+      cwd,
+      attachmentRoots,
       nativeSessionId,
       query: running,
       drained: Promise.resolve(),
@@ -592,6 +683,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       toolItems: new Map(),
       streamedMessageIds: new Set(),
       textBlocks: new Map(),
+      streamedTools: new Map(),
       streamMessageId: null,
       stopping: false,
       exited: false,
@@ -630,10 +722,13 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(session, attachment.path);
+    }
     if (input.model) await this.applyModel(session, input.model);
 
     const uuid = randomUUID();
-    const text = await this.composeText(input);
+    const text = await this.composeText(session, input);
     const message: SDKUserMessage = {
       type: 'user',
       message: { role: 'user', content: text },
@@ -654,6 +749,10 @@ export class ClaudeAdapter implements ProviderAdapter {
         usageLimitNotice: null,
         rateLimitText: null,
         rejectedLimit: null,
+        flaggedError: null,
+        outputTokensDone: 0,
+        outputTokensStreaming: 0,
+        charactersStreaming: 0,
       };
       this.emit(session, { type: 'session.state.changed', status: 'running' });
       this.emit(session, { type: 'turn.started', turnId: input.turnId });
@@ -794,7 +893,41 @@ export class ClaudeAdapter implements ProviderAdapter {
     return session;
   }
 
+  private async resolveAttachmentPath(
+    session: SessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
   private async composeText(
+    session: SessionState,
     input: ProviderSendTurnInput
   ): Promise<SDKUserMessage['message']['content']> {
     if (!input.attachments?.length) return input.text;
@@ -802,6 +935,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       { type: 'text', text: input.text },
     ];
     for (const attachment of input.attachments) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
       if (
         attachment.mimeType === 'image/png' ||
         attachment.mimeType === 'image/jpeg' ||
@@ -812,13 +946,13 @@ export class ClaudeAdapter implements ProviderAdapter {
           source: {
             type: 'base64',
             media_type: attachment.mimeType,
-            data: (await readFile(attachment.path)).toString('base64'),
+            data: (await readFile(path)).toString('base64'),
           },
         });
       else
         content.push({
           type: 'text',
-          text: `Attached file (${attachment.mimeType}): ${attachment.path}`,
+          text: `Attached file (${attachment.mimeType}): ${path}`,
         });
     }
     return content;
@@ -898,6 +1032,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     switch (message.type) {
       case 'system':
+        if (message.subtype === 'compact_boundary') {
+          this.compacted(session, message.compact_metadata);
+          return;
+        }
         if (message.subtype === 'init') {
           if (message.session_id !== session.nativeSessionId) {
             session.nativeSessionId = message.session_id;
@@ -910,6 +1048,17 @@ export class ClaudeAdapter implements ProviderAdapter {
             type: 'session.state.changed',
             status: session.turn ? 'running' : 'ready',
           });
+        } else if (message.subtype === 'background_tasks_changed') {
+          this.emit(session, {
+            type: 'session.background',
+            tasks: message.tasks
+              .filter((task) => !task.ambient)
+              .map((task) => ({
+                taskId: task.task_id,
+                description: task.description,
+                kind: backgroundKind(task.task_type),
+              })),
+          });
         }
         return;
       case 'stream_event':
@@ -920,6 +1069,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (turn && message.parent_tool_use_id === null) {
           turn.usageLimitNotice = usageLimitNotice(message) ?? turn.usageLimitNotice;
           turn.rateLimitText = rateLimitErrorText(message) ?? turn.rateLimitText;
+          turn.flaggedError = message.error ?? turn.flaggedError;
         }
         this.handleAssistantMessage(session, message.message, message.parent_tool_use_id);
         return;
@@ -1041,12 +1191,30 @@ export class ClaudeAdapter implements ProviderAdapter {
       const id = event.message.id;
       session.streamMessageId = typeof id === 'string' ? id : null;
       session.textBlocks.clear();
+      this.abandonStreamedTools(session, turnId);
+      this.countOutputTokens(session, { start: true });
       return;
+    }
+    if (event.type === 'message_delta' && isRecord(event.usage)) {
+      const exact = event.usage.output_tokens;
+      if (typeof exact === 'number') this.countOutputTokens(session, { exact });
+      return;
+    }
+    if (event.type === 'content_block_delta' && isRecord(event.delta)) {
+      const delta = event.delta;
+      const written = [delta.text, delta.thinking, delta.partial_json].find(
+        (value): value is string => typeof value === 'string'
+      );
+      if (written) this.countOutputTokens(session, { characters: written.length });
     }
     const index = typeof event.index === 'number' ? event.index : null;
     if (index === null || session.streamMessageId === null) return;
 
     if (event.type === 'content_block_start' && isRecord(event.content_block)) {
+      if (event.content_block.type === 'tool_use') {
+        this.startStreamedTool(session, turnId, index, event.content_block);
+        return;
+      }
       if (event.content_block.type !== 'text') return;
       session.textBlocks.set(index, {
         itemId: `${session.streamMessageId}#${index}`,
@@ -1068,6 +1236,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
 
     if (event.type === 'content_block_delta' && isRecord(event.delta)) {
+      if (event.delta.type === 'input_json_delta') {
+        this.readStreamedToolInput(session, turnId, index, event.delta.partial_json);
+        return;
+      }
       const block = session.textBlocks.get(index);
       const delta = event.delta.text;
       if (!block || event.delta.type !== 'text_delta' || typeof delta !== 'string') return;
@@ -1094,6 +1266,127 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * Shows a tool call as Claude begins writing it. The whole call arrives only
+   * once it is written out, which for a long file is minutes later, and the
+   * time a step took is counted from when it first showed.
+   */
+  private startStreamedTool(
+    session: SessionState,
+    turnId: string,
+    index: number,
+    block: Record<string, unknown>
+  ): void {
+    const id = block.id;
+    const name = block.name;
+    if (typeof id !== 'string' || typeof name !== 'string' || session.toolItems.has(id)) return;
+    const item = toolItem(id, name, {});
+    session.toolItems.set(id, item);
+    session.streamedTools.set(index, { id, name, input: new StreamedToolInput() });
+    this.emit(session, { type: 'item.started', turnId, item });
+  }
+
+  /** Retitles a call being written once its input says what it is about. */
+  private readStreamedToolInput(
+    session: SessionState,
+    turnId: string,
+    index: number,
+    fragment: unknown
+  ): void {
+    const tool = session.streamedTools.get(index);
+    if (!tool || typeof fragment !== 'string' || !tool.input.push(fragment)) return;
+    const shown = session.toolItems.get(tool.id);
+    if (!shown) return;
+    const item = toolItem(tool.id, tool.name, tool.input.fields);
+    if (
+      item.title === shown.title &&
+      item.toolName === shown.toolName &&
+      item.description === shown.description
+    )
+      return;
+    session.toolItems.set(tool.id, item);
+    this.emit(session, { type: 'item.updated', turnId, item });
+  }
+
+  /**
+   * Fails the calls Claude began writing and never finished: the stream was
+   * dropped and the message sent again, or the turn ended first. No result
+   * comes for them, so they would otherwise read as running for good.
+   */
+  private abandonStreamedTools(session: SessionState, turnId: string): void {
+    for (const tool of session.streamedTools.values()) {
+      const item = session.toolItems.get(tool.id);
+      if (!item) continue;
+      session.toolItems.delete(tool.id);
+      this.emit(session, {
+        type: 'item.completed',
+        turnId,
+        item: { ...item, status: 'failed', text: 'The agent did not finish writing this call.' },
+      });
+    }
+    session.streamedTools.clear();
+  }
+
+  /**
+   * Keeps the running turn's count of tokens written, and reports it. A
+   * message's exact count arrives only as it ends, so until then it is
+   * estimated at four characters a token from what has streamed.
+   */
+  private countOutputTokens(
+    session: SessionState,
+    change: { start: true } | { exact: number } | { characters: number }
+  ): void {
+    const turn = session.turn;
+    if (!turn) return;
+    if ('start' in change) {
+      turn.outputTokensDone += turn.outputTokensStreaming;
+      turn.outputTokensStreaming = 0;
+      turn.charactersStreaming = 0;
+      return;
+    }
+    if ('exact' in change) {
+      turn.outputTokensStreaming = change.exact;
+      turn.charactersStreaming = -1;
+    } else {
+      if (turn.charactersStreaming < 0) return;
+      turn.charactersStreaming += change.characters;
+      turn.outputTokensStreaming = Math.ceil(turn.charactersStreaming / 4);
+    }
+    this.emit(session, {
+      type: 'turn.progress',
+      turnId: turn.turnId,
+      outputTokens: turn.outputTokensDone + turn.outputTokensStreaming,
+    });
+  }
+
+  /**
+   * A compaction Claude Code ran on its own inside a turn, when the context
+   * neared its limit, shown as a compaction item. The one Console asks for
+   * runs outside any turn, and `compactSession` reports it.
+   */
+  private compacted(
+    session: SessionState,
+    metadata: { trigger: 'manual' | 'auto'; pre_tokens: number; post_tokens?: number }
+  ): void {
+    const turn = session.turn;
+    if (!turn) return;
+    this.emit(session, {
+      type: 'item.completed',
+      turnId: turn.turnId,
+      item: {
+        id: randomUUID(),
+        type: 'context_compaction',
+        status: 'completed',
+        title: 'Context compaction',
+        compaction: {
+          trigger: metadata.trigger,
+          tokensBefore: metadata.pre_tokens,
+          tokensAfter: metadata.post_tokens ?? null,
+        },
+      },
+    });
+  }
+
   private handleAssistantMessage(
     session: SessionState,
     message: { id: string; content: unknown },
@@ -1102,6 +1395,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     const turnId = session.turn?.turnId;
     if (turnId === undefined || !Array.isArray(message.content)) return;
     const streamed = session.streamedMessageIds.has(message.id);
+    // A whole message other than the one streaming replaces it: that stream was dropped.
+    if (parentToolUseId === null && message.id !== session.streamMessageId)
+      this.abandonStreamedTools(session, turnId);
 
     message.content.forEach((block, index) => {
       if (!isRecord(block)) return;
@@ -1141,17 +1437,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       const name = block.name;
       if (typeof id !== 'string' || typeof name !== 'string') return;
       const toolInput = isRecord(block.input) ? block.input : {};
-      const item: ProviderItem = {
-        id,
-        type: itemTypeForTool(name),
-        status: 'in_progress',
-        title: toolTitle(name, toolInput),
-        toolName: toolNameForItem(name, toolInput),
-        payload: toolInput,
-      };
+      const item: ProviderItem = { ...toolItem(id, name, toolInput), payload: toolInput };
+      const shown = session.toolItems.has(id);
+      for (const [blockIndex, tool] of session.streamedTools)
+        if (tool.id === id) session.streamedTools.delete(blockIndex);
       session.toolItems.set(id, item);
       this.emit(session, {
-        type: 'item.started',
+        type: shown ? 'item.updated' : 'item.started',
         turnId,
         item,
         raw: { source: 'claude', payload: block },
@@ -1243,6 +1535,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     if (outcome === 'completed' && turn.outstanding.size > 0) return;
 
+    this.abandonStreamedTools(session, turn.turnId);
     session.turn = null;
     session.textBlocks.clear();
     session.streamedMessageIds.clear();
@@ -1251,6 +1544,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       ? { resetsAt: turn.rejectedLimit?.resetsAt ?? null }
       : null;
     const message = (limited ? notice : null) ?? turnStatusMessage(result, outcome);
+    const errorKind =
+      outcome === 'error' && !limited
+        ? claudeErrorKind(
+            turn.flaggedError,
+            result.subtype === 'success' ? (result.api_error_status ?? null) : null
+          )
+        : null;
     if (outcome === 'error') {
       this.emit(session, { type: 'runtime.error', message: message ?? 'Claude turn failed.' });
     }
@@ -1260,6 +1560,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       outcome,
       ...(message ? { message } : {}),
       ...(usageLimit ? { usageLimit } : {}),
+      ...(errorKind ? { errorKind } : {}),
       usage: this.takeUsage(session),
       raw: { source: 'claude', payload: result },
     });
@@ -1415,6 +1716,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const turn = session.turn;
     if (turn) {
+      this.abandonStreamedTools(session, turn.turnId);
       session.turn = null;
       this.emit(session, {
         type: 'turn.completed',

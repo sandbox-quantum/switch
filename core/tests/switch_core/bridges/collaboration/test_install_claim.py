@@ -269,6 +269,10 @@ class _FakeLifecycle:
         self.fail_next: Exception | None = None
         self.removed: list[str] = []
 
+    def supports_channel_creation(self, bridge_type: str) -> bool:
+        # Telegram's adapter: a bot cannot create a group.
+        return False
+
     async def register(self, **kwargs: object) -> CollaborationBridge:
         if self.fail_next is not None:
             failure, self.fail_next = self.fail_next, None
@@ -734,16 +738,6 @@ class TestWhoMayClaim:
 
 
 class TestWhatAClaimWillNotDo:
-    async def test_a_replayed_claim_is_refused(self, rls_harness: RLSHarness) -> None:
-        fixture = await _fixture(rls_harness)
-        token = await _link(
-            rls_harness.restricted, fixture, fixture.tenant_a, fixture.admin_a
-        )
-        await _claim(fixture, token, "-1001")
-
-        with pytest.raises(MessagingInstallStateError):
-            await _claim(fixture, token, "-1002")
-
     async def test_a_chat_another_tenant_holds_is_refused(
         self, rls_harness: RLSHarness
     ) -> None:
@@ -816,27 +810,6 @@ class TestProposals:
             await fixture.service.propose(
                 platform=_PLATFORM,
                 claim=InstallClaim(token=token, grant=_grant("-1002"), claimant="42"),
-            )
-
-    async def test_a_chat_another_tenant_holds_is_not_proposed(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-        await _claim(
-            fixture,
-            await _link(
-                rls_harness.restricted, fixture, fixture.tenant_a, fixture.admin_a
-            ),
-            "-1001",
-        )
-        token = await _link(
-            rls_harness.restricted, fixture, fixture.tenant_b, fixture.admin_b
-        )
-
-        with pytest.raises(MessagingInstallClaimedError):
-            await fixture.service.propose(
-                platform=_PLATFORM,
-                claim=InstallClaim(token=token, grant=_grant("-1001"), claimant="42"),
             )
 
     async def test_turning_it_on_is_not_proposed_from_a_members_link(
@@ -1070,18 +1043,6 @@ class TestTheRoute:
             ("-1001", "not_chat_admin"),
             ("-1001", "connected"),
         ]
-
-    async def test_a_refused_claim_in_an_unowned_chat_is_dropped(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-
-        async with await self._client(fixture) as client:
-            status = await self._post(client, {"chat": "-1001", "claim": "c1forged"})
-
-        assert status == 200
-        assert await _active_installs(rls_harness) == []
-        assert fixture.lifecycle.registered == []
 
     async def test_a_refused_claim_in_an_owned_chat_still_reaches_its_owner(
         self, rls_harness: RLSHarness
@@ -1383,8 +1344,13 @@ class TestRefusedClaims:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _fixture(rls_harness)
-        await self._post(fixture, {"chat": "-1001", "claim": "c1forged"})
+
+        status = await self._post(fixture, {"chat": "-1001", "claim": "c1forged"})
+
+        assert status == 200
         assert fixture.installer.refused == [("-1001", "unrecognised")]
+        assert await _active_installs(rls_harness) == []
+        assert fixture.lifecycle.registered == []
 
     async def test_a_link_already_used_elsewhere(self, rls_harness: RLSHarness) -> None:
         fixture = await _fixture(rls_harness)

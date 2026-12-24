@@ -78,6 +78,11 @@ class ToolCallReport(BaseModel):
     cost: float | None = None
 
 
+class ReportRefused(Exception):
+    """A report of tool and model calls Switch will not store, with why in
+    words for the agent that sent it."""
+
+
 class LlmCallReport(BaseModel):
     type: Literal["llm_call"] = "llm_call"
     model: str
@@ -101,10 +106,14 @@ class RoomDescriptor(BaseModel):
     # moved. Same value in both; nothing dereferences either.
     matrix_room_id: str
     archived: bool = False
+    # Frozen by a workspace admin: read-only until they unfreeze it.
+    frozen: bool = False
     # The room's collaboration bridge, or None for an internal-only room.
     # Carried so a caller that already resolved the room does not have to read
     # it again to decide whether an outbound signal has anywhere to go.
     bridge_id: str | None = None
+    # The client app the room is for (`chats.ROOM_KIND_KEY`), or None.
+    room_kind: str | None = None
 
 
 # Whether an agent is up at all, outside any one room: `not_tracked` for an
@@ -158,10 +167,11 @@ class TrustFeedback(BaseModel):
     delivered as sent) or `errored` (delivered as sent, not fully checked).
     A redacted message can also have been flagged or not fully checked, say a
     caption redacted beside a file that was flagged: `alert` then says which,
-    so the redaction does not hide it. `note` is the notice posted in the
-    room under the message, when one was posted. When a notice was due but
-    could not be posted, `note` is unset and `notice_error` says why, so the
-    agent is not told the room was warned when it was not. `card` is
+    so the redaction does not hide it. `note` is what the room was warned:
+    the notice posted under the message, and for files the notes their first
+    file's caption carries. When a notice was due but could not be posted,
+    `note` is unset and `notice_error` says why, so the agent is not told the
+    room was warned when it was not. `card` is
     `dropped` when Switch Trust redacted the message's card, which was then
     not sent: only `delivered` reached the room."""
 
@@ -222,6 +232,9 @@ class RoomDetailDescriptor(BaseModel):
     # An https link that opens the room's channel on its app, or None (no
     # channel, the bridge is down, or the app gives no web link).
     channel_url: str | None
+    # The client app the room is for (`chats.ROOM_KIND_KEY`); None for an
+    # ordinary room.
+    room_kind: str | None
     # The group this room belongs to (navigation layer), or null if standalone.
     # `group_path` is the human-readable ancestry, e.g. "Parent / Child".
     group_id: str | None
@@ -236,11 +249,19 @@ class RoomDetailDescriptor(BaseModel):
     # Per-room agent aliases, keyed by agent name → alias (only agents that
     # have an alias in this room appear).
     aliases: dict[str, str] = {}
+    # What each agent runs with in this room in place of its own settings
+    # (`model`, `advanced_config`, `instructions`, each only when set), keyed
+    # by agent name; an agent that runs here as it does everywhere is absent.
+    agent_room_settings: dict[str, dict[str, Any]] = {}
     # The room's assumable roles, mirroring `list_roles`: each entry carries
     # `name`, `exclusive`, `instructions_preview`, `held_by` (holder objects
     # with presence), and `assumable_by_me`.
     roles: list[dict[str, Any]] = []
     archived: bool = False
+    # The items plugins keep in the room (`plugins/`), and for each plugin and
+    # type among them its instructions and accesses, as `list_room_items`.
+    items: list[dict[str, Any]]
+    item_types: list[dict[str, Any]]
 
 
 EventType = Literal[
@@ -292,6 +313,10 @@ class MessagePayload(BaseModel):
     # arrived: "admin" or "member". None for an agent, the platform,
     # or a person no Switch user has claimed.
     sender_role: str | None = None
+    # The messaging app the room is on, by its name for a reader ("Zulip"),
+    # so the agent can tell without looking the room up. None for a room on
+    # none, and on history replayed as context.
+    platform: str | None = None
     # The receiving agent's setting for messages sent while it works: "steer"
     # into the running turn, or "queue" behind it.
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
@@ -311,12 +336,18 @@ class MessagePayload(BaseModel):
     # nobody (`delivery/conversation.py`): "thread_follow_up", a reply in a
     # thread the agent spoke or was tagged in last; "channel_follow_up", the
     # sender's next channel message in an exchange with the agent;
-    # "main_agent", the agent is the room's assigned agent; "one_to_one", the
-    # agent is the only one in an auto-route room whose only person sent it.
+    # "main_agent", the room's routing mode is One agent naming it;
+    # "one_to_one", the agent is the only one in an Auto-route or Follow-ups
+    # room whose only person sent it.
     # The agent may stay
     # silent on such a message. None when the message named the agent, or was
     # routed (`routed_reason`).
     follow_up: FollowUp | None = None
+    # True for a message nobody asked this agent, passed to it as it arrived
+    # because the agent was working in the room, a room whose people read its
+    # threads as one conversation (Zulip): context for the work in hand,
+    # never a request, and never a reason to start work. `addressed` is False.
+    context: bool = False
 
 
 class CommandPayload(BaseModel):

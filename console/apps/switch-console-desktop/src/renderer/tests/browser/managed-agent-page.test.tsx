@@ -74,6 +74,7 @@ vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ agent_chats: false, service_connections: false }),
 }));
 vi.mock('@renderer/lib/components/agent-icon-picker', () => ({ AgentIconPicker: () => null }));
+vi.mock('@renderer/lib/components/agent-icon', () => ({ AgentIcon: () => null }));
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: (id: string) => (args: unknown) => showModal(id, args),
 }));
@@ -110,6 +111,7 @@ const LAPTOP: OwnedMachine = {
   local: { kind: 'this-computer' },
   providers: [{ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true }],
   acceptsLogins: false,
+  browserSignIn: false,
   cloud: false,
   workspacesDir: '/home/me/workspaces',
   os: null,
@@ -215,11 +217,15 @@ it('lays out the agent the way a Console agent’s page does', () => {
   expect(text).not.toContain('Unsaved changes');
 });
 
-it('says which device the agent runs on, and changes it with the move dialog', async () => {
-  expect(container.textContent).toContain('Runs on laptop (this computer).');
-  await act(async () => button(/^Change…$/)?.click());
+it('says which provider runs the agent and on which device, and changes both with the wizard', async () => {
+  expect(container.textContent).toContain('Claude Code running on this computer');
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Change device or AI provider…"]')
+      ?.click()
+  );
   expect(showModal).toHaveBeenCalledWith(
-    'moveAgentModal',
+    'agentPlacementModal',
     expect.objectContaining({ agent: expect.objectContaining({ agentId: 'agent-1' }) })
   );
 });

@@ -34,6 +34,19 @@ from .subagents import is_tool_call
 # redraws and read as a card that had stopped.
 RUNNING_CLOCK_SECONDS = 60
 
+
+def format_clock(seconds: float) -> str:
+    """A clock reading as a reader says it: `45s`, `2m 15s`, `12m`, `1h 5m`."""
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    if minutes:
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    return f"{secs}s"
+
+
 # Where the turn itself has got to. One message per turn is edited in place, so
 # without this a turn that finished and a turn that stalled read identically:
 # the same tool log, the last line still marked in progress, and nothing to say
@@ -103,7 +116,7 @@ def turn_state(
         state = QUEUED_BEHIND
     if turn.status not in TURN_ENDED:
         if elapsed_seconds is not None and running_clock == "exact":
-            state = f"{state} {_format_duration(elapsed_seconds)}"
+            state = f"{state} {format_duration(elapsed_seconds)}"
         elif elapsed_seconds is not None and elapsed_seconds >= RUNNING_CLOCK_SECONDS:
             state = f"{state} {int(elapsed_seconds // RUNNING_CLOCK_SECONDS)}m"
     else:
@@ -132,14 +145,14 @@ def is_steered(item: Item) -> bool:
 def _worked_for(elapsed_seconds: float, items: list[Item], *, tool_detail: bool) -> str:
     """How long a turn ran, and how much of that was tool calls."""
     calls = sum(1 for item in items if is_tool_call(item))
-    worked = f"Worked for {_format_duration(elapsed_seconds)}."
+    worked = f"Worked for {format_duration(elapsed_seconds)}."
     if not calls or not tool_detail:
         return worked
     noun = "call" if calls == 1 else "calls"
     return f"{worked} {calls} tool {noun}."
 
 
-def _format_duration(elapsed_seconds: float) -> str:
+def format_duration(elapsed_seconds: float) -> str:
     """Minutes and seconds, dropping the minutes when there are none."""
     total = max(int(elapsed_seconds), 0)
     minutes, seconds = divmod(total, 60)
@@ -360,6 +373,86 @@ def offered_controls(request: SnapshotRequest) -> list[Control]:
         Control(position=position, label=option.label)
         for position, option in enumerate(question.options, start=1)
     ]
+
+
+# The control that sends several options at once, on a platform that can draw
+# a list to tick. Its id is fixed: which options were ticked travels beside the
+# press as positions on the card, and which card comes from the token.
+PICKS_ACTION = "switch:request-picks"
+
+
+def offered_picks(request: SnapshotRequest) -> list[Control]:
+    """The options a card for `request` may offer to tick several of.
+
+    The counterpart of `offered_controls` for the one form it leaves out: a
+    single question that takes as many options as apply. One press cannot
+    answer that, but a list to tick and send can, and the rule is the one
+    `resolve_picked_positions` applies when it comes back.
+
+    Only a platform with such a list asks. The rest keep answering in words.
+    """
+    if request.state != "open":
+        return []
+    content = request.content
+    if isinstance(content, ApprovalContent) or len(content.questions) != 1:
+        return []
+    question = content.questions[0]
+    if not question.multi_select:
+        return []
+    return [
+        Control(position=position, label=option.label)
+        for position, option in enumerate(question.options, start=1)
+    ]
+
+
+# What a press on a card's option, or on a direct prompt's button, hands back
+# on a platform whose control carries one short string (Telegram's callback
+# data, Discord's custom id, WhatsApp's reply id): the request token and the
+# option's position, and nothing else. Telegram allows 64 bytes for all of it,
+# so the prefix is two characters; every byte spent on it is one the token
+# cannot have.
+OPTION_PRESS_PREFIX = "sw"
+
+
+def option_press_id(token: str, position: int) -> str:
+    """What the control drawn `position`th on the card behind `token` carries."""
+    return f"{OPTION_PRESS_PREFIX}:{token}:{position}"
+
+
+def parse_option_press_id(data: str) -> tuple[str, int] | None:
+    """The request and the control a press names, or None if it is not ours.
+
+    The platform hands back exactly what was put in the control, so this is
+    read as strictly as it is written: the prefix, a token, and a count in
+    ASCII digits from one. Neither value is trusted past its shape — the token
+    is resolved against the record and the position against the form that
+    record holds.
+    """
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != OPTION_PRESS_PREFIX:
+        return None
+    token, digits = parts[1], parts[2]
+    if not token or not digits.isascii() or not digits.isdecimal():
+        return None
+    position = int(digits)
+    return (token, position) if position > 0 else None
+
+
+def numbered_label(control: Control, label_limit: int) -> str:
+    """What a control says: the option's number, and as much of its label as
+    `label_limit` allows, cut at the end where a reader can tell.
+
+    Numbered because the body numbers it. A card is answerable by typing
+    whether or not it has controls, and a reader looking at "2" in the text and
+    "Decline" on a button should not have to work out that they are the same
+    thing. `label_limit` is the number the renderer was given as
+    `control_label_limit`, so an option the control had to cut is one the body
+    keeps.
+    """
+    label = control.label.strip() or f"Option {control.position}"
+    if len(label) > label_limit:
+        label = label[: label_limit - 1].rstrip() + "…"
+    return f"{control.position}. {label}"
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,6 @@ sent it; that is what lets the shared connection route the press at all.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import discord
@@ -30,11 +29,10 @@ from switch_core.bridges.collaboration.models import (
     InboundInteraction,
 )
 from switch_core.bridges.collaboration.session.renderers import (
-    parse_answer_position,
     position_action,
 )
 
-from .test_discord_card_buttons import PRESSER_ID, _Interaction
+from .test_discord_card_buttons import _Interaction
 
 GUILD_ID = 900
 BOT_USER_ID = 42
@@ -153,12 +151,10 @@ def _adapter(guild_id: int = GUILD_ID) -> tuple[DiscordAdapter, _Client]:
 
 def _prompt() -> DirectPrompt:
     return compose_prompt(
-        requester_name="Jane Doe",
-        requester_email="jane@example.com",
         platform="Discord",
         choices=[17, 42, 88],
         token=PROMPT_TOKEN,
-        escape=lambda text: text,
+        way_back="Back to Switch: https://switch.example/settings/messaging-apps",
     )
 
 
@@ -188,7 +184,12 @@ async def test_a_prompt_goes_to_the_accounts_own_dm_with_the_bot() -> None:
     assert len(client.dm.sent) == 1
     sent = client.dm.sent[0]
     assert sent["content"] == adapter.translate_outbound(_prompt().text)
-    assert "**Jane Doe**" in sent["content"]
+    assert "**Not me**" in sent["content"]
+    assert sent["content"].endswith(
+        "Back to Switch: https://switch.example/settings/messaging-apps"
+    )
+    # The way back shows no preview.
+    assert sent["suppress_embeds"] is True
     # The ref is the one a press on it carries back: DM, then message.
     assert ref == f"{DM_CHANNEL_ID}:{PROMPT_MESSAGE_ID}"
     assert adapter.direct_prompt_link(ref) == (
@@ -272,31 +273,6 @@ async def test_an_account_discord_does_not_know_is_told_to_use_the_code(
 # ── A press ──────────────────────────────────────────────────────────────────
 
 
-async def test_a_press_in_the_dm_comes_back_addressed_to_the_prompt() -> None:
-    """No server and no parent: the press is addressed to the DM itself, and
-    its ref is the one `send_direct_prompt` returned."""
-    adapter, client = _adapter()
-    seen = _handled(adapter)
-    ref = await adapter.send_direct_prompt(str(ACCOUNT_ID), _prompt())
-    pressed = _buttons(client)[1]
-    press = _Interaction(
-        pressed.custom_id,
-        channel=client.dm,
-        message=_Sent(client.dm, PROMPT_MESSAGE_ID),
-        guild_id=None,
-    )
-
-    await adapter._handle_interaction(press)
-
-    assert press.response.deferred == 1
-    assert len(seen) == 1
-    assert seen[0].value == PROMPT_TOKEN
-    assert parse_answer_position(seen[0].action_id) == 2
-    assert seen[0].message_ref == ref
-    assert seen[0].channel_id == str(DM_CHANNEL_ID)
-    assert seen[0].sender_id == str(PRESSER_ID)
-
-
 async def test_a_press_on_another_bridges_prompt_is_left_to_it() -> None:
     """Two bridges on one bot both hear a DM press; only the one whose server
     the button names answers it."""
@@ -336,39 +312,3 @@ def test_a_malformed_prompt_button_is_not_ours() -> None:
 def test_a_cards_button_names_no_server() -> None:
     assert prompt_guild("sw:tok-1:1") is None
     assert _press_action("sw:tok-1:1") == (position_action(1), "tok-1")
-
-
-# ── Settling ─────────────────────────────────────────────────────────────────
-
-
-async def test_an_answered_prompt_is_replaced_and_loses_its_buttons() -> None:
-    adapter, client = _adapter()
-    ref = await adapter.send_direct_prompt(str(ACCOUNT_ID), _prompt())
-
-    await adapter.settle_direct_prompt(ref, "✅ Linked to **Jane Doe**.")
-
-    assert len(client.edits) == 1
-    edit = client.edits[0]
-    assert edit["channel_id"] == DM_CHANNEL_ID
-    assert edit["message_id"] == PROMPT_MESSAGE_ID
-    assert edit["content"] == adapter.translate_outbound("✅ Linked to **Jane Doe**.")
-    assert edit["view"] is None
-    assert client.partial_types == [discord.ChannelType.private]
-
-
-async def test_a_prompt_that_cannot_be_replaced_is_logged_and_left(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The answer is already recorded; settling it is best effort."""
-    adapter, client = _adapter()
-    client.edit_error = _forbidden()
-
-    with caplog.at_level(logging.WARNING):
-        await adapter.settle_direct_prompt(
-            f"{DM_CHANNEL_ID}:{PROMPT_MESSAGE_ID}", "Cancelled."
-        )
-        await adapter.settle_direct_prompt("not-a-ref", "Cancelled.")
-
-    assert client.edits == []
-    assert caplog.text.count("Could not replace Discord prompt") == 2
-    assert "Cancelled." in caplog.text

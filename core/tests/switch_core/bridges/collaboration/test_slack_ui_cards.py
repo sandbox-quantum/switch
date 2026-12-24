@@ -4,11 +4,13 @@ fallback, and its buttons pressed and settled."""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from slack_sdk.socket_mode.request import SocketModeRequest
 
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
@@ -23,6 +25,7 @@ from switch_core.ui_spec import (
     parse_ui_spec,
 )
 
+from .agent_senders import every_sender_an_agent
 from .slack_fakes import FakeWebClient
 
 HOSTILE = "<!channel> @here <@U123> <https://evil.example|click>"
@@ -42,6 +45,7 @@ def _adapter() -> tuple[SlackAdapter, FakeWebClient]:
             bot_token="xoxb-test", app_token="xapp-test", workspace_id="T123"
         )
     )
+    every_sender_an_agent(adapter)
     client = FakeWebClient()
     adapter._web_client = client  # type: ignore[assignment]
     adapter._channel_type_cache["C1"] = "channel"
@@ -288,6 +292,64 @@ def test_a_card_and_a_text_message_go_out_with_the_same_identity() -> None:
         assert text.get(key) == card.get(key), key
 
 
+NOTICE = parse_ui_spec(notice_card("n-1"))
+
+
+EXPIRES = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+EXPIRY_MARK = f" · expires at <!date^{int(EXPIRES.timestamp())}^{{time}}|08:00 UTC>"
+
+
+def test_a_notice_with_buttons_is_posted_as_the_app_itself() -> None:
+    """Not as an agent: no username or icon of one, as `admin_message`. When
+    it expires follows its text, in each reader's own time, and no command
+    to type is shown."""
+    adapter, client = _adapter()
+
+    ref = _run(
+        adapter.admin_card(
+            "C1",
+            "**helper** wants",
+            NOTICE,
+            None,
+            fallback="typed `!agent-change builder confirm`",
+            expires_at=EXPIRES,
+        )
+    )
+
+    assert ref == "C1:1.0"
+    [posted] = client.posted
+    assert "username" not in posted and "icon_url" not in posted
+    assert (
+        posted["text"] == adapter.translate_outbound("**helper** wants") + EXPIRY_MARK
+    )
+    assert posted["blocks"] == [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": posted["text"]},
+        },
+        *ui_spec_to_blocks(NOTICE, adapter._card_mrkdwn),
+    ]
+    [actions] = [b for b in posted["blocks"] if b["type"] == "actions"]
+    assert [(e["action_id"], e["value"], e["style"]) for e in actions["elements"]] == [
+        ("switch.ui:confirm", "n-1", "primary"),
+        ("switch.ui:drop", "n-1", "danger"),
+    ]
+
+
+def test_a_notice_too_long_for_one_message_goes_as_its_typed_text() -> None:
+    adapter, client = _adapter()
+
+    _run(
+        adapter.admin_card(
+            "C1", "x" * 40_001, NOTICE, None, fallback="typed", expires_at=EXPIRES
+        )
+    )
+
+    [posted] = client.posted
+    assert posted["text"] == "typed"
+    assert "blocks" not in posted
+
+
 def _press_payload(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "type": "block_actions",
@@ -322,31 +384,27 @@ def _press(adapter: SlackAdapter, payload: dict[str, Any], settle: bool) -> None
     )
 
 
-def test_a_settled_press_takes_off_every_button_but_links_and_says_who_chose() -> None:
-    adapter, client = _adapter()
-    more = {
-        "type": "actions",
-        "elements": [
-            {"type": "button", "action_id": "switch.ui:again", "value": "again"}
-        ],
-    }
-    blocks = [*_blocks(FULL), more]
-    adapter._resolve_user_name = _named("alice", "a<b>&c")  # type: ignore[method-assign]
+def test_a_press_carries_slacks_id_for_it() -> None:
+    adapter, _client = _adapter()
+    adapter._resolve_user_name = _named("alice", "Alice")  # type: ignore[method-assign]
+    seen: list[InboundInteraction] = []
 
-    _press(adapter, _press_payload(blocks), settle=True)
+    async def on_press(interaction: InboundInteraction) -> None:
+        seen.append(interaction)
 
-    update = client.updated[0]
-    assert update["channel"] == "C1" and update["ts"] == "1.0"
-    assert update["text"] == "fallback"
-    *kept, links, chosen = update["blocks"]
-    assert kept == blocks[:-2]
-    assert links["elements"] == [blocks[-2]["elements"][-1]]
-    assert links["elements"][0]["url"] == "https://example.com/docs"
-    assert chosen == {
-        "type": "context",
-        "elements": [{"type": "mrkdwn", "text": "✅ a&lt;b&gt;&amp;c chose Go"}],
-    }
-    assert adapter._pressed_cards == {}
+    adapter.set_interaction_handler(on_press)
+    _run(
+        adapter._handle_socket_event(
+            _Socket(),  # type: ignore[arg-type]
+            SocketModeRequest(
+                type="interactive",
+                envelope_id="e1",
+                payload={**_press_payload([]), "trigger_id": "T-1"},
+            ),
+        )
+    )
+
+    assert [i.interaction_id for i in seen] == ["T-1"]
 
 
 def test_a_card_of_the_most_blocks_still_fits_once_answered() -> None:

@@ -36,9 +36,17 @@ describe('openRoomChannel', () => {
     expect(openExternal).toHaveBeenCalledWith('https://discord.com/channels/123/456');
   });
 
+  it('opens a Zulip channel at the narrow its link names', async () => {
+    await openRoomChannel('https://zulip.example.com/#narrow/channel/12-general');
+
+    expect(openExternal).toHaveBeenCalledWith(
+      'https://zulip.example.com/#narrow/channel/12-general'
+    );
+  });
+
   it('refuses a link it cannot translate rather than opening nothing', async () => {
-    await expect(openRoomChannel('zulip://stream/general')).rejects.toThrow(
-      /zulip:\/\/stream\/general/
+    await expect(openRoomChannel('unknown-app://channel/general')).rejects.toThrow(
+      /unknown-app:\/\/channel\/general/
     );
     expect(openExternal).not.toHaveBeenCalled();
   });
@@ -52,8 +60,16 @@ describe('openRoomChannel', () => {
 
   describe('with the desktop app installed', () => {
     beforeEach(() => {
-      getApplicationNameForProtocol.mockImplementation((protocol: string) =>
-        protocol === 'slack://' ? 'Slack' : protocol === 'discord://' ? 'Discord' : ''
+      const installed: Record<string, string> = {
+        'slack://': 'Slack',
+        'discord://': 'Discord',
+        'msteams://': 'Microsoft Teams',
+        'tg://': 'Telegram',
+        'mattermost://': 'Mattermost',
+        'zulip://': 'Zulip',
+      };
+      getApplicationNameForProtocol.mockImplementation(
+        (protocol: string) => installed[protocol] ?? ''
       );
     });
 
@@ -77,12 +93,43 @@ describe('openRoomChannel', () => {
       expect(openExternal).toHaveBeenCalledWith('discord://-/channels/123/456');
     });
 
-    it('still opens Mattermost on the web', async () => {
+    it('opens a Mattermost channel in the Mattermost app', async () => {
       await openRoomChannel('mattermost://chat.example.com/switch/channels/town-square');
 
       expect(openExternal).toHaveBeenCalledWith(
-        'https://chat.example.com/switch/channels/town-square'
+        'mattermost://chat.example.com/switch/channels/town-square'
       );
+    });
+
+    it('opens a Teams channel in the Teams app', async () => {
+      // The web link lands on Microsoft's launcher page in the browser first.
+      await openRoomChannel(
+        'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/channel?groupId=G1&tenantId=T1'
+      );
+
+      expect(openExternal).toHaveBeenCalledWith(
+        'msteams:/l/channel/19%3Aabc%40thread.tacv2/channel?groupId=G1&tenantId=T1'
+      );
+    });
+
+    it('opens a Telegram chat in the Telegram app', async () => {
+      await openRoomChannel('https://t.me/example_bot?start=hello');
+
+      expect(openExternal).toHaveBeenCalledWith('tg://resolve?domain=example_bot&start=hello');
+    });
+
+    it('opens a Zulip channel on the web, since the Zulip app has no link for one', async () => {
+      await openRoomChannel('https://zulip.example.com/#narrow/channel/12-general');
+
+      expect(openExternal).toHaveBeenCalledWith(
+        'https://zulip.example.com/#narrow/channel/12-general'
+      );
+    });
+
+    it('opens a link no app has its own form of on the web', async () => {
+      await openRoomChannel('https://matrix.to/#/!room:example.com');
+
+      expect(openExternal).toHaveBeenCalledWith('https://matrix.to/#/!room:example.com');
     });
   });
 

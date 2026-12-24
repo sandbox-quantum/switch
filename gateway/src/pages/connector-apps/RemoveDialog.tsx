@@ -8,10 +8,12 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Link,
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { type ConnectorApp, removeConnectorApp } from "../../data/api";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { removeImpact } from "./connectorApps";
 import { useConnectorAppScope } from "./scope";
 
@@ -35,7 +37,7 @@ export default function RemoveDialog({
     setBusy(true);
     setError(null);
     try {
-      await removeConnectorApp(scope, app.slug);
+      await connectorsClient.removeConnectorApp(scope, app.slug);
       onRemoved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -46,10 +48,10 @@ export default function RemoveDialog({
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose}>
-      <DialogTitle>Remove {app.name}&apos;s app?</DialogTitle>
+      <DialogTitle>Remove the {app.name} app?</DialogTitle>
       <DialogContent>
         <DialogContentText>{impact.lead}</DialogContentText>
-        <Typography variant="overline" component="p" color="text.secondary" sx={{ mt: 2 }}>
+        <Typography variant="overline" component="p" sx={{ color: "text.secondary", mt: 2 }}>
           What this affects
         </Typography>
         <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
@@ -59,6 +61,15 @@ export default function RemoveDialog({
             </Typography>
           ))}
         </Box>
+        {impact.onGitHub && (
+          <Alert severity="info" sx={{ mt: 2 }}>
+            The App stays on GitHub, still installed where it was, and its name stays taken. To delete it, open{" "}
+            <Link href={impact.onGitHub} target="_blank" rel="noopener noreferrer">
+              the App on GitHub
+            </Link>
+            , then its settings, Advanced, Delete GitHub App.
+          </Alert>
+        )}
         {error && (
           <Alert severity="error" sx={{ mt: 2 }}>
             {error}

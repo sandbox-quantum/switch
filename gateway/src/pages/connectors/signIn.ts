@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { startWebSignIn } from "../../data/api";
+import type { ConnectLevel } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 
 /** Where Back on a connector's page leads, when the page that opened it
  * said. */
@@ -20,8 +21,13 @@ const BACK_KEPT_MS = 15 * 60 * 1000;
 /** Leave for the vendor's sign-in page, keeping `back` for the way back. The
  * browser comes back to the connector's page, which says how it ended; the
  * caller only hears of a sign-in that could not start. */
-export async function leaveToSignIn(service: string, back: Back | null): Promise<void> {
-  const { url } = await startWebSignIn(service);
+export async function leaveToSignIn(
+  service: string,
+  back: Back | null,
+  choices: Record<string, string>,
+  level: ConnectLevel | null,
+): Promise<void> {
+  const { url } = await connectorsClient.startWebSignIn(service, choices, level);
   if (back === null) window.sessionStorage.removeItem(BACK_KEY);
   else window.sessionStorage.setItem(BACK_KEY, JSON.stringify({ service, back, at: Date.now() }));
   window.location.assign(url);
@@ -59,7 +65,12 @@ export function takeBackAfterSignIn(service: string): Back | null {
  */
 export function useLeaveToSignIn(): {
   leaving: string | null;
-  leave: (service: string, back: Back | null) => Promise<void>;
+  leave: (
+    service: string,
+    back: Back | null,
+    choices: Record<string, string>,
+    level: ConnectLevel | null,
+  ) => Promise<void>;
 } {
   const [leaving, setLeaving] = useState<string | null>(null);
   useEffect(() => {
@@ -69,14 +80,17 @@ export function useLeaveToSignIn(): {
     window.addEventListener("pageshow", restored);
     return () => window.removeEventListener("pageshow", restored);
   }, []);
-  const leave = useCallback(async (service: string, back: Back | null) => {
-    setLeaving(service);
-    try {
-      await leaveToSignIn(service, back);
-    } catch (err) {
-      setLeaving(null);
-      throw err;
-    }
-  }, []);
+  const leave = useCallback(
+    async (service: string, back: Back | null, choices: Record<string, string>, level: ConnectLevel | null) => {
+      setLeaving(service);
+      try {
+        await leaveToSignIn(service, back, choices, level);
+      } catch (err) {
+        setLeaving(null);
+        throw err;
+      }
+    },
+    [],
+  );
   return { leaving, leave };
 }

@@ -1,17 +1,39 @@
-import { CircleAlert } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  ModelLoginPicker,
+  MachineProviderPicker as SharedMachineProviderPicker,
+} from '@switch-console/chat-ui/components/new-agent-form';
+import {
+  type BoxLoginReport,
+  boxLoginCardNote,
+  boxLoginInUse,
+  boxModelLogins,
+  boxModelLoginsOffered,
+  fittingBoxLogins,
+  ownLogins,
+} from '@switch-console/chat-ui/model/box-model-logins';
+import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
+import {
+  keptOffCloud,
+  type MachineProviderOption,
+  machineProviderOptions as optionsOnMachine,
+} from '@switch-console/chat-ui/model/provider-catalogue';
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
-import { Field, FieldLabel } from '@renderer/lib/ui/field';
-import { cn } from '@renderer/utils/utils';
+import { rpc } from '@renderer/lib/ipc';
 import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   offeredAgentProviders,
   type AgentProviderId,
+  providerDisplayName,
+  providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 import { autoSelectedAgentType } from './agent-type-auto-selection';
-import { GiveMachineLogin, loginKindsFor } from './give-machine-login';
+import { GiveMachineLogin, machineLoginKinds } from './give-machine-login';
 
 /**
  * Each provider the server offers (its `flags`), and whether the machine last
@@ -20,21 +42,17 @@ import { GiveMachineLogin, loginKindsFor } from './give-machine-login';
 export function machineProviderOptions(
   machine: OwnedMachine,
   flags: FeatureFlags
-): { id: AgentProviderId; name: string; ready: boolean; problem: string | null }[] {
-  return offeredAgentProviders(flags).map((provider) => {
-    const reported = machine.providers.find((entry) => entry.provider === provider.id);
-    return {
-      id: provider.id,
-      name: provider.name,
-      ready: reported?.ready ?? false,
-      problem: reported ? reported.problem : 'not checked yet',
-    };
-  });
+): MachineProviderOption<AgentProviderId>[] {
+  // When it connected is not known here, so one it has not reported stays not checked yet.
+  return optionsOnMachine(offeredAgentProviders(flags), machine.providers, false);
 }
 
 /**
  * The agent provider for a managed agent, from what its machine reports to the
- * server: only the providers installed and logged in there can be picked.
+ * server: only the providers installed and logged in there can be picked. On a
+ * Switch Cloud box that takes model logins, each card says which of the box's
+ * model logins its provider uses, and where several fit the picked one, which
+ * the agent uses is asked (`onModelLoginChange`, null where nothing is asked).
  */
 export function MachineProviderPicker({
   serverId,
@@ -42,6 +60,7 @@ export function MachineProviderPicker({
   value,
   onChange,
   defaultAgent,
+  onModelLoginChange,
 }: {
   serverId: string;
   machine: OwnedMachine;
@@ -49,97 +68,98 @@ export function MachineProviderPicker({
   onChange: (providerId: AgentProviderId) => void;
   /** The user's default agent; undefined while it loads. */
   defaultAgent: string | undefined;
+  onModelLoginChange?: (modelLogin: ModelProvider | null) => void;
 }) {
   const flags = useFeatureFlags(serverId);
   const options = useMemo(() => machineProviderOptions(machine, flags), [machine, flags]);
-  const ready = useMemo(
-    () => options.filter((option) => option.ready).map((option) => option.id),
-    [options]
+  const autoSelect = useCallback(
+    (ready: AgentProviderId[]) => autoSelectedAgentType(ready, defaultAgent),
+    [defaultAgent]
   );
-  // Installed there but not signed in, with a login the machine can be given.
-  const givable = machine.acceptsLogins
-    ? options.filter(
-        (option) =>
-          !option.ready && option.problem !== 'not installed' && loginKindsFor(option.id).length > 0
-      )
-    : [];
-  const [giving, setGiving] = useState<AgentProviderId | null>(null);
-
-  useEffect(() => {
-    if (value) return;
-    const picked = autoSelectedAgentType(ready, defaultAgent);
-    if (picked) onChange(picked);
-  }, [value, ready, onChange, defaultAgent]);
+  const modelLogins = boxModelLoginsOffered({
+    flag: flags.additional_agent_providers,
+    cloud: machine.cloud,
+    takesModelLogins: machine.modelLogins,
+  });
+  const listed = useQuery({
+    queryKey: [MANAGED_AGENTS_KEY, serverId, 'given-logins', machine.id],
+    queryFn: () => rpc.managedAgents.machineListedLogins({ serverId, machineId: machine.id }),
+    enabled: modelLogins,
+    refetchInterval: 5_000,
+  });
+  const fittingFor = useCallback(
+    (provider: AgentProviderId): readonly ModelProvider[] => {
+      if (!modelLogins || !listed.data) return [];
+      return fittingBoxLogins(
+        providerSupportOnMachine(machine, provider, flags),
+        boxModelLogins(listed.data),
+        ownLogins(listed.data).includes(provider)
+      );
+    },
+    [modelLogins, listed.data, flags, machine]
+  );
+  // What the machine reported of a provider: the box model login it runs on, past one refused.
+  const reportFor = (provider: AgentProviderId): BoxLoginReport | null => {
+    const reported = machine.providers.find((entry) => entry.provider === provider);
+    return reported
+      ? {
+          signedIn: reported.ready,
+          installed: reported.problem !== 'not installed',
+          boxModelLogin: reported.boxModelLogin,
+        }
+      : null;
+  };
+  // The box model login picked, for the machine and provider it was picked with: another
+  // provider, or the same on another machine, uses its own default.
+  const [picked, setPicked] = useState<{ for: string; login: ModelProvider } | null>(null);
+  const pickedFor = `${machine.id}/${value ?? ''}`;
+  const chosen = picked?.for === pickedFor ? picked.login : null;
+  const fitting = useMemo(() => (value ? fittingFor(value) : []), [value, fittingFor]);
+  const used = boxLoginInUse(fitting, chosen, value ? reportFor(value) : null);
+  const asked = fitting.length > 1 ? used : null;
+  useEffect(() => onModelLoginChange?.(asked), [asked, onModelLoginChange]);
 
   return (
-    <Field>
-      <FieldLabel>Agent provider</FieldLabel>
-      {ready.length === 0 && (
-        <div className="flex items-start gap-2 rounded-md border border-border bg-background-1 px-2 py-1.5 text-xs text-foreground-muted">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-          <span>
-            {machine.providers.length === 0
-              ? `${machine.name} has not reported its providers yet.`
-              : `No provider is installed and logged in on ${machine.name}.`}
-          </span>
-        </div>
-      )}
-      <div className="grid grid-cols-3 gap-2">
-        {options.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            disabled={!option.ready}
-            aria-pressed={value === option.id}
-            title={option.problem ? `${option.name}: ${option.problem}` : undefined}
-            onClick={() => onChange(option.id)}
-            className={cn(
-              'flex cursor-pointer flex-col items-start gap-2 rounded-[11px] border p-3 text-left transition-colors',
-              value === option.id
-                ? 'border-foreground bg-[var(--sel-soft)]'
-                : 'border-border hover:bg-[var(--sel-soft)]',
-              !option.ready && 'cursor-not-allowed opacity-50 bg-background-1 hover:bg-transparent'
-            )}
-          >
-            <AgentIcon id={option.id} size={22} />
-            <span className="w-full truncate text-sm text-foreground">{option.name}</span>
-            <span className="text-xs text-foreground-muted">
-              {option.problem ? capitalize(option.problem) : 'Ready'}
-            </span>
-          </button>
-        ))}
-      </div>
-      <p className="text-xs text-foreground-muted">
-        As {machine.name} last reported to the server.
-      </p>
-      {giving ? (
-        <GiveMachineLogin
-          serverId={serverId}
-          machine={machine}
-          provider={giving}
-          onClose={() => setGiving(null)}
+    <>
+      <SharedMachineProviderPicker
+        machineName={machine.name}
+        cloud={machine.cloud}
+        reportedTo="the server"
+        reported={machine.providers.length > 0}
+        options={options}
+        value={value}
+        onChange={onChange}
+        autoSelect={autoSelect}
+        icon={(id) => <AgentIcon id={id} size={22} />}
+        acceptsLogins={machine.acceptsLogins}
+        loginOffered={(id) => machineLoginKinds(machine, id, flags).kinds.length > 0}
+        loginInCard={false}
+        keptOffCloud={(id) => keptOffCloud(providerSupportOn(id, flags))}
+        giveLogin={(provider, onClose) => (
+          <GiveMachineLogin
+            serverId={serverId}
+            machine={machine}
+            provider={provider}
+            onClose={onClose}
+            ready={() => Promise.resolve()}
+          />
+        )}
+        note={(provider) => {
+          const report = reportFor(provider);
+          const login =
+            provider === value ? used : boxLoginInUse(fittingFor(provider), null, report);
+          return boxLoginCardNote(login, report);
+        }}
+      />
+      {value && asked && (
+        <ModelLoginPicker
+          providerName={providerDisplayName(value) ?? value}
+          machineName={machine.name}
+          fitting={fitting}
+          value={asked}
+          onChange={(login) => setPicked({ for: pickedFor, login })}
         />
-      ) : (
-        givable.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-            <span>Give {machine.name} a login for</span>
-            {givable.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                className="cursor-pointer rounded-md border border-border px-2 py-0.5 text-foreground hover:bg-[var(--sel-soft)]"
-                onClick={() => setGiving(option.id)}
-              >
-                {option.name}
-              </button>
-            ))}
-          </div>
-        )
       )}
-    </Field>
+    </>
   );
-}
-
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }

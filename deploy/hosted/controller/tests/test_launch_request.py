@@ -128,3 +128,29 @@ def test_a_new_database_reusing_the_installation_gets_tokens_and_lookups_of_its_
     assert cloud._launch_token(machine) != cloud._launch_token(earlier)
     assert cloud._resource_filters(machine, "data") != cloud._resource_filters(earlier, "data")
     store.close()
+
+
+def test_controller_iam_policy_requires_imdsv2_even_when_metadata_options_omitted():
+    terraform_main = (Path(__file__).resolve().parents[2] / "terraform" / "main.tf").read_text()
+    allow_cond = next(
+        line
+        for line in terraform_main.splitlines()
+        if '"ec2:InstanceType" = var.allowed_instance_types' in line
+    )
+    deny_stmt = next(
+        line for line in terraform_main.splitlines() if 'Sid = "RequireMetadataTokens"' in line
+    )
+    assert '"ec2:MetadataHttpTokens" = "required"' in allow_cond
+    assert 'StringNotEqualsIfExists = { "ec2:MetadataHttpTokens" = "required" }' in deny_stmt
+    assert "StringNotEquals " not in deny_stmt
+
+
+def test_controller_iam_policy_uses_aws_resource_tag_condition_keys():
+    terraform_main = (Path(__file__).resolve().parents[2] / "terraform" / "main.tf").read_text()
+    assert "ec2:ResourceTag/" not in terraform_main
+    for sid in ("ManageOwned", "PreserveAttachedData"):
+        stmt_block = next(chunk for chunk in terraform_main.split("{ Sid") if f'= "{sid}"' in chunk)
+        assert '"aws:ResourceTag/switch:installation-id" = var.installation_id' in stmt_block
+        assert '"aws:ResourceTag/switch:managed-by" = "switch-hosted-controller"' in stmt_block
+        assert '"aws:ResourceTag/switch:purpose" = ["worker", "data"]' in stmt_block
+        assert '"aws:ResourceTag/switch:machine-id" = "false"' in stmt_block

@@ -14,12 +14,29 @@ same files.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    SerializerFunctionWrapHandler,
+    StrictBool,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
-from switch_core.config import ControllerRelease
+from switch_core.box_cluster import box_cluster_on
+from switch_core.config import (
+    ControllerRelease,
+    compare_release_versions,
+    release_line,
+)
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -29,9 +46,33 @@ from switch_core.db.models import (
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
 from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.device_identity import DEVICE_ID_PATTERN
-from switch_core.management.sealed_logins import PublicKey, key_id
+from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
-from switch_core.providers.registry import AgentProviderId
+from switch_core.providers.advanced_fields import COMPACT_AT_TOKENS_KEY
+from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.sealed_envelope import key_id
+from switch_core.skill_delivery import (
+    SkillPiece,
+    build_skill_index,
+    definition_skills,
+    definition_skills_bytes,
+    device_skill_problems,
+    is_unavailable,
+    skill_list_note,
+)
+from switch_core.skill_delivery import skill_pieces as _skill_pieces
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
+from switch_core.skill_validation import (
+    merge_assignment_skills as _merge_assignment_skills,
+)
+from switch_core.skill_validation import (
+    validate_skill_content,
+    validate_skill_files,
+    validate_skill_name,
+    validate_skill_total_bytes,
+)
+from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
+from switch_core.working_directory import check_directory
 
 Provider = AgentProviderId
 ControllerKind = Literal["console", "daemon", "ec2"]
@@ -42,6 +83,47 @@ MAX_INSTRUCTIONS_BYTES = 32 * 1024
 MAX_CONTROLLER_NAME_CHARS = 200
 MAX_CONTROLLER_DESCRIPTION_CHARS = 500
 MAX_STATUS_BYTES = 64 * 1024
+# What a controller's result for one operation may hold: its output as
+# compact JSON, and its failure's message. An output carries a provider's
+# status, which a status report carries too, so it gets a report's budget.
+MAX_OPERATION_OUTPUT_BYTES = 64 * 1024
+MAX_OPERATION_MESSAGE_CHARS = 2_000
+MAX_OPERATION_CODE_CHARS = 64
+
+# What a controller says it can do, in its status (`controller.features`), so
+# Core offers only what it accepts: every controller reports the same version.
+# Absent from a controller older than the field, which can do none of them.
+MAX_CONTROLLER_FEATURES = 32
+CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+_FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
+# It runs a `provider.login` with `method: "browser"`.
+BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
+# A Kiro browser sign-in takes `params.kiro`, the account to sign in with.
+KIRO_CHOICE_FEATURE = "provider.login.kiro_choice"
+ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It takes skills as pieces: an index of names and digests in its assignment,
+# each piece downloaded by digest (`skill_delivery`), instead of inline bodies.
+SKILL_PIECES_FEATURE = "skills.pieces"
+ROOM_SKILLS_FEATURE = "skills.rooms"
+# It takes box model logins (`providers/box_model_logins.py`).
+MODEL_LOGINS_FEATURE = "provider.model_logins"
+# It runs Antigravity on a Vertex AI login, its own or the box's, through its
+# provider gateway.
+ANTIGRAVITY_VERTEX_FEATURE = "provider.antigravity_vertex"
+# It runs a `controller.restart`: something restarts it once it ends (Switch
+# Console, or a service), which a controller run by hand lacks.
+RESTART_FEATURE = "controller.restart"
+# It refuses a `controller.restart` (`not_supervised`): it runs by hand, so
+# ending it would only stop it. Today's and older releases say neither.
+UNSUPERVISED_FEATURE = "controller.unsupervised"
+
+# The first agent controller that takes `compactAtTokens` in an agent's
+# advanced configuration (#2779, the dev build of 1aad61823f). An older one
+# refuses a key it does not know and marks the agent's definition invalid, so
+# its assignment leaves the key out (`takes_compact_at_tokens`). This assumes
+# every controller at or above it contains #2779: a release cut from a branch
+# without 1aad61823f would get the key and mark agents invalid again.
+COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION = "0.33.5-dev.1036"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -58,6 +140,35 @@ def wire_time_or_none(value: datetime | None) -> str | None:
 
 class _ControllerBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+
+# No box has a petabyte: a memory reading past this is refused.
+MAX_MEMINFO_BYTES = 2**50
+# No box runs anywhere near this many agent hosts: a count past it is refused.
+MAX_VALVE_HOSTS = 1000
+# The provider gateway's refusals since its controller started: far past any
+# honest count, so none is refused.
+MAX_GATEWAY_REFUSED = 1_000_000_000
+# What boxes made before the daily call cap and the memory guard were removed
+# still report. Taken out of a report before it is read, so it is neither
+# stored nor refused, and nothing is logged for it.
+RETIRED_MACHINE_STATUS_FIELDS = (
+    "gateway_calls_today",
+    "gateway_capped",
+    "gateway_daily_cap",
+    "gateway_cap_source",
+    "guard_stops",
+    "memory_note",
+    "memory_note_box_bytes",
+    "memory_note_shmem_bytes",
+)
+RETIRED_AGENT_STATUS_FIELDS = ("ai_calls_today",)
+
+
+def _without(data: Any, names: tuple[str, ...]) -> Any:
+    if not isinstance(data, dict):
+        return data
+    return {key: value for key, value in data.items() if key not in names}
 
 
 class _StatusBody(BaseModel):
@@ -77,6 +188,66 @@ class Platform(_StatusBody):
     os_version: str
 
 
+class SkillV1(_GatewayBody):
+    """A Switch-managed skill (system or attached Library skill) installed as
+    `<name>/SKILL.md` (with optional companion files) inside the session's
+    isolated provider directory."""
+
+    name: str
+    content: str
+    files: dict[str, str] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_safe(cls, value: str) -> str:
+        return validate_skill_name(value)
+
+    @field_validator("content")
+    @classmethod
+    def _content_fits(cls, value: str) -> str:
+        limits = get_skill_limits()
+        return validate_skill_content(
+            value,
+            max_bytes=max(limits.max_skill_bytes, DEFAULT_SKILL_LIMITS.max_skill_bytes),
+        )
+
+    @field_validator("files")
+    @classmethod
+    def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        limits = get_skill_limits()
+        return validate_skill_files(
+            value,
+            enforce_allowlist=False,
+            max_extra_files=max(
+                limits.max_extra_files, DEFAULT_SKILL_LIMITS.max_extra_files
+            ),
+            max_file_bytes=max(
+                limits.max_file_bytes, DEFAULT_SKILL_LIMITS.max_file_bytes
+            ),
+        )
+
+    @model_validator(mode="after")
+    def _total_size_fits(self) -> SkillV1:
+        limits = get_skill_limits()
+        validate_skill_total_bytes(
+            self.content,
+            self.files,
+            max_total_bytes=max(
+                limits.max_total_bytes, DEFAULT_SKILL_LIMITS.max_total_bytes
+            ),
+        )
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_files(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        dumped: dict[str, Any] = handler(self)
+        if not dumped.get("files"):
+            dumped.pop("files", None)
+        return dumped
+
+
 class DefinitionV1(_GatewayBody):
     """The v1 agent definition, as a person's client submits it."""
 
@@ -86,10 +257,14 @@ class DefinitionV1(_GatewayBody):
     # `advanced_config`.
     advanced_config: dict[str, Any] = Field(default_factory=dict)
     instructions: str = ""
+    # Template/agent skills (`{name, content}`), installed as `<name>/SKILL.md`.
+    skills: list[SkillV1] = Field(default_factory=list)
     # The provider's own automatic review: safe actions run, risky ones still
-    # ask. A stored definition without the key predates it and reads as off
-    # (`stored_definition`).
-    auto_mode: bool = True
+    # ask. A body without it gets its provider's default for a new agent
+    # (`_auto_mode_from_provider`); the False here only stands in for a body
+    # whose provider is invalid, which is refused anyway. A stored definition
+    # without the key predates it and reads as off (`stored_definition`).
+    auto_mode: bool = False
     # Bypass: every permission check skipped. Wins over `auto_mode`.
     auto_approve: bool = False
     directory: str | None = None
@@ -98,6 +273,11 @@ class DefinitionV1(_GatewayBody):
     # machine, which runs every agent isolated).
     isolation: Isolation = "shared"
 
+    @model_validator(mode="before")
+    @classmethod
+    def _auto_mode_from_provider(cls, data: Any) -> Any:
+        return with_new_agent_auto_mode(data)
+
     @field_validator("instructions")
     @classmethod
     def _instructions_fit(cls, value: str) -> str:
@@ -105,6 +285,25 @@ class DefinitionV1(_GatewayBody):
             raise ValueError(
                 f"instructions must be at most {MAX_INSTRUCTIONS_BYTES} bytes"
             )
+        return value
+
+    @field_validator("directory")
+    @classmethod
+    def _directory_is_a_place_to_work(cls, value: str | None) -> str | None:
+        return None if value is None else check_directory(value)
+
+    @field_validator("skills")
+    @classmethod
+    def _skills_fit(cls, value: list[SkillV1]) -> list[SkillV1]:
+        limits = get_skill_limits()
+        max_skills = max(
+            limits.max_skills_per_agent, DEFAULT_SKILL_LIMITS.max_skills_per_agent
+        )
+        if len(value) > max_skills:
+            raise ValueError(f"skills must contain at most {max_skills} entries")
+        names = [s.name for s in value]
+        if len(names) != len(set(names)):
+            raise ValueError("skill names must be unique")
         return value
 
     @model_validator(mode="after")
@@ -188,6 +387,27 @@ class StatusControllerInfo(_StatusBody):
     # restart (`switch.hosted.controller_restarts`). Absent from a controller
     # older than this field.
     started_at: datetime | None = None
+    # What it can do (`MAX_CONTROLLER_FEATURES`). Absent from a controller
+    # older than this field. An entry Core can't read is dropped rather than
+    # refusing the report, which carries everything else about the machine.
+    features: list[str] | None = None
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def _keep_readable_features(cls, value: object) -> list[str] | None:
+        if not isinstance(value, list):
+            return None
+        kept: list[str] = []
+        for entry in value:
+            if (
+                isinstance(entry, str)
+                and _FEATURE_RE.fullmatch(entry)
+                and entry not in kept
+            ):
+                kept.append(entry)
+            if len(kept) == MAX_CONTROLLER_FEATURES:
+                break
+        return kept
 
 
 class MachineStatus(_StatusBody):
@@ -206,6 +426,68 @@ class MachineStatus(_StatusBody):
     # Checked where it is used, not here: a malformed one must not cost the
     # rest of the report.
     device_id: str | None = None
+    # The box's own memory from /proc/meminfo (AnonPages and Cached), in
+    # bytes, for the cost model and the live page. Absent where the
+    # controller has no /proc (macOS), and from controllers older than these.
+    mem_anon_bytes: int | None = Field(
+        default=None, ge=0, le=MAX_MEMINFO_BYTES, strict=True
+    )
+    mem_cached_bytes: int | None = Field(
+        default=None, ge=0, le=MAX_MEMINFO_BYTES, strict=True
+    )
+    # The box valve's memory problem: "unprotected" when it has never
+    # read the box's memory (it parks and refuses nothing for memory), or
+    # "failing" while readings fail after good ones (new starts wait). Absent
+    # when readings are fine, the valve is off, or the controller is older.
+    valve_memory: Literal["unprotected", "failing"] | None = None
+    # Which disk `disk_free_bytes` and `disk_total_bytes` measure: "workspace"
+    # when a box's controller has the agents' own volume measured (its
+    # launcher), "unknown" otherwise. Absent from older controllers, whose
+    # figure is their own data folder. The apps show a disk only for "workspace".
+    # Any other value is stored as "unknown", never refused: a bad mark must not
+    # cost the box its whole report (heartbeat, memory, agents).
+    disk_scope: Literal["workspace", "unknown"] | None = None
+
+    @field_validator("disk_scope", mode="before")
+    @classmethod
+    def _disk_scope_or_unknown(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return (
+            value
+            if value in ("workspace", "unknown") and isinstance(value, str)
+            else "unknown"
+        )
+
+    # The box valve's agent hosts on the hub, and how many joined it.
+    # Absent where the valve is off, and from controllers older than these.
+    valve_hosts: int | None = Field(default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True)
+    valve_hosts_joined: int | None = Field(
+        default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True
+    )
+    # The provider gateway: agents it fronts and calls it refused. Declared
+    # and bounded so a box can't store anything else under these names.
+    gateway_agents: int | None = Field(
+        default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True
+    )
+    gateway_refused: int | None = Field(
+        default=None, ge=0, le=MAX_GATEWAY_REFUSED, strict=True
+    )
+    # Since the controller started: sessions its box valve parked. A bounded
+    # int, so a report can't put anything else in the hosted metrics. Absent
+    # where the valve is off, and from older controllers.
+    valve_parks: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
+    # How busy the box's processors were since its previous report, as a
+    # share of the processors it sees, from its /proc/stat. The box can make this up
+    # (its owner's agents run there), like its memory and disk: for
+    # dashboards only, never billing, limits or placement. Absent where the
+    # controller can't read it, and from controllers older than this field.
+    cpu_used_percent: float | None = Field(default=None, ge=0, le=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        return _without(data, RETIRED_MACHINE_STATUS_FIELDS)
 
 
 class ProviderStatus(_StatusBody):
@@ -216,6 +498,9 @@ class ProviderStatus(_StatusBody):
     auth_source: str | None
     checked_at: str
     reason: str | None = None
+    # The model provider whose box model login the provider signs in with,
+    # where that is its login (`auth_source` "sealed"); absent otherwise.
+    box_model_login: str | None = Field(default=None, max_length=64)
 
 
 class ToolStatus(_StatusBody):
@@ -229,12 +514,25 @@ class AgentSessions(_StatusBody):
     ids: list[str]
 
 
+class AgentLetGo(BaseModel):
+    """The box let one of this agent's messages go for waiting too long for room
+    (`waiting_too_long`). A fixed reason and a time only, so a box can't put text in front of its owner."""
+
+    model_config = ConfigDict(extra="forbid")
+    at: str = Field(max_length=40)
+    reason: Literal["timed_out"]
+
+
 class AgentStatus(_StatusBody):
     agent_id: str
     applied_revision: int | None
     process: str
     attached: bool
     sessions: AgentSessions
+    # Where the agent's sessions stand (shown as Running, Back in a moment or
+    # Resting). Only these three values are accepted, so a box can't put
+    # arbitrary text in its owner's Console. Absent from older controllers.
+    session: Literal["active", "waking", "parked"] | None = None
     restarts_10m: int
     oom_kills: int
     # The absolute working directory the agent runs in; null before the
@@ -243,6 +541,16 @@ class AgentStatus(_StatusBody):
     since: str
     reason: str | None = None
     detail: str | None = None
+    # The last message the box let go for waiting too long; absent from older controllers.
+    let_go: AgentLetGo | None = None
+    # Whether any of its sessions is mid-turn (working versus idle). Strictly a
+    # boolean, so a box can't put anything else there; absent when its host doesn't report it.
+    busy: StrictBool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        return _without(data, RETIRED_AGENT_STATUS_FIELDS)
 
     @model_validator(mode="after")
     def _failure_has_a_reason(self) -> AgentStatus:
@@ -260,13 +568,147 @@ class StatusReport(_StatusBody):
     tools: list[ToolStatus]
     agents: list[AgentStatus]
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _as_before_boxes_without_a_box_cluster(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        """Without a box cluster, a report is read as it was before boxes: the
+        fields boxes declared are kept as sent, as `extra="allow"` keeps any
+        undeclared one, nothing is dropped, and none of them can refuse it."""
+        if cls is StatusReport and not box_cluster_on():
+            return _BeforeBoxesStatusReport.model_validate(data)  # type: ignore[return-value]
+        return handler(data)
+
+
+class _BeforeBoxesMachineStatus(MachineStatus):
+    mem_anon_bytes: Any = None
+    mem_cached_bytes: Any = None
+    valve_memory: Any = None
+    disk_scope: Any = None
+    valve_hosts: Any = None
+    valve_hosts_joined: Any = None
+    gateway_agents: Any = None
+    gateway_refused: Any = None
+    valve_parks: Any = None
+    cpu_used_percent: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
+
+    @field_validator("disk_scope", mode="before")
+    @classmethod
+    def _disk_scope_or_unknown(cls, value: object) -> Any:
+        # As before boxes: any value, kept as sent.
+        return value
+
+
+class _BeforeBoxesAgentStatus(AgentStatus):
+    session: Any = None
+    let_go: Any = None
+    busy: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
+
+
+class _BeforeBoxesStatusReport(StatusReport):
+    machine: _BeforeBoxesMachineStatus
+    # The narrower element type is the point, so list's invariance check
+    # doesn't apply here.
+    agents: list[_BeforeBoxesAgentStatus]  # type: ignore[assignment]
+
+
+class BrowserSignInProgress(_ControllerBody):
+    """Where a browser sign-in stands on the machine: the page to open, the
+    code to type there when the provider shows one (a device code), and
+    whether the CLI waits for a code pasted back from the page."""
+
+    url: str = Field(max_length=2048, pattern=r"^https://[^\s]+$")
+    user_code: str | None = Field(default=None, max_length=64)
+    needs_code: StrictBool
+
 
 class ProgressRequest(_ControllerBody):
-    message: str
+    message: str = Field(max_length=500)
+    sign_in: BrowserSignInProgress | None = None
+
+
+# What a sign-in page shows to paste back: printable ASCII on one line.
+SIGN_IN_CODE_PATTERN = r"^[\x21-\x7e]{1,2048}$"
+
+
+# Not strict, as the onboarding's new bodies are not: a field it does not know
+# is ignored rather than refused, so adding it raises no gateway-api revision.
+class SignInCodeRequest(BaseModel):
+    code: str = Field(pattern=SIGN_IN_CODE_PATTERN)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def _trimmed(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+# An AWS region's name, as Kiro's Identity Center region is given.
+_AWS_REGION_PATTERN = r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$"
+
+
+class KiroSignInChoice(BaseModel):
+    """Which account a Kiro browser sign-in is with, as `kiro-cli login`
+    offers them by device flow: an AWS Builder ID, Google, GitHub, or the
+    organization's IAM Identity Center at its start URL and region."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    via: Literal["builder-id", "google", "github", "identity-center"]
+    start_url: str | None = Field(default=None, max_length=512)
+    region: str | None = Field(default=None, pattern=_AWS_REGION_PATTERN)
+
+    @field_validator("start_url", "region", mode="before")
+    @classmethod
+    def _trimmed(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _identity_center_has_where(self) -> Self:
+        if self.via == "identity-center":
+            if not self.start_url or not self.start_url.startswith("https://"):
+                raise ValueError(
+                    "An Identity Center sign-in needs its start URL, an https:// address."
+                )
+            if not self.region:
+                raise ValueError("An Identity Center sign-in needs its region.")
+        elif self.start_url is not None or self.region is not None:
+            raise ValueError(
+                "Only an Identity Center sign-in takes a start URL and region."
+            )
+        return self
+
+    def as_param(self) -> dict[str, str]:
+        """The operation's `params.kiro`."""
+        if self.via == "identity-center":
+            assert self.start_url is not None and self.region is not None
+            return {"via": self.via, "start_url": self.start_url, "region": self.region}
+        return {"via": self.via}
+
+
+class StartBrowserLoginRequest(BaseModel):
+    """What a browser sign-in is started with: for Kiro, the account chosen;
+    nothing otherwise."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kiro: KiroSignInChoice | None = None
 
 
 class OperationFailure(_ControllerBody):
-    code: str
+    code: str = Field(max_length=MAX_OPERATION_CODE_CHARS)
     message: str
 
 
@@ -282,6 +724,26 @@ class OperationResultRequest(_ControllerBody):
         if self.outcome == "succeeded" and self.error is not None:
             raise ValueError("a succeeded result carries no error")
         return self
+
+    def refusal(self) -> str | None:
+        """Why the result is too large to store, or None when it fits. The
+        route refuses it with this and records the operation as failed, so
+        it does not wait out its lease for a result that will never fit."""
+        if self.output is not None:
+            refusal = bytes_refusal(
+                "The operation's output",
+                json_bytes(self.output),
+                MAX_OPERATION_OUTPUT_BYTES,
+            )
+            if refusal is not None:
+                return refusal
+        if self.error is not None:
+            return length_refusal(
+                "The operation's error message",
+                self.error.message,
+                MAX_OPERATION_MESSAGE_CHARS,
+            )
+        return None
 
     def stored(self) -> dict[str, Any]:
         if self.outcome == "failed":
@@ -459,11 +921,24 @@ class CreateOperationRequest(_GatewayBody):
 def stored_definition(definition: dict[str, Any]) -> dict[str, Any]:
     """A stored v1 definition with the fields it may predate filled in as they
     read: a definition saved before `auto_mode` existed has it off."""
-    return {**definition, "auto_mode": definition.get("auto_mode", False)}
+    result = {**definition, "auto_mode": definition.get("auto_mode", False)}
+    if isinstance(result.get("skills"), list):
+        result["skills"] = _merge_assignment_skills(
+            [s for s in result["skills"] if isinstance(s, dict)], None
+        )
+    return result
 
 
 def assignment_entry(
-    row: AgentDefinitionRow, agent: Agent, *, workspace_archived: bool
+    row: AgentDefinitionRow,
+    agent: Agent,
+    *,
+    workspace_archived: bool,
+    room_settings: dict[str, dict[str, Any]],
+    attached_skills: list[dict[str, Any]] | None = None,
+    skill_pieces: bool = False,
+    compact_at_tokens: bool,
+    room_skill_pieces: Mapping[str, Sequence[SkillPiece]] | None = None,
 ) -> dict[str, Any]:
     """An `AgentAssignment`: the stored v1 definition, plus the agent's `name`,
     `display_name` and `icon_url` read from its own row.
@@ -474,26 +949,89 @@ def assignment_entry(
 
     In an archived workspace every agent is assigned stopped, whatever its
     owner set, and kept: the controller stops it and starts it again once the
-    workspace is restored, where leaving it out would have it removed."""
+    workspace is restored, where leaving it out would have it removed. A
+    suspended agent is assigned stopped the same way, until its suspension is
+    lifted (`accounts/suspension.py`).
+
+    `room_settings` are what the agent runs with in particular rooms
+    (`room_settings.py`), by room id, sent only when there are any: a
+    controller from before them drops the field unread.
+
+    With `skill_pieces` (a controller that reports `skills.pieces`), the
+    agent's skills go as `skill_index`, names and digests only, always present
+    even when empty; the controller downloads each piece it lacks. Otherwise
+    they go inline as `skills`, as before. An attached skill whose stored
+    files couldn't be read or rendered (`unavailable_skill`) keeps its place
+    under the skill limit, and is named in the index only. `room_skill_pieces`
+    are the room skills it gets on its device, by room id, for a controller
+    that also reports `skills.rooms`: they join the index's pool and its
+    `rooms` map, never inline.
+
+    Without `compact_at_tokens` (a controller older than the setting),
+    `compactAtTokens` is left out of the advanced configuration, the room
+    settings' included, so the controller doesn't refuse the definition."""
     definition = row.definition
+    advanced_config = definition.get("advanced_config", {})
+    if not compact_at_tokens:
+        advanced_config = _without_compact_at_tokens(advanced_config)
+        room_settings = {
+            room_id: {
+                **settings,
+                "advanced_config": _without_compact_at_tokens(
+                    settings["advanced_config"]
+                ),
+            }
+            if "advanced_config" in settings
+            else settings
+            for room_id, settings in room_settings.items()
+        }
+    effective_skills = _merge_assignment_skills(
+        list(definition.get("skills") or []), attached_skills
+    )
+    skills_field: dict[str, Any]
+    if skill_pieces:
+        # A skill whose stored files can't be read now stays named, by a
+        # digest no piece has: the controller keeps the version it has and
+        # says the skill failed, rather than publishing the agent without it.
+        skills_field = {
+            "skill_index": build_skill_index(
+                _skill_pieces(effective_skills),
+                unavailable=[
+                    str(s["name"]) for s in effective_skills if is_unavailable(s)
+                ],
+                rooms=room_skill_pieces,
+            )
+        }
+    else:
+        # An older controller drops a skill it can't be sent, as before.
+        inline = [s for s in effective_skills if not is_unavailable(s)]
+        skills_field = {"skills": inline} if inline else {}
+    stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
+        "owner_id": row.owner_id,
         "revision": row.revision,
-        "desired_state": "stopped" if workspace_archived else row.desired_state,
+        "desired_state": "stopped" if stopped else row.desired_state,
         "definition": {
             "name": agent.name,
             "display_name": agent.display_name,
             "icon_url": agent.icon_url,
             "provider": definition["provider"],
             "model": definition.get("model"),
-            "advanced_config": definition.get("advanced_config", {}),
+            "advanced_config": advanced_config,
             "instructions": definition.get("instructions", ""),
+            **skills_field,
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
             "isolation": definition.get("isolation", "shared"),
+            **({"room_settings": room_settings} if room_settings else {}),
         },
     }
+
+
+def _without_compact_at_tokens(config: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in config.items() if key != COMPACT_AT_TOKENS_KEY}
 
 
 def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
@@ -511,17 +1049,26 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
     return wire
 
 
-def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
-    """An operation as its owner sees it in the gateway: everything, state included."""
+def operation_view(
+    operation: AgentControllerOperation, *, with_output: bool
+) -> dict[str, Any]:
+    """An operation as its owner sees it in the gateway: everything, state
+    included, but a sealed login it carries for its controller alone.
+    Without `with_output`, its result leaves out the output, as a list of
+    operations does unless asked: its outcome and error stay."""
+    result = operation.result
+    if not with_output and result is not None and "output" in result:
+        result = {key: value for key, value in result.items() if key != "output"}
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
         "agent_id": operation.agent_id,
         "kind": operation.kind,
-        "params": operation.params,
+        "params": {k: v for k, v in (operation.params or {}).items() if k != "sealed"},
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
-        "result": operation.result,
+        "result": result,
+        "progress": operation.progress,
         "created_by": operation.created_by,
         "created_at": wire_time(operation.created_at),
         "updated_at": wire_time(operation.updated_at),
@@ -575,8 +1122,37 @@ def release_for(
     controller: AgentController, release: ControllerRelease | None
 ) -> ControllerRelease | None:
     """The release this controller is told to run. None for one Switch Console
-    updates, whatever is set."""
-    return None if updated_by_console(controller) else release
+    updates, whatever is set, and for one whose reported version isn't on the
+    release's line (`release_line`): a dev build is never named a stable
+    release, nor the reverse, and a controller that reported no readable
+    version is named nothing."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    return (
+        release
+        if running is not None and running == release_line(release.version)
+        else None
+    )
+
+
+def release_withheld_view(
+    controller: AgentController, release: ControllerRelease | None
+) -> dict[str, str] | None:
+    """Why the release Switch names is not named to this controller, when the
+    line rule (`release_for`) is why: it runs a version on the other line.
+    Null otherwise, a controller Switch Console updates included."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    named = release_line(release.version)
+    if running is None or named is None or running == named:
+        return None
+    return {
+        "reason": "different_line",
+        "named": release.version,
+        "running": controller.version or "",
+    }
 
 
 def controller_release_view(
@@ -593,15 +1169,22 @@ def release_view(
     controller: AgentController, release: ControllerRelease | None
 ) -> dict[str, Any] | None:
     """Whether the controller runs the release it is told to run: the version
-    wanted, the one it last reported, and whether they are the same. Null when
-    it is told none."""
+    wanted, the one it last reported, whether they are the same, and whether
+    it runs an older one (`behind`; false for the same release or a newer one,
+    null when the two can't be ranked). Null when it is told none."""
     release = release_for(controller, release)
     if release is None:
         return None
+    order = (
+        None
+        if controller.version is None
+        else compare_release_versions(controller.version, release.version)
+    )
     return {
         "wanted": release.version,
         "running": controller.version,
         "current": controller.version == release.version,
+        "behind": None if order is None else order < 0,
     }
 
 
@@ -619,6 +1202,11 @@ def controller_view(
         "platform": controller.platform,
         "version": controller.version,
         "release": release_view(controller, release),
+        "release_withheld": release_withheld_view(controller, release),
+        "browser_sign_in": can_sign_in_through_a_browser(controller),
+        "model_logins": takes_model_logins(controller),
+        "antigravity_vertex": runs_antigravity_on_vertex(controller),
+        "can_restart": can_restart(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
         "connection": connection_view(controller, leases),
@@ -629,6 +1217,87 @@ def controller_view(
         "created_at": wire_time(controller.created_at),
         "revoked_at": wire_time_or_none(controller.revoked_at),
     }
+
+
+def can_sign_in_through_a_browser(controller: AgentController) -> bool:
+    """Whether the controller runs a browser sign-in: one that says so in its
+    status. Which providers it signs in that way is the client's list, as
+    before."""
+    return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def takes_kiro_choice(controller: AgentController) -> bool:
+    """Whether a Kiro browser sign-in on the controller takes the account to
+    sign in with: one that says so in its status."""
+    return KIRO_CHOICE_FEATURE in (controller.features or [])
+
+
+def takes_model_logins(controller: AgentController) -> bool:
+    """Whether the controller takes box model logins: one that says so in its
+    status."""
+    return MODEL_LOGINS_FEATURE in (controller.features or [])
+
+
+def runs_antigravity_on_vertex(controller: AgentController) -> bool:
+    """Whether the controller runs Antigravity on a Vertex AI login through
+    its provider gateway: one that says so in its status. Only a Switch Cloud
+    box does; elsewhere Antigravity signs in to Vertex AI itself, as it
+    always has."""
+    return ANTIGRAVITY_VERTEX_FEATURE in (controller.features or [])
+
+
+def can_restart(controller: AgentController) -> bool | None:
+    """Whether the controller restarts itself when asked: true from one that
+    lists `controller.restart`, false from one that lists
+    `controller.unsupervised`, null from one that lists neither (releases
+    older than both, whose owner may still ask)."""
+    features = controller.features or []
+    if RESTART_FEATURE in features:
+        return True
+    if UNSUPERVISED_FEATURE in features:
+        return False
+    return None
+
+
+def supports_isolated_skills(controller: AgentController | None) -> bool:
+    """Whether the controller delivers isolated multi-file skills per session
+    rather than writing into `<cwd>/.switch/skills`."""
+    return controller is not None and ISOLATED_SKILLS_FEATURE in (
+        controller.features or []
+    )
+
+
+def supports_room_skills(controller: AgentController | None) -> bool:
+    """Whether the controller puts an agent's room skills on disk for its
+    sessions in each room, from the index's `rooms` map: it reports
+    `skills.rooms`, which it sends only beside `skills.pieces`."""
+    return supports_skill_pieces(controller) and ROOM_SKILLS_FEATURE in (
+        controller.features or []  # type: ignore[union-attr]
+    )
+
+
+def supports_skill_pieces(controller: AgentController | None) -> bool:
+    """Whether the controller takes an agent's skills as an index of pieces it
+    downloads by digest (`skill_delivery.build_skill_index`), rather than
+    inline bodies in its assignment."""
+    return controller is not None and SKILL_PIECES_FEATURE in (
+        controller.features or []
+    )
+
+
+def takes_compact_at_tokens(controller: AgentController) -> bool:
+    """Whether the controller takes `compactAtTokens` in an agent's advanced
+    configuration: one that reports
+    `COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION` or newer. One that reports no
+    version, or one that can't be compared, is taken to be older: leaving the
+    setting out only loses early compaction, where sending it to a controller
+    that refuses it stops the agent."""
+    if controller.version is None:
+        return False
+    order = compare_release_versions(
+        controller.version, COMPACT_AT_TOKENS_MIN_CONTROLLER_VERSION
+    )
+    return order is not None and order >= 0
 
 
 def public_key_view(controller: AgentController) -> dict[str, str] | None:
@@ -670,10 +1339,26 @@ def managed_agent_view(
     controller: AgentController | None,
     controller_state: str | None,
     template: dict[str, Any] | None,
+    *,
+    inline_skills_bytes: int = 0,
 ) -> dict[str, Any]:
     """`template` is the template that created the agent, as its install
     records it ({id, key, revision}), or None for one no template run the
-    server vouches for created."""
+    server vouches for created. `inline_skills_bytes` is what its skills take
+    inline, for a controller that takes them only that way."""
+    status = agent_status_from(controller, agent.id)
+    built_in = definition_skills(row.definition)
+    skills_note = (
+        skill_list_note(
+            status,
+            device_skill_problems(status),
+            built_in={str(s["name"]) for s in built_in},
+            takes_pieces=supports_skill_pieces(controller),
+            inline_bytes=inline_skills_bytes + definition_skills_bytes(built_in),
+        )
+        if supports_isolated_skills(controller)
+        else None
+    )
     return {
         "agent_id": agent.id,
         "name": agent.name,
@@ -684,10 +1369,14 @@ def managed_agent_view(
         "controller_name": controller.name if controller is not None else None,
         "controller_kind": controller.kind if controller is not None else None,
         "controller_state": controller_state,
+        "controller_supports_skills": supports_isolated_skills(controller),
         "desired_state": row.desired_state,
         "revision": row.revision,
         "definition": stored_definition(row.definition),
-        "status": agent_status_from(controller, agent.id),
+        "status": status,
+        # What its device says of its skills as a whole
+        # (`skill_delivery.SkillDeviceNote`), or null.
+        "skills_note": skills_note,
         "template": template,
         "created_at": wire_time(row.created_at),
         "updated_at": wire_time(row.updated_at),

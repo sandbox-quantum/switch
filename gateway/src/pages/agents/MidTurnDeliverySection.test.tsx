@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentDetail } from "../../data/api";
+import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import MidTurnDeliverySection from "./MidTurnDeliverySection";
 
 const agent: AgentDetail = {
@@ -39,7 +39,9 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
+  suspension: null,
   can_change_manage_agents: true,
   can_widen_addressing: true,
   can_grant_services: true,
@@ -114,7 +116,7 @@ describe("MidTurnDeliverySection", () => {
     expect((toggle as HTMLInputElement).checked).toBe(false);
     expect((toggle as HTMLInputElement).disabled).toBe(true);
     expect(
-      screen.getByText(/Only the agent's owner or a workspace admin/),
+      screen.getByText(/Only the agent's owner can change this/),
     ).toBeTruthy();
   });
 
@@ -127,6 +129,25 @@ describe("MidTurnDeliverySection", () => {
       await screen.findByText(
         /Claude Code after the tool call or answer in progress/,
       ),
+    ).toBeTruthy();
+  });
+
+  it("shows the setting off and fixed for an agent whose CLI can't steer, and says why", async () => {
+    mockServer();
+    render(
+      <MidTurnDeliverySection
+        agent={{ ...agent, steers_mid_turn: false }}
+        canEdit
+        onUpdated={() => {}}
+      />,
+    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Steer into the running turn",
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect((toggle as HTMLInputElement).disabled).toBe(true);
+    expect(
+      screen.getByText(/This agent's CLI can't take a message into a running turn/),
     ).toBeTruthy();
   });
 

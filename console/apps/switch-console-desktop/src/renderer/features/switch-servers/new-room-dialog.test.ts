@@ -1,8 +1,8 @@
+import type { Participant } from '@switch-console/chat-ui/model/participant-search';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
-import type { Participant } from '@renderer/lib/components/participant-search';
 import type { RemoteBridge } from '@shared/core/switch-servers/switch-servers';
 import { MessagingAppSelector, messagingOptions, SWITCH_CONSOLE } from './messaging-app-selector';
 
@@ -20,6 +20,7 @@ const slack: RemoteBridge = {
   homeUrl: null,
   channelCreationSupported: true,
   canCreateChannels: true,
+  channelCreationBlocker: null,
 } as RemoteBridge;
 
 const helper: Participant = {
@@ -115,7 +116,6 @@ describe('ParticipantPicker', () => {
         inputId: 'participants',
         autoFocus: false,
         busy: false,
-        overlay: false,
       })
     );
     expect(html).toContain('aria-label="Remove helper"');

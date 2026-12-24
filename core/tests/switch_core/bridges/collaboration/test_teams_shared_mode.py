@@ -51,6 +51,7 @@ from switch_core.bridges.collaboration.teams.shared_app import (
     TeamsSharedApp,
     client_state_for,
 )
+from switch_core.outbound import OutboundPolicy
 
 ORG = "aaaaaaaa-0000-0000-0000-000000000001"
 OTHER_ORG = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -174,7 +175,8 @@ async def test_a_shared_bridge_has_no_credentials_of_its_own_to_verify() -> None
     """Whether the organisation approved the app is proved by the install, not
     by a secret this bridge never carries."""
     await TeamsAdapter.verify_credentials(
-        {"event_delivery": "shared", "tenant_id": ORG}
+        {"event_delivery": "shared", "tenant_id": ORG},
+        outbound_policy=OutboundPolicy.parse(""),
     )
 
 
@@ -183,6 +185,11 @@ def test_only_the_default_team_is_editable_on_a_shared_bridge() -> None:
         frozenset({"team_id"})
     )
     assert TeamsAdapter.editable_config_keys({"event_delivery": "own_listener"}) is None
+
+
+def test_the_no_default_team_reason_names_where_to_fix_it() -> None:
+    # The dashboard puts a button of this name beside the reason.
+    assert "Manage Microsoft Teams…" in adapter_module._NO_DEFAULT_TEAM
 
 
 def test_a_connection_with_no_default_team_cannot_create_a_channel_yet() -> None:
@@ -594,6 +601,17 @@ async def test_a_deeplink_for_a_channel_with_no_known_team_is_none() -> None:
     assert await adapter.channel_deeplink(CHANNEL) is None
 
 
+async def test_a_group_chat_opens_with_no_default_team() -> None:
+    """A chat's link names no team, so a connection Switch has not put in one
+    yet still links its chat rooms."""
+    adapter = _shared_adapter()
+
+    link = await adapter.channel_deeplink("19:grp@thread.v2")
+
+    assert link is not None
+    assert link.startswith("https://teams.microsoft.com/l/chat/")
+
+
 async def test_adding_people_to_a_channel_with_no_known_team_fails_them_all() -> None:
     adapter = _shared_adapter()
     adapter._graph = _ChannelGraph(fail=False)  # type: ignore[assignment]
@@ -978,7 +996,7 @@ async def test_removing_a_shared_bridge_stops_listening_and_leaves_its_teams() -
     )
     adapter._graph = graph  # type: ignore[assignment]
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
 
     assert sorted(graph.deleted) == ["SUB-KNOWN", "SUB-UNADOPTED"]
     # Every team the app is in, including one whose join the bridge never saw.
@@ -1007,7 +1025,7 @@ async def test_removing_a_bring_your_own_bridge_leaves_the_operators_app_in_plac
     graph = _WithdrawGraph(listed=[], installations=["INST-1"])
     adapter._graph = graph  # type: ignore[assignment]
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
 
     assert graph.deleted == ["SUB-1"]
     assert graph.uninstalled == []
@@ -1024,7 +1042,7 @@ async def test_what_could_not_be_withdrawn_is_said() -> None:
     adapter._graph = _Failing(listed=[], installations=[])  # type: ignore[assignment]
 
     with pytest.raises(BridgeOperationError, match="SUB-1"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
 
 async def test_withdrawing_before_a_graph_client_ever_existed_is_a_no_op() -> None:
@@ -1033,7 +1051,7 @@ async def test_withdrawing_before_a_graph_client_ever_existed_is_a_no_op() -> No
     adapter = _shared_adapter()
     assert adapter._graph is None
 
-    await adapter.withdraw()  # must not raise
+    await adapter.withdraw([])  # must not raise
 
 
 async def test_a_withdrawal_that_cannot_even_list_subscriptions_still_says_so() -> None:
@@ -1046,7 +1064,7 @@ async def test_a_withdrawal_that_cannot_even_list_subscriptions_still_says_so() 
     adapter._graph = _Unreachable(listed=[], installations=[])  # type: ignore[assignment]
 
     with pytest.raises(BridgeOperationError, match="listing subscriptions failed"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
 
 async def test_a_team_the_app_cannot_be_removed_from_is_named_in_what_is_left_behind() -> (
@@ -1063,7 +1081,7 @@ async def test_a_team_the_app_cannot_be_removed_from_is_named_in_what_is_left_be
     )
 
     with pytest.raises(BridgeOperationError, match="the app in team team-1"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
 
 # ── From the deployment's public route ───────────────────────────────────────
@@ -1261,7 +1279,7 @@ async def test_removing_a_shared_bridge_lets_go_of_its_organisations_tokens() ->
     app.org_tokens(ORG)
     adapter._graph = _WithdrawGraph(listed=[], installations=[])  # type: ignore[assignment]
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
 
     assert ORG not in app._org_tokens
 
@@ -1369,11 +1387,13 @@ async def test_rotating_the_secret_remakes_subscriptions_made_under_the_old_one(
                     "id": "OLD-KEY",
                     "resource": f"teams/t/channels/{CHANNEL}/messages",
                     "notificationUrl": stale,
+                    "changeType": "created,updated,deleted",
                 },
                 {
                     "id": "CURRENT",
                     "resource": "teams/t/channels/19:other@thread.tacv2/messages",
                     "notificationUrl": current,
+                    "changeType": "created,updated,deleted",
                 },
             ]
 
@@ -1517,6 +1537,7 @@ class _SubscribingGraph:
                 "id": sub_id,
                 "resource": kwargs["resource"],
                 "notificationUrl": kwargs["notification_url"],
+                "changeType": "created,updated,deleted",
             }
         )
         return {"id": sub_id}
@@ -1570,6 +1591,7 @@ async def test_a_subscription_seen_once_listing_works_is_adopted_not_remade() ->
                 "id": "LIVE",
                 "resource": f"teams/team-1/channels/{CHANNEL}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -1603,7 +1625,7 @@ async def test_nothing_is_subscribed_once_the_bridge_is_withdrawing() -> None:
     adapter._adopted = True
     adapter._subscriptions = {CHANNEL: "SUB-1"}
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
     await adapter._recreate_removed_subscription("SUB-1")
     adapter._subscriptions = {}
     await adapter._ensure_channel_subscription(CHANNEL)
@@ -1620,7 +1642,7 @@ async def test_a_subscription_being_made_as_withdrawal_starts_is_deleted() -> No
 
     making = asyncio.create_task(adapter._ensure_channel_subscription(CHANNEL))
     await graph.create_started.wait()
-    withdrawing = asyncio.create_task(adapter.withdraw())
+    withdrawing = asyncio.create_task(adapter.withdraw([]))
     await asyncio.sleep(0)
     graph.let_create_finish.set()
     await making
@@ -1644,6 +1666,7 @@ async def test_a_notification_before_the_subscriptions_could_be_read_reads_them(
                 "id": "LIVE",
                 "resource": f"teams/team-1/channels/{CHANNEL}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -1754,6 +1777,7 @@ async def test_a_subscription_left_in_a_team_switch_is_out_of_is_deleted() -> No
                 "id": "LEFT",
                 "resource": f"teams/team-2/channels/{CHANNEL}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -1832,6 +1856,7 @@ async def test_leaving_the_default_team_leaves_channels_known_to_be_elsewhere() 
                 "id": "ADOPTED",
                 "resource": f"teams/team-2/channels/{adopted}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -2469,6 +2494,6 @@ async def test_one_subscription_that_cannot_be_deleted_does_not_keep_the_rest() 
     adapter._graph = graph  # type: ignore[assignment]
 
     with pytest.raises(BridgeOperationError, match="SUB-A"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
     assert graph.deleted == ["SUB-B"]

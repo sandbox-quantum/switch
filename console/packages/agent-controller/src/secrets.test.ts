@@ -1,7 +1,9 @@
 import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generateSealingKeyPair } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sealingKeys } from './sealed-logins';
 import {
   CommandFailure,
   type CommandRunner,
@@ -77,6 +79,18 @@ describe('MemorySecretStore', () => {
     expect(await store.get(CONTROLLER_CREDENTIAL)).toBe('again');
   });
 
+  it('gives the sealing keypair it was seeded with, and makes none when it was given none', async () => {
+    const keys = generateSealingKeyPair();
+    const seeded = new MemorySecretStore(
+      { [CONTROLLER_CREDENTIAL]: 'credential-placeholder', [SEALING_KEY]: JSON.stringify(keys) },
+      'handed over on stdin'
+    );
+    expect(await sealingKeys(seeded)).toEqual(keys);
+    const bare = new MemorySecretStore({ [CONTROLLER_CREDENTIAL]: 'x' }, 'handed over on stdin');
+    expect(await sealingKeys(bare)).toBeNull();
+    expect(await bare.get(SEALING_KEY)).toBeNull();
+  });
+
   it('refuses a name a file store would refuse', async () => {
     expect(() => new MemorySecretStore({ '../escape': 'x' }, 'test')).toThrow(/Invalid/);
     await expect(new MemorySecretStore({}, 'test').set('../x', 'y')).rejects.toThrow(/Invalid/);
@@ -130,6 +144,42 @@ describe('OS keychain stores', () => {
 
     await store.set(SEALING_KEY, 'b64:not-encoded-by-hand');
     expect(await store.get(SEALING_KEY)).toBe('b64:not-encoded-by-hand');
+  });
+
+  it('keeps a data directory with quotes, spaces or a newline to one security -i command', async () => {
+    const stored = new Map<string, string>();
+    const { calls, run } = runner((call) => {
+      const account = call.args[call.args.indexOf('-a') + 1];
+      if (call.args[0] === 'find-generic-password') {
+        const value = stored.get(account);
+        return value === undefined
+          ? new CommandFailure(call.file, call.args, 44, 'not found', 'exit 44')
+          : { stdout: `${value}\n` };
+      }
+      if (call.args[0] === 'delete-generic-password') {
+        stored.delete(account);
+        return { stdout: '' };
+      }
+      for (const line of (call.input ?? '').split('\n').filter(Boolean)) {
+        const words = /^add-generic-password -U -s \S+ -a "([^"]*)" -w "([^"]*)"$/.exec(line);
+        if (!words) throw new Error(`security -i would not read: ${line}`);
+        stored.set(words[1], words[2]);
+      }
+      return { stdout: '' };
+    });
+    const dataDir = `/data/it's "odd"\\dir\nadd-generic-password -U -s x -a "${SEALING_KEY}@/data" -w "taken"`;
+    const store = new KeychainSecretStore(dataDir, run);
+    await store.set(CONTROLLER_CREDENTIAL, 'swcc_secret-value');
+    expect(calls[0].input?.split('\n')).toHaveLength(2);
+    expect(stored.size).toBe(1);
+    expect(await store.get(CONTROLLER_CREDENTIAL)).toBe('swcc_secret-value');
+    expect(await store.get(SEALING_KEY)).toBeNull();
+    await store.delete(CONTROLLER_CREDENTIAL);
+    expect(stored.size).toBe(0);
+
+    const spaced = '/Users/a/Library/Application Support/Switch/agent-controller';
+    await new KeychainSecretStore(spaced, run).set(CONTROLLER_CREDENTIAL, 'swcc_other');
+    expect(calls.at(-1)?.input).toContain(`-a "${CONTROLLER_CREDENTIAL}@${spaced}"`);
   });
 
   it('reads an entry stored as plain text before values were encoded', async () => {

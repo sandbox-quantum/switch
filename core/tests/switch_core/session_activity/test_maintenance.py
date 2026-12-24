@@ -56,10 +56,10 @@ async def test_a_pass_expires_overdue_requests_and_prunes_only_when_asked(
     await _backdate(session_factory, ApprovalRequest, expires_at=past)
     await _backdate(session_factory, AgentSessionActivityItem, updated_at=past)
 
-    await maintain_once(session_factory, prune=False)
+    await maintain_once(session_factory, None, prune=False)
     [owed] = await service.undelivered_outcomes(AGENT)
     assert owed.state == "expired"
     assert len(await service.turn_items(AGENT, SESSION, "turn-1")) == 1
 
-    await maintain_once(session_factory, prune=True)
+    await maintain_once(session_factory, None, prune=True)
     assert await service.turn_items(AGENT, SESSION, "turn-1") == []

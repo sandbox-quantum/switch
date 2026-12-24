@@ -11,7 +11,7 @@ structural — an operation is reachable through both doors the moment it exists
 and neither can quietly fall behind the other.
 
 What is deliberately NOT here: media upload/download (multipart and binary, so
-HTTP semantics matter), the event stream, connection lifecycle, mediation, and
+HTTP semantics matter), the event stream, connection lifecycle and
 registration. Those are not agent tools.
 """
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 import time
 from typing import Annotated, Any
 
@@ -26,21 +27,35 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.auth import ControllerPrincipal, get_agent_from_scope
-from switch_core.bridges.agent.dependencies import get_protocol, get_session_factory
-from switch_core.bridges.agent.operations import all_operations, get_operation
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
+    switch_url_of,
+)
+from switch_core.bridges.agent.dependencies import get_protocol, get_session_factory
+from switch_core.bridges.agent.operations import all_operations, get_operation
+from switch_core.bridges.agent.operations.context import (
+    bound_rooms,
+    classify_posting_room,
+)
+from switch_core.bridges.agent.operations.workspace_invites import (
+    InvitationLimitReached,
 )
 from switch_core.bridges.agent.protocol.agent_connections import (
     MAX_ID_LENGTH,
     UnknownConnectionError,
 )
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.agent.protocol.agent_core import (
+    AgentClientNotRunning,
+    AgentCore,
+)
+from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.budgets import BudgetExceeded
 from switch_core.db.models import Agent
+from switch_core.delivery.fan_out import ReachRefused
+from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
     BRIDGE_ERRORS,
@@ -48,6 +63,7 @@ from switch_core.observability.catalogue import (
 )
 from switch_core.observability.metrics import metrics
 from switch_core.room_service import MembershipFixed
+from switch_core.transport.content import cross_room_post_content
 from switch_core.trust.client import GuardrailBlockedError
 
 logger = logging.getLogger(__name__)
@@ -72,12 +88,18 @@ def refusal_status(exc: Exception) -> int | None:
         return 404
     if isinstance(exc, BadArgumentsError):
         return 400
-    if isinstance(exc, BudgetExceeded):
+    if isinstance(exc, BudgetExceeded | SendRateLimited | InvitationLimitReached):
         return 429
+    if isinstance(exc, MessageTooLong | ReachRefused):
+        return 422
     if isinstance(exc, GuardrailBlockedError):
         return 422
     if isinstance(exc, PermissionError):
         return 403
+    if isinstance(exc, AgentClientNotRunning):
+        # Core has only just started: the agent's host sends the post again,
+        # as for any 503, rather than taking it as refused.
+        return 503
     if isinstance(exc, MembershipFixed):
         # As the room routes answer it: nothing is wrong with the request, the
         # room is a direct or group conversation.
@@ -115,6 +137,8 @@ async def call_operation(
     agent_id: str,
     connection_id: str | None,
     session: CallerSession | None,
+    client_txn_id: str | None = None,
+    switch_url: str | None = None,
 ) -> Any:
     """Run one operation on behalf of an agent.
 
@@ -159,16 +183,28 @@ async def call_operation(
     )
     started = time.perf_counter()
     with call_context(
-        CallContext(agent_id=agent_id, session_key=connection_id, session=session)
+        CallContext(
+            agent_id=agent_id,
+            session_key=connection_id,
+            session=session,
+            client_txn_id=client_txn_id,
+            switch_url=switch_url,
+        )
     ):
         try:
             result = fn(**call_args)
             if inspect.isawaitable(result):
                 result = await result
-        except Exception:
+        except Exception as exc:
             metrics().increment(
                 BRIDGE_ERRORS,
-                {"bridge": "agent", "platform": "switch", "direction": "inbound"},
+                {
+                    "bridge": "agent",
+                    "platform": "switch",
+                    "bridge_name": "switch",
+                    "direction": "inbound",
+                    "kind": classify_bridge_error(exc, None),
+                },
             )
             raise
     metrics().observe(
@@ -180,6 +216,38 @@ async def call_operation(
 
 
 # ── HTTP router ──────────────────────────────────────────────────────────────
+
+
+# The only keys an agent's host may put on a room post, and how long one
+# may be: they share Core's per-sender key with the restart line
+# (`restart:<turnId>`), which a host must never be able to claim.
+REPLY_KEY_PREFIX = "reply:"
+MAX_REPLY_KEY_LENGTH = 200
+# Plain characters only: the key goes into the sender's key column
+# and logs. A host's keys are `reply:<uuid>` and `reply:<uuid>:lost`.
+REPLY_KEY_PATTERN = re.compile(r"reply:[A-Za-z0-9:_-]+")
+
+
+def checked_reply_key(value: str | None) -> str | None:
+    """The `X-Switch-Client-Txn-Id` a call carries, refused unless it is a
+    reply key of at most `MAX_REPLY_KEY_LENGTH` characters."""
+    if value is None:
+        return None
+    if len(value) > MAX_REPLY_KEY_LENGTH or not REPLY_KEY_PATTERN.fullmatch(value):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"X-Switch-Client-Txn-Id must be {REPLY_KEY_PREFIX!r} followed by "
+                "letters, digits, ':', '_' or '-', at most "
+                f"{MAX_REPLY_KEY_LENGTH} characters"
+            ),
+        )
+    return value
+
+
+def reply_key(value: str | None) -> str | None:
+    """The host's reply key for this call's room post."""
+    return checked_reply_key(value)
 
 
 SESSION_SELECTOR_HEADERS = (
@@ -291,6 +359,65 @@ async def resolve_controller_caller(
     )
 
 
+async def media_cross_room_content(
+    *,
+    request: Request,
+    agent_id: str,
+    room_id: str,
+    protocol: AgentCore,
+    connection_id: str | None,
+    session_id: str | None,
+    host_id: str | None,
+    epoch: str | None,
+    caller_room_id: str | None,
+) -> dict[str, object] | None:
+    """Resolve the calling session on `/media` the same way `post_operation`
+    does, and return the cross-room marker when the upload is from outside
+    `room_id`. A stale or dead connection header must not refuse the upload:
+    if resolving the caller fails, post anyway without the marker."""
+    is_controller = isinstance(request.scope.get("controller"), ControllerPrincipal)
+    session_key: str | None
+    caller: CallerSession | None
+    if is_controller:
+        if caller_room_id is None:
+            # Controller agent on an older host with sessions in several rooms
+            # (unknown origin): don't mark every upload as cross-room.
+            return None
+        try:
+            session_key, caller = await resolve_controller_caller(
+                agent_id=agent_id, protocol=protocol, room_id=caller_room_id
+            )
+        except HTTPException:
+            return None
+    elif connection_id is not None or session_id is not None:
+        try:
+            session_key, caller = await resolve_caller(
+                agent_id=agent_id,
+                protocol=protocol,
+                factory=protocol.session_factory,
+                connection_id=connection_id,
+                session_id=session_id,
+                host_id=host_id,
+                epoch=epoch,
+            )
+        except HTTPException:
+            return None
+    else:
+        # No caller headers (direct REST or older Console): mark cross-room
+        # only when the agent has no live connection/session in this room.
+        await protocol.connections.refresh(agent_id)
+        if protocol.connections.live_in_room(agent_id, room_id):
+            return None
+        return cross_room_post_content(None)
+
+    with call_context(
+        CallContext(agent_id=agent_id, session_key=session_key, session=caller)
+    ):
+        connected = await bound_rooms(protocol)
+    target = classify_posting_room(room_id, connected)
+    return cross_room_post_content(target.origin_room_id) if target.cross_room else None
+
+
 router = APIRouter(prefix="/agents", tags=["operations"])
 
 
@@ -317,6 +444,7 @@ async def post_operation(
     host_id: Annotated[str | None, Header(alias="x-switch-session-host-id")] = None,
     epoch: Annotated[str | None, Header(alias="x-switch-session-epoch")] = None,
     room_id: Annotated[str | None, Header(alias="x-switch-room-id")] = None,
+    client_txn_id: Annotated[str | None, Header(alias="x-switch-client-txn-id")] = None,
 ) -> dict[str, Any]:
     """Run one operation. The body is the operation's arguments.
 
@@ -331,7 +459,12 @@ async def post_operation(
 
     A controller acting as the agent sends `X-Switch-Room-Id` instead
     (`resolve_controller_caller`).
+
+    `X-Switch-Client-Txn-Id`, when sent, is the host's key for the room post
+    this call makes (`reply:…`): asked again under it, after an answer
+    lost to a Switch restart, the post is the one already made (`reply_key`).
     """
+    key = reply_key(client_txn_id)
     caller: CallerSession | None
     session_key: str | None
     if isinstance(request.scope.get("controller"), ControllerPrincipal):
@@ -356,6 +489,8 @@ async def post_operation(
             agent_id=agent.id,
             connection_id=session_key,
             session=caller,
+            client_txn_id=key,
+            switch_url=switch_url_of(request.url.scheme, request.url.netloc),
         )
     except Exception as exc:
         status = refusal_status(exc)

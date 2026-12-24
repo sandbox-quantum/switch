@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  ManagementApiError,
-  createManagedAgent,
   enrollCommand,
-  fetchProviders,
-  managementError,
+  providerAutoModeUnreviewed,
+  providerHasAutoMode,
   providerLabel,
+  providerNewAgentAutoApprove,
   shellQuote,
 } from "./management";
+import { ManagementApiError, managementError } from "./gatewayCall";
+import { managementClient } from "./clients";
+import { servedProvider } from "../test/servedProviders";
+
 
 function respond(status: number, body: unknown) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -59,10 +62,11 @@ describe("createManagedAgent", () => {
       },
     });
     await expect(
-      createManagedAgent({
+      managementClient.createManagedAgent({
         name: "pm-agent",
         description: "Writes PRDs",
         display_name: null,
+        icon_url: null,
         controller_id: "c1",
         desired_state: "running",
         definition: {
@@ -85,6 +89,21 @@ describe("createManagedAgent", () => {
       controller_id: "c1",
       definition: { provider: "claude", auto_mode: true, auto_approve: false },
     });
+  });
+});
+
+describe("managementClient.startBrowserSignIn", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends Kiro's account choice as the body, and no body otherwise", async () => {
+    const fetch = respond(200, { operation: { id: "op-1" } });
+    expect((await managementClient.startBrowserSignIn("c-1", "claude")).id).toBe("op-1");
+    expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body).toBeUndefined();
+    await managementClient.startBrowserSignIn("c-1", "kiro", { kiro: { via: "google" } });
+    const [url, init] = fetch.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url).toContain("/controllers/c-1/provider-logins/kiro/browser");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ kiro: { via: "google" } });
   });
 });
 
@@ -113,25 +132,68 @@ describe("shellQuote", () => {
     expect(shellQuote("swce_a-b.c")).toBe("swce_a-b.c");
     expect(shellQuote("two words")).toBe("'two words'");
     expect(shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellQuote("test'; id; echo '")).toBe("'test'\\''; id; echo '\\'''");
     expect(shellQuote("")).toBe("''");
   });
 });
 
-describe("fetchProviders", () => {
+describe("managementClient.providers", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("reads the provider list the server serves", async () => {
-    const providers = [{ id: "codex", label: "Codex", advanced_fields: [] }];
+    const providers = [servedProvider("codex", "Codex")];
     const fetch = respond(200, { providers });
-    await expect(fetchProviders()).resolves.toEqual(providers);
+    await expect(managementClient.providers()).resolves.toEqual(providers);
     expect(fetch).toHaveBeenCalledWith("/gateway/management/providers", expect.anything());
   });
 });
 
 describe("providerLabel", () => {
   it("is the listed label, else the id", () => {
-    const providers = [{ id: "codex", label: "Codex", advanced_fields: [] }];
+    const providers = [servedProvider("codex", "Codex")];
     expect(providerLabel(providers, "codex")).toBe("Codex");
     expect(providerLabel(providers, "newcli")).toBe("newcli");
+  });
+});
+
+describe("each provider's auto mode, as the server serves it", () => {
+  const ids = [
+    "copilot",
+    "goose",
+    "qwen",
+    "mistral-vibe",
+    "junie",
+    "droid",
+    "pi",
+    "kiro",
+    "cline",
+    "deepseek-harness",
+    "hermes",
+  ];
+  const served = ids.map((id) => servedProvider(id, id));
+  const where = (has: (provider: (typeof served)[number]) => boolean) =>
+    served.filter(has).map((provider) => provider.id);
+
+  it("offers auto mode only where the provider has a review of its own", () => {
+    expect(where(providerHasAutoMode)).toEqual(["copilot", "goose", "qwen", "mistral-vibe", "junie", "droid"]);
+  });
+
+  it("starts a new agent asking where auto mode can run a risky command unasked", () => {
+    expect(where(providerAutoModeUnreviewed)).toEqual(["copilot", "droid"]);
+  });
+
+  it("never starts a new agent of these with bypass on", () => {
+    expect(where((provider) => providerNewAgentAutoApprove(provider))).toEqual([]);
+    expect(providerNewAgentAutoApprove(servedProvider("cursor", "Cursor CLI"))).toBe(true);
+  });
+
+  it("starts a new Pi agent on a Switch Cloud machine with bypass on, and nowhere else", () => {
+    expect(where((provider) => providerNewAgentAutoApprove(provider, true))).toEqual(["pi"]);
+    expect(providerNewAgentAutoApprove(servedProvider("pi", "Pi"))).toBe(false);
+    expect(providerNewAgentAutoApprove(servedProvider("pi", "Pi"), true)).toBe(true);
+    expect(providerNewAgentAutoApprove(servedProvider("cursor", "Cursor CLI"), true)).toBe(true);
+    // A server older than the field: off.
+    const { new_agent_auto_approve_on_cloud: _, ...older } = servedProvider("pi", "Pi");
+    expect(providerNewAgentAutoApprove(older, true)).toBe(false);
   });
 });

@@ -13,10 +13,57 @@ export const PI_SESSION_ENV = 'SWITCH_PI_SESSION';
 export const PI_SESSION_KEY = 'switch.pi.session';
 
 /**
+ * The variables naming another endpoint for Pi's built-in providers, by Pi's
+ * provider id, as each provider's SDK takes a base URL: a `model-key` login's
+ * `baseUrl` (Anthropic and OpenAI), or a Switch Cloud box's provider gateway
+ * (every model provider the box fronts for Pi). Pi reads none of its own from
+ * the environment (only its `models.json`), so the Switch extension registers
+ * each as the provider's `baseUrl`, keeping its models and its own auth.
+ */
+export const PI_BASE_URL_ENV = {
+  anthropic: 'SWITCH_PI_ANTHROPIC_BASE_URL',
+  openai: 'SWITCH_PI_OPENAI_BASE_URL',
+  google: 'SWITCH_PI_GOOGLE_BASE_URL',
+  'google-vertex': 'SWITCH_PI_GOOGLE_VERTEX_BASE_URL',
+  'amazon-bedrock': 'SWITCH_PI_AMAZON_BEDROCK_BASE_URL',
+  xai: 'SWITCH_PI_XAI_BASE_URL',
+  openrouter: 'SWITCH_PI_OPENROUTER_BASE_URL',
+  groq: 'SWITCH_PI_GROQ_BASE_URL',
+  'opencode-go': 'SWITCH_PI_OPENCODE_GO_BASE_URL',
+} as const;
+
+/**
+ * The variable naming the model of an OpenAI-compatible endpoint a login
+ * names (a `model-key` login's `baseUrl` and `model`, for OpenAI). Pi's own
+ * OpenAI provider speaks the Responses API and knows only OpenAI's models, so
+ * the Switch extension registers this model on the endpoint instead, over
+ * Chat Completions (`openai-completions`), which such endpoints serve.
+ */
+export const PI_OPENAI_COMPATIBLE_MODEL_ENV = 'SWITCH_PI_OPENAI_COMPATIBLE_MODEL';
+
+/**
+ * The base URL of Pi's ChatGPT provider (`openai-codex`) on a Switch Cloud
+ * box: the provider gateway's ChatGPT backend, with the agent's gateway token
+ * in its path (`<gateway>/t/<token>/backend-api`). Pi reads the ChatGPT
+ * account from the token it sends, which must be a JWT, so the Switch
+ * extension registers the provider at this base URL with a placeholder token
+ * as its key: unsigned, and naming no real account
+ * (`PI_CHATGPT_PLACEHOLDER_ACCOUNT`). The gateway finds the agent by the
+ * token in the path and sends the real sign-in in its place. Checked with
+ * Pi 1.8.0.
+ */
+export const PI_CHATGPT_BASE_URL_ENV = 'SWITCH_PI_OPENAI_CODEX_BASE_URL';
+
+/** The placeholder ChatGPT account Pi is given on a box: no account of anyone's. */
+export const PI_CHATGPT_PLACEHOLDER_ACCOUNT = 'switch-gateway';
+
+/**
  * The Pi extension every Switch session loads with `-e`, as ESM source. It
- * registers the session's MCP servers and asks the adapter about every tool
- * call through an extension dialog, which RPC mode forwards as an
- * `extension_ui_request`. Anything but a yes blocks the call: a dismissed
+ * registers the session's MCP servers, points Pi's providers at the
+ * endpoints a login names (`PI_BASE_URL_ENV`), registering the model of an
+ * OpenAI-compatible one (`PI_OPENAI_COMPATIBLE_MODEL_ENV`), and asks the
+ * adapter about every tool call through an extension dialog, which RPC mode
+ * forwards as an `extension_ui_request`. Anything but a yes blocks the call: a dismissed
  * dialog, an aborted turn (the dialog is tied to the turn's signal) and a
  * handler that throws all do. When the session file cannot be read the
  * extension fails to load, and Pi refuses to start.
@@ -38,12 +85,45 @@ function readSession() {
   return session;
 }
 
+function chatgptPlaceholder() {
+  const part = (value) => btoa(JSON.stringify(value)).replace(/=+$/, '');
+  const claims = { 'https://api.openai.com/auth': { chatgpt_account_id: '${PI_CHATGPT_PLACEHOLDER_ACCOUNT}' } };
+  return [part({ alg: 'none', typ: 'JWT' }), part(claims), 'switch'].join('.');
+}
+
 export default function switchSession(pi) {
   if (typeof pi.registerMcpServer !== 'function')
     throw new Error('Switch needs a Pi that can register MCP servers (0.99 or later).');
   globalThis[SESSION] ??= readSession();
   const { mcpServers } = globalThis[SESSION];
   for (const [name, config] of Object.entries(mcpServers)) pi.registerMcpServer(name, config);
+  const compatible = process.env.${PI_OPENAI_COMPATIBLE_MODEL_ENV};
+  for (const [provider, name] of Object.entries(${JSON.stringify(PI_BASE_URL_ENV)})) {
+    const baseUrl = process.env[name];
+    if (!baseUrl) continue;
+    pi.registerProvider(
+      provider,
+      provider === 'openai' && compatible
+        ? {
+            baseUrl,
+            api: 'openai-completions',
+            models: [
+              {
+                id: compatible,
+                name: compatible,
+                reasoning: false,
+                input: ['text'],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 128000,
+                maxTokens: 16384,
+              },
+            ],
+          }
+        : { baseUrl }
+    );
+  }
+  const chatgpt = process.env.${PI_CHATGPT_BASE_URL_ENV};
+  if (chatgpt) pi.registerProvider('openai-codex', { baseUrl: chatgpt, apiKey: chatgptPlaceholder() });
   pi.on('tool_call', async (event, ctx) => {
     const call = { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
     const allowed = await ctx.ui.confirm('${PI_TOOL_CALL_DIALOG}', JSON.stringify(call), {
@@ -110,6 +190,14 @@ export function piMcpToolPrefix(server: string): string {
   return `mcp__${server.replaceAll('-', '_')}__`;
 }
 
+/** Pi's agent directory under `env`: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. */
+export function piAgentDir(env: Record<string, string>): string {
+  return (
+    env.PI_CODING_AGENT_DIR?.replace(/^~(?=$|[/\\])/, env.HOME || homedir()) ||
+    join(env.HOME || homedir(), '.pi', 'agent')
+  );
+}
+
 /**
  * Refuses a session whose MCP server the user's own Pi configuration would
  * replace or pass for: a server in `mcp.json` takes precedence over one an
@@ -122,9 +210,7 @@ export async function assertNoShadowingServers(
   cwd: string,
   env: Record<string, string>
 ): Promise<void> {
-  const agentDir =
-    env.PI_CODING_AGENT_DIR?.replace(/^~(?=$|[/\\])/, env.HOME || homedir()) ||
-    join(env.HOME || homedir(), '.pi', 'agent');
+  const agentDir = piAgentDir(env);
   for (const file of [join(agentDir, 'mcp.json'), join(cwd, '.pi', 'mcp.json')]) {
     let text: string;
     try {

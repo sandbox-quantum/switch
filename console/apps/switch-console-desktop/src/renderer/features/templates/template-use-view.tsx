@@ -1,3 +1,10 @@
+import {
+  ownerAndMyAgentsPolicy,
+  ownerOnlyPolicy,
+} from '@switch-console/chat-ui/model/owner-policy';
+import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Loader2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
@@ -48,12 +55,8 @@ import {
   useWorkspaceAgents,
   workspaceAgentsQueryKey,
 } from '@renderer/lib/stores/use-workspace-agents';
-import { Alert, AlertDescription } from '@renderer/lib/ui/alert';
-import { Button } from '@renderer/lib/ui/button';
-import { Switch } from '@renderer/lib/ui/switch';
 import { cn } from '@renderer/utils/utils';
 import { AGENT_NAME_PATTERN, slugifyAgentNamePart } from '@shared/core/agents/agent-slug';
-import { newAgentPermissions } from '@shared/core/agents/agents';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
@@ -62,9 +65,9 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
-import { ownerAndMyAgentsPolicy, ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
 import { CollapsibleInput } from './use/collapsible-input';
 import {
   type AgentSlot,
@@ -72,6 +75,7 @@ import {
   newSlot,
   ResolvedDocument,
   RoomCard,
+  type SlotRuntime,
   type SlotStatus,
 } from './use/creates-rail';
 import { CreatingScreen } from './use/creating-screen';
@@ -87,6 +91,7 @@ import {
   shownDirectory,
 } from './use/managed-run';
 import { ParamField } from './use/param-field';
+import { createRisks, useRiskyCreateConfirm } from './use/risky-create-confirm';
 import { RoomChoiceField } from './use/room-pick-field';
 import { LOCAL_RUN_LOCATION, runLocationLabel, useAllowedHosts } from './use/run-location-select';
 import {
@@ -126,12 +131,44 @@ function useViewParams(): Params {
   return useParams('templateUse').params as Params;
 }
 
+/** Where a template on the Use page comes from: anyone in a workspace can write one. */
+type TemplateAuthor =
+  | { kind: 'official' }
+  | { kind: 'workspace'; creator: string }
+  | { kind: 'document'; sourceName: string | null };
+
+function authorLine(author: TemplateAuthor): string {
+  switch (author.kind) {
+    case 'official':
+      return 'Official template, comes with Switch';
+    case 'workspace':
+      return `Workspace template by ${author.creator}`;
+    case 'document':
+      return author.sourceName
+        ? `From a document you opened: ${author.sourceName}`
+        : 'From a document you opened';
+  }
+}
+
+/** Who set up what a run creates, for the confirmation before a risky one. */
+function authorName(author: TemplateAuthor): string {
+  switch (author.kind) {
+    case 'official':
+      return 'Switch';
+    case 'workspace':
+      return author.creator;
+    case 'document':
+      return 'Whoever wrote this document';
+  }
+}
+
 /** A template loaded for the Use page: its document, its origin, and everything parsed from it. */
 type UsePageTemplate = {
   name: string;
   yamlText: string;
   instructions: string | null;
   origin: AgentTemplateOrigin | null;
+  author: TemplateAuthor;
   kind: TemplateKind;
   agents: ParsedAgentEntry[];
   /** True for the singular `agent:` form, whose room refers to the agent as `{agent}`. */
@@ -156,6 +193,7 @@ async function loadUsePageTemplate(workspaceId: string, params: Params): Promise
   // A document from the server has its instructions written in.
   const instructions: string | null = null;
   let origin: AgentTemplateOrigin | null = null;
+  let author: TemplateAuthor;
   if (params.templateId) {
     const detail = await rpc.workspaces.getTemplateDetail({
       workspaceId,
@@ -163,6 +201,9 @@ async function loadUsePageTemplate(workspaceId: string, params: Params): Promise
     });
     name = detail.name;
     yamlText = detail.definition;
+    author = detail.official
+      ? { kind: 'official' }
+      : { kind: 'workspace', creator: detail.creator };
     const serverId = workspacesStore.serverIdFor(workspaceId);
     origin = {
       id: detail.id,
@@ -174,6 +215,7 @@ async function loadUsePageTemplate(workspaceId: string, params: Params): Promise
   } else if (params.yamlText) {
     name = params.sourceName?.replace(/(\.template)?\.ya?ml$/i, '') ?? 'Pasted template';
     yamlText = params.yamlText;
+    author = { kind: 'document', sourceName: params.sourceName ?? null };
   } else {
     throw new Error('Nothing to use: no template was given.');
   }
@@ -193,6 +235,7 @@ async function loadUsePageTemplate(workspaceId: string, params: Params): Promise
       yamlText,
       instructions,
       origin,
+      author,
       kind,
       agents,
       singular: false,
@@ -240,6 +283,7 @@ async function loadUsePageTemplate(workspaceId: string, params: Params): Promise
     yamlText,
     instructions,
     origin,
+    author,
     kind,
     agents,
     singular,
@@ -332,6 +376,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   const [editedAgents, setEditedAgents] = useState<string[]>([]);
   const [editedUsers, setEditedUsers] = useState<string[]>([]);
   const [phase, setPhase] = useState<'form' | 'creating' | 'done' | 'failed'>('form');
+  const riskyCreate = useRiskyCreateConfirm();
   const [doneDetail, setDoneDetail] = useState<string | null>(null);
   // What the server returned for the room, kept so that a step failing after
   // it does not make Retry create the room a second time.
@@ -544,6 +589,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           showModal('claimIdentityModal', {
             workspaceId,
             bridgeId: templateBridge.id,
+            offerBuddy: true,
             onSuccess: () => refreshIdentities(),
           })
       : null;
@@ -1169,6 +1215,20 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         createdSwitchAgentId: agent.agentId,
       });
       created.push({ slotIndex: match.i, name: agent.name, switchAgentId: agent.agentId });
+      if (serverFlags.local_apps && match.slot.entry.localApps.length > 0) {
+        await rpc.localApps
+          .configureAgentLocalApps({
+            agentId: agent.agentId,
+            entries: match.slot.entry.localApps.map((e) => ({ app: e.app })),
+          })
+          .catch((error: unknown) => {
+            toast({
+              title: `Could not configure local apps for ${agent.name}`,
+              description: failureText(error, 'Configure local apps in Settings → Local apps.'),
+              variant: 'destructive',
+            });
+          });
+      }
     }
     const deaf = result.createdAgents.filter((a) => !a.listening).map((a) => a.name);
     if (deaf.length > 0 && result.room)
@@ -1314,13 +1374,28 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     }
     for (const agent of result.createdAgents) {
       const match = pending.find(({ setup }) => setup.name === agent.name);
-      if (match)
+      if (match) {
         setSlot(match.i, {
           status: 'created',
           step: null,
           createdName: agent.name,
           createdSwitchAgentId: agent.agentId,
         });
+        if (serverFlags.local_apps && match.slot.entry.localApps.length > 0) {
+          await rpc.localApps
+            .configureAgentLocalApps({
+              agentId: agent.agentId,
+              entries: match.slot.entry.localApps.map((e) => ({ app: e.app })),
+            })
+            .catch((error: unknown) => {
+              toast({
+                title: `Could not configure local apps for ${agent.name}`,
+                description: failureText(error, 'Configure local apps in Settings → Local apps.'),
+                variant: 'destructive',
+              });
+            });
+        }
+      }
     }
     await agentsStore.load().catch(() => {});
     await queryClient
@@ -1397,7 +1472,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                 ? setup.displayName.trim()
                 : null,
             iconUrl: null,
-            ...newAgentPermissions(providerId),
+            ...consoleRunPermissions(providerId),
             instructions: slot.entry.instructions,
             definitionAttributes: {},
             providerConfig: null,
@@ -1415,6 +1490,12 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           // Record the created agent before setting its policy, so a retry after a
           // policy failure does not create a second agent.
           setSlot(i, { createdName: result.agent.name, createdSwitchAgentId: switchAgentId });
+        }
+        if (serverFlags.local_apps && switchAgentId && slot.entry.localApps.length > 0) {
+          await rpc.localApps.configureAgentLocalApps({
+            agentId: switchAgentId,
+            entries: slot.entry.localApps.map((e) => ({ app: e.app })),
+          });
         }
         // A new agent answers its owner and the owner's agents by default. The
         // template's `anyone` must be written as the open policy, and `owner` as
@@ -1597,6 +1678,67 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     });
     return out;
   }, [slots, setups]);
+
+  /** A room an `anyone_in` names by its key, by the name it will have. */
+  const roomNameOf = (key: string): string => {
+    const room = (parsed?.rooms ?? []).find((r) => r.key === key);
+    return room?.name ? interpolate(room.name, railValues) : key;
+  };
+
+  /** What a new agent runs with, for its preview card and the risks asked about before Create. Null for an existing agent. */
+  const runtimeFor = (slot: AgentSlot, setup: SlotSetup): SlotRuntime | null => {
+    if (setup.existing !== null) return null;
+    const { bypass, reach } = permissionsOnCreate(
+      slot.entry,
+      values,
+      isV2 ? 'document' : management ? 'managed' : 'console',
+      setup.provider
+    );
+    const permissions = {
+      bypass,
+      reach: reach.kind === 'rooms' ? { ...reach, rooms: reach.rooms.map(roomNameOf) } : reach,
+      instructions: interpolate(slot.entry.instructions, { ...values, agent: setup.name }),
+    };
+    return management
+      ? {
+          provider: setup.provider ? (providerDisplayName(setup.provider) ?? setup.provider) : null,
+          location: setup.machine
+            ? setup.machine.state === 'online'
+              ? machineLabel(setup.machine)
+              : `${machineLabel(setup.machine)} (${setup.machine.state})`
+            : (setup.machineText ?? null),
+          directory:
+            setup.managedDirectory === ''
+              ? null
+              : shownDirectory(setup.managedDirectory, setup.machine),
+          model: slot.entry.model ? interpolate(slot.entry.model, values) : null,
+          connections: connectionStates(setup.connections, connectionsQuery.data ?? null),
+          managed: true,
+          ...permissions,
+        }
+      : {
+          provider: setup.provider ? (providerDisplayName(setup.provider) ?? setup.provider) : null,
+          location: setup.location === null ? null : runLocationLabel(setup.location, allowedHosts),
+          directory:
+            setup.directory === ''
+              ? null
+              : setup.directory.replace(/^\/(?:Users|home)\/[^/]+/, '~'),
+          model: null,
+          connections: [],
+          managed: false,
+          ...permissions,
+        };
+  };
+
+  // The agents still to be created that would run commands unasked or answer anyone.
+  const risks = createRisks(
+    slots.flatMap((slot, i) => {
+      const setup = setups[i];
+      if (!setup?.on || slot.status === 'created') return [];
+      const runtime = runtimeFor(slot, setup);
+      return runtime ? [{ name: slot.createdName ?? setup.name, runtime }] : [];
+    })
+  );
 
   // ── Render ──────────────────────────────────────────────────────────────
   // A run refused whole kept nothing: the next Create is a fresh run, not a retry.
@@ -1969,7 +2111,15 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
             </Button>
             <Button
               size="sm"
-              onClick={() => void createAll()}
+              onClick={() =>
+                riskyCreate.request(
+                  risks,
+                  loaded ? authorName(loaded.author) : 'The template',
+                  () => {
+                    void createAll();
+                  }
+                )
+              }
               disabled={blockedReason !== null || phase !== 'form'}
               title={blockedReason ?? undefined}
             >
@@ -2082,6 +2232,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                     Preview
                   </span>
                   <span className="text-[13px] font-semibold">What this will create</span>
+                  <span className="text-xs text-foreground-muted">{authorLine(loaded.author)}</span>
                 </span>
               </div>
               <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-5 py-4">
@@ -2094,49 +2245,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                         key={i}
                         slot={slot}
                         wantedName={setup.name}
-                        runtime={
-                          setup.existing !== null
-                            ? null
-                            : management
-                              ? {
-                                  provider: setup.provider
-                                    ? (providerDisplayName(setup.provider) ?? setup.provider)
-                                    : null,
-                                  location: setup.machine
-                                    ? setup.machine.state === 'online'
-                                      ? machineLabel(setup.machine)
-                                      : `${machineLabel(setup.machine)} (${setup.machine.state})`
-                                    : (setup.machineText ?? null),
-                                  directory:
-                                    setup.managedDirectory === ''
-                                      ? null
-                                      : shownDirectory(setup.managedDirectory, setup.machine),
-                                  model: slot.entry.model
-                                    ? interpolate(slot.entry.model, values)
-                                    : null,
-                                  connections: connectionStates(
-                                    setup.connections,
-                                    connectionsQuery.data ?? null
-                                  ),
-                                  managed: true,
-                                }
-                              : {
-                                  provider: setup.provider
-                                    ? (providerDisplayName(setup.provider) ?? setup.provider)
-                                    : null,
-                                  location:
-                                    setup.location === null
-                                      ? null
-                                      : runLocationLabel(setup.location, allowedHosts),
-                                  directory:
-                                    setup.directory === ''
-                                      ? null
-                                      : setup.directory.replace(/^\/(?:Users|home)\/[^/]+/, '~'),
-                                  model: null,
-                                  connections: [],
-                                  managed: false,
-                                }
-                        }
+                        runtime={runtimeFor(slot, setup)}
                         onChange={(next) =>
                           setSlots((prev) => prev.map((s, j) => (j === i ? next : s)))
                         }
@@ -2188,6 +2297,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           </div>
         </>
       )}
+      {riskyCreate.dialog}
     </div>
   );
 });

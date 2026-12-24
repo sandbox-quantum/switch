@@ -38,6 +38,13 @@ export type TemplateConnection = {
   repos: string[];
 };
 
+/** A local creative/dev app (e.g. Blender, Unreal) a template binds an agent to. */
+export type TemplateLocalApp = {
+  app: 'blender' | 'unreal';
+  /** Always empty: templates cannot grant local app approval modes; users configure them in Settings → Local apps. */
+  autoApprove: ('read' | 'visual' | 'scene_edit' | 'file_io' | 'destructive' | 'exec_code')[];
+};
+
 export type ParsedAgentEntry = {
   /** The name as written in the template, with any `{param}` still unfilled. */
   name: string | null;
@@ -49,8 +56,8 @@ export type ParsedAgentEntry = {
   sources: AgentTemplateSource[];
   addressing: AgentTemplateAddressing | null;
   /**
-   * Which coding agent runs it. Either a provider id (`claude`, `codex`,
-   * `opencode`, `antigravity`, `cursor`, `deepseek-harness`, `pi`, `copilot`, `junie`) or a `{param}` whose value is one.
+   * Which coding agent runs it. Either a provider id (one the provider
+   * registry names, such as `claude` or `codex`) or a `{param}` whose value is one.
    * Null when the template has no `provider` field.
    */
   provider: string | null;
@@ -71,8 +78,17 @@ export type ParsedAgentEntry = {
   autoMode: boolean | string | null;
   /** Run tools without asking: `true`, `false`, or a `{param}`; null for false. */
   autoApprove: boolean | string | null;
+  /**
+   * `auto_approve` and `addressing` exactly as written, undefined when absent.
+   * Version 2 lets either be a list of `if:` cases, and `addressing` be
+   * `{anyone_in: [rooms]}`, which the fields above do not hold; the Use page
+   * works out from these what a run will give the agent.
+   */
+  permissionsAsWritten: { autoApprove: unknown; addressing: unknown };
   /** The deployer's connections it is granted, as written. */
   connections: TemplateConnection[];
+  /** Local desktop apps (e.g. Blender, Unreal) bound via Switch Console's Local Tool Broker. */
+  localApps: TemplateLocalApp[];
   /** Its working directory, or a `{param}`. Null when the template has no `directory` field. */
   directory: string | null;
   /** Rooms the agent is added to once it exists, by name or `{param}`. */
@@ -266,7 +282,9 @@ export function parseTemplateAgents(
         typeof agent.auto_approve === 'boolean'
           ? agent.auto_approve
           : optionalString(agent.auto_approve),
+      permissionsAsWritten: { autoApprove: agent.auto_approve, addressing: agent.addressing },
       connections: parseConnections(agent.connections, warnings, label),
+      localApps: parseLocalApps(agent.local_apps, warnings, label),
       directory: optionalString(agent.directory),
       join: Array.isArray(agent.join)
         ? agent.join.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
@@ -354,6 +372,43 @@ function parseConnections(raw: unknown, warnings: string[], label: string): Temp
       access: access === 'read' || access === 'write' ? access : null,
       repos,
     });
+  }
+  return out;
+}
+
+const LOCAL_APP_VALUES: ReadonlySet<string> = new Set(['blender', 'unreal']);
+
+function parseLocalApps(raw: unknown, warnings: string[], label: string): TemplateLocalApp[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    warnings.push(`${label}: \`local_apps:\` must be a list of local apps (e.g. blender, unreal).`);
+    return [];
+  }
+  const out: TemplateLocalApp[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      const app = item.trim().toLowerCase();
+      if (!LOCAL_APP_VALUES.has(app)) {
+        warnings.push(`${label}: unknown local app '${item.trim()}' (expected blender or unreal).`);
+        continue;
+      }
+      out.push({ app: app as TemplateLocalApp['app'], autoApprove: [] });
+      continue;
+    }
+    const record = asRecord(item);
+    const appRaw = optionalString(record?.app)?.toLowerCase() ?? null;
+    if (!record || !appRaw || !LOCAL_APP_VALUES.has(appRaw)) {
+      warnings.push(
+        `${label}: each local_apps entry must be a supported app name (blender, unreal) or {app}.`
+      );
+      continue;
+    }
+    if (record.auto_approve !== undefined && record.auto_approve !== null) {
+      warnings.push(
+        `${label}: ${appRaw} specifies auto_approve, which templates cannot set; configure local app approval policy in Settings → Local apps.`
+      );
+    }
+    out.push({ app: appRaw as TemplateLocalApp['app'], autoApprove: [] });
   }
   return out;
 }

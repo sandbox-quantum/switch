@@ -20,7 +20,13 @@ request it must refuse, and reads which refusal it chose.
   redirect URI is not registered. What the vendor does not show this way
   (Google and Airtable compare the redirect URI only with a real code, and
   Airtable says nothing of whether the integration is published) is the
-  entry's `unchecked`, said with the result.
+  entry's `unchecked`, said with the result. An entry naming an
+  `introspection_url` is asked there instead, about a made-up token, for a
+  vendor whose token endpoint answers every made-up code the same whatever
+  the client (Salesforce's `unknown_error`): an inactive token or
+  `unsupported_token_type` means the client is right, `invalid_client` that
+  it is not. That way does not see the redirect URI, so the entry's
+  `unchecked` says to confirm it.
 
 What a check cannot prove (whether each installation of a GitHub App has
 accepted its current permissions, a Google app's user type, which APIs are
@@ -36,6 +42,7 @@ import httpx
 
 from switch_core.connections.adapters import ServiceAdapterError
 from switch_core.connections.adapters.github import (
+    level_optional_permissions,
     level_permissions,
     permission_name,
     permission_rank,
@@ -50,6 +57,7 @@ from switch_core.connections.adapters.oauth import (
 from switch_core.connections.app_credentials import AppSpec, AppValues
 from switch_core.connections.loader import (
     AccessLevel,
+    ChoicesError,
     ConnectionDefinition,
     OAuthClient,
 )
@@ -62,7 +70,7 @@ PLACEHOLDER_CODE = "switch-connector-app-check"
 # Airtable asks for a verifier before it looks at the client.
 PLACEHOLDER_VERIFIER = "switch-connector-app-check-" + "0" * 32
 
-Field = Literal["client_id", "client_secret", "private_key"]
+Field = Literal["client_id", "client_secret", "private_key", "choices"]
 
 # The two levels the catalog asks of a GitHub App permission, as the App's
 # settings page words them.
@@ -135,6 +143,22 @@ def github_permissions_needed(
     return needed
 
 
+def github_optional_permissions(
+    definition: ConnectionDefinition,
+) -> dict[str, AccessLevel]:
+    """The most each optional App permission is asked for across the
+    catalog's access levels: what the App should have for tokens to get it
+    where an installation accepted it. Without it the App still serves every
+    grant, with less."""
+    wanted: dict[str, AccessLevel] = {}
+    for access in ("read", "write"):
+        for name, level in level_optional_permissions(definition, access).items():
+            held = wanted.get(name)
+            if held is None or permission_rank(level) > permission_rank(held):
+                wanted[name] = level
+    return wanted
+
+
 def github_permissions(answer: dict[str, Any]) -> dict[str, str]:
     """The App's permissions as `GET /app` answered them, each a level."""
     granted = answer.get("permissions")
@@ -164,6 +188,11 @@ def _shortfall(
     )
 
 
+def _add_or_change(short: list[str], has: dict[str, str]) -> str:
+    verb = "Add" if all(has.get(name) is None for name in short) else "Change"
+    return f"{verb} {'it' if len(short) == 1 else 'them'}"
+
+
 def _how_to_change(lead: str) -> str:
     return (
         f"{lead} in the App's settings, under Permissions & events; every "
@@ -178,8 +207,28 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
     saying so."""
     read = level_permissions(definition, "read")
     write = level_permissions(definition, "write")
+    optional = github_optional_permissions(definition)
     short_read = permissions_short(read, has)
     short_write = permissions_short(write, has)
+    short_optional = permissions_short(optional, has)
+    # Optional permissions never fail the check: without them tokens are
+    # made with less, and agents say what they cannot reach.
+    lesser = (
+        " Agents also use, where an installation accepted it: "
+        + "; ".join(
+            f"{permission_name(name)} needs {GITHUB_LEVEL_WORDS[optional[name]]}, "
+            + (
+                "and it has no access; until the App has it, agents work without it"
+                if has.get(name) is None
+                else f"and it has {_held(has.get(name))}; until the App has more, "
+                "agents get no more than that"
+            )
+            for name in short_optional
+        )
+        + "."
+        if short_optional
+        else ""
+    )
     if short_read:
         also = (
             f" For agents to write as well: {_shortfall(short_write, write, has)}."
@@ -190,7 +239,7 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
             "permissions",
             False,
             "The App lacks repository permissions agents need to read: "
-            f"{_shortfall(short_read, read, has)}.{also} "
+            f"{_shortfall(short_read, read, has)}.{also}{lesser} "
             + _how_to_change("Change them"),
             None,
             None,
@@ -201,7 +250,7 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
             True,
             "The App has the repository permissions agents need to read, but not "
             f"to write: {_shortfall(short_write, write, has)}. Agents can only "
-            "read through it, and a write grant is refused. "
+            f"read through it, and a write grant is refused.{lesser} "
             + _how_to_change("To let them write, change them"),
             None,
             None,
@@ -210,10 +259,24 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
         f"{permission_name(name)} ({GITHUB_LEVEL_WORDS[wanted]})"
         for name, wanted in github_permissions_needed(definition).items()
     )
+    if short_optional:
+        return Check(
+            "permissions",
+            True,
+            f"The App has the repository permissions agents are granted: {listed}."
+            f"{lesser} " + _how_to_change(_add_or_change(short_optional, has)),
+            None,
+            None,
+        )
+    extra = ", ".join(
+        f"{permission_name(name)} ({GITHUB_LEVEL_WORDS[wanted]})"
+        for name, wanted in optional.items()
+    )
     return Check(
         "permissions",
         True,
-        f"The App has the repository permissions agents are granted: {listed}.",
+        f"The App has the repository permissions agents are granted: {listed}"
+        + (f", and {extra} where an installation accepted it." if extra else "."),
         None,
         None,
     )
@@ -334,10 +397,12 @@ async def check_github_app(
 
 
 def _checked_only_at(oauth: OAuthClient, choices: dict[str, str]) -> str | None:
-    """Where a check that passed asked, for an entry with choices."""
-    if not choices:
+    """Where a check that passed asked, for an entry with choices to pick
+    from; the app's pinned ones are the only ones it is used at."""
+    listed = [field for field in oauth.choices if field.pattern is None]
+    if not listed:
         return None
-    asked = ", ".join(f"{field.label} {choices[field.name]}" for field in oauth.choices)
+    asked = ", ".join(f"{field.label} {choices[field.name]}" for field in listed)
     return f"Checked at {asked} only: confirm the client works at the others."
 
 
@@ -350,37 +415,70 @@ async def check_oauth_client(
     name = definition.name
     oauth = definition.auth.oauth
     assert oauth is not None
+    pins = values.settings.get("choices", {})
+    try:
+        if not isinstance(pins, dict):
+            raise ChoicesError(
+                f"{name}'s saved settings are not in the form Switch uses."
+            )
+        pinned = definition.checked_pins(pins)
+    except ChoicesError as refused:
+        return CheckResult(
+            [Check("choices", False, str(refused), "choices", None)], settings={}
+        )
+    # Kept with the app: the account it was made in, which its people sign in to.
+    kept: dict[str, Any] = {"choices": pinned} if pinned else {}
     client = OAuthClientCredentials(
-        values.client_id, values.secrets["client_secret"], authentication=None
+        values.client_id,
+        values.secrets["client_secret"],
+        authentication=None,
+        pinned_choices=pinned,
     )
-    # Asked at the first of each choice's list: the vendor at every one would
-    # be a request per site.
-    choices = oauth.first_choices()
+    # Asked at the first of each listed choice's list, and at the pinned
+    # ones: the vendor at every site would be a request per site.
+    choices = oauth.first_choices(pinned)
     try:
         endpoints = await OAuthAdapter(
             definition, StaticClient(client), http
         ).endpoints(choices)
     except ServiceAdapterError as refused:
         raise VendorUnreachableError(str(refused)) from None
+    # The client authenticates the way the token endpoint takes it, at the
+    # introspection endpoint too: discovery's introspection auth methods are
+    # not read.
     identifying, headers = client_fields(endpoints, client)
+    if oauth.introspection_url is None:
+        url = endpoints.token
+        probe = {
+            "grant_type": "authorization_code",
+            "code": PLACEHOLDER_CODE,
+            "code_verifier": PLACEHOLDER_VERIFIER,
+            "redirect_uri": redirect_uri,
+        }
+    else:
+        url = oauth.introspection_url
+        probe = {"token": PLACEHOLDER_CODE, "token_type_hint": "access_token"}
     response = await _send(
         http,
         name,
         http.build_request(
             "POST",
-            endpoints.token,
-            data={
-                "grant_type": "authorization_code",
-                "code": PLACEHOLDER_CODE,
-                "code_verifier": PLACEHOLDER_VERIFIER,
-                "redirect_uri": redirect_uri,
-                **identifying,
-            },
+            url,
+            data={**probe, **identifying},
             headers={"Accept": "application/json", **headers},
         ),
     )
-    error = _body(response).get("error")
-    if error == "invalid_grant":
+    body = _body(response)
+    error = body.get("error")
+    if oauth.introspection_url is None:
+        accepted = error == "invalid_grant"
+    else:
+        # RFC 7662 answers an unknown token as inactive; Salesforce answers
+        # unsupported_token_type. Either comes only once the client is taken.
+        accepted = error == "unsupported_token_type" or (
+            response.status_code == 200 and body.get("active") is False
+        )
+    if accepted:
         return CheckResult(
             [
                 Check(
@@ -396,7 +494,7 @@ async def check_oauth_client(
                     or None,
                 )
             ],
-            settings={},
+            settings=kept,
         )
     if error == "redirect_uri_mismatch":
         return CheckResult(
@@ -410,9 +508,9 @@ async def check_oauth_client(
                     None,
                 )
             ],
-            settings={},
+            settings=kept,
         )
-    if error in ("invalid_client", "unauthorized_client"):
+    if error in ("invalid_client", "invalid_client_id", "unauthorized_client"):
         return CheckResult(
             [
                 Check(
@@ -424,7 +522,7 @@ async def check_oauth_client(
                     None,
                 )
             ],
-            settings={},
+            settings=kept,
         )
     return CheckResult(
         [
@@ -437,7 +535,7 @@ async def check_oauth_client(
                 None,
             )
         ],
-        settings={},
+        settings=kept,
     )
 
 

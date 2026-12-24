@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { z } from 'zod';
+import {
+  isPieceDigest,
+  pieceDigest,
+  SKILL_PIECE_MAX_BYTES,
+  type SealedLogin,
+  type SkillPiece,
+  type SkillRef,
+} from '@switch-console/agent-providers';
+import { z } from 'zod';
 import { ConfigurationError } from './errors';
 import type { Logger } from './log';
 import {
@@ -18,9 +26,12 @@ import {
   errorEnvelopeSchema,
   type Operation,
   operationListSchema,
+  type OperationProgress,
+  operationProgressAnswerSchema,
   type OperationResult,
   operationSchema,
   type Provider,
+  keptLoginResponseSchema,
   type SealedLoginResponse,
   sealedLoginResponseSchema,
   PROTOCOL_VERSION,
@@ -87,6 +98,15 @@ export class ControllerApiError extends Error {
 
 export function isRevoked(error: unknown): boolean {
   return error instanceof ControllerApiError && error.code === 'controller_revoked';
+}
+
+/**
+ * The controller's owner is suspended. Not a revocation: its credential is
+ * kept, and Switch lets the same credential in again once the suspension is
+ * lifted, so the controller stops its agents and keeps asking, slowly.
+ */
+export function isAccountSuspended(error: unknown): boolean {
+  return error instanceof ControllerApiError && error.code === 'account_suspended';
 }
 
 /** Another instance of this controller took its stream connection over: terminal for this one. */
@@ -427,6 +447,23 @@ export class ControllerClient {
     return parsed(response, sealedLoginResponseSchema);
   }
 
+  /**
+   * Keeps a login this machine renewed (a rotated Codex ChatGPT sign-in),
+   * sealed to its own key, in place of revision `replaces`; answers its new
+   * revision. Switch refuses (409) when it holds another revision by then.
+   */
+  async replaceSealedLogin(
+    provider: Provider,
+    replaces: number,
+    sealed: SealedLogin
+  ): Promise<number> {
+    const response = await this.request(
+      `${this.controllerPath}/provider-credentials/${encodeURIComponent(provider)}`,
+      { method: 'PUT', body: { sealed, replaces } }
+    );
+    return (await parsed(response, keptLoginResponseSchema)).revision;
+  }
+
   async rotateCredential(): Promise<string> {
     const response = await this.request(`${this.controllerPath}/credential/rotate`, {
       method: 'POST',
@@ -449,12 +486,160 @@ export class ControllerClient {
     };
   }
 
+  /**
+   * One of an agent's skills as a piece, by digest (`skill_index`): refused
+   * unread when the server says it is larger than `bytes` allows, and checked
+   * against its digest. Throws `ControllerApiError` for an HTTP failure and
+   * `SkillPieceError` for a piece that isn't the one asked for.
+   */
+  async skillPiece(agentId: string, ref: SkillRef & { bytes: number }): Promise<SkillPiece> {
+    if (!isPieceDigest(ref.digest) || ref.bytes > SKILL_PIECE_MAX_BYTES)
+      throw new SkillPieceError(
+        'too_large',
+        `The skill ${ref.name} is larger than this machine takes.`
+      );
+    const response = await this.request(
+      `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/skills/${ref.digest}`,
+      { method: 'GET' }
+    );
+    // Base64 is 4/3 of the bytes; the paths and framing fit well inside the rest.
+    const most = Math.ceil(ref.bytes / 3) * 4 + 64 * 1024;
+    const tooLarge = () =>
+      new SkillPieceError('too_large', `The skill ${ref.name} is larger than its index says.`);
+    if (Number(response.headers.get('content-length') ?? '0') > most) {
+      await response.body?.cancel();
+      throw tooLarge();
+    }
+    const text = await readCapped(response, most, tooLarge);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new SkillPieceError('fetch_failed', `The skill ${ref.name} came back malformed.`);
+    }
+    const body = skillPieceResponseSchema.safeParse(parsed);
+    if (!body.success)
+      throw new SkillPieceError('fetch_failed', `The skill ${ref.name} came back malformed.`);
+    const files = new Map<string, Buffer>();
+    for (const file of body.data.files) files.set(file.path, Buffer.from(file.bytes, 'base64'));
+    const piece = { name: ref.name, digest: ref.digest, files };
+    if (pieceDigest(ref.name, files) !== ref.digest)
+      throw new SkillPieceError(
+        'fetch_failed',
+        `The skill ${ref.name} came back as something else.`
+      );
+    return piece;
+  }
+
   async putStatus(report: StatusReport): Promise<StatusResponse> {
     const response = await this.request(`${this.controllerPath}/status`, {
       method: 'PUT',
       body: report,
     });
     return parsed(response, statusResponseSchema);
+  }
+
+  /**
+   * Has Switch tell a room, as `agentId`, that a restart cut its turn off:
+   * Switch's own text, posted once per turn however often this is called.
+   * `unsupported` from a server that predates the route.
+   */
+  async restartNotice(
+    agentId: string,
+    notice: { roomId: string; threadId: string | null; turnId: string }
+  ): Promise<'posted' | 'unsupported'> {
+    try {
+      await this.request(
+        `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/restart-notice`,
+        {
+          method: 'POST',
+          body: {
+            room_id: notice.roomId,
+            ...(notice.threadId ? { thread_id: notice.threadId } : {}),
+            turn_id: notice.turnId,
+          },
+        }
+      );
+      return 'posted';
+    } catch (error) {
+      // A server from before this route answers with the framework's own
+      // refusal, which carries no Switch error envelope.
+      if (
+        error instanceof ControllerApiError &&
+        (error.status === 404 || error.status === 405) &&
+        error.code === 'unexpected_response'
+      )
+        return 'unsupported';
+      throw error;
+    }
+  }
+
+  /**
+   * Has Switch tell a room, as `agentId`, that `stopped` of its background
+   * processes were stopped when it went to rest: Switch's own text,
+   * posted once per `key` however often this is called. `unsupported` from a
+   * server that predates the route.
+   */
+  async restNotice(
+    agentId: string,
+    notice: { roomId: string; threadId: string | null; key: string; stopped: number }
+  ): Promise<'posted' | 'unsupported'> {
+    try {
+      await this.request(
+        `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/rest-notice`,
+        {
+          method: 'POST',
+          body: {
+            room_id: notice.roomId,
+            ...(notice.threadId ? { thread_id: notice.threadId } : {}),
+            key: notice.key,
+            stopped: notice.stopped,
+          },
+        }
+      );
+      return 'posted';
+    } catch (error) {
+      if (
+        error instanceof ControllerApiError &&
+        (error.status === 404 || error.status === 405) &&
+        error.code === 'unexpected_response'
+      )
+        return 'unsupported';
+      throw error;
+    }
+  }
+
+  /**
+   * Has Switch tell a room, as `agentId`, that its `!reset` could not be done:
+   * Switch's own text, posted once per command however often this is
+   * called. `unsupported` from a server that predates the route.
+   */
+  async resetRefused(
+    agentId: string,
+    notice: { roomId: string; threadId: string | null; commandId: string }
+  ): Promise<'posted' | 'unsupported'> {
+    try {
+      await this.request(
+        `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/reset-refused`,
+        {
+          method: 'POST',
+          body: {
+            room_id: notice.roomId,
+            ...(notice.threadId ? { thread_id: notice.threadId } : {}),
+            command_id: notice.commandId,
+          },
+        }
+      );
+      return 'posted';
+    } catch (error) {
+      if (
+        error instanceof ControllerApiError &&
+        (error.status === 404 || error.status === 405) &&
+        error.code === 'unexpected_response'
+      )
+        return 'unsupported';
+      throw error;
+    }
   }
 
   async pendingOperations(): Promise<Operation[]> {
@@ -472,11 +657,31 @@ export class ControllerClient {
     return parsed(response, operationSchema);
   }
 
-  async operationProgress(operationId: string, message: string): Promise<void> {
-    await this.request(`${this.base}/operations/${encodeURIComponent(operationId)}/progress`, {
-      method: 'POST',
-      body: { message },
-    });
+  /**
+   * Renews the operation's lease with a progress report. Answers the code its
+   * owner sent since the last one (a browser sign-in's), or null.
+   */
+  async operationProgress(
+    operationId: string,
+    progress: OperationProgress
+  ): Promise<{ code: string } | null> {
+    const response = await this.request(
+      `${this.base}/operations/${encodeURIComponent(operationId)}/progress`,
+      { method: 'POST', body: progress }
+    );
+    if (response.status === 204) return null;
+    return (await parsed(response, operationProgressAnswerSchema)).input;
+  }
+
+  /**
+   * Keeps the login a browser sign-in ended with, sealed to this machine's
+   * own key, as a login given to it: fetched and opened as any other.
+   */
+  async keepBrowserLogin(operationId: string, sealed: SealedLogin): Promise<void> {
+    await this.request(
+      `${this.base}/operations/${encodeURIComponent(operationId)}/provider-login`,
+      { method: 'PUT', body: { sealed } }
+    );
   }
 
   async operationResult(operationId: string, result: OperationResult): Promise<void> {
@@ -532,4 +737,47 @@ export class ControllerClient {
     });
     return { socket, tokenRefused: () => this.deps.tokens.invalidate(token) };
   }
+}
+
+const skillPieceResponseSchema = z.object({
+  name: z.string(),
+  digest: z.string(),
+  files: z.array(z.object({ path: z.string().min(1), bytes: z.string() })).max(1024),
+});
+
+/**
+ * A downloaded skill piece larger than its index said (`too_large`), or not
+ * the one asked for (`fetch_failed`: malformed, or another digest).
+ */
+export class SkillPieceError extends Error {
+  constructor(
+    readonly code: 'too_large' | 'fetch_failed',
+    message: string
+  ) {
+    super(message);
+    this.name = 'SkillPieceError';
+  }
+}
+
+/** A response's body as text, refused once it passes `most` bytes, never read whole first. */
+async function readCapped(
+  response: Response,
+  most: number,
+  tooLarge: () => Error
+): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > most) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }

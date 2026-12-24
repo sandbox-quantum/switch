@@ -71,7 +71,9 @@ describe('the session service endpoint', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ token: 'synthetic-one', expires_at: HOUR_LATER });
-    expect(e.asked).toEqual([{ type: 'service-token', service: 'github', rejected: null }]);
+    expect(e.asked).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: null },
+    ]);
     expect(e.redactions.text('synthetic-one')).toBe('[REDACTED]');
   });
 
@@ -79,7 +81,16 @@ describe('the session service endpoint', () => {
     const e = await endpoint([{ kind: 'token', token: 'synthetic-two', expiresAt: HOUR_LATER }]);
     await e.post('github', { rejected: 'synthetic-one' });
     expect(e.asked).toEqual([
-      { type: 'service-token', service: 'github', rejected: 'synthetic-one' },
+      { type: 'service-token', service: 'github', rejected: 'synthetic-one', insufficient: null },
+    ]);
+  });
+
+  it('passes on a token a helper found could not do what was asked', async () => {
+    const e = await endpoint([{ kind: 'token', token: 'synthetic-two', expiresAt: HOUR_LATER }]);
+    const response = await e.post('github', { rejected: null, insufficient: 'synthetic-one' });
+    expect(await response.json()).toEqual({ token: 'synthetic-two', expires_at: HOUR_LATER });
+    expect(e.asked).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: 'synthetic-one' },
     ]);
   });
 
@@ -130,6 +141,25 @@ describe('the session service endpoint', () => {
     expect(e.checked).toEqual(['org/other', 'org/granted']);
     expect(e.shown).toEqual([
       "org/other is not in this agent's GitHub grant, so git and gh use this machine's own GitHub sign-in for it, if it has one.",
+    ]);
+  });
+
+  it('says a granted repository Switch cannot reach now is fixed in Switch, not ungranted', async () => {
+    const token = {
+      kind: 'token' as const,
+      token: 'synthetic-one',
+      expiresAt: HOUR_LATER,
+      missing: [{ name: 'org/gone', reason: 'not_in_installation' }],
+    };
+    const e = await endpoint([token]);
+
+    const response = await e.post('github', { rejected: null, repository: 'Org/Gone' });
+    expect(response.status).toBe(403);
+    expect(((await response.json()) as { error: string }).error).toBe(
+      "Org/Gone is in this agent's github grant, but Switch can't reach it now."
+    );
+    expect(e.shown).toEqual([
+      "org/gone is in this agent's GitHub grant, but Switch can't reach it now (the GitHub App's installation doesn't include it), so git and gh have no GitHub access to it. The agent's owner can fix it on GitHub's page in Switch, under Connectors.",
     ]);
   });
 
@@ -195,6 +225,8 @@ describe('the session service endpoint', () => {
     const e = await endpoint([{ kind: 'token', token: 'synthetic-one', expiresAt: HOUR_LATER }]);
     expect((await e.post('github', '{not json')).status).toBe(400);
     expect((await e.post('github', { rejected: 7 })).status).toBe(400);
+    expect((await e.post('github', { rejected: null, repository: '../user' })).status).toBe(400);
+    expect((await e.post('github', { rejected: null, repository: 'org/..' })).status).toBe(400);
     expect((await e.post('github', { rejected: null })).status).toBe(200);
   });
 

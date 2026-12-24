@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Box,
   Alert,
@@ -13,11 +13,8 @@ import {
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import TransferOwnershipSection from "../../components/TransferOwnershipSection";
-import {
-  type ReferenceDetail,
-  loadReference,
-  updateReference,
-} from "../../data/api";
+import type { ReferenceDetail } from "@switch-console/switch-client/contracts/resources";
+import { resourcesClient } from "../../data/clients";
 import { AccessChip, AccessSelect } from "../../components/AccessControls";
 import {
   LISTED_RESOURCE_HELPERS,
@@ -47,14 +44,16 @@ import { CategoryChip } from "./resourceList";
 import JsonValueForm from "./value_forms/JsonValueForm";
 import UrlsValueForm from "./value_forms/UrlsValueForm";
 
+const readReference = (id: string) => resourcesClient.getReference(id);
+
 const LIST_PATH = "/resources?tab=references";
 
 export default function ReferenceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { data: types } = useReferenceTypes();
-  const { data: ref, setData: setRef, error, errorStatus, loading, reload } = useResourceDetail(id, loadReference);
-  const { afterTransfer, refreshNotice } = useAfterTransfer(id, loadReference, setRef, LIST_PATH);
+  const { data: ref, setData: setRef, error, errorStatus, loading, reload } = useResourceDetail(id, readReference);
+  const { afterTransfer, refreshNotice } = useAfterTransfer(id, readReference, setRef, LIST_PATH);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   if (ref === null && loading) return <DetailLoading />;
@@ -68,13 +67,13 @@ export default function ReferenceDetailPage() {
   return (
     <Box>
       {refreshNotice}
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton
           onClick={() => navigate(LIST_PATH)}
           size="small"
           aria-label="Back to resources"
         >
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {ref.name || "Reference"}
@@ -82,7 +81,7 @@ export default function ReferenceDetailPage() {
         <CategoryChip label={referenceTypeLabel(ref)} />
         <AccessChip pair={ref} />
       </Stack>
-      {!ref.can_edit && <ReadOnlyBanner whose={ownerCanChange("reference", ref.owner_id, ref.owner_name)} />}
+      {!ref.can_edit && <ReadOnlyBanner whose={ownerCanChange("reference", ref.owner_id, ref.owner_name, ref.owner_in_workspace)} />}
 
       <Stack spacing={4}>
         <RefInfoSection ref_={ref} />
@@ -197,7 +196,7 @@ function EditFieldsSection({
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateReference(ref_.id, {
+      const updated = await resourcesClient.updateReference(ref_.id, {
         name,
         description,
         instructions,

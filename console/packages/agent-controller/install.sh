@@ -12,7 +12,8 @@
 #   --description <text>           What the machine is for, shown on the Devices page.
 #   --data-dir <dir>               Keep the controller's state here rather than in the default folder.
 #   --no-service                   Enroll, but do not install the service.
-#   --version <x.y.z>              Install this release rather than the newest.
+#   --version <x.y.z>              Install this release rather than the newest signed
+#                                  stable one; a prerelease (x.y.z-rc.N) works too.
 #
 # It installs only a release signed with one of the release signing keys
 # below, and runs no npm install scripts.
@@ -36,7 +37,7 @@ fail() {
 # line: a copy of src/release-keys.ts, which release-keys.test.ts keeps equal.
 # BEGIN TRUSTED RELEASE KEYS
 TRUSTED_RELEASE_KEYS='
-release-2026-10 MCowBQYDK2VwAyEAaRFfp1Yd/b91KkZs8Vj/OQSdsZS2ifd+rZu24pKTMpU=
+release-2026-11 MCowBQYDK2VwAyEAPbCSqO0QPPDj/XdW1ByZhyLTykNQsaDW25+uI0QCCdY=
 '
 # END TRUSTED RELEASE KEYS
 
@@ -109,36 +110,69 @@ node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.ex
   fail "This installer trusts no release signing key yet, so it installs no release: it could not tell a signed release from any other package."
 
 if [ -n "$VERSION" ]; then
-  case "$VERSION" in
-    *[!0-9.]* | "") fail "--version must be x.y.z." ;;
-  esac
+  # Accept stable (x.y.z) and prerelease (x.y.z-rc.N, x.y.z-dev.12.gSHA) versions; the
+  # signature check below still decides whether the release may be installed (#1981).
+  printf '%s' "$VERSION" | node -e '
+    let input = "";
+    process.stdin.on("data", (chunk) => (input += chunk));
+    process.stdin.on("end", () => {
+      if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(input.trim())) process.exit(1);
+    });
+  ' || fail "--version must be x.y.z or a prerelease like x.y.z-rc.N."
   URL="https://github.com/$REPO/releases/download/$TAG_PREFIX$VERSION/switch-agent-controller-$VERSION.tgz"
 else
   # The repository also releases Switch and Switch Console: take the highest
   # controller release that carries its package, leaving out drafts and prereleases.
-  FOUND="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases?per_page=100" |
-    TAG_PREFIX="$TAG_PREFIX" node -e '
-      let input = "";
-      process.stdin.on("data", (chunk) => (input += chunk));
-      process.stdin.on("end", () => {
-        const prefix = process.env.TAG_PREFIX;
-        const parse = (v) => (/^\d+\.\d+\.\d+$/.test(v) ? v.split(".").map(Number) : null);
-        let best = null;
-        for (const release of JSON.parse(input)) {
-          if (release.draft || release.prerelease || !release.tag_name.startsWith(prefix)) continue;
-          const version = release.tag_name.slice(prefix.length);
-          const parts = parse(version);
-          const asset = release.assets.find((a) => a.name === `switch-agent-controller-${version}.tgz`);
-          if (!parts || !asset) continue;
-          const order = (x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
-          if (!best || order(parts, best.parts) > 0) best = { parts, url: asset.browser_download_url };
-        }
-        if (best) process.stdout.write(`${best.parts.join(".")} ${best.url}`);
-      });
-    ')" || fail "Could not list the releases of $REPO."
-  [ -n "$FOUND" ] || fail "$REPO has no switch-agent-controller release yet."
-  VERSION="${FOUND%% *}"
-  URL="${FOUND#* }"
+  # Dev builds of main are published as controller prereleases several times an hour,
+  # so the newest stable release is rarely on the first page anymore (#1981): page
+  # through the releases until the newest *signed* stable release is found.
+  UNSIGNED_STABLE=""
+  PAGE=1
+  FOUND=""
+  while [ "$PAGE" -le 10 ]; do
+    RESPONSE="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases?per_page=100&page=$PAGE")" ||
+      fail "Could not list the releases of $REPO."
+    FOUND="$(printf '%s' "$RESPONSE" |
+      TAG_PREFIX="$TAG_PREFIX" node -e '
+        let input = "";
+        process.stdin.on("data", (chunk) => (input += chunk));
+        process.stdin.on("end", () => {
+          const prefix = process.env.TAG_PREFIX;
+          const parse = (v) => (/^\d+\.\d+\.\d+$/.test(v) ? v.split(".").map(Number) : null);
+          let best = null;
+          let newestUnsigned = null;
+          for (const release of JSON.parse(input)) {
+            if (release.draft || release.prerelease || !release.tag_name.startsWith(prefix)) continue;
+            const version = release.tag_name.slice(prefix.length);
+            const parts = parse(version);
+            const asset = release.assets.find((a) => a.name === `switch-agent-controller-${version}.tgz`);
+            if (!parts || !asset) continue;
+            const order = (x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+            if (!newestUnsigned || order(parts, newestUnsigned.parts) > 0) newestUnsigned = { parts, version };
+            const signature = release.assets.find((a) => a.name === `switch-agent-controller-${version}.tgz.sig`);
+            if (!signature) continue;
+            if (!best || order(parts, best.parts) > 0) best = { parts, url: asset.browser_download_url };
+          }
+          if (best) process.stdout.write(`${best.parts.join(".")} ${best.url}`);
+          else if (newestUnsigned) process.stdout.write(`UNSIGNED ${newestUnsigned.version}`);
+        });
+      ')" || fail "Could not list the releases of $REPO."
+    case "$FOUND" in
+      "") ;;
+      UNSIGNED\ *) UNSIGNED_STABLE="${FOUND#UNSIGNED }"; FOUND="" ;;
+      *) break ;;
+    esac
+    [ "$(printf '%s' "$RESPONSE" | node -e 'let i="";process.stdin.on("data",(c)=>(i+=c));process.stdin.on("end",()=>process.stdout.write(String(JSON.parse(i).length)))')" -lt 100 ] && break
+    PAGE=$((PAGE + 1))
+  done
+  if [ -n "$FOUND" ]; then
+    VERSION="${FOUND%% *}"
+    URL="${FOUND#* }"
+  elif [ -n "$UNSIGNED_STABLE" ]; then
+    fail "$REPO's newest switch-agent-controller stable release ($UNSIGNED_STABLE) has no .sig asset, and this installer only installs signed releases. Pass --version with a signed release (prereleases such as x.y.z-rc.N work too), or ask the maintainers to publish a signed stable release."
+  else
+    fail "$REPO has no signed switch-agent-controller release yet."
+  fi
 fi
 case "$URL" in
   https://*) ;;
@@ -195,7 +229,16 @@ set -- enroll --server "$SERVER" --code "$CODE"
 if [ -n "$NAME" ]; then set -- "$@" --name "$NAME"; fi
 if [ -n "$DESCRIPTION" ]; then set -- "$@" --description "$DESCRIPTION"; fi
 if [ -n "$DATA_DIR" ]; then set -- "$@" --data-dir "$DATA_DIR"; fi
-"$BIN" "$@"
+# enroll puts each workspace's controller in a folder of its own in the data
+# directory. Its "Data:" line says which, and the service and doctor follow it.
+ENROLLED="$(mktemp)"
+STATUS=0
+"$BIN" "$@" >"$ENROLLED" || STATUS=$?
+if [ "$STATUS" -ne 0 ]; then cat "$ENROLLED"; rm -f "$ENROLLED"; exit "$STATUS"; fi
+cat "$ENROLLED"
+PLACED="$(sed -n 's/^Data: //p' "$ENROLLED" | tail -n 1)"
+if [ -n "$PLACED" ]; then DATA_DIR="$PLACED"; fi
+rm -f "$ENROLLED"
 if [ "$SERVICE" = 1 ]; then
   if [ -n "$DATA_DIR" ]; then "$BIN" install-service --data-dir "$DATA_DIR"; else "$BIN" install-service; fi
 fi

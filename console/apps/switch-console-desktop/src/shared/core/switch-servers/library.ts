@@ -10,7 +10,7 @@ export type LibraryKind = 'references' | 'documents' | 'packages';
 /** What a package can hold. */
 export type PackageMemberKind = 'references' | 'documents';
 
-/** Who may read, or change, a library item: its owner (and admins) alone, or everyone. */
+/** Who may read, or change, a library item: its owner alone (or the platform operator), or everyone. */
 export type LibraryVisibility = 'private' | 'public';
 
 /** One library item as the list and its page show it. */
@@ -24,6 +24,9 @@ export type LibraryItem = {
   ownerId: string;
   /** Null when the server could not name the owner. */
   ownerName: string | null;
+  /** False once the owner has left the workspace, when only the platform
+   * operator can change it. A server that does not say is read as true. */
+  ownerInWorkspace: boolean;
   readVisibility: LibraryVisibility;
   writeVisibility: LibraryVisibility;
   /** A reference's type slug ("github"); null for a document. */
@@ -73,7 +76,7 @@ export type ReferenceTypeOption = {
   ownerId: string | null;
 };
 
-/** A type the viewer may change (theirs, or any for an admin), with its settings. */
+/** A type the viewer may change (theirs, or any for the platform operator), with its settings. */
 export type ManagedReferenceType = ReferenceTypeOption & {
   ownerId: string;
   readVisibility: LibraryVisibility;

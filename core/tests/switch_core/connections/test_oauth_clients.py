@@ -47,7 +47,11 @@ from tests.switch_core.connections.fake_vendor import (
     s256,
 )
 from tests.switch_core.connections.standing import standing
-from tests.switch_core.connections.test_broker import _user, pass_through_catalog
+from tests.switch_core.connections.test_broker import (
+    ENDS_TOKENS,
+    _user,
+    pass_through_catalog,
+)
 from tests.switch_core.connections.test_loader import CHOICES_ENTRY, OAUTH_ENTRY
 from tests.switch_core.gateway.agent_route_harness import add_agent
 
@@ -62,6 +66,7 @@ def _client(
     session_factory: async_sessionmaker[AsyncSession],
     vendor: FakeOAuthServer,
     ports: list[int] = PORTS,
+    scopes: list[str] = SCOPES,
 ) -> RegisteredClient:
     return RegisteredClient(
         service="example",
@@ -71,12 +76,14 @@ def _client(
         http=vendor.client(),
         client_name="Switch (switch.example.com)",
         redirect_uris=[loopback_redirect(port) for port in ports],
-        scopes=SCOPES,
+        scopes=scopes,
     )
 
 
-def _adapter(client: RegisteredClient, vendor: FakeOAuthServer) -> OAuthAdapter:
-    definition = ConnectionDefinition.model_validate(yaml.safe_load(OAUTH_ENTRY))
+def _adapter(
+    client: RegisteredClient, vendor: FakeOAuthServer, entry: str = OAUTH_ENTRY
+) -> OAuthAdapter:
+    definition = ConnectionDefinition.model_validate(yaml.safe_load(entry))
     return OAuthAdapter(definition, client, vendor.client())
 
 
@@ -139,6 +146,44 @@ async def test_registers_once_and_keeps_the_client_encrypted(
     restarted = _adapter(_client(session_factory, vendor), vendor)
     assert await restarted._client.credentials(endpoints, "") == first
     assert len(vendor.registrations) == 1
+
+
+async def test_a_client_asking_for_no_scope_registers_without_one(
+    session_factory, vendor
+) -> None:
+    adapter = _adapter(_client(session_factory, vendor, scopes=[]), vendor)
+    endpoints = await adapter.endpoints({})
+    first = await adapter._client.credentials(endpoints, "")
+    [registration] = vendor.registrations
+    assert "scope" not in registration
+
+    restarted = _adapter(_client(session_factory, vendor, scopes=[]), vendor)
+    assert await restarted._client.credentials(endpoints, "") == first
+    assert len(vendor.registrations) == 1
+
+
+async def test_a_refused_registration_says_the_vendors_reason(
+    session_factory, vendor
+) -> None:
+    adapter = _adapter(_client(session_factory, vendor), vendor)
+    endpoints = await adapter.endpoints({})
+    vendor.fail[f"{ISSUER}/register"] = (
+        400,
+        {"error": "invalid_scope", "error_description": "Invalid scope"},
+    )
+    with pytest.raises(ServiceAdapterError) as refused:
+        await adapter._client.credentials(endpoints, "")
+    assert str(refused.value) == (
+        "Example refused to register Switch as a client (HTTP 400: Invalid scope)."
+    )
+    vendor.fail[f"{ISSUER}/register"] = (400, {"error": "invalid_client_metadata"})
+    with pytest.raises(ServiceAdapterError) as refused:
+        await adapter._client.credentials(endpoints, "")
+    assert str(refused.value) == (
+        "Example refused to register Switch as a client "
+        "(HTTP 400: invalid_client_metadata)."
+    )
+    assert await _rows(session_factory) == []
 
 
 async def test_two_replicas_connecting_at_once_register_one_client(
@@ -242,8 +287,11 @@ async def test_a_connection_through_a_client_registered_anew_must_reconnect(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         connection = await STORE.get_connection(session, owner.id, "example")
@@ -270,6 +318,63 @@ async def test_a_connection_through_a_client_registered_anew_must_reconnect(
         "needs_reauthorization",
         CLIENT_REPLACED,
     )
+
+
+async def test_a_disconnect_revokes_through_the_client_registered_before(
+    session_factory, vendor, tmp_path: Path
+) -> None:
+    """The vendor revokes a sign-in only for the client it went through, so
+    one made before the registration changed is revoked through that one."""
+    signed_in = await _sign_in(
+        _adapter(_client(session_factory, vendor), vendor, ENDS_TOKENS),
+        vendor,
+        REDIRECT,
+    )
+    refresh = signed_in.secret.values["refresh_token"]
+    # Restarted with other redirects: the stored registration no longer fits.
+    adapter = _adapter(
+        _client(session_factory, vendor, ports=[43125]), vendor, ENDS_TOKENS
+    )
+    broker = ServiceBroker(
+        session_factory=session_factory,
+        keyring=TEST_KEYRING,
+        catalog=pass_through_catalog(tmp_path / "catalog", entry=ENDS_TOKENS),
+        adapters={"example": adapter},
+        organization_apps=None,
+        disabled={},
+        store=STORE,
+        token_retention=timedelta(days=30),
+        workspace_services=WorkspaceServiceStore(),
+        workspace_gate=False,
+        public_url=None,
+        allow_non_expiring_keys=False,
+    )
+    async with session_factory() as session:
+        owner = await _user(session, "ada")
+        await STORE.save_connection(
+            session,
+            user_id=owner.id,
+            service="example",
+            consent="write",
+            granted_scopes=SCOPES,
+            account_id="acct-1",
+            external_identity="ada@example.test",
+            encrypted_secret=TEST_KEYRING.encrypt(json.dumps(signed_in.secret.values)),
+            oauth_client_id=signed_in.client_id,
+            method="oauth",
+            choices={},
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        warning = await broker.disconnect(session, owner.id, "example")
+
+    assert warning is None
+    assert len(vendor.registrations) == 2
+    assert [(form["token"], form["client_id"]) for form in vendor.revoked] == [
+        (refresh, signed_in.client_id)
+    ]
+    assert refresh not in vendor.live_refresh
 
 
 async def test_registers_a_client_at_each_choice_and_keeps_each(
@@ -419,26 +524,26 @@ async def test_the_runtime_role_registers_outside_any_tenant(
     assert row.oauth_client_id == client.client_id
 
 
-def test_registers_cores_callback_only_where_sign_ins_use_it() -> None:
+def test_registers_cores_callback_wherever_the_entry_lists_it_and_the_server_has_a_public_url() -> (
+    None
+):
     core = f"{PUBLIC}/gateway/service-connections/example/flows/callback"
     both: list[RedirectMode] = ["loopback", "core"]
-    # Beside loopback, Core's callback is registered only once the server
-    # names it, and only where it has a public URL.
-    assert redirect_uris("example", both, None, PUBLIC, None) == [LOOPBACK_REDIRECT_URI]
-    assert redirect_uris("example", both, "loopback", PUBLIC, None) == [
-        LOOPBACK_REDIRECT_URI
-    ]
-    assert redirect_uris("example", both, "core", PUBLIC, None) == [
+    # Beside loopback, Core's callback is registered wherever the server has a
+    # public URL, as sign-ins started on the web come back to it.
+    assert redirect_uris("example", both, PUBLIC, None) == [
         LOOPBACK_REDIRECT_URI,
         core,
     ]
-    assert redirect_uris("example", both, "core", None, [43123, 43124]) == [
+    assert redirect_uris("example", both, None, [43123, 43124]) == [
         "http://127.0.0.1:43123/switch-services/callback",
         "http://127.0.0.1:43124/switch-services/callback",
     ]
-    # Alone, it is registered wherever the server has a public URL.
-    assert redirect_uris("example", ["core"], None, PUBLIC, None) == [core]
-    assert redirect_uris("example", ["core"], None, None, None) == []
+    assert redirect_uris("example", ["loopback"], PUBLIC, None) == [
+        LOOPBACK_REDIRECT_URI
+    ]
+    assert redirect_uris("example", ["core"], PUBLIC, None) == [core]
+    assert redirect_uris("example", ["core"], None, None) == []
     assert core_callback(PUBLIC + "/", "example") == core
 
 
@@ -466,10 +571,10 @@ def test_signs_in_the_way_the_server_names_where_it_can_else_the_entrys_first(
     assert sign_in_mode(modes, named, public_url) == mode
 
 
-async def test_naming_core_registers_again_with_cores_callback(
+async def test_a_public_url_registers_again_with_cores_callback(
     session_factory, vendor
 ) -> None:
-    def client(named: RedirectMode | None) -> RegisteredClient:
+    def client(public_url: str | None) -> RegisteredClient:
         return RegisteredClient(
             service="example",
             name="Example",
@@ -478,7 +583,7 @@ async def test_naming_core_registers_again_with_cores_callback(
             http=vendor.client(),
             client_name="Switch (switch.example.com)",
             redirect_uris=redirect_uris(
-                "example", ["loopback", "core"], named, PUBLIC, PORTS
+                "example", ["loopback", "core"], public_url, PORTS
             ),
             scopes=SCOPES,
         )
@@ -488,7 +593,7 @@ async def test_naming_core_registers_again_with_cores_callback(
     loopback = [loopback_redirect(port) for port in PORTS]
     assert vendor.registrations[-1]["redirect_uris"] == loopback
     assert (await client(None).credentials(endpoints, "")) == first
-    second = await client("core").credentials(endpoints, "")
+    second = await client(PUBLIC).credentials(endpoints, "")
     assert second.client_id != first.client_id
     assert vendor.registrations[-1]["redirect_uris"] == [
         *loopback,

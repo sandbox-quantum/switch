@@ -22,8 +22,10 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration import lifecycle_service as lifecycle_module
+from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import BridgeCredentialError
-from switch_core.db.models import CollaborationBridge, Tenant
+from switch_core.db.models import CollaborationBridge, Room, Tenant
+from switch_core.db.stores.room_store import RoomStore
 from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
     _make_bridge,
     _make_tenant,
@@ -31,6 +33,7 @@ from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding impor
     _StubAdapter,
     _StubConfig,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 
 async def _bridge(session_factory: async_sessionmaker[AsyncSession]) -> str:
@@ -50,6 +53,18 @@ async def _edit(
             update(CollaborationBridge)
             .where(CollaborationBridge.id == bridge_id)
             .values(display_name="renamed")
+        )
+        await session.commit()
+
+
+async def _set_status(
+    session_factory: async_sessionmaker[AsyncSession], bridge_id: str, status: str
+) -> None:
+    async with session_factory() as session:
+        await session.execute(
+            update(CollaborationBridge)
+            .where(CollaborationBridge.id == bridge_id)
+            .values(status=status)
         )
         await session.commit()
 
@@ -85,6 +100,116 @@ async def test_a_running_bridge_is_left_alone_until_its_row_changes(
         await service.reconcile_bridge(bridge_id)
         await asyncio.sleep(0)
         assert starts == [bridge_id, bridge_id]
+    finally:
+        await service.stop_all()
+
+
+async def test_a_bridge_registered_during_a_recheck_keeps_running(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-check that read the rows before a bridge was registered here must
+    not stop it on finding no row for it: the rows are older than the
+    registration, and nothing would start it again until the next re-check."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+
+    async def run(bridge_id: str, *_: object) -> None:
+        await asyncio.Event().wait()
+
+    service._run_bridge = run  # type: ignore[method-assign]
+    read, release = asyncio.Event(), asyncio.Event()
+    serving = service._serving
+
+    async def read_then_wait(session: AsyncSession, tenant_id: str) -> object:
+        rows = await serving(session, tenant_id)
+        read.set()
+        await release.wait()
+        return rows
+
+    service._serving = read_then_wait  # type: ignore[method-assign,assignment]
+    try:
+        recheck = asyncio.create_task(service.reconcile_all())
+        await asyncio.wait_for(read.wait(), 10)
+
+        # As `register` does: the row commits, then the bridge is wanted,
+        # settled and started here.
+        bridge_id = await _bridge(session_factory)
+        async with session_factory() as session:
+            row = await session.get(CollaborationBridge, bridge_id)
+        assert row is not None
+        service._newer(bridge_id, service._stamp())
+        service._want(row)
+        await service._owned.settle()
+        await service.start(bridge_id)
+        release.set()
+        await asyncio.wait_for(recheck, 10)
+
+        assert bridge_id in service._bridges
+    finally:
+        await service.stop_all()
+
+
+async def test_the_recheck_that_began_last_wins_whichever_finishes_first(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A periodic re-check read the bridge as retired, then it was put back
+    and a re-read for that began. The re-check finishing first and stopping
+    the bridge must not keep the newer re-read from starting it again."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+
+    async def run(bridge_id: str, *_: object) -> None:
+        await asyncio.Event().wait()
+
+    service._run_bridge = run  # type: ignore[method-assign]
+    await service.reconcile_all()
+    assert bridge_id in service._bridges
+    older_read, older_release = asyncio.Event(), asyncio.Event()
+    newer_read, newer_release = asyncio.Event(), asyncio.Event()
+    serving = service._serving
+    get = service._bridge_store.get
+
+    async with session_factory() as session:
+        row = await session.get(CollaborationBridge, bridge_id)
+    assert row is not None
+    bridge_tenant = row.tenant_id
+
+    async def serving_then_wait(session: AsyncSession, tenant_id: str) -> object:
+        rows = await serving(session, tenant_id)
+        if tenant_id == bridge_tenant:
+            older_read.set()
+            await older_release.wait()
+        return rows
+
+    async def get_then_wait(session: AsyncSession, wanted: str) -> object:
+        row = await get(session, wanted)
+        newer_read.set()
+        await newer_release.wait()
+        return row
+
+    service._serving = serving_then_wait  # type: ignore[method-assign,assignment]
+    service._bridge_store.get = get_then_wait  # type: ignore[method-assign,assignment]
+    try:
+        await _set_status(session_factory, bridge_id, "inactive")
+        older = asyncio.create_task(service.reconcile_all())
+        await asyncio.wait_for(older_read.wait(), 10)
+        await _set_status(session_factory, bridge_id, "active")
+        newer = asyncio.create_task(service.reconcile_bridge(bridge_id))
+        await asyncio.wait_for(newer_read.wait(), 10)
+
+        older_release.set()
+        await asyncio.wait_for(older, 10)
+        assert bridge_id not in service._bridges
+        newer_release.set()
+        await asyncio.wait_for(newer, 10)
+
+        assert bridge_id in service._bridges
     finally:
         await service.stop_all()
 
@@ -363,3 +488,124 @@ async def test_reconcile_and_announce_tells_every_other_process_too(
         assert announced == [bridge_id]
     finally:
         await service.stop_all()
+
+
+def _mapping_bridge(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: str, bridge_id: str
+) -> CollaborationCore:
+    """A bridge with only what mapping its rooms to channels uses."""
+    bridge = object.__new__(CollaborationCore)
+    bridge._session_factory = session_factory
+    bridge._bridge_id = bridge_id
+    bridge._bridge_tenant_id = tenant_id
+    bridge._room_store = RoomStore()
+    bridge._room_to_channel = {}
+    bridge._channel_to_room = {}
+    bridge._room_tenants = {}
+    bridge._channel_map_fingerprint = None
+    bridge._mapping_stamps = 0
+    bridge._mapping_stamped = {}
+    bridge._reloaded_stamp = 0
+    return bridge
+
+
+async def test_a_room_recheck_with_nothing_changed_reads_no_room(
+    session_factory: async_sessionmaker[AsyncSession],
+    statement_counts: StatementCounts,
+) -> None:
+    """The bridge maps its rooms in full once; after that a re-check that
+    finds them as they were is one aggregate, however many rooms there are,
+    and a channel changed with no signal is mapped on the next one."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        rooms = [
+            Room(
+                tenant_id=tenant,
+                transport_room_id=f"!room-{i}-{uuid.uuid4().hex[:8]}:test",
+                name=f"room {i}",
+                description="",
+                bridge_id=bridge_id,
+                external_channel_id=f"C{i}",
+            )
+            for i in range(5)
+        ]
+        session.add_all(rooms)
+        await session.commit()
+        first = (rooms[0].id, rooms[0].transport_room_id)
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    await bridge.recheck_channel_map()
+    assert len(bridge._room_to_channel) == 5
+    with statement_counts.scope("quiet") as quiet:
+        await bridge.recheck_channel_map()
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room).where(Room.id == first[0]).values(external_channel_id="moved")
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+
+    reads = [s for s in quiet.statements if "set_config" not in s]
+    assert len(reads) == 1
+    assert "count(" in reads[0]
+    assert bridge._room_to_channel[first] == "moved"
+
+
+async def test_a_lookup_that_read_before_an_unlink_does_not_stay_mapped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A lookup reads a room's row, the room is unlinked and the bridge maps
+    its rooms again, and only then does the lookup install what it read. The
+    next re-check reads the rooms in full and drops the stale mapping."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        room = Room(
+            tenant_id=tenant,
+            transport_room_id=f"!room-{uuid.uuid4().hex[:8]}:test",
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        session.add(room)
+        await session.commit()
+        read_before_the_unlink = Room(
+            id=room.id,
+            tenant_id=tenant,
+            transport_room_id=room.transport_room_id,
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        transport_room_id = room.transport_room_id
+        room_id = room.id
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room)
+            .where(Room.id == room_id)
+            .values(bridge_id=None, external_channel_id=None)
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}
+
+    class _ReadEarlier(RoomStore):
+        async def get_by_transport_room_id(
+            self, session: AsyncSession, transport_room_id: str
+        ) -> Room | None:
+            return read_before_the_unlink
+
+    bridge._room_store = _ReadEarlier()
+    assert await bridge._channel_for_room(transport_room_id) == "C1"
+    bridge._room_store = RoomStore()
+
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}

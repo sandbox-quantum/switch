@@ -41,6 +41,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.outbound import OutboundPolicy
 from switch_core.tenant_context import tenant_scope
 from tests.ownership import SoleOwner
 
@@ -280,6 +281,7 @@ class TestAnEditIsHeldToTheSameRules:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="discord",
+                    current=_DISCORD,
                     connection_config=dict(_DISCORD),
                 )
 
@@ -303,6 +305,7 @@ class TestAnEditIsHeldToTheSameRules:
             await _service(session_factory).check_edited_connection_config(
                 bridge_id=bridge.id,
                 bridge_type="discord",
+                current=bridge.connection_config,
                 connection_config={**_DISCORD, "agent_roles": False},
             )
 
@@ -315,6 +318,7 @@ class TestAnEditIsHeldToTheSameRules:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="slack",
+                    current=_SLACK,
                     connection_config={**_SLACK, "workspace_id": "T2"},
                 )
 
@@ -329,18 +333,25 @@ def _auth_test(**response: Any) -> Any:
 class TestSlackWorkspaceIdIsTheTokens:
     async def test_the_tokens_workspace_is_accepted(self) -> None:
         with _auth_test(ok=True, team_id="T1"):
-            await SlackAdapter.verify_credentials(dict(_SLACK))
+            await SlackAdapter.verify_credentials(
+                dict(_SLACK), outbound_policy=OutboundPolicy.parse("")
+            )
 
     async def test_an_enterprise_grid_org_id_is_accepted(self) -> None:
         with _auth_test(ok=True, team_id="T9", enterprise_id="E1"):
-            await SlackAdapter.verify_credentials({**_SLACK, "workspace_id": "E1"})
+            await SlackAdapter.verify_credentials(
+                {**_SLACK, "workspace_id": "E1"},
+                outbound_policy=OutboundPolicy.parse(""),
+            )
 
     async def test_another_workspace_is_refused(self) -> None:
         # Otherwise a tenant could claim a workspace by typing its id, and
         # keep the real holder from connecting it.
         with _auth_test(ok=True, team_id="T2"):
             with pytest.raises(BridgeCredentialError, match="T2, not T1"):
-                await SlackAdapter.verify_credentials(dict(_SLACK))
+                await SlackAdapter.verify_credentials(
+                    dict(_SLACK), outbound_policy=OutboundPolicy.parse("")
+                )
 
     async def test_a_token_slack_refuses_is_a_credential_error(self) -> None:
         refusal = SlackApiError("invalid_auth", MagicMock())
@@ -350,7 +361,9 @@ class TestSlackWorkspaceIdIsTheTokens:
             AsyncMock(side_effect=refusal),
         ):
             with pytest.raises(BridgeCredentialError, match="invalid_auth"):
-                await SlackAdapter.verify_credentials(dict(_SLACK))
+                await SlackAdapter.verify_credentials(
+                    dict(_SLACK), outbound_policy=OutboundPolicy.parse("")
+                )
 
     @pytest.mark.parametrize(
         "failure",
@@ -366,7 +379,9 @@ class TestSlackWorkspaceIdIsTheTokens:
             AsyncMock(side_effect=failure),
         ):
             with pytest.raises(BridgeCredentialError, match="Could not reach Slack"):
-                await SlackAdapter.verify_credentials(dict(_SLACK))
+                await SlackAdapter.verify_credentials(
+                    dict(_SLACK), outbound_policy=OutboundPolicy.parse("")
+                )
 
 
 class TestMattermostUrlIsCheckedUpFront:
@@ -388,6 +403,7 @@ class TestMattermostUrlIsCheckedUpFront:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="mattermost",
+                    current=_MATTERMOST,
                     connection_config={**_MATTERMOST, "url": url},
                 )
 

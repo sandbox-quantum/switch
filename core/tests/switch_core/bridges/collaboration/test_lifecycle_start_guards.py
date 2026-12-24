@@ -21,6 +21,8 @@ from switch_core.bridges.collaboration import lifecycle_service as lifecycle_mod
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import BridgeStartRefused
 from switch_core.db.models import CollaborationBridge
+from switch_core.ownership import Fence
+from switch_core.tenant_context import tenant_scope
 
 from .test_lifecycle_tenant_binding import (
     _make_bridge,
@@ -38,6 +40,13 @@ async def _bridge(session_factory: async_sessionmaker[AsyncSession]) -> tuple[st
         bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
         await session.commit()
     return tenant, bridge_id
+
+
+def _fence(bridge_id: str) -> Fence:
+    """A hold on the bridge, as a first claim hands it out."""
+    return Fence(
+        kind="bridge", key=bridge_id, process_id="here", token=1, unheld_since=None
+    )
 
 
 async def test_a_refused_bridge_runs_nothing(
@@ -74,7 +83,7 @@ async def test_a_refused_bridge_runs_nothing(
 async def test_a_bridge_every_guard_allows_starts(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    _, bridge_id = await _bridge(session_factory)
+    tenant, bridge_id = await _bridge(session_factory)
     service = _service(session_factory)
     service.register_adapter("mattermost", _StubAdapter, _StubConfig)
 
@@ -87,7 +96,8 @@ async def test_a_bridge_every_guard_allows_starts(
 
     await service.start(bridge_id)
 
-    assert service.get_adapter(bridge_id) is not None
+    with tenant_scope(tenant):
+        assert service.get_adapter(bridge_id) is not None
     await service.stop_all()
 
 
@@ -157,11 +167,11 @@ async def test_a_refused_take_over_is_said_once_and_not_tried_again_until_change
         raise BridgeStartRefused("switch-mattermost does not resolve")
 
     service.add_bridge_start_guard(refuse)
-    fence = object()
+    fence = _fence(bridge_id)
 
     with caplog.at_level(logging.DEBUG, logger=lifecycle_module.__name__):
-        await service._take_over(bridge_id, fence)  # type: ignore[arg-type]
-        await service._take_over(bridge_id, fence)  # type: ignore[arg-type]
+        await service._take_over(bridge_id, fence)
+        await service._take_over(bridge_id, fence)
 
     assert asked == [bridge_id]
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
@@ -182,7 +192,7 @@ async def test_a_refused_take_over_is_said_once_and_not_tried_again_until_change
             .values(display_name="renamed")
         )
         await session.commit()
-    await service._take_over(bridge_id, fence)  # type: ignore[arg-type]
+    await service._take_over(bridge_id, fence)
     assert asked == [bridge_id, bridge_id, bridge_id]
 
 
@@ -228,9 +238,9 @@ async def test_a_restart_elsewhere_tries_a_bridge_refused_here_again(
         raise BridgeStartRefused("switch-mattermost does not resolve")
 
     elsewhere.add_bridge_start_guard(refuse)
-    fence = object()
-    await elsewhere._take_over(bridge_id, fence)  # type: ignore[arg-type]
-    await elsewhere._take_over(bridge_id, fence)  # type: ignore[arg-type]
+    fence = _fence(bridge_id)
+    await elsewhere._take_over(bridge_id, fence)
+    await elsewhere._take_over(bridge_id, fence)
     assert asked == [bridge_id]
 
     announced: list[str] = []
@@ -246,6 +256,52 @@ async def test_a_restart_elsewhere_tries_a_bridge_refused_here_again(
     await elsewhere.restarted_elsewhere(bridge_id)
     assert asked == [bridge_id, bridge_id]
     await here.stop(bridge_id)
+
+
+async def test_a_restart_elsewhere_rebuilds_the_copy_running_here(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request may reach a quiet copy, and what an adapter settles as it
+    starts is settled in the process holding the bridge: that copy is rebuilt
+    too, or the restart changes nothing a person can see."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    tenant, bridge_id = await _bridge(session_factory)
+    quiet = _service(session_factory)
+    holder = _service(session_factory)
+
+    async def _run(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    for service in (quiet, holder):
+        service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+        service._run_bridge = _run  # type: ignore[method-assign]
+    await holder._take_over(bridge_id, _fence(bridge_id))
+    await quiet.start(bridge_id)
+    with tenant_scope(tenant):
+        before = holder.get_adapter(bridge_id)
+    assert before is not None
+
+    announced: list[str] = []
+
+    class _Signals:
+        def restarted(self, bridge_id: str) -> None:
+            announced.append(bridge_id)
+
+    quiet.use_signals(_Signals())  # type: ignore[arg-type]
+    await quiet.restart(bridge_id)
+    assert announced == [bridge_id]
+
+    await holder.restarted_elsewhere(bridge_id)
+
+    with tenant_scope(tenant):
+        after = holder.get_adapter(bridge_id)
+        rebuilt = holder.get(bridge_id)
+    assert after is not None
+    assert after is not before
+    assert rebuilt is not None and rebuilt.active
+    await quiet.stop(bridge_id)
+    await holder.stop(bridge_id)
 
 
 class _SharedWorkspaceAdapter(_StubAdapter):
@@ -276,4 +332,41 @@ async def test_bridges_sharing_a_workspace_are_reported_once_and_not_as_a_warnin
 
     shared = [r for r in caplog.records if "also connects" in r.getMessage()]
     assert [r.levelname for r in shared] == ["INFO"]
+    await service.stop_all()
+
+
+class _SharedBotAdapter(_SharedWorkspaceAdapter):
+    shared_claim_is_a_fault = True
+
+
+async def test_bridges_sharing_a_bot_where_that_is_a_fault_are_warned_and_shown(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every Zulip event queue on one bot gets every message, so two bridges
+    on it both relay everything: never intended, so a warning and an
+    attention on each, naming neither the other bridge nor its tenant."""
+    _, first = await _bridge(session_factory)
+    _, second = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _SharedBotAdapter, _StubConfig)
+
+    async def _run(*_: object) -> None: ...
+
+    service._run_bridge = _run  # type: ignore[method-assign]
+    caplog.set_level("DEBUG", logger="switch_core.bridges.collaboration")
+
+    await service.start(first)
+    assert service.shared_claim_attention(first) is None
+    await service.start(second)
+
+    shared = [r for r in caplog.records if "also connects" in r.getMessage()]
+    assert [r.levelname for r in shared] == ["WARNING"]
+    for bridge_id, other in ((first, second), (second, first)):
+        note = service.shared_claim_attention(bridge_id)
+        assert note is not None and "same" in note
+        assert other not in note
+
+    await service.stop(second)
+    assert service.shared_claim_attention(first) is None
     await service.stop_all()

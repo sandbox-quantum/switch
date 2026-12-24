@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loginShellPath, withUserBinDirs } from './login-path';
+import { loginShellPath, withInstallBinDirs, withUserBinDirs } from './login-path';
 
 const dirs: string[] = [];
 
@@ -74,5 +75,34 @@ describe('withUserBinDirs', () => {
     const opencode = join(home, '.opencode', 'bin');
     await mkdir(opencode, { recursive: true });
     expect(withUserBinDirs(already, home)).toBe([already, opencode].join(delimiter));
+  });
+
+  it("adds Grok Build's ~/.grok/bin, where its installer puts grok and agent, with grok_build on", async () => {
+    const home = await mkdtemp(join(tmpdir(), 'login-path-home-'));
+    dirs.push(home);
+    const grok = join(home, '.grok', 'bin');
+    await mkdir(grok, { recursive: true });
+    expect(withUserBinDirs('/usr/bin', home)).toBe('/usr/bin');
+    setGrokBuildEnabled(true);
+    try {
+      expect(withUserBinDirs('/usr/bin', home)).toBe(['/usr/bin', grok].join(delimiter));
+    } finally {
+      setGrokBuildEnabled(false);
+    }
+  });
+});
+
+describe('withInstallBinDirs', () => {
+  it('adds the folders Switch installs CLIs into, whether or not they exist yet', () => {
+    const home = join(tmpdir(), 'login-path-no-such-home');
+    const bin = join(home, '.local', 'bin');
+    const opencode = join(home, '.opencode', 'bin');
+    expect(withInstallBinDirs('/usr/bin', home, 'linux')).toBe(
+      ['/usr/bin', bin, opencode, '/home/linuxbrew/.linuxbrew/bin'].join(delimiter)
+    );
+    expect(withInstallBinDirs([bin, '/usr/bin'].join(delimiter), home, 'darwin')).toBe(
+      [bin, '/usr/bin', opencode, '/opt/homebrew/bin', '/usr/local/bin'].join(delimiter)
+    );
+    expect(withInstallBinDirs('', home, 'win32')).toBe([bin, opencode].join(delimiter));
   });
 });

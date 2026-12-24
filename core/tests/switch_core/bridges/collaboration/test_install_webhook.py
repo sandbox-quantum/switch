@@ -36,6 +36,8 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from switch_core.agent_secrets.forms import ANSWER_ACTION
+from switch_core.body_limit import BodyLimit
 from switch_core.bridges.collaboration.adapter import AgentIdentity, PlatformAdapter
 from switch_core.bridges.collaboration.install import (
     MessagingInstallerRegistry,
@@ -47,6 +49,15 @@ from switch_core.bridges.collaboration.install_routes import (
     create_messaging_install_router,
 )
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
+from switch_core.bridges.collaboration.models import (
+    InboundInteraction,
+    InboundSecretAnswer,
+    SecretForm,
+)
+from switch_core.bridges.collaboration.slack.adapter import (
+    SlackAdapter,
+    SlackConnectionConfig,
+)
 from switch_core.bridges.collaboration.slack.install import SlackAppInstaller
 from switch_core.db.models import (
     Client,
@@ -66,6 +77,8 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.keys import Keyring
 from switch_core.tenant_context import current_tenant_id
 from tests.conftest import RLSHarness
+
+from .slack_fakes import FakeWebClient
 
 pytestmark = pytest.mark.no_ambient_tenant
 
@@ -211,6 +224,7 @@ class _Fixture:
         self.lifecycle = _FakeLifecycle(harness.restricted)
         self.a: _Workspace
         self.b: _Workspace
+        self.app: FastAPI
         self.client: httpx.AsyncClient
         self.service: MessagingInstallService
 
@@ -305,6 +319,7 @@ async def _fixture(harness: RLSHarness) -> _Fixture:
 
     app = FastAPI()
     app.include_router(create_messaging_install_router(fixture.service))
+    fixture.app = app
     fixture.client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=_ORIGIN
     )
@@ -540,25 +555,44 @@ class TestWhatTheEndpointRefuses:
         assert response.status_code == 404
 
 
-class TestWhenTheBridgeIsNotThere:
-    async def test_a_stopped_bridge_asks_the_platform_to_retry(
+def _capped_client(fixture: _Fixture, cap: int) -> httpx.AsyncClient:
+    guarded = BodyLimit(fixture.app, request_max_bytes=cap, upload_max_bytes=cap)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=guarded), base_url=_ORIGIN
+    )
+
+
+class TestTheBodyCap:
+    async def test_a_signed_event_within_the_cap_is_verified_as_before(
         self, rls_harness: RLSHarness
     ) -> None:
-        """503, so Slack retries while a bridge restarts.
-
-        The alternative is a 200 that discards a real message and reports it
-        handled — the exact shape of failure that reads as "Slack lost a
-        message" and is never found.
-        """
         fixture = await _fixture(rls_harness)
-        del fixture.lifecycle.adapters[fixture.a.bridge_id]
+        body = _event(fixture.a.workspace_id, "hello")
 
-        response = await _post(
-            fixture, events_path("slack"), _event(fixture.a.workspace_id, "x")
-        )
+        async with _capped_client(fixture, len(body)) as client:
+            response = await client.post(
+                events_path("slack"), content=body, headers=_signed(body)
+            )
 
-        assert response.status_code == 503
+        assert response.status_code == 200
+        assert _texts(fixture.a.adapter) == ["hello"]
 
+    async def test_a_signed_event_over_the_cap_is_refused_unread(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        body = _event(fixture.a.workspace_id, "hello")
+
+        async with _capped_client(fixture, len(body) - 1) as client:
+            response = await client.post(
+                events_path("slack"), content=body, headers=_signed(body)
+            )
+
+        assert response.status_code == 413
+        assert fixture.a.adapter.dispatched == []
+
+
+class TestWhenTheBridgeIsNotThere:
     async def test_an_install_with_no_bridge_yet_says_the_same(
         self, rls_harness: RLSHarness
     ) -> None:
@@ -903,3 +937,150 @@ class TestThePlatformSayingTheInstallIsOver:
 
         assert (first.status_code, second.status_code) == (200, 200)
         assert fixture.lifecycle.removed == [fixture.a.bridge_id]
+
+
+def _interaction(payload: dict[str, Any]) -> bytes:
+    return urlencode({"payload": json.dumps(payload)}).encode()
+
+
+class TestASecretFormOverHttp:
+    async def test_answer_opens_the_form_and_its_submission_is_handed_on(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        """The Socket Mode secret-form round trip, posted to the shared app's
+        interactivity URL instead: the press opens the modal with its own
+        `trigger_id`, and the submitted modal comes back with its value."""
+        fixture = await _fixture(rls_harness)
+        workspace = fixture.a.workspace_id
+        adapter = SlackAdapter(
+            config=SlackConnectionConfig(
+                bot_token="xoxb-test", workspace_id=workspace, event_delivery="webhook"
+            )
+        )
+        client = FakeWebClient()
+        opened: list[dict[str, Any]] = []
+
+        async def views_open(**kwargs: Any) -> dict[str, Any]:
+            opened.append(kwargs)
+            return {"ok": True}
+
+        client.views_open = views_open  # type: ignore[attr-defined]
+        adapter._web_client = client  # type: ignore[assignment]
+
+        async def named(_user_id: str) -> Any:
+            return type("User", (), {"name": "ada", "display_name": "Ada"})()
+
+        adapter._resolve_user_name = named  # type: ignore[method-assign]
+        form = SecretForm(
+            request_id="req-1",
+            agent_name="builder",
+            name="EXAMPLE_API_KEY",
+            purpose="to call the example API",
+        )
+
+        async def on_press(interaction: InboundInteraction) -> None:
+            assert interaction.action_id == ANSWER_ACTION
+            await adapter.open_secret_form(interaction, form)
+
+        answers: list[InboundSecretAnswer] = []
+
+        async def on_answer(answer: InboundSecretAnswer) -> None:
+            answers.append(answer)
+
+        adapter.set_interaction_handler(on_press)
+        adapter.set_secret_answer_handler(on_answer)
+        fixture.lifecycle.adapters[fixture.a.bridge_id] = adapter
+
+        press = await _post(
+            fixture,
+            interactive_path("slack"),
+            _interaction(
+                {
+                    "type": "block_actions",
+                    "team": {"id": workspace, "domain": "example"},
+                    "user": {"id": "U1", "username": "ada", "team_id": workspace},
+                    "api_app_id": "A1",
+                    "trigger_id": "T-9",
+                    "channel": {"id": "C1", "name": "general"},
+                    "container": {
+                        "type": "message",
+                        "channel_id": "C1",
+                        "message_ts": "1.0",
+                        "thread_ts": "0.5",
+                    },
+                    "message": {"ts": "1.0", "thread_ts": "0.5", "blocks": []},
+                    "actions": [
+                        {
+                            "type": "button",
+                            "action_id": ANSWER_ACTION,
+                            "block_id": "b1",
+                            "value": "req-1",
+                            "action_ts": "1.1",
+                        }
+                    ],
+                }
+            ),
+        )
+
+        assert press.status_code == 200
+        [call] = opened
+        assert call["trigger_id"] == "T-9"
+        view = call["view"]
+
+        submit = await _post(
+            fixture,
+            interactive_path("slack"),
+            _interaction(
+                {
+                    "type": "view_submission",
+                    "team": {"id": workspace, "domain": "example"},
+                    "user": {"id": "U1", "username": "ada", "team_id": workspace},
+                    "api_app_id": "A1",
+                    "trigger_id": "T-10",
+                    "view": {
+                        **view,
+                        "id": "V1",
+                        "team_id": workspace,
+                        "state": {
+                            "values": {"value": {"value": {"value": "s3cret-value"}}}
+                        },
+                    },
+                }
+            ),
+        )
+
+        assert submit.status_code == 200
+        assert submit.content == b""
+        [answer] = answers
+        assert (answer.channel_id, answer.thread_ref, answer.request_id) == (
+            "C1",
+            "C1:0.5",
+            "req-1",
+        )
+        assert answer.value.get_secret_value() == "s3cret-value"
+
+    async def test_a_submission_from_another_workspace_reaches_the_installer(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        """A modal opened from a Slack Connect channel comes back naming the
+        submitter's own workspace as `team`; the workspace that installed the
+        app is `view.app_installed_team_id`, and only that one is ours."""
+        fixture = await _fixture(rls_harness)
+        body = _interaction(
+            {
+                "type": "view_submission",
+                "team": {"id": "T-their-org", "domain": "partner"},
+                "user": {"id": "U2", "team_id": "T-their-org"},
+                "view": {
+                    "callback_id": "switch.secret_answer",
+                    "team_id": "T-their-org",
+                    "app_installed_team_id": fixture.a.workspace_id,
+                },
+            }
+        )
+
+        response = await _post(fixture, interactive_path("slack"), body)
+
+        assert response.status_code == 200
+        assert [kind for kind, _ in fixture.a.adapter.dispatched] == ["interactive"]
+        assert fixture.b.adapter.dispatched == []

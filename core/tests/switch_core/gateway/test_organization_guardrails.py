@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import PUBLIC_TRUST_API_URL, PUBLIC_TRUST_APP_URL
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -79,6 +80,8 @@ class _World:
         self.session_factory = session_factory
         self.switch_trust = _SwitchTrust()
         self.changed: list[str] = []
+        self.trust_api_url = PUBLIC_TRUST_API_URL
+        self.trust_app_url = PUBLIC_TRUST_APP_URL
 
     def app(self) -> FastAPI:
         session_factory = self.session_factory
@@ -100,7 +103,10 @@ class _World:
             self.switch_trust
         )
         app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-            keyring=TEST_KEYRING, gateway_tenant_choice_enabled=False
+            keyring=TEST_KEYRING,
+            gateway_tenant_choice_enabled=False,
+            trust_api_url=self.trust_api_url,
+            trust_app_url=self.trust_app_url,
         )
         return app
 
@@ -118,6 +124,7 @@ class _World:
                     session_version=0,
                     auth_time=datetime.now(UTC),
                     session_id=secrets.token_urlsafe(16),
+                    identity_session=None,
                 )
             },
         )
@@ -189,8 +196,13 @@ async def test_only_the_organizations_admins_reach_the_routes(world: _World) -> 
                 (await client.get(GUARDRAILS)).status_code,
                 (await client.put(GUARDRAILS, json=_BODY)).status_code,
                 (await client.delete(GUARDRAILS)).status_code,
+                (
+                    await client.patch(
+                        GUARDRAILS, json={"share_agent_instructions": True}
+                    )
+                ).status_code,
             ]
-        assert answers == [403, 403, 403], someone.name
+        assert answers == [403, 403, 403, 403], someone.name
     assert world.switch_trust.asked == []
 
 
@@ -207,6 +219,7 @@ async def test_nothing_is_connected_to_begin_with(world: _World) -> None:
         "api_key_last4": None,
         "connected_by_name": None,
         "connected_at": None,
+        "share_agent_instructions": False,
     }
 
 
@@ -350,6 +363,35 @@ async def test_disconnecting_stops_the_checks_once(world: _World) -> None:
     ]
 
 
+async def test_sharing_agent_instructions_is_kept_across_policies(
+    world: _World,
+) -> None:
+    admin = await world.org_admin()
+    async with world.client(admin) as client:
+        refused = await client.patch(
+            GUARDRAILS, json={"share_agent_instructions": True}
+        )
+        connected = await client.put(GUARDRAILS, json=_BODY)
+        on = await client.patch(GUARDRAILS, json={"share_agent_instructions": True})
+        again = await client.patch(GUARDRAILS, json={"share_agent_instructions": True})
+        replaced = await client.put(GUARDRAILS, json={**_BODY, "policy_id": "pol_2"})
+
+    assert refused.status_code == 409
+    assert on.status_code == again.status_code == 200
+    assert on.json()["share_agent_instructions"] is True
+    assert on.json()["connected_at"] == connected.json()["connected_at"]
+    assert replaced.json()["share_agent_instructions"] is True
+    # Read by the inventory sync on its next pass: no check needs to know.
+    assert world.changed == [TENANT_ZERO_ID, TENANT_ZERO_ID]
+    events = await world.audit()
+    assert [event.action for event in events] == [
+        OrganizationAuditAction.GUARDRAILS_CONNECTED,
+        OrganizationAuditAction.GUARDRAILS_INSTRUCTIONS_SHARING_CHANGED,
+        OrganizationAuditAction.GUARDRAILS_CONNECTED,
+    ]
+    assert events[1].details["share_agent_instructions"] is True
+
+
 async def test_the_old_server_wide_routes_say_where_the_setting_went(
     world: _World,
 ) -> None:
@@ -367,3 +409,26 @@ async def test_the_old_server_wide_routes_say_where_the_setting_went(
     assert [answer.status_code for answer in answers] == [410, 410, 410]
     assert {answer.json()["detail"] for answer in answers} == {SET_PER_ORGANIZATION}
     assert refused.status_code == 403
+
+
+async def test_connecting_uses_the_configured_trust_api_and_app_urls(
+    world: _World,
+) -> None:
+    world.trust_api_url = "https://api.dev.switchagents.ai"
+    world.trust_app_url = "https://dev.switchagents.ai"
+    admin = await world.org_admin()
+    async with world.client(admin) as client:
+        answer = await client.put(GUARDRAILS, json=_BODY)
+
+    assert answer.status_code == 200
+    assert world.switch_trust.asked == [
+        {
+            "endpoint": "https://api.dev.switchagents.ai",
+            "policy_id": _BODY["policy_id"],
+            "api_key": _BODY["api_key"],
+        }
+    ]
+    assert (
+        answer.json()["policy_url"]
+        == f"https://dev.switchagents.ai/settings/guardrail-policies/{_BODY['policy_id']}"
+    )

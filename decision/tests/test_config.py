@@ -128,3 +128,20 @@ def test_gemini_backend_settings(monkeypatch):
     assert "g-key" not in repr(s)
     monkeypatch.setenv("DECISION_GEMINI_MODEL", "gemini-decision-2")
     assert load_settings().model == "gemini-decision-2"
+
+
+def test_thread_history_limit_defaults_to_thirty(monkeypatch):
+    monkeypatch.delenv("DECISION_THREAD_HISTORY_LIMIT", raising=False)
+    monkeypatch.delenv("DECISION_HISTORY_LIMIT", raising=False)
+    s = load_settings()
+    assert (s.history_limit, s.thread_history_limit) == (8, 30)
+    assert (s.history_limits.recent, s.history_limits.thread) == (8, 30)
+    monkeypatch.setenv("DECISION_THREAD_HISTORY_LIMIT", "16")
+    assert load_settings().thread_history_limit == 16
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "lots", "2.5"])
+def test_a_bad_thread_history_limit_is_refused(monkeypatch, value):
+    monkeypatch.setenv("DECISION_THREAD_HISTORY_LIMIT", value)
+    with pytest.raises(ValueError, match="DECISION_THREAD_HISTORY_LIMIT"):
+        load_settings()

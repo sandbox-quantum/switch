@@ -171,6 +171,14 @@ def test_both_surfaces_offer_the_same_commands(manifest: dict) -> None:
     assert lists[("mention",)] == lists[("slash",)]
 
 
+def test_the_description_says_to_type_commands_with_a_bang(manifest: dict) -> None:
+    # A `/` at the start of a Teams message opens Teams' own command menu, which
+    # has no app commands in a 1:1 chat, so `/help` typed there does nothing.
+    full = manifest["description"]["full"]
+    assert "!help" in full
+    assert "/help" not in full
+
+
 def test_the_menu_only_offers_commands_switch_answers(manifest: dict) -> None:
     # `/status` shipped in the old snippet and is not a command — picking it
     # from the menu returned "unknown command".

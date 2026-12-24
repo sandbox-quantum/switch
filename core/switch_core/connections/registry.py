@@ -34,11 +34,13 @@ from switch_core.connections.adapters.oauth import (
 from switch_core.connections.loader import (
     Connection,
     ConnectionDefinition,
-    RedirectMode,
 )
 from switch_core.connections.oauth_clients import (
+    CimdClient,
     RegisteredClient,
+    cimd_client_id,
     client_name,
+    is_https_url,
     redirect_uris,
 )
 from switch_core.keys import Keyring
@@ -49,11 +51,14 @@ class ServiceSetupError(RuntimeError):
 
 
 class OAuthClientSettings(BaseModel):
-    """An OAuth client the operator registered at the vendor."""
+    """An OAuth client the operator registered at the vendor, and the
+    choices it pins (`OAuthClient.pinned_names`: the account it was made in),
+    for an entry that has them."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     client_id: str = Field(min_length=1)
     client_secret: str = Field(min_length=1, repr=False)
+    choices: dict[str, str] = Field(default_factory=dict)
 
 
 def client_settings_variable(prefix: str) -> str:
@@ -80,28 +85,27 @@ def load_client_settings(
     except (json.JSONDecodeError, ValidationError):
         raise ServiceSetupError(
             f"{variable} must name a JSON file holding a non-empty client_id and "
-            "client_secret, and nothing else."
+            "client_secret, the choices its entry pins if it has any, and "
+            "nothing else."
         ) from None
 
 
 @dataclass(frozen=True)
 class ClientRegistration:
-    """What a client Core registers for itself needs: where it is kept, the
-    host the vendor's consent screen names and calls back, and the way back
-    the server names for each service (`SERVICE_SIGN_IN_REDIRECT`)."""
+    """What a client Core registers for itself needs: where it is kept
+    and the host the vendor's consent screen names and calls back."""
 
     session_factory: async_sessionmaker[AsyncSession]
     keyring: Keyring
     public_url: str | None
     server_name: str
-    redirects: Mapping[str, RedirectMode]
 
 
 def every_scope(definition: ConnectionDefinition) -> list[str]:
     """Every scope the entry's levels name, in order, each once."""
     access = definition.access
     assert access is not None
-    levels = [access.read, *([access.write] if access.write is not None else [])]
+    levels = [level for level in (access.read, access.write) if level is not None]
     return list(
         dict.fromkeys(scope for level in levels for scope in level.scopes or [])
     )
@@ -122,10 +126,14 @@ def build_adapter(
     entry, where its adapter needs one.
     """
     if definition.adapter == "github":
-        # With the App alone, GitHub can be connected but not granted.
+        # With the App alone, GitHub can be connected but not granted. Without
+        # it, a pasted token still connects it.
         if github_app is None:
-            return None
+            if not definition.auth.paste:
+                return None
+            return GitHubAdapter(definition, None, None, read_only=False)
         return GitHubAdapter(
+            definition,
             github_app.connections,
             github_app.signer,
             read_only=github_app.read_only,
@@ -137,15 +145,11 @@ def build_adapter(
             uris = redirect_uris(
                 slug,
                 oauth.redirect,
-                registration.redirects.get(slug),
                 registration.public_url,
                 oauth.loopback_ports,
             )
             if not uris:
-                raise ServiceSetupError(
-                    f"Connection {slug} signs in only through Core's callback, "
-                    "which needs GATEWAY_PUBLIC_URL."
-                )
+                return None
             return OAuthAdapter(
                 definition,
                 RegisteredClient(
@@ -155,10 +159,25 @@ def build_adapter(
                     keyring=registration.keyring,
                     http=http,
                     client_name=client_name(
-                        registration.public_url, registration.server_name
+                        registration.public_url,
+                        registration.server_name,
+                        plain=oauth.plain_client_name,
                     ),
                     redirect_uris=uris,
                     scopes=every_scope(definition),
+                ),
+                http,
+            )
+        if oauth.registration == "cimd":
+            if not is_https_url(registration.public_url):
+                return None
+            assert registration.public_url is not None
+            return OAuthAdapter(
+                definition,
+                CimdClient(
+                    service=slug,
+                    name=definition.name,
+                    metadata_url=cimd_client_id(registration.public_url, slug),
                 ),
                 http,
             )
@@ -181,6 +200,7 @@ def build_adapters(
     oauth_clients: Mapping[str, OAuthClientCredentials],
     http: httpx.AsyncClient,
     registration: ClientRegistration,
+    feature_flags: Mapping[str, bool] | None = None,
 ) -> dict[str, ServiceAdapter]:
     """An adapter for each enabled entry this server is set up for.
 
@@ -188,9 +208,13 @@ def build_adapters(
     `http` is how OAuth/MCP adapters reach their vendors: one client, held to
     the server's outbound policy.
     """
+    flags = feature_flags or {}
     adapters: dict[str, ServiceAdapter] = {}
     for slug, entry in catalog.items():
         if not entry.definition.enabled:
+            continue
+        flag = entry.definition.feature_flag
+        if flag is not None and not flags.get(flag, False):
             continue
         adapter = build_adapter(
             slug,

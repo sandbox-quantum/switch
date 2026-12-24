@@ -1,7 +1,7 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, type QueryClient } from '@tanstack/react-query';
 import { Check, CheckCircle2, CircleAlert, Copy, Loader2, RefreshCw } from 'lucide-react';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
 import { getProvider, type AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 
 function providerReadinessQueryKey(
@@ -97,14 +97,17 @@ export function ProviderConnectionStatus({
             : 'Not signed in'
           : data?.status === 'unconfigured'
             ? 'No backend configured'
-            : ready
-              ? providerId === 'opencode'
-                ? 'Backend connected'
-                : 'Signed in'
-              : 'Sign-in not verified';
-  const reason =
-    checking || ready
-      ? null
+            : data?.status === 'unconfirmed'
+              ? 'Sign-in not confirmed'
+              : ready
+                ? providerId === 'opencode'
+                  ? 'Backend connected'
+                  : 'Signed in'
+                : 'Sign-in not verified';
+  const reason = checking
+    ? null
+    : ready
+      ? (data.warning ?? null)
       : query.error
         ? 'Could not reach this host. Check the connection and try again.'
         : (data?.message ?? null);
@@ -152,7 +155,8 @@ export function ProviderConnectionStatus({
         {data?.installed === true ? ' · CLI installed' : ''}
       </p>
       {reason && <p className="mt-2 text-foreground-muted">{reason}</p>}
-      {!checking && data?.installed && loginMayHelp && provider && (
+      {/* No command for Pi: its own sign-in offers a Claude subscription. */}
+      {!checking && data?.installed && loginMayHelp && provider && loginCommand && (
         <div className="mt-2 space-y-1">
           <p>Run in a terminal {sshHost ? `on ${sshHost}` : 'on this computer'}, then Recheck:</p>
           <div className="flex items-center gap-2 rounded bg-background px-2 py-1">

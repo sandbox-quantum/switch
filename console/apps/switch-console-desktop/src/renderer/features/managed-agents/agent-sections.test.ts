@@ -5,32 +5,52 @@ import { agentSections, isAgentSection, shownAgentRoom, shownAgentSection } from
 const GRANTS: ServiceGrants = { grants: [], addressing_open: false };
 
 describe("a managed agent's sections", () => {
-  it('offers Connections above Agent settings for an agent whose grants are yours', () => {
-    expect(agentSections(true, GRANTS)).toEqual(['connections', 'settings']);
+  it('offers Connections above Skills and Agent settings for an agent whose grants are yours', () => {
+    expect(agentSections(true, GRANTS, null)).toEqual(['connections', 'skills', 'settings']);
   });
 
   it('offers Connections while the grants load, since the page lists only your agents', () => {
-    expect(agentSections(true, undefined)).toEqual(['connections', 'settings']);
+    expect(agentSections(true, undefined, null)).toEqual(['connections', 'skills', 'settings']);
   });
 
-  it("hides Connections for an agent you don't own: the server answers its grants with null", () => {
-    expect(agentSections(true, null)).toEqual(['settings']);
+  it("hides Connections for an agent whose grants return null, and hides Skills when the viewer isn't the owner", () => {
+    expect(agentSections(true, null, null)).toEqual(['skills', 'settings']);
+    expect(agentSections(true, null, null, true, false)).toEqual(['settings']);
+    expect(agentSections(false, undefined, null, true, false)).toEqual(['settings']);
   });
 
   it('hides Connections when the server has service connections off', () => {
-    expect(agentSections(false, GRANTS)).toEqual(['settings']);
+    expect(agentSections(false, GRANTS, null)).toEqual(['skills', 'settings']);
+  });
+
+  it('hides Skills when the server does not support skills yet', () => {
+    expect(agentSections(true, GRANTS, null, false)).toEqual(['connections', 'settings']);
+    expect(agentSections(false, GRANTS, null, false)).toEqual(['settings']);
+  });
+
+  it('offers Secrets unless the server keeps no agent secrets', () => {
+    expect(agentSections(true, GRANTS, [])).toEqual([
+      'connections',
+      'secrets',
+      'skills',
+      'settings',
+    ]);
+    expect(agentSections(false, GRANTS, undefined, false)).toEqual(['secrets', 'settings']);
+    expect(agentSections(false, GRANTS, null, false)).toEqual(['settings']);
   });
 
   it('shows the chosen section, or the chat when Connections was chosen and is no longer offered', () => {
-    expect(shownAgentSection('connections', agentSections(true, GRANTS))).toBe('connections');
-    expect(shownAgentSection('connections', agentSections(true, null))).toBeNull();
-    expect(shownAgentSection('settings', agentSections(false, GRANTS))).toBe('settings');
-    expect(shownAgentSection(undefined, agentSections(true, GRANTS))).toBeNull();
+    expect(shownAgentSection('connections', agentSections(true, GRANTS, null))).toBe('connections');
+    expect(shownAgentSection('connections', agentSections(true, null, null))).toBeNull();
+    expect(shownAgentSection('settings', agentSections(false, GRANTS, null))).toBe('settings');
+    expect(shownAgentSection(undefined, agentSections(true, GRANTS, null))).toBeNull();
   });
 
   it('accepts only the known sections from a link or saved params', () => {
     expect(isAgentSection('connections')).toBe(true);
+    expect(isAgentSection('skills')).toBe(true);
     expect(isAgentSection('settings')).toBe(true);
+    expect(isAgentSection('secrets')).toBe(true);
     expect(isAgentSection('chats')).toBe(false);
     expect(isAgentSection(undefined)).toBe(false);
   });

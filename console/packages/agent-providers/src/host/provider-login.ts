@@ -1,13 +1,20 @@
-import { join } from 'node:path';
 import { z } from 'zod';
-import { refineVertexCredential } from '../sealed-login';
+import { parseCopilotLogin } from '../copilot/ghe-host';
+import { modelKeyRefusal, parseModelKeyLogin } from '../model-key-login';
+import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
+import { GIVEN_LOGIN_KINDS } from '../providers/support';
+import { refineBedrockCredential, refineVertexCredential } from '../sealed-login';
 import {
   parseVertexLogin,
   signsInThroughVertex,
-  VERTEX_CREDENTIALS_FILE,
   VERTEX_PROVIDERS_ONLY,
-  vertexEnvironment,
+  vertexRegionRefusal,
 } from '../vertex-login';
+
+/** The providers an agent host applies a login given to its machine for: those with a `loginEnvironment`. */
+const GIVEN_LOGIN_PROVIDERS = PROVIDER_RUNTIMES.filter(
+  (runtime) => runtime.loginEnvironment !== null
+).map((runtime) => runtime.id);
 
 /** A provider login Switch holds for an agent, as an agent host applies it (`materializeHostedProvider`). */
 export const hostedCredentialSchema = z.discriminatedUnion('status', [
@@ -16,8 +23,8 @@ export const hostedCredentialSchema = z.discriminatedUnion('status', [
     .object({
       status: z.literal('connected'),
       revision: z.string(),
-      provider: z.enum(['claude', 'codex', 'cursor', 'opencode', 'antigravity']),
-      kind: z.enum(['api-key', 'setup-token', 'auth-json', 'vertex']),
+      provider: z.enum(GIVEN_LOGIN_PROVIDERS),
+      kind: z.enum(GIVEN_LOGIN_KINDS),
       credential: z.string().min(1).max(16384),
     })
     .superRefine((login, context) => {
@@ -28,6 +35,51 @@ export const hostedCredentialSchema = z.discriminatedUnion('status', [
           message: VERTEX_PROVIDERS_ONLY,
         });
       refineVertexCredential(login, context);
+      if (login.kind === 'vertex' && signsInThroughVertex(login.provider)) {
+        let refusal: string | null = null;
+        try {
+          refusal = vertexRegionRefusal(login.provider, parseVertexLogin(login.credential).region);
+        } catch {
+          // An unreadable login: refineVertexCredential says so.
+        }
+        if (refusal) context.addIssue({ code: 'custom', path: ['credential'], message: refusal });
+      }
+      if (login.kind === 'bedrock' && login.provider !== 'claude')
+        context.addIssue({
+          code: 'custom',
+          path: ['kind'],
+          message: 'Only Claude Code signs in with an Amazon Bedrock login.',
+        });
+      refineBedrockCredential(login, context);
+      if (login.provider === 'copilot' && login.kind === 'api-key')
+        try {
+          parseCopilotLogin(login.credential);
+        } catch (error) {
+          context.addIssue({
+            code: 'custom',
+            path: ['credential'],
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      if (login.kind === 'model-key') {
+        // The model provider login, and whether this provider can use it:
+        // on a machine of the person's own, or through a Switch Cloud box's
+        // provider gateway (`box.modelProviders`).
+        let refusal: string | null;
+        try {
+          const runtime = providerRuntime(login.provider);
+          const support = runtime.modelKey && {
+            ...runtime.modelKey,
+            providers: [
+              ...new Set([...runtime.modelKey.providers, ...(runtime.box?.modelProviders ?? [])]),
+            ],
+          };
+          refusal = modelKeyRefusal(login.provider, support, parseModelKeyLogin(login.credential));
+        } catch (error) {
+          refusal = error instanceof Error ? error.message : String(error);
+        }
+        if (refusal) context.addIssue({ code: 'custom', path: ['credential'], message: refusal });
+      }
     }),
 ]);
 export type HostedCredential = z.infer<typeof hostedCredentialSchema>;
@@ -36,9 +88,10 @@ export type HostedCredential = z.infer<typeof hostedCredentialSchema>;
  * The environment the sessions of an agent host rooted at `root` run with to
  * use `credential`: the provider's token variable, or the directory
  * `materializeHostedProvider` writes its login file into under `root`, or for
- * Claude or Antigravity on Vertex AI the project, the region and that file. What
- * an agent controller puts in the agent's configuration, so the sessions
- * get it whatever environment they would otherwise inherit.
+ * Claude or Antigravity on Vertex AI the project, the region and that file
+ * (each provider's `loginEnvironment`). What an agent controller puts in the
+ * agent's configuration, so the sessions get it whatever environment they
+ * would otherwise inherit.
  */
 export function providerLoginEnvironment(
   root: string,
@@ -46,45 +99,7 @@ export function providerLoginEnvironment(
 ): Record<string, string> {
   if (credential.kind === 'vertex' && !signsInThroughVertex(credential.provider))
     throw new Error(VERTEX_PROVIDERS_ONLY);
-  switch (credential.provider) {
-    case 'claude': {
-      // Blank is unset to Claude Code: a variable the sessions inherit for
-      // another way of signing in would otherwise be used instead of this one.
-      const cleared = { ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '' };
-      if (credential.kind === 'vertex')
-        return {
-          ...cleared,
-          ...vertexEnvironment(
-            'claude',
-            parseVertexLogin(credential.credential),
-            join(root, VERTEX_CREDENTIALS_FILE)
-          ),
-        };
-      return {
-        ...cleared,
-        CLAUDE_CODE_USE_VERTEX: '',
-        ...(credential.kind === 'api-key'
-          ? { ANTHROPIC_API_KEY: credential.credential }
-          : { CLAUDE_CODE_OAUTH_TOKEN: credential.credential }),
-      };
-    }
-    case 'cursor':
-      return { CURSOR_API_KEY: credential.credential };
-    case 'codex':
-      return { CODEX_HOME: join(root, 'provider-home') };
-    case 'opencode':
-      return { XDG_DATA_HOME: join(root, 'provider-data') };
-    case 'antigravity':
-      // Blank, so a Gemini API key the sessions inherit is not signed in with instead.
-      return credential.kind === 'vertex'
-        ? {
-            GEMINI_API_KEY: '',
-            ...vertexEnvironment(
-              'antigravity',
-              parseVertexLogin(credential.credential),
-              join(root, VERTEX_CREDENTIALS_FILE)
-            ),
-          }
-        : { GEMINI_HOME: join(root, 'provider-home') };
-  }
+  const environment = providerRuntime(credential.provider).loginEnvironment;
+  if (!environment) throw new Error(`Switch gives no ${credential.provider} login to a machine.`);
+  return environment(root, credential);
 }

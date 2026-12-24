@@ -26,6 +26,7 @@ every revision of it released.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import AsyncIterator, Sequence
@@ -36,6 +37,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.protocol.agent_core import AgentRenameRefused
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
@@ -57,6 +59,7 @@ from switch_core.official_templates import (
     released_agent_fingerprints,
     slug_of,
 )
+from switch_core.telemetry.buddies import BUDDY_KEY
 from switch_core.template_installs import (
     AGENT_FIELDS,
     Held,
@@ -75,7 +78,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 BUDDY_ID = f"{OFFICIAL_PREFIX}switch-buddy"
-BUDDY_KEY = "buddy"
 _BUDDY_NAME = re.compile(r"^switch-buddy(-[a-z0-9._-]+)?$")
 
 
@@ -123,13 +125,11 @@ class TemplateUpdates:
         session_factory: async_sessionmaker[AsyncSession],
         management: ManagementService,
         protocol: AgentCore,
-        switch_buddy: bool,
     ) -> None:
         self._engine = engine
         self._session_factory = session_factory
         self._management = management
         self._protocol = protocol
-        self._switch_buddy = switch_buddy
         self._store = TemplateInstallStore()
 
     async def run(self, tenant_ids: Sequence[str]) -> None:
@@ -153,7 +153,7 @@ class TemplateUpdates:
                         )
                         continue
                     await self.record_existing_buddies(tenant_id)
-                    for template in official_templates(self._switch_buddy):
+                    for template in official_templates():
                         if template.kind == "agent":
                             await self.update_installs(tenant_id, template)
             except Exception:
@@ -197,9 +197,8 @@ class TemplateUpdates:
         ``switch-buddy-…``), and still carrying the buddy's icon or
         description from some revision. A name alone is anyone's to take.
         """
-        buddy = official_template(BUDDY_ID, self._switch_buddy)
-        if buddy is None:
-            return 0
+        buddy = official_template(BUDDY_ID)
+        assert buddy is not None
         released = [
             (revision, agents[BUDDY_KEY])
             for revision, agents in released_agent_fingerprints(slug_of(BUDDY_ID))
@@ -377,11 +376,33 @@ class TemplateUpdates:
                 continue
             if current[name] == new[name]:
                 fingerprints[name] = fingerprint(new[name])
-            elif fingerprints.get(name) == fingerprint(current[name]):
+            elif fingerprints.get(name) == fingerprint(current[name]) or (
+                name == "skills" and name not in fingerprints and current[name] is None
+            ):
                 changes[name] = new[name]
                 fingerprints[name] = fingerprint(new[name])
             else:
                 differs.append(name)
+        if "display_name" in changes:
+            try:
+                async with tenant_session(self._session_factory, tenant_id):
+                    await self._protocol.check_display_name(
+                        agent.id, changes["display_name"]
+                    )
+            except AgentRenameRefused as exc:
+                # Kept as it is, and tried again with the next revision.
+                logger.warning(
+                    "%s would give agent %s the display name %r, so it keeps "
+                    "the one it has: %s",
+                    template.id,
+                    agent.name,
+                    changes.pop("display_name"),
+                    exc,
+                )
+                if "display_name" in resource.fingerprints:
+                    fingerprints["display_name"] = resource.fingerprints["display_name"]
+                else:
+                    fingerprints.pop("display_name", None)
         await self._apply(tenant_id, agent, row, current, changes)
         held = held_permissions(plan, agent)
         notice = (
@@ -404,7 +425,9 @@ class TemplateUpdates:
     ) -> None:
         """Write `changes`, each only while the agent still has the value it
         was read with; `LostRace` when it no longer does."""
-        profile = {k: v for k, v in changes.items() if k != "instructions"}
+        profile = {
+            k: v for k, v in changes.items() if k not in {"instructions", "skills"}
+        }
         if profile:
             async with tenant_session(self._session_factory, tenant_id) as session:
                 written = await session.execute(
@@ -429,13 +452,14 @@ class TemplateUpdates:
                     await self._protocol.update_bridge_identities(agent.id)
                 if {"icon_url", "display_name"} & profile.keys():
                     await self._protocol.agent_profile_changed(agent.id)
-        if "instructions" in changes and row is not None:
-            definition = DefinitionV1.model_validate(
-                {
-                    **stored_definition(row.definition),
-                    "instructions": changes["instructions"],
-                }
-            )
+        if ({"instructions", "skills"} & changes.keys()) and row is not None:
+            patched = dict(stored_definition(row.definition))
+            if "instructions" in changes:
+                patched["instructions"] = changes["instructions"]
+            if "skills" in changes:
+                raw_skills = changes["skills"]
+                patched["skills"] = json.loads(raw_skills) if raw_skills else []
+            definition = DefinitionV1.model_validate(patched)
             try:
                 async with tenant_session(self._session_factory, tenant_id) as session:
                     await self._management.patch_managed_agent(

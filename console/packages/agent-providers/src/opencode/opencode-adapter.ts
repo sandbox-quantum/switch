@@ -22,6 +22,7 @@ import type {
   RequestType,
   SessionStatus,
   TokenUsage,
+  TurnErrorKind,
   TurnOutcome,
   UserInputAnswers,
   UserInputQuestion,
@@ -115,6 +116,13 @@ interface SessionRecord {
   items: Map<string, ProviderItem>;
   pendingApprovals: Map<string, { turnId: string }>;
   pendingQuestions: Map<string, { turnId: string }>;
+  /**
+   * How full the context was after this session's latest assistant message,
+   * and the model that measured it.
+   */
+  context?: { model: { providerID: string; modelID: string }; usedTokens: number };
+  /** Each model's context window, as OpenCode's catalog gave it, or null when it gave none. */
+  windows: Map<string, number | null>;
 }
 
 export class OpencodeAdapter implements ProviderAdapter {
@@ -199,6 +207,7 @@ export class OpencodeAdapter implements ProviderAdapter {
       stopping: false,
       exited: false,
       messageUsage: new Map(),
+      windows: new Map(),
       childSessions: new Set(),
       usage: new CumulativeUsage(),
       awaitingBusy: false,
@@ -349,6 +358,18 @@ export class OpencodeAdapter implements ProviderAdapter {
     await record.transport.replyQuestion(requestId, toQuestionAnswers(answers));
   }
 
+  async contextUsage(
+    sessionId: string
+  ): Promise<{ usedTokens: number; windowTokens: number | null } | null> {
+    const record = this.require(sessionId);
+    const context = record.context;
+    if (!context) return null;
+    const key = `${context.model.providerID}/${context.model.modelID}`;
+    if (!record.windows.has(key) && record.transport.contextWindow)
+      record.windows.set(key, await record.transport.contextWindow(context.model));
+    return { usedTokens: context.usedTokens, windowTokens: record.windows.get(key) ?? null };
+  }
+
   async canCompact(sessionId: string): Promise<boolean> {
     return Boolean(this.require(sessionId).transport.compact);
   }
@@ -497,8 +518,12 @@ export class OpencodeAdapter implements ProviderAdapter {
         const info = event.properties.info;
         record.messageRoles.set(info.id, info.role);
         this.recordMessageUsage(record, info);
+        this.recordContext(record, info);
         return;
       }
+      case 'session.compacted':
+        this.compacted(record);
+        return;
       case 'message.part.updated':
         this.handlePart(record, event.properties.part, event);
         return;
@@ -537,7 +562,14 @@ export class OpencodeAdapter implements ProviderAdapter {
         }
         const detail = describeSessionError(error);
         if (record.activeTurnId !== undefined) {
-          this.completeTurn(record, record.activeTurnId, 'error', detail);
+          this.completeTurn(
+            record,
+            record.activeTurnId,
+            'error',
+            detail,
+            undefined,
+            opencodeErrorKind(error)
+          );
         }
         this.emit(record, { type: 'runtime.error', message: detail }, undefined, event);
         return;
@@ -817,6 +849,52 @@ export class OpencodeAdapter implements ProviderAdapter {
     });
   }
 
+  /**
+   * The context after an assistant message is what the model read for it and
+   * what it wrote. A compaction's summary replaces the conversation, so after
+   * one the context is the summary alone.
+   */
+  private recordContext(record: SessionRecord, info: OpencodeMessage): void {
+    if (info.role !== 'assistant') return;
+    const { tokens } = info;
+    const usedTokens = info.summary
+      ? tokens.output
+      : (tokens.total ?? tokens.input + tokens.cache.read + tokens.cache.write + tokens.output);
+    if (usedTokens <= 0) return;
+    record.context = {
+      model: { providerID: info.providerID, modelID: info.modelID },
+      usedTokens,
+    };
+  }
+
+  /**
+   * A compaction OpenCode ran on its own inside a turn, when the context
+   * overflowed, shown as a compaction item. The one Console asks for runs
+   * outside any turn, and `compactSession` reports it.
+   */
+  private compacted(record: SessionRecord): void {
+    const turnId = record.activeTurnId;
+    if (!turnId || record.compaction) return;
+    this.emit(
+      record,
+      {
+        type: 'item.completed',
+        item: {
+          id: randomUUID(),
+          type: 'context_compaction',
+          status: 'completed',
+          title: 'Context compaction',
+          compaction: {
+            trigger: 'auto',
+            tokensBefore: record.context?.usedTokens ?? null,
+            tokensAfter: null,
+          },
+        },
+      },
+      turnId
+    );
+  }
+
   private takeUsage(record: SessionRecord): TokenUsage[] {
     const totals = new Map<string, Omit<TokenUsage, 'model'>>();
     for (const { model, ...counts } of record.messageUsage.values()) {
@@ -840,7 +918,8 @@ export class OpencodeAdapter implements ProviderAdapter {
     turnId: string,
     outcome: TurnOutcome,
     message?: string,
-    raw?: OpencodeEvent
+    raw?: OpencodeEvent,
+    errorKind?: TurnErrorKind | null
   ): void {
     if (record.activeTurnId !== turnId) return;
     if (outcome !== 'completed') {
@@ -862,6 +941,7 @@ export class OpencodeAdapter implements ProviderAdapter {
         type: 'turn.completed',
         outcome,
         ...(message !== undefined ? { message } : {}),
+        ...(errorKind ? { errorKind } : {}),
         usage: this.takeUsage(record),
       },
       turnId,
@@ -910,6 +990,45 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+/**
+ * The kind of failure OpenCode's error names by its class and status, so the
+ * room is told without reading its words (opencode `session/message-v2.ts`).
+ * OpenCode's own Zen service answers credit, spend-limit and model errors with
+ * 401 too, naming each by `error.type` in the body; those are left to the
+ * message, which says which.
+ */
+export function opencodeErrorKind(
+  error: { name?: string; data?: unknown } | undefined
+): TurnErrorKind | null {
+  if (!error) return null;
+  if (error.name === 'ContextOverflowError') return 'too_large';
+  if (error.name === 'ProviderAuthError') return 'auth';
+  if (error.name !== 'APIError' || typeof error.data !== 'object' || error.data === null)
+    return null;
+  const data = error.data as { statusCode?: unknown; responseBody?: unknown };
+  const bodyType = zenErrorType(data.responseBody);
+  if (bodyType === 'AuthError') return 'auth';
+  if (bodyType === 'RateLimitError') return 'rate_limited';
+  if (bodyType !== null) return null;
+  const status = typeof data.statusCode === 'number' ? data.statusCode : null;
+  if (status === 401) return 'auth';
+  if (status === 429) return 'rate_limited';
+  if (status !== null && status >= 500) return 'overloaded';
+  return null;
+}
+
+function zenErrorType(body: unknown): string | null {
+  if (typeof body !== 'string') return null;
+  try {
+    const parsed = JSON.parse(body) as { error?: { type?: unknown } };
+    const type = parsed?.error?.type;
+    // Zen's own types are class names (`CreditsError`); a provider's are not (`rate_limit_error`).
+    return typeof type === 'string' && /^[A-Z]\w*Error$/.test(type) ? type : null;
+  } catch {
+    return null;
+  }
+}
+
 function describeSessionError(error: { name?: string; data?: unknown } | undefined): string {
   if (error === undefined) return 'OpenCode reported an error with no detail';
   const data = error.data;
@@ -942,11 +1061,21 @@ export function fromPermissionReply(reply: OpencodePermissionReply): ApprovalDec
   }
 }
 
+export const MAX_QUESTION_ANSWERS = 100;
+
 /** Answers are positional in OpenCode: one `string[]` per question, in order. */
 export function toQuestionAnswers(answers: UserInputAnswers): string[][] {
   const indexes = Object.keys(answers)
-    .map((key) => Number(key))
-    .filter((index) => Number.isInteger(index) && index >= 0);
+    .filter((key) => {
+      const index = Number(key);
+      return (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < MAX_QUESTION_ANSWERS &&
+        String(index) === key
+      );
+    })
+    .map((key) => Number(key));
   const size = indexes.length === 0 ? 0 : Math.max(...indexes) + 1;
   const positional: string[][] = [];
   for (let index = 0; index < size; index += 1) {
@@ -1006,6 +1135,15 @@ function toolTitle(
   if (type === 'file_change') return pick('filePath') ?? title;
   if (type === 'subagent') {
     return pick('description') ?? pick('prompt')?.slice(0, 120) ?? title;
+  }
+  if (tool === 'skill') {
+    const name = pick('name') ?? pick('skill');
+    return name ? `Skill: ${name}` : title;
+  }
+  if (tool === 'read_skill' || tool.endsWith('_read_skill')) {
+    const name = pick('name');
+    const path = pick('path');
+    if (name) return path ? `read_skill: ${name}/${path}` : `read_skill: ${name}`;
   }
   return title;
 }

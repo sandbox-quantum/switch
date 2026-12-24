@@ -1,7 +1,154 @@
 slug: salesforce
 name: Salesforce
 category: CRM
-description: Read and update Salesforce records.
-enabled: false
+description: Query, read, create and update Salesforce records, as you. It cannot delete records.
+enabled: true
+publisher: Salesforce
+links:
+  documentation: https://developer.salesforce.com/tools/salesforcecli
+  support: https://help.salesforce.com/
+  privacy: https://www.salesforce.com/company/privacy/
+adapter: oauth
 auth:
   type: oauth
+  # Every refresh returns a new refresh token (measured). A new External
+  # Client App rotates its refresh token, and the setting cannot be turned
+  # off there.
+  refresh: rotating
+  oauth:
+    # A Salesforce admin creates an External Client App (OAuth on, PKCE,
+    # Require Secret for Web Server Flow, and JWT-based access tokens left
+    # off). Each server's operator saves the app under Connector apps, or
+    # names it in SALESFORCE_CLIENT_CONFIG_PATH. Salesforce's hosted MCP
+    # servers are not used: their scope (mcp_api) is not offered to a new app
+    # in every org, and the standard API scope is.
+    registration: static
+    client_settings: SALESFORCE
+    # Back to Core's own callback, as Google's and Airtable's are, so the
+    # server needs GATEWAY_PUBLIC_URL. Salesforce matches the callback URL
+    # exactly.
+    redirect: [core]
+    # login.salesforce.com serves only OpenID configuration, so the endpoints
+    # are named, from it.
+    authorization_url: https://login.salesforce.com/services/oauth2/authorize
+    token_url: https://login.salesforce.com/services/oauth2/token
+    # Checking the app asks here. The token endpoint answers a made-up code
+    # with 400 unknown_error whatever the client, secret or callback URL
+    # (measured); introspecting a made-up token answers unsupported_token_type
+    # to the right consumer key and secret, and invalid_client otherwise
+    # (measured on a Developer Edition org).
+    introspection_url: https://login.salesforce.com/services/oauth2/introspect
+    # The tool takes only Salesforce's opaque access tokens (see cli), and a
+    # token answer for one names no expiry: Core asks the introspection
+    # endpoint for each new token's. Documented; to measure in hand QA. An
+    # app left issuing JWT-based tokens answers with expires_in and is
+    # refused at the sign-in.
+    token_expiry: introspection
+    unchecked: >-
+      Switch can't check the callback URL, or that the app has finished
+      activating, which Salesforce says can take 30 minutes. Connect once and
+      run a Salesforce command from a session to confirm. A sign-in that
+      fails saying the token names its expiry means the app issues JWT-based
+      access tokens: turn that setting off.
+    # Revoked at the org's own My Domain host, kept from the token response's
+    # instance_url (measured on a Developer Edition org): it answers 200 and
+    # the refresh token then answers invalid_grant. login.salesforce.com
+    # answers a revocation with a 302 to the org's pod and revokes nothing.
+    # Whether that also ends an opaque access token already issued is not
+    # measured, so revocation_ends_tokens stays off. Revoking one sign-in
+    # leaves the same person's other sign-ins through the app, so
+    # revocation_ends_grant stays off too.
+    revocation_url: https://login.salesforce.com/services/oauth2/revoke
+    revocation_domain: salesforce.com
+  # userinfo answers 200 with user_id (18 characters) and email, given openid.
+  # Recorded, scrubbed, in
+  # tests/switch_core/connections/fixtures/salesforce/userinfo.json.
+  identity:
+    url: https://login.salesforce.com/services/oauth2/userinfo
+    account_id: user_id
+    label: email
+# An opaque access token is a session of the person's: it lives for their
+# session timeout, which is the org's or their profile's setting (two hours
+# in a new org, 24 at most), and an External Client App has no setting of its
+# own for it. So the cap is the longest Salesforce allows; a token is asked
+# for again within the hour all the same, and never reaches the coding tool.
+token: { kind: pass_through, max_lifetime: 86400 }
+cli:
+  name: salesforce
+  binary: sf
+  # sf takes an access token in place of an org's name only when it is an
+  # opaque one (`00D…!…`), and needs the org's own address beside it, which
+  # the sign-in kept (instance_url). Nothing is written to disk for it
+  # (measured with a made-up token: Salesforce answers INVALID_SESSION_ID).
+  env:
+    SF_TARGET_ORG: "{access_token}"
+    SF_ORG_INSTANCE_URL: "{instance_url}"
+    # Every answer as JSON, errors included, so a refused token is told from
+    # any other failure.
+    SF_CONTENT_TYPE: JSON
+    # sf starts an update of itself in the background on any command, into
+    # its home, and would then run that build instead of the pinned one. The
+    # first turns the update off (measured: SF_AUTOUPDATE_DISABLE alone does
+    # not); the second keeps a run on the pinned build whatever its home holds.
+    SF_DISABLE_AUTOUPDATE: "true"
+    SF_REDIRECTED: "1"
+    # On macOS sf asks the system keychain for a key to encrypt its files
+    # with, and a run's own home has none, which raises a dialog on the
+    # person's screen. It keeps the key in a file there instead.
+    SF_USE_GENERIC_UNIX_KEYCHAIN: "true"
+    SF_DISABLE_TELEMETRY: "true"
+    SF_DISABLE_LOG_FILE: "true"
+  allow: [data, sobject]
+  # sf reads its command from every word before the first option, in any
+  # order, so the first word says nothing: `data` begins the queries and
+  # `data delete record` alike. Only these run. None deletes, imports,
+  # exports in bulk or changes the org's setup; Salesforce applies the
+  # person's object permissions, field-level security and sharing to each.
+  commands:
+    - [data, query]
+    - [data, search]
+    - [data, get, record]
+    - [data, create, record]
+    - [data, update, record]
+    - [sobject, describe]
+    - [sobject, list]
+  # --target-org and -o name another org or token; --flags-dir reads options
+  # from a folder; --use-tooling-api and -t reach the org's code and setup
+  # (Apex classes, flows) instead of its records.
+  deny: [--target-org, -o, --flags-dir, --use-tooling-api, -t]
+  path_flags: { --file: read, -f: read, --output-file: write }
+  path_args: []
+  output_cap_bytes: 65536
+  timeout_s: 120
+  # A refused token ends sf with 1 and this error's name (measured).
+  token_refused: { exit_code: 1, json_path: name, value: INVALID_SESSION_ID }
+  release:
+    version: 2.162.7
+    # Each archive holds sf with the Node.js it runs on. Windows is left out:
+    # its launcher is a .cmd file, which is not run without a shell.
+    targets:
+      darwin-arm64:
+        url: https://developer.salesforce.com/media/salesforce-cli/sf/versions/2.162.7/fae5504/sf-v2.162.7-fae5504-darwin-arm64.tar.gz
+        sha256: 051b1c677a33d6b54253910516f71ebf362b1bc044fdca4573ac543d34b852aa
+        path: sf/bin/sf
+      darwin-x64:
+        url: https://developer.salesforce.com/media/salesforce-cli/sf/versions/2.162.7/fae5504/sf-v2.162.7-fae5504-darwin-x64.tar.gz
+        sha256: 3d36336c4d5742a38236fe08a31ad0b2c0f3e2d1aba0ce4ba0ed0cb2416cf404
+        path: sf/bin/sf
+      linux-arm64:
+        url: https://developer.salesforce.com/media/salesforce-cli/sf/versions/2.162.7/fae5504/sf-v2.162.7-fae5504-linux-arm64.tar.gz
+        sha256: d81f6fb8f53725cc67301e190c7db139336f96af3bc670500e288ecb7e7ce0ba
+        path: sf/bin/sf
+      linux-x64:
+        url: https://developer.salesforce.com/media/salesforce-cli/sf/versions/2.162.7/fae5504/sf-v2.162.7-fae5504-linux-x64.tar.gz
+        sha256: 7fa9b2cc0453a132de4d5bb4d0ab459ad7fdf8b6fa5beb9dcad7a39bf72367c5
+        path: sf/bin/sf
+access:
+  # One write level and no read level. The api scope reaches whatever the
+  # person can do through Salesforce's APIs, and the tool creates and updates
+  # records, so no scope makes a sign-in read-only: every connection is
+  # write, and Console labels it "Read and write". openid is for the identity
+  # read.
+  write:
+    scopes: [api, refresh_token, openid]
+tools: { mode: pass_through }

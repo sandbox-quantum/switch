@@ -44,15 +44,18 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import people  # noqa: E402
 from agents import Agent, Stats, play  # noqa: E402
 from consoles import MODES, Console, tracked_agents  # noqa: E402
 from controllers import FakeController, ManagedAgent  # noqa: E402
 from kube import (  # noqa: E402
     BULK_ROOMS,
+    LEFTOVERS,
     Kube,
     PortForward,
     Refused,
     Sampler,
+    guard_cleanup,
     guard_target,
 )
 from report import bulk_verdict, phase_summary, render  # noqa: E402
@@ -65,7 +68,9 @@ from seed import (  # noqa: E402
     bulk_prefix,
     create_bulk_rooms,
     create_controllers,
+    prefix,
     revoke_controllers,
+    rows_left_behind,
     seed,
     seed_managed,
     teardown,
@@ -594,13 +599,26 @@ async def cleanup(a: argparse.Namespace, kube: Kube) -> int:
         )  # fmt: skip
         print(f"bulk rooms: {json.dumps(cleared)}", flush=True)
         done = await teardown(admin, a.cleanup, concurrency=a.concurrency)
+        done["rows_left"] = await asyncio.to_thread(
+            kube.run_script, LEFTOVERS, await admin.workspace_id(),
+            "load-" if a.cleanup == "*" else prefix(a.cleanup),
+        )  # fmt: skip
     finally:
         await admin.close()
         if pf:
             pf.close()
     print(json.dumps(done))
     left = ("left_agents", "left_rooms", "left_keys", "left_controllers")
-    return 1 if any(done.get(k) for k in left) else 0
+    in_database = rows_left_behind(done["rows_left"])
+    if in_database:
+        print(f"left in the database: {', '.join(in_database)}", flush=True)
+    if done.get("unmarked"):
+        print(
+            f"{done['unmarked']} agents or rooms are named like a load run's but "
+            'were not made by one (no "load test <run>" description): left alone',
+            flush=True,
+        )
+    return 1 if any(done.get(k) for k in left) or in_database else 0
 
 
 async def run(a: argparse.Namespace, kube: Kube) -> int:
@@ -781,7 +799,8 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
     room_ids = []
     taken_over = False
     try:
-        await admin.login(*admin_login(kube))
+        login = admin_login(kube)
+        await admin.login(*login)
         if a.workspace:
             # Kept agents live in a workspace that exists: a reusing run never
             # makes one, so several started at once cannot make one each.
@@ -942,16 +961,20 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
 
         opened = 0
         if a.consoles and not a.seed_only:
-            if admin.cookie is None:
-                raise RuntimeError("the Console windows need the admin's session")
             tracked = tracked_agents(
                 [s.id for s in seeded], a.consoles, a.console_agents
             )
+            # One person per window, so the gateway's per-person limits see
+            # them as the separate people they stand for (people.py).
+            cookies = await people.sign_in(
+                kube, admin, a.gateway_url, await admin.workspace_id(),
+                a.consoles, login[1], ids,
+            )  # fmt: skip
             consoles = [
                 Console(
                     i,
                     a.gateway_url,
-                    admin.cookie,
+                    cookies[i],
                     tracked[i],
                     a.console_mode,
                     a.console_interval,
@@ -1072,13 +1095,28 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
                         admin, names_from, concurrency=a.concurrency
                     )
                     td = {k: td.get(k, 0) + seeded_td.get(k, 0) for k in td | seeded_td}
+                # What the lists say is left, and then what the tables hold:
+                # the lists said "nothing" on staging while its clients grew
+                # past what switch-core can start with.
+                td["rows_left"] = await asyncio.to_thread(
+                    kube.run_script, LEFTOVERS, await admin.workspace_id(),
+                    prefix(run_id),
+                )  # fmt: skip
                 print(f"teardown: {json.dumps(td)}", flush=True)
+                in_database = rows_left_behind(td["rows_left"])
+                if in_database:
+                    print(
+                        f"left in the database: {', '.join(in_database)}; "
+                        f"run: --cleanup {run_id}",
+                        flush=True,
+                    )
                 if (
                     td["left_agents"]
                     or td["left_rooms"]
                     or td["left_keys"]
                     or td.get("left_controllers")
                     or td["errors"]
+                    or in_database
                 ):
                     code = code or 1
         except Exception as exc:  # noqa: BLE001
@@ -1152,6 +1190,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         guard_target(a.namespace, a.api_url or "", a.gateway_url or "")
+        if a.cleanup:
+            guard_cleanup(a.namespace)
         kube = Kube(a.kube_context, a.namespace)
         if a.via == "urls":
             resolve_urls(a, kube)

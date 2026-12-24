@@ -129,10 +129,11 @@ describe('BuddyIntroDialog', () => {
 
     expect(state.navigate).toHaveBeenCalledWith('switchBuddy', { serverId: 'srv-1' });
     expect(state.answered.has('ws-1')).toBe(true);
-    expect(state.report).toHaveBeenCalledWith('buddy_step', {
-      action: 'intro_opened',
-      provider: 'none',
-    });
+    expect(state.report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'intro_opened', provider: 'none', rehearsal: false },
+      'srv-1'
+    );
   });
 
   it('Not now is the answer too, and opens nothing', async () => {
@@ -141,9 +142,10 @@ describe('BuddyIntroDialog', () => {
 
     expect(state.navigate).not.toHaveBeenCalled();
     expect(state.answered.has('ws-1')).toBe(true);
-    expect(state.report).toHaveBeenCalledWith('buddy_step', {
-      action: 'intro_dismissed',
-      provider: 'none',
-    });
+    expect(state.report).toHaveBeenCalledWith(
+      'buddy_step',
+      { action: 'intro_dismissed', provider: 'none', rehearsal: false },
+      'srv-1'
+    );
   });
 });

@@ -29,14 +29,31 @@ CORE_SELECTOR = "app.kubernetes.io/component=switch-core"
 CORE_CONTAINER = "switch-core"
 SAMPLER = Path(__file__).with_name("pod_sampler.py")
 BULK_ROOMS = Path(__file__).with_name("bulk_rooms.py")
+LEFTOVERS = Path(__file__).with_name("leftovers.py")
 
 # The pilot's namespace and its public hostnames. A load test never goes there.
 PILOT_NAMESPACE = "switch"
 PILOT_HOST_LABELS = {"switch-gateway", "switch-api"}
 
 
+# Where `--cleanup` may run. It deletes by what it finds on the server and not
+# by what a run in this process made, so it is held to the namespaces a load
+# test owns. A run's own cleanup at its end is not held to this list: it
+# removes what that run made, wherever the run was allowed to run.
+CLEANUP_NAMESPACES = frozenset({"switch-staging"})
+
+
 class Refused(SystemExit):
     """A target the harness will not run against."""
+
+
+def guard_cleanup(namespace: str) -> None:
+    """Refuse `--cleanup` anywhere but a namespace on `CLEANUP_NAMESPACES`."""
+    if namespace not in CLEANUP_NAMESPACES:
+        allowed = ", ".join(sorted(CLEANUP_NAMESPACES))
+        raise Refused(
+            f"refusing --cleanup in namespace {namespace!r}: it runs only in {allowed}"
+        )
 
 
 def guard_target(namespace: str, *urls: str) -> None:
@@ -162,6 +179,36 @@ class Kube:
         if not lines:
             raise RuntimeError(f"{script.name} printed nothing")
         return json.loads(lines[-1])
+
+    def accounts(self, *args: str, stdin: str | None = None) -> str:
+        """Run the server's `switch-accounts` command once in a ready
+        switch-core pod and return what it printed. A password goes on
+        `stdin`, the way the command reads it, never in `args`."""
+        pods = [p for p in self.core_pods() if p["ready"]]
+        if not pods:
+            raise RuntimeError(f"no ready switch-core pod in {self.namespace}")
+        out = subprocess.run(
+            [
+                *self.base, "exec", "-i", pods[0]["name"], "-c", CORE_CONTAINER,
+                "--", "switch-accounts", *args,
+            ],
+            input=(stdin or "").encode(),
+            capture_output=True,
+            timeout=120,
+        )  # fmt: skip
+        if out.returncode != 0:
+            # The command's own last line: its import warnings come before
+            # it, and kubectl's line about the exit code after.
+            said = [
+                line.strip()
+                for line in out.stderr.decode(errors="replace").splitlines()
+                if line.strip() and not line.startswith("command terminated")
+            ]
+            raise RuntimeError(
+                f"switch-accounts {args[0] if args else ''}: "
+                f"{said[-1][:300] if said else f'exit code {out.returncode}'}"
+            )
+        return out.stdout.decode()
 
     def public_urls(self) -> tuple[str | None, str | None]:
         """The gateway and API URLs this release was deployed with

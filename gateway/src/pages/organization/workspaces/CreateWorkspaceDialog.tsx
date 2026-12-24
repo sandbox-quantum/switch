@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   Button,
@@ -11,7 +11,8 @@ import {
   TextField,
 } from "@mui/material";
 import { useId, useState } from "react";
-import { WORKSPACE_NAME_MAX, createOrganizationWorkspace } from "../../../data/api";
+import { WORKSPACE_NAME_MAX } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
 import { duplicateWorkspaceNameError } from "./copy";
 
 interface Props {
@@ -59,7 +60,7 @@ export default function CreateWorkspaceDialog({
     setBusy(true);
     setError(null);
     try {
-      const created = await createOrganizationWorkspace(trimmed);
+      const created = await workspaceClient.createOrganizationWorkspace(trimmed);
       setName("");
       onCreated(created.name);
     } catch (err) {
@@ -88,7 +89,7 @@ export default function CreateWorkspaceDialog({
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
         <DialogContentText sx={{ mb: 2 }}>

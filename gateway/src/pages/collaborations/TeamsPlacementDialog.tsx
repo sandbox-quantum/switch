@@ -1,4 +1,4 @@
-import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
+import { Download } from "lucide-react";
 import {
   Alert,
   Button,
@@ -16,16 +16,9 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ApiError,
-  type BridgeDetail,
-  type TeamPlacement,
-  addBridgeToTeam,
-  fetchTeamPlacements,
-  fetchTeamsAppPackage,
-  removeBridgeFromTeam,
-  setDefaultTeamsTeam,
-} from "../../data/api";
+import type { BridgeDetail, TeamPlacement } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
+import { ApiError } from "../../data/gatewayCall";
 
 // Choosing or clearing the default team restarts the connection, which answers
 // 503 until it is running again: something to wait out, not a failure.
@@ -89,7 +82,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       setRestarting(false);
       setLoadError(null);
       const attempt = (retriesLeft: number, defaultChecksLeft: number) => {
-        fetchTeamPlacements(bridgeId)
+        messagingClient.teamPlacements(bridgeId)
           .then((result) => {
             if (thisLoad !== latestLoad.current) return;
             setTeams(result.teams);
@@ -150,9 +143,9 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       setRowError(null);
       try {
         if (team.has_switch) {
-          await removeBridgeFromTeam(bridgeId, team.team_id);
+          await messagingClient.removeBridgeFromTeam(bridgeId, team.team_id);
         } else {
-          await addBridgeToTeam(bridgeId, team.team_id);
+          await messagingClient.addBridgeToTeam(bridgeId, team.team_id);
         }
         load(!team.has_switch && defaultTeamId === null);
         onChanged();
@@ -176,7 +169,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       try {
         // Choosing a default team is also the decision to turn channel
         // creation on: installed bridges start with it off.
-        await setDefaultTeamsTeam(bridgeId, team.team_id);
+        await messagingClient.setDefaultTeamsTeam(bridgeId, team.team_id);
         load(false);
         onChanged();
       } catch (e) {
@@ -196,7 +189,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
     setDownloading(true);
     setDownloadError(null);
     try {
-      const { blob, filename } = await fetchTeamsAppPackage(bridgeId);
+      const { blob, filename } = await messagingClient.teamsAppPackage(bridgeId);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -217,7 +210,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       <DialogTitle>Microsoft Teams: {bridge?.display_name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 0.5 }}>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Choose which of your organisation&apos;s teams Switch is in, and which
             one new channels go in by default. Only a team Switch is in can be the
             default, and the first team it joins becomes the default if none is
@@ -225,10 +218,10 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
           </Typography>
 
           {loading && (
-            <Stack alignItems="center" spacing={1.5} sx={{ py: 4 }}>
+            <Stack spacing={1.5} sx={{ alignItems: "center", py: 4 }}>
               <CircularProgress size={28} />
               {restarting && (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   Switch is reconnecting to Teams with your change…
                 </Typography>
               )}
@@ -250,7 +243,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
                         downloading ? (
                           <CircularProgress size={14} />
                         ) : (
-                          <DownloadOutlined fontSize="small" />
+                          <Download size={18} />
                         )
                       }
                       onClick={handleDownload}
@@ -270,7 +263,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
               {downloadError && <Alert severity="error">{downloadError}</Alert>}
 
               {teams.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   No teams found in your organisation.
                 </Typography>
               ) : (
@@ -283,13 +276,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
                 >
                   <Stack divider={<Divider />}>
                     {teams.map((team) => (
-                      <Stack
-                        key={team.team_id}
-                        direction="row"
-                        alignItems="center"
-                        spacing={1}
-                        sx={{ py: 1 }}
-                      >
+                      <Stack key={team.team_id} direction="row" spacing={1} sx={{ alignItems: "center", py: 1 }}>
                         <Tooltip
                           title={
                             team.has_switch
@@ -314,7 +301,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
                         <Stack sx={{ flex: 1 }}>
                           <Typography variant="body2">{team.name}</Typography>
                           {team.has_switch === null && (
-                            <Typography variant="caption" color="text.secondary">
+                            <Typography variant="caption" sx={{ color: "text.secondary" }}>
                               Switch could not read this team&apos;s apps.
                             </Typography>
                           )}

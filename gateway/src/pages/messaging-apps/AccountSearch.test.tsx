@@ -1,17 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as api from "../../data/api";
-import type { DirectoryPerson, LinkCode } from "../../data/api";
+import type { DirectoryPerson, LinkCode } from "@switch-console/switch-client/contracts/messaging";
 import { bridgeDetail, pendingIdentity } from "../collaborations/testFixtures";
 import AccountSearch from "./AccountSearch";
+import { messagingClient } from "../../data/clients";
+import type { DirectorySearch } from "@switch-console/switch-client/contracts/messaging";
 
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  searchBridgeDirectory: vi.fn(),
-  claimBridgeIdentity: vi.fn(),
-  fetchMyIdentities: vi.fn(),
-  fetchMyPendingIdentities: vi.fn(),
-}));
+vi.mock("../../data/clients", () => ({ messagingClient: { searchBridgeDirectory: vi.fn(), claimBridgeIdentity: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn() } }));
 
 const app = bridgeDetail({ bridge_id: "b1", display_name: "Acme Slack" });
 
@@ -44,8 +39,8 @@ const type = (text: string) =>
 
 describe("AccountSearch", () => {
   beforeEach(() => {
-    vi.mocked(api.fetchMyIdentities).mockResolvedValue([]);
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -54,24 +49,24 @@ describe("AccountSearch", () => {
   });
 
   it("waits for two characters before asking the platform", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [] });
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [] });
     search();
     type("a");
     await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(api.searchBridgeDirectory).not.toHaveBeenCalled();
+    expect(messagingClient.searchBridgeDirectory).not.toHaveBeenCalled();
 
     type("ad");
-    await waitFor(() => expect(api.searchBridgeDirectory).toHaveBeenCalledWith("b1", "ad"));
+    await waitFor(() => expect(messagingClient.searchBridgeDirectory).toHaveBeenCalledWith("b1", "ad"));
     expect(await screen.findByText("Nobody in Acme Slack matches “ad”.")).toBeTruthy();
   });
 
   it("links the account picked, and waits on the code the claim returned", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({
       source: "directory",
       note: null,
       users: [person()],
     });
-    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+    vi.mocked(messagingClient.claimBridgeIdentity).mockResolvedValue({
       id: "acct-1",
       bridge_id: "b1",
       external_user_id: "U-ada",
@@ -85,7 +80,7 @@ describe("AccountSearch", () => {
     const thisIsMe = await screen.findByRole("button", { name: "This is me: Ada Lovelace, @ada" });
     await act(async () => fireEvent.click(thisIsMe));
 
-    expect(api.claimBridgeIdentity).toHaveBeenCalledWith("b1", person());
+    expect(messagingClient.claimBridgeIdentity).toHaveBeenCalledWith("b1", person());
     expect(onConfirm).toHaveBeenCalledWith(
       { identityId: "acct-1", username: "ada", kind: "pending" },
       code,
@@ -93,8 +88,8 @@ describe("AccountSearch", () => {
   });
 
   it("is done at once when the claim comes back already confirmed", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
-    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
+    vi.mocked(messagingClient.claimBridgeIdentity).mockResolvedValue({
       id: "acct-1",
       bridge_id: "b1",
       external_user_id: "U-ada",
@@ -108,12 +103,12 @@ describe("AccountSearch", () => {
     const thisIsMe = await screen.findByRole("button", { name: "This is me: Ada Lovelace, @ada" });
     await act(async () => fireEvent.click(thisIsMe));
 
-    expect(onLinked).toHaveBeenCalledWith("ada");
+    expect(onLinked).toHaveBeenCalledWith("ada", "U-ada");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
   it("says who else is linked, and what is already yours", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({
       source: "directory",
       note: null,
       users: [
@@ -141,17 +136,17 @@ describe("AccountSearch", () => {
   });
 
   it("offers to finish a link already waiting rather than linking again", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([
       pendingIdentity({ id: "acct-1", bridge_id: "b1", external_user_id: "U-ada" }),
     ]);
     const { onConfirm } = search();
-    await waitFor(() => expect(api.fetchMyPendingIdentities).toHaveBeenCalled());
+    await waitFor(() => expect(messagingClient.myPendingIdentities).toHaveBeenCalled());
     type("ada");
 
     fireEvent.click(await screen.findByRole("button", { name: "Finish linking @ada" }));
     expect(onConfirm).toHaveBeenCalledWith({ identityId: "acct-1", username: "ada", kind: "pending" }, null);
-    expect(api.claimBridgeIdentity).not.toHaveBeenCalled();
+    expect(messagingClient.claimBridgeIdentity).not.toHaveBeenCalled();
   });
 
   it("offers only what the search can match, as the connection says", () => {
@@ -161,7 +156,7 @@ describe("AccountSearch", () => {
   });
 
   it("names someone without a handle by their name, with no made-up @handle", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({
       source: "known",
       note: "Telegram has no user directory.",
       users: [person({ external_user_id: "42", username: "MM_42", display_name: "M M", email: null, has_handle: false })],
@@ -175,12 +170,12 @@ describe("AccountSearch", () => {
   });
 
   it("hands the confirmation their name, so it doesn't show the made-up handle either", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({
       source: "known",
       note: null,
       users: [person({ external_user_id: "42", username: "MM_42", display_name: "M M", email: null, has_handle: false })],
     });
-    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+    vi.mocked(messagingClient.claimBridgeIdentity).mockResolvedValue({
       id: "acct-42",
       bridge_id: "b1",
       external_user_id: "42",
@@ -201,7 +196,7 @@ describe("AccountSearch", () => {
   });
 
   it("captions a list drawn from the accounts Switch has seen", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({
       source: "known",
       note: "Telegram has no user directory.",
       users: [],
@@ -215,7 +210,7 @@ describe("AccountSearch", () => {
   });
 
   it("shows Switch's reason when a search is refused", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockRejectedValueOnce(
+    vi.mocked(messagingClient.searchBridgeDirectory).mockRejectedValueOnce(
       new Error("Slack is answering too many searches. Try again in 30 seconds."),
     );
     search();
@@ -225,8 +220,8 @@ describe("AccountSearch", () => {
   });
 
   it("reads which links are waiting each time the search opens, not from before", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([
       pendingIdentity({ id: "acct-1", bridge_id: "b1", external_user_id: "U-ada" }),
     ]);
     search();
@@ -236,7 +231,7 @@ describe("AccountSearch", () => {
 
     // The link was cancelled while its code was up; the search opened again
     // after that offers to link, not the dead code.
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
     search();
     type("ada");
     expect(await screen.findByRole("button", { name: "This is me: Ada Lovelace, @ada" })).toBeTruthy();
@@ -244,8 +239,8 @@ describe("AccountSearch", () => {
   });
 
   it("shows Switch's reason when a claim is refused, and lets another be tried", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
-    vi.mocked(api.claimBridgeIdentity).mockRejectedValue(
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
+    vi.mocked(messagingClient.claimBridgeIdentity).mockRejectedValue(
       new Error("This account cannot be linked to anyone. It is a bot."),
     );
     const { onBusy, onConfirm } = search();
@@ -261,7 +256,7 @@ describe("AccountSearch", () => {
   });
 
   it("tells the dialog's live region how many people a search found", async () => {
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({ source: "directory", note: null, users: [person()] });
     const { onAnnounce } = search();
     type("ada");
 
@@ -269,13 +264,13 @@ describe("AccountSearch", () => {
   });
 
   it("drops a search that comes back after the query got too short", async () => {
-    let answer: (value: api.DirectorySearch) => void = () => {};
-    vi.mocked(api.searchBridgeDirectory).mockImplementation(
+    let answer: (value: DirectorySearch) => void = () => {};
+    vi.mocked(messagingClient.searchBridgeDirectory).mockImplementation(
       () => new Promise((resolve) => (answer = resolve)),
     );
     search();
     type("ada");
-    await waitFor(() => expect(api.searchBridgeDirectory).toHaveBeenCalled());
+    await waitFor(() => expect(messagingClient.searchBridgeDirectory).toHaveBeenCalled());
 
     type("a");
     await act(async () => answer({ source: "directory", note: null, users: [person()] }));

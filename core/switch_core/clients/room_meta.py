@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from switch_core.decision.routing import RoomRouting, RoutingMode
+
 
 class RoomMeta(BaseModel):
     room_id: str
@@ -12,17 +14,25 @@ class RoomMeta(BaseModel):
     # rooms and when no bridge resolves.
     agent_greetings_enabled: bool = True
     channel_type: str | None = None
+    # The messaging app the room is on, by its name for a reader ("Zulip",
+    # "Microsoft Teams"), told to agents with each message; None for a room
+    # on none, and where the meta was built without it.
+    platform: str | None = None
+    # Whether people on that app read a channel's threads as one
+    # conversation (`messaging_platforms.threads_share_context`), so an agent
+    # is handed the room's other messages; False where the meta was built
+    # without it.
+    threads_share_context: bool = False
     # How many agents the room holds, read with the room so a direct room's
     # "is this for its one agent?" needs no read per message. None where the
     # meta was built without it; addressing then reads the count itself.
     agent_count: int | None = None
-    # The room's follow-the-conversation settings (`!follow-ups`,
-    # `!assign-agent`), read with the room from its metadata.
-    follow_ups_enabled: bool = True
-    main_agent_id: str | None = None
-    # Whether a message no rule delivers is sent to the decision service
-    # (`!auto-route`), read with the room from its metadata.
-    auto_route_on: bool = False
+    # The room's own routing mode (`!routing`, `decision/routing.py`), read
+    # with the room from its metadata; None while it follows the defaults.
+    routing_choice: RoomRouting | None = None
+    # Its workspace's default routing mode, read with the room; None while
+    # the workspace follows the server's.
+    workspace_default_routing: RoutingMode | None = None
     # The agent that gets what auto-route could not decide because the
     # decision service failed (`!auto-route fallback`), if any.
     auto_route_fallback_agent_id: str | None = None

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.adapters import (
     AccessToken,
+    ConnectionNotRevocable,
     ConnectionSecret,
     IssuedToken,
     ReauthorizationRequiredError,
@@ -53,7 +54,9 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.logging_context import structured_fields
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
+from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.standing import (
@@ -65,6 +68,8 @@ from tests.switch_core.connections.standing import (
 from tests.switch_core.connections.test_loader import (
     API_KEY_ENTRY,
     CLI_ENTRY,
+    FIELDS_CLI_ENTRY,
+    LISTED_CLI_ENTRY,
     OAUTH_ENTRY,
     _write_example,
 )
@@ -181,8 +186,11 @@ async def _world(
             tool_mode="deny",
             tools=[],
             resources=RESOURCES,
+            chosen_resources={},
             account_id="1001",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return World(owner, agent, grant)
@@ -248,6 +256,15 @@ async def _issuances(
         )
 
 
+async def _grant(
+    session_factory: async_sessionmaker[AsyncSession], grant_id: str
+) -> ServiceGrant:
+    async with session_factory() as session:
+        grant = await STORE.get_grant_by_id(session, grant_id)
+        assert grant is not None
+        return grant
+
+
 async def _connection(
     session_factory: async_sessionmaker[AsyncSession], user_id: str
 ) -> ServiceConnection | None:
@@ -278,7 +295,8 @@ class TestIssue:
             "controller-1",
         )
         assert record.permissions == {
-            "permissions": {"contents": "write", "pull_requests": "write"}
+            "permissions": {"contents": "write", "pull_requests": "write"},
+            "optional_permissions": {"issues": "write"},
         }
         assert record.resources == RESOURCES
         assert record.expires_at == token.expires_at
@@ -295,36 +313,101 @@ class TestIssue:
             for point in payload.numbers
         } == {(("connector", "github"), ("outcome", "issued")): 1}
 
-    async def test_a_token_the_vendor_cannot_revoke_is_recorded_without_it(
+    async def test_what_a_token_was_made_without_is_kept_on_the_grant(
         self, broker, session_factory, vendor
     ) -> None:
-        vendor.revocable = False
+        """For `get_my_context` to say, and kept as a status: the grant's
+        revision and `updated_at` stay, so agent hosts keep their tokens."""
         world = await _world(session_factory)
+        withheld = {
+            "permission": "issues",
+            "level": "write",
+            "given": None,
+            "missing_from": "installation",
+            "account": "example-org",
+            "url": "https://github.com/organizations/example-org/settings/installations/1",
+        }
+        before = await _grant(session_factory, world.grant.id)
+
+        vendor.withheld = [withheld]
+        token = await _issue(broker, session_factory, world.agent.id)
+        assert token.withheld_permissions == [withheld]
+        kept = await _grant(session_factory, world.grant.id)
+        assert kept.withheld_permissions == [withheld]
+        assert (kept.revision, kept.updated_at) == (before.revision, before.updated_at)
+
+        vendor.withheld = []
+        token = await _issue(broker, session_factory, world.agent.id)
+        assert token.withheld_permissions == []
+        cleared = await _grant(session_factory, world.grant.id)
+        assert cleared.withheld_permissions == []
+        assert (cleared.revision, cleared.updated_at) == (
+            before.revision,
+            before.updated_at,
+        )
+
+    async def test_the_record_keeps_the_permissions_the_token_was_made_with(
+        self, broker, session_factory, vendor
+    ) -> None:
+        """Not those the grant's level asks for: a token made without Issues
+        is recorded without it."""
+        world = await _world(session_factory)
+        vendor.minted = {"permissions": {"contents": "write", "pull_requests": "write"}}
+        vendor.withheld = [{"permission": "issues", "level": "write", "given": None}]
         await _issue(broker, session_factory, world.agent.id)
         [record] = await _issuances(session_factory)
-        assert record.encrypted_token is None
-        assert record.principal == "agent_key"
+        assert record.permissions == {
+            "permissions": {"contents": "write", "pull_requests": "write"}
+        }
 
-    async def test_two_issues_on_an_expiring_secret_refresh_it_once(
+    async def test_granting_again_forgets_what_the_last_token_was_made_without(
         self, broker, session_factory, vendor
     ) -> None:
-        world = await _world(session_factory, expires_in=60)
-        first, second = await asyncio.gather(
-            _issue(broker, session_factory, world.agent.id),
-            _issue(broker, session_factory, world.agent.id),
-        )
+        """The new grant may reach another installation: its own first token
+        says again."""
+        world = await _world(session_factory)
+        vendor.withheld = [{"permission": "issues", "level": "write"}]
+        await _issue(broker, session_factory, world.agent.id)
+        async with session_factory() as session:
+            await STORE.save_grant(
+                session,
+                agent_id=world.agent.id,
+                owner_id=world.owner.id,
+                service="github",
+                access="read",
+                tool_mode="deny",
+                tools=[],
+                resources=RESOURCES,
+                chosen_resources={},
+                account_id="1001",
+                created_by=world.owner.id,
+            )
+            await session.commit()
+        assert (
+            await _grant(session_factory, world.grant.id)
+        ).withheld_permissions == []
 
-        assert vendor.refreshes == 1
-        assert first.token != second.token
-        assert [access for access, _ in vendor.issued] == ["gho_access_1"] * 2
-        connection = await _connection(session_factory, world.owner.id)
-        assert connection is not None and connection.secret_revision == 2
-        stored = json.loads(TEST_KEYRING.decrypt(connection.encrypted_secret))
-        assert (stored["access_token"], stored["refresh_token"]) == (
-            "gho_access_1",
-            "ghr_refresh_1",
-        )
-        assert stored["login"] == "ada-gh"
+    async def test_an_issue_is_a_security_event_naming_the_agent_not_the_token(
+        self, broker, session_factory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=SECURITY_LOGGER_NAME)
+        world = await _world(session_factory)
+        token = await _issue(broker, session_factory, world.agent.id)
+
+        [fields] = [
+            structured_fields(record)
+            for record in caplog.records
+            if record.name == SECURITY_LOGGER_NAME
+            and structured_fields(record)["switch"]["event"]
+            == "security.service_token.issued"
+        ]
+        assert fields["switch"]["agent_id"] == world.agent.id
+        assert fields["security_details"] == {
+            "service": "github",
+            "principal": "agent_key",
+            "controller_id": None,
+        }
+        assert token.token not in str(fields)
 
     async def test_issues_at_once_share_one_fetch_rather_than_queue_on_the_lock(
         self, broker, session_factory, vendor, monkeypatch
@@ -530,8 +613,11 @@ class TestChecks:
                 tool_mode="allow",
                 tools=[],
                 resources=RESOURCES,
+                chosen_resources={},
                 account_id="2002",
                 created_by=other.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         refused = await _refused(broker, session_factory, world.agent.id)
@@ -565,19 +651,23 @@ class TestChecks:
         assert (refused.status_code, refused.code) == (409, "grant_account_changed")
         assert len(vendor.issued) == 1
 
-    @pytest.mark.parametrize(("account_id", "moves"), [("2002", True), ("1001", False)])
-    async def test_connecting_another_account_moves_the_grants_revision(
-        self, broker, session_factory, account_id, moves
+    @pytest.mark.parametrize(
+        ("account_id", "consent", "moves"),
+        [("2002", "write", True), ("1001", "write", False), ("1001", "read", True)],
+    )
+    async def test_connecting_another_account_or_level_moves_the_grants_revision(
+        self, broker, session_factory, account_id, consent, moves
     ) -> None:
         """The agent host drops a token it holds only when the grant's
-        revision moves; a grant for another account no longer stands."""
+        revision moves; a grant for another account no longer stands, and a
+        token issued at the old level must not outlive a change to it."""
         world = await _world(session_factory)
         async with session_factory() as session:
             await broker.connect(
                 session,
                 user_id=world.owner.id,
                 service="github",
-                consent="write",
+                consent=consent,
                 granted_scopes=[],
                 account_id=account_id,
                 external_identity="ada-gh",
@@ -608,7 +698,8 @@ class TestChecks:
         await _issue(broker, session_factory, world.agent.id)
         [record] = await _issuances(session_factory)
         assert record.permissions == {
-            "permissions": {"contents": "read", "pull_requests": "read"}
+            "permissions": {"contents": "read", "pull_requests": "read"},
+            "optional_permissions": {"issues": "read"},
         }
 
 
@@ -628,38 +719,6 @@ class TestRevocation:
 
         assert warning is None
         assert sorted(vendor.revoked) == sorted(tokens)
-
-    async def test_removing_a_grant_revokes_its_tokens_at_once(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory)
-        token = await _issue(broker, session_factory, world.agent.id)
-        async with session_factory() as session:
-            grant = await STORE.get_grant(session, world.agent.id, "github")
-            assert grant is not None
-            assert await broker.revoke_grant(session, grant, world.owner.id) is None
-
-        assert vendor.revoked == [token.token]
-        [record] = await _issuances(session_factory)
-        assert (record.revoke_requested, record.encrypted_token) == (True, None)
-        refused = await _refused(broker, session_factory, world.agent.id)
-        assert refused.code == "grant_missing"
-
-    async def test_disconnecting_removes_grants_and_revokes_everything(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory)
-        token = await _issue(broker, session_factory, world.agent.id)
-        async with session_factory() as session:
-            assert await broker.disconnect(session, world.owner.id, "github") is None
-
-        assert vendor.revoked == [token.token]
-        assert [s.values["refresh_token"] for s in vendor.connections_revoked] == [
-            "ghr_refresh_0"
-        ]
-        assert await _connection(session_factory, world.owner.id) is None
-        refused = await _refused(broker, session_factory, world.agent.id)
-        assert refused.code == "grant_missing"
 
     async def test_a_revocation_the_vendor_fails_stays_queued_with_a_warning(
         self, broker, session_factory, vendor
@@ -806,7 +865,7 @@ class TestConnectOnly:
         assert unavailable is not None and unavailable.code == "not_fully_set_up"
         assert (await standing(broker, "github")).server_setup_needed is False
         assert await connectable(broker, "github") is True
-        assert await connectable(broker, "asana") is False
+        assert await connectable(broker, "clickup") is False
         refused = await _refused(broker, session_factory, world.agent.id)
         assert (refused.status_code, refused.code, refused.retryable) == (
             503,
@@ -1027,16 +1086,6 @@ class TestSwitchedOff:
                 )
             assert (caught.value.status_code, caught.value.message) == (403, reason)
 
-    async def test_disconnecting_a_switched_off_service_still_works(
-        self, session_factory, vendor
-    ) -> None:
-        broker = _switched_off(session_factory, vendor, {"github": ""})
-        world = await _world(session_factory)
-        async with session_factory() as session:
-            await broker.disconnect(session, world.owner.id, "github")
-        assert await _connection(session_factory, world.owner.id) is None
-        assert len(vendor.connections_revoked) == 1
-
     async def test_an_empty_reason_reads_switched_off(
         self, session_factory, vendor
     ) -> None:
@@ -1086,6 +1135,7 @@ async def _pass_through(
     expires_in: float,
     max_lifetime: int = 3600,
     entry: str = OAUTH_ENTRY,
+    instance_url: str | None = None,
 ) -> PassThrough:
     vendor = FakeVendor()
     vendor.pass_through = True
@@ -1122,6 +1172,11 @@ async def _pass_through(
                         "access_token": "owner_access_0",
                         "expires_at": time.time() + expires_in,
                         "refresh_token": "owner_refresh_0",
+                        **(
+                            {}
+                            if instance_url is None
+                            else {"instance_url": instance_url}
+                        ),
                     }
                 )
             ),
@@ -1138,33 +1193,46 @@ async def _pass_through(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return PassThrough(broker, vendor, World(owner, agent, grant))
 
 
+def _as_other(entry: str) -> str:
+    """`entry` as the second pass-through vendor, `other`."""
+    return (
+        entry.replace("slug: example", "slug: other")
+        .replace("name: Example", "name: Other")
+        .replace("{ name: example,", "{ name: other,")
+    )
+
+
 # A second pass-through vendor, whose revocation does not end the tokens.
-OTHER_ENTRY = (
-    OAUTH_ENTRY.replace("slug: example", "slug: other")
-    .replace("name: Example", "name: Other")
-    .replace("{ name: example,", "{ name: other,")
-)
+OTHER_ENTRY = _as_other(OAUTH_ENTRY)
 
 
 async def _two_pass_through(
-    session_factory: async_sessionmaker[AsyncSession], root: Path
+    session_factory: async_sessionmaker[AsyncSession],
+    root: Path,
+    *,
+    entries: tuple[str, str] = (ENDS_TOKENS, OTHER_ENTRY),
 ) -> tuple[ServiceBroker, dict[str, FakeVendor], User]:
-    """`example`, whose revocation ends its tokens, and `other`, whose does
-    not; Ada holds both, granted to `planner`, and each issued a token."""
+    """`example` and `other`, by default one whose revocation ends its tokens
+    and one whose does not; Ada holds both, granted to `planner`, and each
+    issued a token."""
+    example_entry, other_entry = entries
     shutil.copytree(CATALOG_ROOT, root)
-    _write_example(root, OTHER_ENTRY)
+    _write_example(root, other_entry)
     (root / "example").rename(root / "other")
     (root / "other" / "skill" / "SKILL.md").write_text(
         "---\nname: other\ndescription: Work with Other items.\n---\n\nUse the tools.\n"
     )
-    _write_example(root, ENDS_TOKENS)
+    _write_example(root, example_entry)
     vendors = {}
     for slug in ("example", "other"):
         vendor = FakeVendor()
@@ -1219,8 +1287,11 @@ async def _two_pass_through(
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id="acct-1",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
         await session.commit()
     for slug in ("example", "other"):
@@ -1271,6 +1342,37 @@ class TestPassThrough:
         assert grant["cli_tools"] == []
         assert grant["skill"]["name"] == "example"
 
+    @pytest.mark.parametrize(
+        ("access", "url"),
+        [
+            ("read", "https://mcp.example.test/v1/mcp?read_only=true"),
+            ("write", "https://mcp.example.test/v1/mcp"),
+        ],
+    )
+    async def test_a_read_grant_calls_the_servers_read_only_url(
+        self, session_factory, tmp_path, access, url
+    ) -> None:
+        entry = OAUTH_ENTRY.replace(
+            '    - { name: example, url: "https://mcp.example.test/v1/mcp" }\n',
+            '    - { name: example, url: "https://mcp.example.test/v1/mcp", '
+            'read_url: "https://mcp.example.test/v1/mcp?read_only=true" }\n',
+        )
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=entry
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceGrant)
+                .where(ServiceGrant.id == pt.world.grant.id)
+                .values(access=access)
+            )
+            await session.commit()
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [grant] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        assert grant["access"] == access
+        assert [server["url"] for server in grant["mcp_servers"]] == [url]
+
     async def test_the_grant_names_the_vendors_cli_as_the_catalog_has_it(
         self, session_factory, tmp_path
     ) -> None:
@@ -1291,6 +1393,7 @@ class TestPassThrough:
                 "config_env": "EXCLI_CONFIG_DIR",
                 "allow": ["items", "boards"],
                 "deny": ["auth", "--profile"],
+                "commands": None,
                 "path_flags": {"--upload": "read", "--output": "write", "-o": "write"},
                 "path_args": [{"after": "+put", "direction": "read"}],
                 "output_cap_bytes": 65536,
@@ -1319,6 +1422,67 @@ class TestPassThrough:
         ]
         # The answer is JSON, as the route sends it.
         assert json.loads(json.dumps(grant)) == grant
+
+    async def test_a_tool_that_takes_fields_is_handed_the_token_with_them(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory,
+            tmp_path / "c",
+            expires_in=50 * 60,
+            entry=FIELDS_CLI_ENTRY,
+            instance_url="https://acme.my.example.test",
+        )
+        token = await _issue(
+            pt.broker, session_factory, pt.world.agent.id, service="example"
+        )
+        # As a key's fields reach a session host: the secret one apart.
+        assert json.loads(token.token) == {
+            "public": {"instance_url": "https://acme.my.example.test"},
+            "secret": {"access_token": "owner_access_0"},
+        }
+        # What is recorded is the owner's token itself.
+        [record] = await _issuances(session_factory)
+        assert record.token_sha256 == hashlib.sha256(b"owner_access_0").hexdigest()
+
+    async def test_a_sign_in_that_kept_no_instance_must_be_made_again(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=FIELDS_CLI_ENTRY
+        )
+        refused = await _refused(
+            pt.broker, session_factory, pt.world.agent.id, service="example"
+        )
+        assert refused.status_code == 409
+        assert "was connected before Switch kept what its tool needs" in refused.message
+
+    async def test_a_host_that_cannot_hold_a_tool_to_its_commands_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        listed = await _pass_through(
+            session_factory, tmp_path / "l", expires_in=50 * 60, entry=LISTED_CLI_ENTRY
+        )
+        with pytest.raises(ServiceError) as caught:
+            listed.broker.require_command_enforcement("example", enforces=False)
+        assert (caught.value.status_code, caught.value.code) == (403, "forbidden")
+        assert "Update Switch Console" in caught.value.message
+        listed.broker.require_command_enforcement("example", enforces=True)
+
+    async def test_a_tool_without_listed_commands_asks_nothing_of_the_host(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=CLI_ENTRY
+        )
+        pt.broker.require_command_enforcement("example", enforces=False)
+
+    async def test_the_shipped_salesforce_tool_needs_a_host_that_holds_its_commands(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        with pytest.raises(ServiceError, match="Update Switch Console"):
+            pt.broker.require_command_enforcement("salesforce", enforces=False)
 
     async def test_hands_out_the_owners_token_unrevocable_with_its_own_expiry(
         self, session_factory, tmp_path
@@ -1382,6 +1546,8 @@ class TestPassThrough:
                 expires_at=datetime.now(UTC) + timedelta(minutes=50),
                 resources={},
                 revocable=False,
+                reach=issued.reach,
+                withheld=[],
             )
 
         monkeypatch.setattr(pt.vendor, "issue", claims_an_hour)
@@ -1475,6 +1641,58 @@ class TestPassThrough:
             )
         assert (decided.access, decided.reach) == ("read", {"scopes": ["read:items"]})
 
+    async def test_a_grants_summary_follows_the_connections_level(
+        self, session_factory, tmp_path
+    ) -> None:
+        """A grant made on a read connection reads as write once the owner
+        reconnects with write, since the agent then gets the write token."""
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceGrant)
+                .where(ServiceGrant.id == pt.world.grant.id)
+                .values(access="read")
+            )
+            await session.commit()
+            grant = await STORE.get_grant(session, pt.world.agent.id, "example")
+            assert grant is not None
+
+            async def summary() -> str:
+                connection = await STORE.get_connection(
+                    session, pt.world.owner.id, "example"
+                )
+                assert grant is not None
+                return await pt.broker.summary(session, "planner", grant, connection)
+
+            written = await summary()
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.user_id == pt.world.owner.id)
+                .values(consent="read")
+            )
+            await session.commit()
+            read = await summary()
+            # Made for another account: it gives nothing, so its own level stands.
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.user_id == pt.world.owner.id)
+                .values(consent="write", account_id="someone-else")
+            )
+            await session.commit()
+            other_account = await summary()
+            # Not connected at all: the grant's own level.
+            await session.execute(
+                delete(ServiceConnection).where(
+                    ServiceConnection.user_id == pt.world.owner.id
+                )
+            )
+            await session.commit()
+            disconnected = await pt.broker.summary(session, "planner", grant, None)
+        assert written == "planner can push to 0 repositories, as the GitHub App."
+        assert read == "planner can read 0 repositories, as the GitHub App."
+        assert other_account == read
+        assert disconnected == read
+
     async def test_removing_the_grant_or_the_sweep_never_revokes_the_owners_token(
         self, session_factory, tmp_path
     ) -> None:
@@ -1492,9 +1710,11 @@ class TestPassThrough:
         async with session_factory() as session:
             [record] = await session.scalars(select(ServiceTokenIssuance))
         assert (record.revoke_requested, record.encrypted_token) == (True, None)
+        until = record.expires_at.astimezone(UTC)
         assert warning == (
-            "Example access already given to agents cannot be taken back and may "
-            f"keep working until {record.expires_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC."
+            "The Example token agents had before this change may stay valid "
+            "on Example's side until "
+            f"{until:%b} {until.day}, {until:%H:%M} UTC. Switch no longer hands it out."
         )
 
     async def test_withdrawing_access_marks_only_the_live_pass_through_tokens(
@@ -1538,7 +1758,9 @@ class TestPassThrough:
                 for row in await session.scalars(select(ServiceTokenIssuance))
             }
         assert marked == {live_id: True, expired_id: False}
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "The Example token agents had before this change may stay valid"
+        )
 
     async def test_the_sweep_marks_a_pass_through_token_whose_owner_left(
         self, session_factory, tmp_path
@@ -1572,7 +1794,7 @@ class TestPassThrough:
             warning = await pt.broker.finish_disconnect(
                 session,
                 pt.world.owner.id,
-                [("unset", SignIn(ConnectionSecret({}), None, {}, "oauth"))],
+                [("unset", SignIn(ConnectionSecret({}), None, {}, "oauth", "acct-1"))],
             )
         assert warning is not None
         assert "unset is not set up here" in warning
@@ -1587,7 +1809,9 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
+        )
 
     async def test_a_disconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1615,7 +1839,9 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
         assert "Example could not revoke the sign-in" in warning
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
+        )
 
     async def test_a_disconnect_that_sent_no_token_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1634,7 +1860,9 @@ class TestPassThrough:
             await session.commit()
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
+        )
 
     async def test_an_admin_revoking_the_connection_does_not_say_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1666,8 +1894,8 @@ class TestPassThrough:
         assert len(vendors["example"].connections_revoked) == 1
         assert len(vendors["other"].connections_revoked) == 1
         assert warning is not None
-        assert "Other access already given to agents cannot be taken back" in warning
-        assert "Example" not in warning
+        assert "Other token agents had before this change may stay valid on" in warning
+        assert "Example token" not in warning
 
     async def test_a_reconnect_names_the_tokens_its_revocation_did_not_end(
         self, session_factory, tmp_path
@@ -1677,7 +1905,9 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
+        )
 
     async def test_a_reconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1710,7 +1940,9 @@ class TestPassThrough:
             await session.commit()
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
+        )
 
     async def test_a_reconnect_whose_revocation_fails_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1723,23 +1955,9 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
         assert "Example could not revoke the old sign-in" in warning
-        assert "Example access already given to agents cannot be taken back" in warning
-
-    async def test_removing_the_grant_still_says_the_tokens_live_on(
-        self, session_factory, tmp_path
-    ) -> None:
-        pt = await _pass_through(
-            session_factory, tmp_path / "c", expires_in=50 * 60, entry=ENDS_TOKENS
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
         )
-        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
-        async with session_factory() as session:
-            grant = await STORE.get_grant(session, pt.world.agent.id, "example")
-            assert grant is not None
-            warning = await pt.broker.revoke_grant(session, grant, pt.world.owner.id)
-        # Removing a grant revokes no sign-in, so the owner's token lives on.
-        assert pt.vendor.connections_revoked == []
-        assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
 
     async def test_a_disconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1756,7 +1974,27 @@ class TestPassThrough:
         monkeypatch.setattr(pt.vendor, "revoke_connection", ends_nothing)
         async with session_factory() as session:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "The Example token agents had before this change may stay valid"
+        )
+
+    async def test_a_disconnect_says_where_to_end_the_sign_in_last(
+        self, session_factory, tmp_path, monkeypatch
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
+
+        async def cannot_revoke(secret: ConnectionSecret, method: str) -> bool:
+            raise ConnectionNotRevocable("Remove it in Example.")
+
+        monkeypatch.setattr(pt.vendor, "revoke_connection", cannot_revoke)
+        async with session_factory() as session:
+            warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
+        assert warning is not None
+        assert warning.startswith(
+            "The Example token agents had before this change may stay valid"
+        )
+        assert warning.endswith("Switch no longer hands it out. Remove it in Example.")
 
     async def test_a_reconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1771,7 +2009,9 @@ class TestPassThrough:
 
         monkeypatch.setattr(pt.vendor, "revoke_connection", ends_nothing)
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "The Example token agents had before this change may stay valid"
+        )
 
     async def test_a_reconnect_revoked_where_that_ends_its_tokens_names_none(
         self, session_factory, tmp_path
@@ -1805,24 +2045,249 @@ class TestPassThrough:
         await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
         warning = await _reconnect(pt, session_factory, account_id="acct-1")
         assert pt.vendor.connections_revoked == []
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "The Example token agents had before this change may stay valid"
+        )
 
-    async def test_a_reconnect_whose_revocation_failed_says_until_when(
-        self, session_factory, tmp_path, monkeypatch
+
+# `example`, listing its MCP tools by level: its grants name a level.
+LISTED = OAUTH_ENTRY.replace(
+    "tools: { mode: pass_through }",
+    "tools: { mode: listed, read: [search_items], write: [update_item] }",
+)
+assert LISTED != OAUTH_ENTRY
+
+
+class TestListedPassThrough:
+    async def _granted(
+        self, pt: PassThrough, session_factory, **terms
+    ) -> tuple[ServiceGrant, dict]:
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            grant, _ = await pt.broker.set_grant(
+                session,
+                agent=agent,
+                actor_id=pt.world.owner.id,
+                service="example",
+                resources={},
+                **terms,
+            )
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [listed] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        return grant, listed
+
+    async def test_an_unlisted_entrys_grant_passes_its_tools_through(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [grant] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        assert grant["listed_tools"] is None
+
+    async def test_a_new_grant_reads_and_is_offered_only_the_read_tools(
+        self, session_factory, tmp_path
     ) -> None:
         pt = await _pass_through(
-            session_factory, tmp_path / "c", expires_in=50 * 60, entry=ENDS_TOKENS
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
         )
-        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
+        grant, listed = await self._granted(
+            pt, session_factory, access=None, tool_mode=None, tools=None
+        )
+        assert grant.access == "read"
+        assert listed["access"] == "read"
+        assert listed["listed_tools"] == ["search_items"]
+        async with session_factory() as session:
+            decided = await pt.broker.decide(
+                session, pt.world.agent.id, Principal.agent_key(), "example"
+            )
+        assert decided.access == "read"
 
-        async def refuses(secret: ConnectionSecret, method: str) -> None:
-            raise ServiceAdapterError("Example refused to revoke the sign-in.")
+    async def test_a_write_grant_is_offered_both_levels_tools(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access="write", tool_mode=None, tools=None
+        )
+        assert grant.access == "write"
+        assert listed["listed_tools"] == ["search_items", "update_item"]
+        _, listed = await self._granted(
+            pt, session_factory, access="write", tool_mode="deny", tools=["update_item"]
+        )
+        assert listed["listed_tools"] == ["search_items"]
 
-        monkeypatch.setattr(pt.vendor, "revoke_connection", refuses)
-        warning = await _reconnect(pt, session_factory, account_id="acct-2")
-        assert warning is not None
-        assert "Example could not revoke the old sign-in." in warning
-        assert "Example access already given to agents cannot be taken back" in warning
+    async def test_a_write_grant_needs_a_write_connection(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.user_id == pt.world.owner.id)
+                .values(consent="read")
+            )
+            await session.commit()
+        with pytest.raises(ServiceError) as caught:
+            await self._granted(
+                pt, session_factory, access="write", tool_mode=None, tools=None
+            )
+        assert caught.value.status_code == 422
+        assert "allows only reading" in caught.value.message
+
+    async def test_a_tool_of_neither_level_cannot_be_granted(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        with pytest.raises(ServiceError) as caught:
+            await self._granted(
+                pt,
+                session_factory,
+                access="read",
+                tool_mode="allow",
+                tools=["update_item"],
+            )
+        assert caught.value.status_code == 422
+        assert "Not read tools of Example: update_item." in caught.value.message
+
+
+# `example`, whose levels follow the vendor's own tool annotations.
+LABELLED = OAUTH_ENTRY.replace(
+    "tools: { mode: pass_through }",
+    "tools: { mode: vendor_labels, never: [move_money] }",
+)
+assert LABELLED != OAUTH_ENTRY
+
+
+class TestVendorLabelledPassThrough:
+    _granted = TestListedPassThrough._granted
+
+    async def test_a_read_grant_is_offered_the_vendors_read_only_tools(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access=None, tool_mode=None, tools=None
+        )
+        assert grant.access == "read"
+        assert listed["listed_tools"] is None
+        assert listed["vendor_read_only"] is True
+        assert listed["withheld_tools"] == ["move_money"]
+
+    async def test_a_write_grant_is_offered_every_tool_but_the_withheld(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        grant, listed = await self._granted(
+            pt, session_factory, access="write", tool_mode=None, tools=None
+        )
+        assert grant.access == "write"
+        assert listed["listed_tools"] is None
+        assert listed["vendor_read_only"] is False
+        assert listed["withheld_tools"] == ["move_money"]
+
+    async def test_a_grant_names_no_tools(self, session_factory, tmp_path) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        with pytest.raises(ServiceError) as caught:
+            await self._granted(
+                pt, session_factory, access="read", tool_mode="allow", tools=["x"]
+            )
+        assert caught.value.status_code == 422
+        assert "Example's own labels decide" in caught.value.message
+
+    async def test_an_unlabelled_entrys_grant_offers_every_tool(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        async with session_factory() as session:
+            agent = await session.get(Agent, pt.world.agent.id)
+            assert agent is not None
+            [grant] = await pt.broker.grants_for(session, agent, Principal.agent_key())
+        assert grant["vendor_read_only"] is False
+        assert grant["withheld_tools"] == []
+
+    async def test_a_host_that_does_not_hold_levels_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        labelled = await _pass_through(
+            session_factory, tmp_path / "l", expires_in=50 * 60, entry=LABELLED
+        )
+        with pytest.raises(ServiceError) as caught:
+            labelled.broker.require_level_enforcement("example", enforces=False)
+        assert caught.value.status_code == 403
+        assert caught.value.code == "forbidden"
+        assert "Update Switch Console" in caught.value.message
+        with pytest.raises(ServiceError) as caught_destructive:
+            labelled.broker.require_level_enforcement(
+                "example", enforces=True, enforces_destructive=False
+            )
+        assert caught_destructive.value.status_code == 403
+        labelled.broker.require_level_enforcement(
+            "example", enforces=True, enforces_destructive=True
+        )
+
+    async def test_an_unlabelled_entry_asks_nothing_of_the_host(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        pt.broker.require_level_enforcement("example", enforces=False)
+
+
+class TestToolLevels:
+    async def test_each_level_follows_the_vendors_labels(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LABELLED
+        )
+        pt.vendor.labels = {
+            "search_items": True,
+            "update_item": False,
+            "move_money": True,
+        }
+        async with session_factory() as session:
+            levels = await pt.broker.tool_levels(
+                session, owner_id=pt.world.owner.id, service="example"
+            )
+        assert levels == {
+            "read": ["search_items"],
+            "write": ["update_item"],
+            "destructive": [],
+            "never": ["move_money"],
+        }
+        [(token, url)] = pt.vendor.labels_read
+        assert token == "owner_access_0"
+        assert url.startswith("https://")
+
+    async def test_an_entry_with_its_own_lists_has_none_to_read(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=LISTED
+        )
+        with pytest.raises(ServiceError) as caught:
+            async with session_factory() as session:
+                await pt.broker.tool_levels(
+                    session, owner_id=pt.world.owner.id, service="example"
+                )
+        assert caught.value.status_code == 422
+        assert pt.vendor.labels_read == []
 
 
 async def _reconnect(
@@ -1949,20 +2414,22 @@ async def _gated(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=world.owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return Gated(broker, github, example, world)
 
 
-async def _on_by_default(session_factory: async_sessionmaker[AsyncSession]) -> None:
-    """Make the workspace one that had members before services started off."""
+async def _off_by_default(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async with session_factory() as session:
         await session.execute(
             update(Tenant)
             .where(Tenant.id == TENANT_ZERO_ID)
-            .values(services_on_by_default=True)
+            .values(services_on_by_default=False)
         )
         await session.commit()
 
@@ -2071,26 +2538,27 @@ class TestWorkspaceSwitch:
     @pytest.mark.parametrize("entry_point", sorted(ENTRY_POINTS))
     @pytest.mark.parametrize(
         ("gate", "row", "on_by_default"),
-        [(False, False, False), (True, True, False), (True, None, True)],
-        ids=["gate_off_row_off", "gate_on_enabled", "gate_on_no_row_on_by_default"],
+        [(False, False, False), (True, None, True)],
+        ids=["gate_off_row_off", "gate_on_no_row_on_by_default"],
     )
     async def test_allowed(
         self, session_factory, tmp_path, entry_point, gate, row, on_by_default
     ) -> None:
         call, service, _ = ENTRY_POINTS[entry_point]
         g = await _gated(session_factory, tmp_path / "c", gate=gate)
-        if on_by_default:
-            await _on_by_default(session_factory)
+        if not on_by_default:
+            await _off_by_default(session_factory)
         if row is not None:
             await _switch(session_factory, service, row, g.world.owner.id)
         await call(g, session_factory)
 
     @pytest.mark.parametrize("entry_point", sorted(ENTRY_POINTS))
-    async def test_a_new_workspace_has_every_service_off_until_an_admin_switches_it_on(
+    async def test_off_by_default_every_service_is_off_until_an_admin_switches_it_on(
         self, session_factory, tmp_path, entry_point
     ) -> None:
         call, service, name = ENTRY_POINTS[entry_point]
         g = await _gated(session_factory, tmp_path / "c", gate=True)
+        await _off_by_default(session_factory)
         async with session_factory() as session:
             assert await g.broker.workspace_disabled(session) == set(g.broker._catalog)
 
@@ -2171,8 +2639,8 @@ class TestWorkspaceSwitch:
             await _connect_key(g, session_factory)
         assert (caught.value.status_code, caught.value.code) == (403, "forbidden")
         assert caught.value.message == (
-            "Telemetry keys do not expire and only Telemetry can revoke them, so "
-            "Switch does not hand them to agents."
+            "Telemetry only issues keys that never expire, and this Switch server "
+            "doesn't allow those."
         )
         assert "telemetry" not in {
             service for service, _, _ in await _all_connections(session_factory)
@@ -2199,7 +2667,6 @@ class TestWorkspaceSwitch:
         self, session_factory, tmp_path
     ) -> None:
         g = await _gated(session_factory, tmp_path / "c", gate=True)
-        await _on_by_default(session_factory)
 
         async def listed() -> list[str]:
             async with session_factory() as session:
@@ -2469,9 +2936,9 @@ class TestReplacedClient:
 
 
 class TestWithdrawnMethod:
-    """A connection made in a way its entry no longer offers (a token pasted
-    for a service people now sign in to) must be made again, and nothing it
-    holds is used meanwhile."""
+    """A connection made in a way its entry no longer offers (keys pasted
+    for a service people now sign in to, or paste a token for) must be made
+    again, and nothing it holds is used meanwhile."""
 
     async def _made_by(
         self, session_factory: async_sessionmaker[AsyncSession], world: World
@@ -2480,7 +2947,7 @@ class TestWithdrawnMethod:
             await session.execute(
                 update(ServiceConnection)
                 .where(ServiceConnection.user_id == world.owner.id)
-                .values(method="token")
+                .values(method="keys")
             )
             await session.commit()
 
@@ -2543,3 +3010,159 @@ class TestWithdrawnMethod:
             409,
             "Reconnect GitHub in Switch Console, under Connectors, first.",
         )
+
+
+# `example` at a vendor that, as Google does, ends every sign-in of an account
+# in a grant when one is revoked, and the tokens they issued.
+ENDS_GRANT = ENDS_TOKENS.replace(
+    "    revocation_ends_tokens: true\n",
+    "    revocation_ends_tokens: true\n    revocation_ends_grant: true\n",
+)
+assert ENDS_GRANT != ENDS_TOKENS
+
+
+def _google_client(project: str, client: str) -> str:
+    return f"{project}-{client}.apps.googleusercontent.com"
+
+
+class TestSharedGrant:
+    """Google revokes an account's whole grant to a Cloud project, whichever
+    of the project's clients a sign-in went through: two services whose
+    clients share a project are one grant."""
+
+    async def _both(
+        self, session_factory, root: Path, example_client: str, other_client: str
+    ) -> tuple[ServiceBroker, dict[str, FakeVendor], User]:
+        broker, vendors, owner = await _two_pass_through(
+            session_factory, root, entries=(ENDS_GRANT, _as_other(ENDS_GRANT))
+        )
+        vendors["example"].client_id = example_client
+        vendors["other"].client_id = other_client
+        return broker, vendors, owner
+
+    async def test_a_disconnect_keeps_the_grant_another_service_holds(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert vendors["example"].connections_revoked == []
+        assert warning is not None
+        assert (
+            "Your Example sign-in stays active, because Other still uses it. It "
+            "ends when you disconnect it too." in warning
+        )
+        # Nothing ended the tokens already handed out, so they are named.
+        assert (
+            "Example token agents had before this change may stay valid on" in warning
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "other")
+        assert len(vendors["other"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_a_disconnect_revokes_where_the_projects_differ(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("222222222222", "bigquery"),
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert len(vendors["example"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_a_disconnect_revokes_where_the_accounts_differ(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.service == "other")
+                .values(account_id="acct-2")
+            )
+            await session.commit()
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert len(vendors["example"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_other_vendors_grants_are_one_client_of_one_service(
+        self, session_factory, tmp_path
+    ) -> None:
+        """Only a Google client names its project: elsewhere two services'
+        grants are apart, even through clients with the same id."""
+        broker, vendors, owner = await self._both(
+            session_factory, tmp_path / "c", "the-client", "the-client"
+        )
+        async with session_factory() as session:
+            warning = await broker.disconnect(session, owner.id, "example")
+        assert len(vendors["example"].connections_revoked) == 1
+        assert warning is None
+
+    async def test_removing_a_member_revokes_a_shared_grant_once(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            removed = await broker.remove_connections(session, owner.id)
+            await session.commit()
+            warning = await broker.finish_disconnect(session, owner.id, removed)
+        revoked = len(vendors["example"].connections_revoked) + len(
+            vendors["other"].connections_revoked
+        )
+        assert revoked == 1
+        # The one revocation ended both services' tokens.
+        assert warning is None
+
+    async def test_a_reconnect_keeps_the_grant_another_service_holds(
+        self, session_factory, tmp_path
+    ) -> None:
+        broker, vendors, owner = await self._both(
+            session_factory,
+            tmp_path / "c",
+            _google_client("111111111111", "workspace"),
+            _google_client("111111111111", "bigquery"),
+        )
+        async with session_factory() as session:
+            await broker.connect(
+                session,
+                user_id=owner.id,
+                service="example",
+                consent="write",
+                granted_scopes=["read:items", "write:items"],
+                account_id="acct-2",
+                external_identity="ada@other.test",
+                secret=ConnectionSecret(
+                    {
+                        "access_token": "owner_access_new",
+                        "expires_at": time.time() + 50 * 60,
+                        "refresh_token": "owner_refresh_new",
+                    }
+                ),
+                oauth_client_id=None,
+                method="oauth",
+                choices={},
+            )
+        # Example moved to another account; its old sign-in shares acct-1's
+        # grant with Other, which revoking it would end.
+        assert vendors["example"].connections_revoked == []

@@ -169,6 +169,7 @@ class TestControllers:
                     seq=seq,
                     status={"seq": seq},
                     version="0.2.0",
+                    features=["provider.login.browser"],
                     platform={"os": "macos", "arch": "arm64", "os_version": "15"},
                     device_hash=None,
                     seen_at=NOW,
@@ -306,6 +307,34 @@ class TestDefinitions:
             assert (
                 await DEFINITIONS.get_for_agent(session, TENANT_ZERO_ID, agent.id)
                 is None
+            )
+
+    async def test_a_controller_lists_no_definition_of_another_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """What a controller is assigned, and the skills it may download, come
+        from this list: another workspace's id finds nothing on it."""
+        async with session_factory() as session:
+            owner = await _user(session)
+            controller = await _controller(session, owner)
+            agent = await add_agent(session, name="managed", owner_id=owner.id)
+            await DEFINITIONS.create(
+                session,
+                agent_id=agent.id,
+                owner_id=owner.id,
+                controller_id=controller.id,
+                desired_state="running",
+                definition={"provider": "claude"},
+            )
+            mine = await DEFINITIONS.list_for_controller(
+                session, TENANT_ZERO_ID, controller.id
+            )
+            assert [row.agent_id for row, _ in mine] == [agent.id]
+            assert (
+                await DEFINITIONS.list_for_controller(
+                    session, "another-workspace", controller.id
+                )
+                == []
             )
 
     async def test_one_definition_per_agent(

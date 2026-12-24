@@ -1,8 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -20,21 +16,12 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
-import {
-  type RoomGroupDetail,
-  type RoomSummary,
-  assignRoomsToGroup,
-  createRoomGroup,
-  deleteRoomGroup,
-  loadRooms,
-  setRoomGroup,
-  updateRoomGroup,
-} from "../../data/api";
+import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
+import { roomGroupsClient, roomSettingsClient, roomsClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { useRoomGroups } from "../../data/hooks";
 import { listScopeOf, roomsInScope } from "../../data/listScope";
@@ -46,6 +33,9 @@ import {
   flattenTree,
   groupPathName,
 } from "./groupTree";
+
+/** Module-level, so `useLoad` gets the same loader on every render. */
+const listRooms = () => roomsClient.list({ includeArchived: false });
 
 const STANDALONE = "__standalone__";
 
@@ -110,13 +100,13 @@ function GroupFormDialog({
     setError(null);
     try {
       if (editing && group) {
-        await updateRoomGroup(group.id, {
+        await roomGroupsClient.update(group.id, {
           name: name.trim(),
           color,
           parent_group_id: parentId || null,
         });
       } else {
-        await createRoomGroup({
+        await roomGroupsClient.create({
           name: name.trim(),
           color,
           parent_group_id: parentId || null,
@@ -137,7 +127,7 @@ function GroupFormDialog({
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
           {error && <Alert severity="error">{error}</Alert>}
-          <Stack direction="row" spacing={1} alignItems="flex-end">
+          <Stack direction="row" spacing={1} sx={{ alignItems: "flex-end" }}>
             <TextField
               label="Name"
               size="small"
@@ -215,10 +205,10 @@ function GroupTree({
           <Stack
             key={group.id}
             direction="row"
-            alignItems="center"
             spacing={1}
             onClick={() => onSelect(group.id)}
             sx={{
+              alignItems: "center",
               pl: depth * 2 + 1,
               pr: 0.5,
               py: 0.75,
@@ -233,7 +223,7 @@ function GroupTree({
             <Typography variant="body2" sx={{ flexGrow: 1, fontWeight: selected ? 600 : 400 }} noWrap>
               {group.name}
             </Typography>
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
               {roomCounts.get(group.id) ?? 0}
             </Typography>
             {canManage && (
@@ -250,7 +240,7 @@ function GroupTree({
                 }}
                 aria-label={`Edit ${group.name}`}
               >
-                <EditOutlined fontSize="small" />
+                <Pencil size={18} />
               </IconButton>
               <IconButton
                 size="small"
@@ -260,7 +250,7 @@ function GroupTree({
                 }}
                 aria-label={`Delete ${group.name}`}
               >
-                <DeleteOutline fontSize="small" />
+                <Trash2 size={18} />
               </IconButton>
             </Stack>
             )}
@@ -270,10 +260,10 @@ function GroupTree({
 
       <Stack
         direction="row"
-        alignItems="center"
         spacing={1}
         onClick={() => onSelect(STANDALONE)}
         sx={{
+          alignItems: "center",
           pl: 1,
           py: 0.75,
           mt: 1,
@@ -282,6 +272,7 @@ function GroupTree({
           borderTop: 1,
           borderColor: "divider",
           bgcolor: selectedId === STANDALONE ? "action.selected" : "transparent",
+
           "&:hover": {
             bgcolor: selectedId === STANDALONE ? "action.selected" : "action.hover",
           },
@@ -294,7 +285,7 @@ function GroupTree({
         >
           Standalone
         </Typography>
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           {standaloneCount}
         </Typography>
       </Stack>
@@ -316,7 +307,8 @@ function MembershipPanel({
   group: RoomGroupDetail | null;
   byId: Map<string, RoomGroupDetail>;
   rooms: RoomSummary[];
-  /** Only a workspace admin may put rooms in a group. */
+  /** Only a workspace admin may put rooms in a group: any room they can see,
+   * which is every room in `rooms`. They may take any of them out too. */
   canAddRooms: boolean;
   onChanged: () => void;
 }) {
@@ -332,12 +324,13 @@ function MembershipPanel({
     [rooms, selectedId, isStandalone],
   );
 
-  // Rooms eligible to add: those the viewer may change (filing a room takes
-  // write access to it) that are not already directly in this group.
+  // Rooms eligible to add: any room an admin can see (the server lists only
+  // those) that is not already directly in this group. Filing someone's room
+  // takes seeing it, not changing it.
   const addableOptions = useMemo<PickerOption[]>(
     () =>
       rooms
-        .filter((r) => r.can_write && r.group_id !== selectedId)
+        .filter((r) => canAddRooms && r.group_id !== selectedId)
         .map((r) => ({
           id: r.id,
           primary: r.name,
@@ -346,7 +339,7 @@ function MembershipPanel({
             : "Standalone",
           search: `${r.name} ${r.group_name ?? ""}`.toLowerCase(),
         })),
-    [rooms, selectedId, byId],
+    [rooms, selectedId, byId, canAddRooms],
   );
 
   const handleAdd = useCallback(
@@ -354,7 +347,7 @@ function MembershipPanel({
       if (!selectedId || isStandalone) return;
       setError(null);
       try {
-        await assignRoomsToGroup(selectedId, roomIds);
+        await roomGroupsClient.assignRooms(selectedId, roomIds);
         onChanged();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to add rooms");
@@ -368,7 +361,7 @@ function MembershipPanel({
     async (roomId: string) => {
       setError(null);
       try {
-        await setRoomGroup(roomId, null);
+        await roomSettingsClient.setGroup(roomId, null);
         onChanged();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to remove room");
@@ -379,8 +372,8 @@ function MembershipPanel({
 
   if (!selectedId) {
     return (
-      <Stack alignItems="center" justifyContent="center" sx={{ height: "100%", py: 8 }}>
-        <Typography variant="body2" color="text.secondary">
+      <Stack sx={{ alignItems: "center", justifyContent: "center", height: "100%", py: 8 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Select a group to manage its rooms.
         </Typography>
       </Stack>
@@ -395,7 +388,7 @@ function MembershipPanel({
 
   return (
     <Stack spacing={2} sx={{ height: "100%" }}>
-      <Stack direction="row" alignItems="center" spacing={1.5}>
+      <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
         {!isStandalone && group && <ColorDot color={effectiveColor(group.id, byId)} />}
         <Typography variant="h6" sx={{ flexGrow: 1 }} noWrap>
           {title}
@@ -404,7 +397,7 @@ function MembershipPanel({
           <Button
             variant="contained"
             size="small"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => setPickerOpen(true)}
           >
             Add rooms
@@ -415,7 +408,7 @@ function MembershipPanel({
       {error && <Alert severity="error">{error}</Alert>}
 
       {isStandalone && (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {canAddRooms
             ? "These rooms aren't in any group. Select a group and use “Add rooms” to organize them."
             : "These rooms aren't in any group. A workspace admin can file them into one."}
@@ -423,7 +416,7 @@ function MembershipPanel({
       )}
 
       {memberRooms.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           No rooms here yet.
         </Typography>
       ) : (
@@ -432,20 +425,19 @@ function MembershipPanel({
             <Stack
               key={room.id}
               direction="row"
-              alignItems="center"
               spacing={1}
-              sx={{ px: 1.5, py: 0.75, borderRadius: 1, border: 1, borderColor: "divider" }}
+              sx={{ alignItems: "center", px: 1.5, py: 0.75, borderRadius: 1, border: 1, borderColor: "divider" }}
             >
               <Typography variant="body2" sx={{ flexGrow: 1 }} noWrap>
                 {room.name}
               </Typography>
-              {!isStandalone && room.can_write && (
+              {!isStandalone && (room.can_write || canAddRooms) && (
                 <IconButton
                   size="small"
                   onClick={() => handleRemove(room.id)}
                   aria-label={`Remove ${room.name} from group`}
                 >
-                  <Close fontSize="small" />
+                  <X size={18} />
                 </IconButton>
               )}
             </Stack>
@@ -469,13 +461,12 @@ function MembershipPanel({
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function GroupsPage() {
-  const navigate = useNavigate();
   // Groups are shared by the workspace, so only an admin creates, edits or
   // deletes them, or puts rooms in one; anyone who can write to a room may
   // take it out.
   const { canAdminTenant: canManageGroups, capabilities } = useAuth();
   const { data: groups, loading, error: groupsError, refetch } = useRoomGroups();
-  const { data: rooms, error: roomsError, refetch: refetchRooms } = useLoad(loadRooms);
+  const { data: rooms, error: roomsError, refetch: refetchRooms } = useLoad(listRooms);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -513,24 +504,21 @@ export default function GroupsPage() {
   // Failing, it throws, and the dialog stays open with the server's reason.
   const handleDelete = useCallback(async () => {
     if (!deleteTarget) return;
-    await deleteRoomGroup(deleteTarget.id);
+    await roomGroupsClient.delete(deleteTarget.id);
     if (selectedId === deleteTarget.id) setSelectedId(null);
     refetchAll();
   }, [deleteTarget, selectedId, refetchAll]);
 
   return (
     <Box>
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate("/rooms")} size="small" aria-label="Back to rooms">
-          <ArrowBack />
-        </IconButton>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           Room groups
         </Typography>
         {canManageGroups && (
           <Button
             variant="contained"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => {
               setEditGroup(null);
               setFormOpen(true);
@@ -563,7 +551,7 @@ export default function GroupsPage() {
         <Stack direction="row" spacing={2} sx={{ alignItems: "stretch" }}>
           <Paper variant="outlined" sx={{ borderRadius: 2, p: 1.5, width: 320, flexShrink: 0 }}>
             {groupList.length === 0 ? (
-              <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>
+              <Typography variant="body2" sx={{ color: "text.secondary", p: 1 }}>
                 {canManageGroups
                   ? "No groups yet. Create one to start organizing rooms."
                   : "No groups yet. A workspace admin can create them."}

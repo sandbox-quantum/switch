@@ -44,6 +44,7 @@ from typing import Any
 import yaml
 
 from switch_core.rooms_yaml import PLACEHOLDER_RE, ParamSpec, coerce_param, interpolate
+from switch_core.template_yaml import load_template_yaml
 
 RESOURCE_TYPES = ("agent", "room", "group")
 # The most resources one template creates, each by the request that runs it.
@@ -74,7 +75,7 @@ def is_v2_text(text: str) -> bool:
     """Whether a document's text is version 2; false for one that does not
     parse, which the version 1 path reports."""
     try:
-        data = yaml.safe_load(text)
+        data = load_template_yaml(text)
     except yaml.YAMLError:
         return False
     return isinstance(data, dict) and is_v2(data)
@@ -110,6 +111,8 @@ def holds(expression: Any, values: dict[str, Any]) -> bool:
     name, op, literal = match.groups()
     value = values.get(name)
     if op is None:
+        if isinstance(value, list):
+            return bool(value)
         return value not in (None, "", False, 0)
     equal = value is not None and str(value) == str(literal).strip().strip("'\"")
     return equal if op == "==" else not equal
@@ -155,7 +158,9 @@ def _known_values(
         spec = ParamSpec.model_validate({k: v for k, v in raw.items() if k != "if"})
         if inputs.get(name) not in (None, ""):
             values[name] = coerce_param(inputs[name], spec, name)
-        elif spec.default is not None and not isinstance(spec.default, list):
+        elif spec.default is not None and (
+            spec.multiple or not isinstance(spec.default, list)
+        ):
             values[name] = coerce_param(spec.default, spec, name)
     return values
 
@@ -206,7 +211,7 @@ def resource_types(data: dict[str, Any]) -> list[str]:
 
 
 def compile_v2(text: str, inputs: dict[str, Any], builtins: dict[str, str]) -> Compiled:
-    data = yaml.safe_load(text)
+    data = load_template_yaml(text)
     if not isinstance(data, dict):
         raise TemplateError("A template is a YAML mapping.")
     raw_params = data.get("params") or {}
@@ -342,6 +347,11 @@ def compile_v2(text: str, inputs: dict[str, Any], builtins: dict[str, str]) -> C
         if isinstance(room.get("aliases"), dict):
             room["aliases"] = {
                 agent_name(k, key): v for k, v in room["aliases"].items()
+            }
+        if isinstance(room.get("routing"), dict) and "agent" in room["routing"]:
+            room["routing"] = {
+                **room["routing"],
+                "agent": agent_name(room["routing"]["agent"], key),
             }
         return room
 

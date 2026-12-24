@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -22,15 +22,13 @@ import {
 import { useCallback, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import {
-  type AskPlatformResult,
-  type MakeRoomsPrivateResult,
-  type PrivateChannelRoom,
-  type PrivateChannelRoomCaution,
-  askPlatformAboutRooms,
-  makeRoomsPrivate,
-  previewPrivateChannelRooms,
-} from "../../data/api";
+import type {
+  AskPlatformResult,
+  MakeRoomsPrivateResult,
+  PrivateChannelRoom,
+  PrivateChannelRoomCaution,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { useAuth } from "../../data/AuthContext";
 import { platformLabel } from "../../theme/format";
 import { useLoad } from "./useLoad";
@@ -101,7 +99,7 @@ export function describeAsk(result: AskPlatformResult): string {
 
 export function confirmText(untyped: number): string {
   const base =
-    "Only the people in each room will see it in Switch. The channels aren't changed. A room's owner or an admin can make it Public again in its settings.";
+    "Only the people in each room will see it in Switch. The channels aren't changed. A room's owner can make it Public again in its settings.";
   if (!untyped) return base;
   return `${base} ${untyped === 1 ? "1 of these has" : `${untyped} of these have`} no recorded channel type: if its channel is public, it will still become Private.`;
 }
@@ -165,7 +163,7 @@ export default function PrivateChannelRoomsPage() {
   const { session } = useAuth();
   const tenantId = session?.tenant?.id ?? "";
   const navigate = useNavigate();
-  const load = useCallback(() => previewPrivateChannelRooms(tenantId), [tenantId]);
+  const load = useCallback(() => workspaceClient.previewPrivateChannelRooms(tenantId), [tenantId]);
   const { data: rooms, error, loading, refetch } = useLoad(load);
 
   const [selected, setSelected] = useState<Set<string> | null>(null);
@@ -217,7 +215,7 @@ export default function PrivateChannelRoomsPage() {
   const apply = async () => {
     const names = new Map(all.map((r) => [r.room_id, r.name]));
     // A refusal is shown in the dialog, which stays open (`ConfirmDialog`).
-    const outcome = await makeRoomsPrivate(tenantId, [...ticked]);
+    const outcome = await workspaceClient.makeRoomsPrivate(tenantId, [...ticked]);
     setConfirming(false);
     // The list first, so the message never sits over rooms it says changed.
     await reload();
@@ -228,7 +226,7 @@ export default function PrivateChannelRoomsPage() {
     setAsking(true);
     setActionError(null);
     try {
-      const outcome = await askPlatformAboutRooms(tenantId);
+      const outcome = await workspaceClient.askPlatformAboutRooms(tenantId);
       await reload();
       setNotice(describeAsk(outcome));
     } catch (err) {
@@ -240,10 +238,10 @@ export default function PrivateChannelRoomsPage() {
 
   return (
     <Box sx={{ pb: 10 }}>
-      <Button startIcon={<ArrowBack />} onClick={() => navigate("/settings/general")} sx={{ mb: 1 }}>
+      <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate("/settings/general")} sx={{ mb: 1 }}>
         General
       </Button>
-      <Typography variant="h5" mb={1}>
+      <Typography variant="h5" sx={{ mb: 1 }}>
         Public rooms on private channels
       </Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 3, maxWidth: 820 }}>
@@ -286,7 +284,7 @@ export default function PrivateChannelRoomsPage() {
                 the answers are saved.
               </Alert>
             )}
-            <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
               <TextField
                 size="small"
                 label="Search rooms"

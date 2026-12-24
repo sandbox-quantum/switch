@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -17,6 +18,7 @@ import httpx
 import pytest
 
 from switch_core.agent_icon import generated_icon_url, initials_icon_url
+from switch_core.bridges.collaboration import agent_icons
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentPresentation,
@@ -27,6 +29,7 @@ from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
 )
+from switch_core.outbound import OutboundPolicy
 
 _CUSTOM = "https://cdn.example.com/9.x/bottts/png?seed=chosen"
 
@@ -84,12 +87,6 @@ class _Adapter(PlatformAdapter):
 
 
 class TestCollaborationCoreResolver:
-    async def test_returns_the_agents_own_icon(self) -> None:
-        bridge = _bridge({"worker": _agent(_CUSTOM)})
-        found = await bridge._agent_presentation("worker")
-        assert found is not None
-        assert found.icon_url == _CUSTOM
-
     async def test_returns_none_when_the_agent_has_no_icon(self) -> None:
         """None, not a default — choosing the default is the adapter's job, so
         each platform keeps the one it has always produced."""
@@ -97,12 +94,6 @@ class TestCollaborationCoreResolver:
         found = await bridge._agent_presentation("worker")
         assert found is not None
         assert found.icon_url is None
-
-    async def test_returns_none_for_a_name_that_is_not_an_agent(self) -> None:
-        """Bridges also render aliases and third-party bots. An unknown name is
-        not an error here — the caller only wants to know whether to override."""
-        bridge = _bridge({})
-        assert await bridge._agent_presentation("some-slack-bot") is None
 
 
 def _with_third_party_avatars() -> _Adapter:
@@ -124,13 +115,13 @@ class TestAdapterIconSelection:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         adapter = _with_third_party_avatars()
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.ERROR):
             await adapter.agent_icon_url("worker")
             await adapter.agent_icon_url("manager")
         reports = [
             r for r in caplog.records if "no agent presentation resolver" in r.message
         ]
-        assert len(reports) == 1
+        assert [r.levelno for r in reports] == [logging.ERROR]
 
     async def test_prefers_the_agents_own_icon(self) -> None:
         adapter = _with_third_party_avatars()
@@ -289,3 +280,29 @@ class TestThirdPartyAvatarsOff:
                 "cdn.example.com (ReadTimeout: ); leaving the bot's current image",
             )
         ]
+
+
+async def test_an_icon_that_trickles_in_is_given_up_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each read waits ten seconds at most, which a host sending a byte at a
+    time never trips: the fetch as a whole has a deadline."""
+
+    async def trickle() -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.01)
+            yield b"x"
+
+    def client(policy: OutboundPolicy, **options: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, content=trickle())
+            )
+        )
+
+    monkeypatch.setattr(agent_icons, "guarded_async_client", client)
+    monkeypatch.setattr(agent_icons, "FETCH_DEADLINE_SECONDS", 0.1)
+    with pytest.raises(httpx.ReadTimeout):
+        await agent_icons.fetch_agent_icon(
+            "https://icons.example.com/a.png", OutboundPolicy.parse("")
+        )

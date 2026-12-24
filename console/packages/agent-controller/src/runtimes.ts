@@ -12,9 +12,11 @@ import type {
   InProcessRuntime,
   LaunchOptions,
   RelayCredentials,
+  ProbeOptions,
 } from './runtime';
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import type { PieceStore } from './skill-delivery';
 
 /**
  * Runs each agent the way its definition asks: its host in this controller's
@@ -46,7 +48,7 @@ export class AgentRuntimes implements AgentRuntime {
     await chosen.launch(agentId, template, options);
   }
 
-  async stop(agentId: string, options: { wait: boolean }): Promise<void> {
+  async stop(agentId: string, options: { wait: boolean; asked?: boolean }): Promise<void> {
     await this.shared.stop(agentId, options);
     await this.isolated.stop(agentId, options);
   }
@@ -56,8 +58,8 @@ export class AgentRuntimes implements AgentRuntime {
     await this.isolated.close();
   }
 
-  credentialsPath(agentId: string): string {
-    return this.shared.credentialsPath(agentId);
+  credentialsPath(agentId: string, provider: Provider): string {
+    return this.shared.credentialsPath(agentId, provider);
   }
 
   readCredentials(agentId: string): Promise<RelayCredentials | null> {
@@ -80,9 +82,10 @@ export class AgentRuntimes implements AgentRuntime {
     provider: Provider,
     binaryPath: string,
     cwd: string,
-    login: GivenLogin | null
+    login: GivenLogin | null,
+    options?: ProbeOptions
   ): Promise<ProviderReadiness> {
-    return this.shared.probe(provider, binaryPath, cwd, login);
+    return this.shared.probe(provider, binaryPath, cwd, login, options);
   }
 
   /** In this process when it runs here; otherwise on the control port its own process opens. */
@@ -91,8 +94,22 @@ export class AgentRuntimes implements AgentRuntime {
     await warmOverControlPort(join(this.agentStateRoot(agentId), CONTROL_FILE), roomId);
   }
 
+  forgetProviderLogin(agentId: string): Promise<void> {
+    return this.shared.forgetProviderLogin(agentId);
+  }
+
   /** The same for both: moving an agent between them keeps its root. */
   agentStateRoot(agentId: string): string {
     return this.shared.agentStateRoot(agentId);
+  }
+
+  /** The same for both, in the root they share. */
+  skillStore(agentId: string): PieceStore {
+    return this.shared.skillStore(agentId);
+  }
+
+  /** The same for both, in the root they share. */
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return this.shared.writtenConfig(agentId);
   }
 }

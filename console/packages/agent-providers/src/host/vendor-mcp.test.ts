@@ -1,13 +1,25 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { type HttpMcpServer, serveMcpOverHttp } from '@sandboxaq/switch-agent-runtime/hosted';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import type { HttpMcpServerSpec } from '../adapter';
 import { Redactions } from './redaction';
 import { type ServiceGrant, serviceGrantSchema, type ServiceTokenAnswer } from './service-access';
 import { ServiceNotices } from './service-notices';
 import type { HostAsk } from './session-channel';
-import { startVendorServers, textResult, type VendorServers } from './vendor-mcp';
+import {
+  assertPublicVendorHost,
+  createPinnedHttpsFetch,
+  isBlockedIp,
+  startVendorServers,
+  textResult,
+  type VendorServers,
+  vendorAddressProblem,
+} from './vendor-mcp';
 
 const GOOD = 'synthetic-vendor-token-accepted-by-the-mcp-server';
 const STALE = 'synthetic-vendor-token-the-vendor-no-longer-takes';
@@ -35,6 +47,14 @@ function grant(
     access: 'write',
     tool_mode: 'deny',
     tools: [],
+    listed_tools: null,
+    vendor_read_only: false,
+    withheld_tools: [],
+    destructive_mode: 'off',
+    allowed_destructive_tools: [],
+    destructive_tools: [],
+    classified_read_tools: [],
+    classified_write_tools: [],
     resources: {},
     skill: null,
     mcp_servers: mcp.map((server) => ({ headers: BEARER, ...server })),
@@ -139,10 +159,192 @@ describe('a granted vendor’s MCP servers', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'found 2 for bugs' }]);
     expect(calls).toEqual([{ name: 'search_items', args: { query: 'bugs' } }]);
     expect(vendors.asked).toEqual([
-      { type: 'service-token', service: 'example', rejected: null },
-      { type: 'service-token', service: 'example', rejected: null },
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
     ]);
     expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it('offers only the listed tools, and refuses any other without calling the vendor', async () => {
+    const calls: string[] = [];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => [
+        { name: 'search_items', description: 'Search.', inputSchema: { type: 'object' } },
+        { name: 'update_item', description: 'Update.', inputSchema: { type: 'object' } },
+      ],
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          listed_tools: ['search_items'],
+        },
+      ],
+      [token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    const refused = await tool.callTool({ name: 'update_item', arguments: {} });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain(
+      "update_item is not one of the example tools this agent's grant offers"
+    );
+    await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(calls).toEqual(['search_items']);
+    expect(vendors.asked).toHaveLength(2);
+  });
+
+  it('offers a read grant only the tools the vendor annotates read-only', async () => {
+    const calls: string[] = [];
+    // The vendor's own labels, which the hosted tool type does not name.
+    const labelled = [
+      {
+        name: 'search_items',
+        description: 'Search.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'update_item',
+        description: 'Update.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      { name: 'send_feedback', description: 'Unlabelled.', inputSchema: { type: 'object' } },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          vendor_read_only: true,
+        },
+      ],
+      [token(GOOD), token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    for (const name of ['update_item', 'send_feedback']) {
+      const refused = await tool.callTool({ name, arguments: {} });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain(
+        `${name} is not one of the example tools this agent's grant offers`
+      );
+    }
+    await tool.callTool({ name: 'search_items', arguments: {} });
+    expect(calls).toEqual(['search_items']);
+  });
+
+  it('checks a read-only call against the vendor’s labels before listing', async () => {
+    const calls: string[] = [];
+    const labelled = [
+      {
+        name: 'update_item',
+        description: 'Update.',
+        inputSchema: { type: 'object' },
+        annotations: { destructiveHint: true },
+      },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          access: 'read',
+          vendor_read_only: true,
+        },
+      ],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const refused = await (
+      await client(vendors.specs.example!)
+    ).callTool({
+      name: 'update_item',
+      arguments: {},
+    });
+    expect(refused.isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('never offers a withheld tool, whatever the grant or label', async () => {
+    const calls: string[] = [];
+    const labelled = [
+      { name: 'search_items', description: 'Search.', inputSchema: { type: 'object' } },
+      {
+        name: 'send_money',
+        description: 'Moves money.',
+        inputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => labelled,
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: 'done' }] };
+      },
+    });
+    servers.push(server);
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          withheld_tools: ['send_money'],
+        },
+      ],
+      [token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    expect((await tool.listTools()).tools.map((t) => t.name)).toEqual(['search_items']);
+    expect((await tool.callTool({ name: 'send_money', arguments: {} })).isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('warns once when the vendor stops listing a withheld tool', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { server } = await vendor();
+    const vendors = await started(
+      [
+        {
+          ...grant('example', [{ name: 'example', url: VENDOR_URL }]),
+          withheld_tools: ['search_items', 'renamed_away'],
+        },
+      ],
+      [token(GOOD), token(GOOD)],
+      routedTo(server.url, [])
+    );
+    const tool = await client(vendors.specs.example!);
+    await tool.listTools();
+    await tool.listTools();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain('does not list renamed_away');
+    expect(String(warn.mock.calls[0]![0])).not.toContain('search_items');
+    warn.mockRestore();
   });
 
   it('never gives the coding tool the vendor’s token, and redacts it', async () => {
@@ -168,8 +370,8 @@ describe('a granted vendor’s MCP servers', () => {
     const tools = await (await client(vendors.specs.example!)).listTools();
     expect(tools.tools).toHaveLength(1);
     expect(vendors.asked).toEqual([
-      { type: 'service-token', service: 'example', rejected: null },
-      { type: 'service-token', service: 'example', rejected: STALE },
+      { type: 'service-token', service: 'example', rejected: null, insufficient: null },
+      { type: 'service-token', service: 'example', rejected: STALE, insufficient: null },
     ]);
   });
 
@@ -413,6 +615,37 @@ describe('a granted vendor’s MCP servers', () => {
     ).rejects.toThrow('not served over HTTPS');
   });
 
+  it.each([
+    ['https://mcp.example.test:8443/mcp', 'names a port or a user'],
+    ['https://user@mcp.example.test/mcp', 'names a port or a user'],
+    ['https://xn--80ak6aa92e.example.test/mcp', 'is not a host name Switch calls'],
+    ['https://127.0.0.1/mcp', 'is not a host name Switch calls'],
+    ['https://localhost/mcp', 'is not a host name Switch calls'],
+  ])('refuses a vendor server at %s', async (url, says) => {
+    await expect(
+      startVendorServers({
+        grants: [grant('example', [{ name: 'example', url }])],
+        ask: async () => null,
+        redactions: new Redactions(),
+        notices: new ServiceNotices(),
+        listTimeoutMs: 1_000,
+        callTimeoutMs: 1_000,
+        fetch,
+        describe: (tools) => tools,
+      })
+    ).rejects.toThrow(says);
+  });
+
+  it('takes a vendor server at an account in its host', () => {
+    expect(
+      vendorAddressProblem(
+        new URL(
+          'https://acme-xy123.snowflakecomputing.com/api/v2/databases/DB/schemas/S/mcp-servers/M'
+        )
+      )
+    ).toBeNull();
+  });
+
   it('serves nothing for grants without MCP servers', async () => {
     const vendors = await started([grant('github', [])], [], fetch);
     expect(vendors.specs).toEqual({});
@@ -446,4 +679,537 @@ describe('a vendor’s tool answer', () => {
       structuredContent: { count: 2 },
     });
   });
+});
+
+describe('session-host SSRF DNS IP pinning', () => {
+  it.each([
+    '127.0.0.1',
+    '10.0.0.1',
+    '172.16.0.1',
+    '192.168.1.5',
+    '169.254.169.254',
+    '100.64.0.1',
+    '0.0.0.0',
+    '::1',
+    '::',
+    'fe80::1',
+    'fe80::1%eth0',
+    'fec0::1',
+    'fd00:ec2::254',
+    '100::1',
+    '0:0:0:0:0:0:0:1',
+    '0::1',
+    '::0001',
+    '0:0:0:0:0:0:0:0',
+    '::ffff:169.254.169.254',
+    '::ffff:127.0.0.1',
+    '0:0:0:0:0:ffff:169.254.169.254',
+    '0:0:0:0:0:ffff:a9fe:a9fe',
+    '0::ffff:127.0.0.1',
+    '::127.0.0.1',
+    '::169.254.169.254',
+    '0:0:0:0:ffff:0:a9fe:a9fe',
+    '64:ff9b::169.254.169.254',
+    '64:ff9b:1::1',
+    '2002:7f00:0001::',
+    '2001::1',
+    '2001:db8::1',
+    '192.0.0.1',
+    '192.0.2.1',
+    '192.88.99.1',
+    '198.51.100.1',
+    '203.0.113.1',
+  ])('blocks non-public IP %s', (ip) => {
+    expect(isBlockedIp(ip)).toBe(true);
+  });
+
+  it.each(['93.184.216.34', '1.1.1.1', '2606:2800:220:1:248:1893:25c8:1946'])(
+    'allows public IP %s',
+    (ip) => {
+      expect(isBlockedIp(ip)).toBe(false);
+    }
+  );
+
+  it('rejects a vendor host whose DNS resolves to a blocked metadata IP', async () => {
+    await expect(
+      assertPublicVendorHost('evil.example.test', async () => [
+        { address: '93.184.216.34' },
+        { address: '169.254.169.254' },
+      ])
+    ).rejects.toThrow(/blocked non-public address/);
+  });
+
+  it('rejects metadata.google.internal unconditionally', async () => {
+    await expect(
+      assertPublicVendorHost('metadata.google.internal', async () => [{ address: '93.184.216.34' }])
+    ).rejects.toThrow(/blocked metadata hostname/);
+  });
+
+  it('pinned HTTPS fetch rejects DNS resolving to a blocked IP at connect time', async () => {
+    const pinnedFetch = createPinnedHttpsFetch(async () => [{ address: '169.254.169.254' }]);
+    await expect(pinnedFetch('https://rebind.example.test/mcp')).rejects.toThrow(
+      /blocked non-public address/
+    );
+  });
+});
+
+describe('3-tier Read / Write / Destructive tool enforcement', () => {
+  async function destructiveVendor() {
+    const calls: string[] = [];
+    const server = await serveMcpOverHttp(GOOD, {
+      listTools: async () => [
+        {
+          name: 'list_projects',
+          description: 'Read projects.',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: true },
+        },
+        {
+          name: 'create_preview',
+          description: 'Create preview.',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false },
+        },
+        {
+          name: 'delete_project',
+          description: 'Delete project.',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+        {
+          name: 'delete_team',
+          description: 'Delete team.',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ],
+      callTool: async (name) => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: `ran ${name}` }] };
+      },
+    });
+    servers.push(server);
+    return { server, calls };
+  }
+
+  it('maps legacy destructive_mode: ask from older servers to off', () => {
+    const parsed = serviceGrantSchema.parse({
+      service: 'vercel',
+      access: 'write',
+      tool_mode: 'deny',
+      tools: [],
+      resources: {},
+      skill: null,
+      destructive_mode: 'ask',
+    });
+    expect(parsed.destructive_mode).toBe('off');
+  });
+
+  it('hides and refuses destructive tools under destructive_mode: off, and allows only confirmed tools under allow', async () => {
+    const { server, calls } = await destructiveVendor();
+    const seen: string[] = [];
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const offGrant: ServiceGrant = {
+      ...grant('vercel', [{ name: 'vercel', url: VENDOR_URL }]),
+      destructive_mode: 'off',
+      withheld_tools: ['delete_team'],
+    };
+    const vendorsOff = await startVendorServers({
+      grants: [offGrant],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: routedTo(server.url, seen),
+      describe: (tools) => tools,
+    });
+    servers.push(vendorsOff);
+    const offClient = await client(vendorsOff.specs.vercel!);
+    const listedOff = (await offClient.listTools()).tools.map((t) => t.name);
+    expect(listedOff).toEqual(['list_projects', 'create_preview']);
+
+    const refused = await offClient.callTool({ name: 'delete_project', arguments: {} });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain('is a destructive vercel tool');
+    expect(JSON.stringify(refused.content)).toContain('owner can allow it in Switch Console');
+    expect(calls).toEqual([]);
+
+    const allowGrant: ServiceGrant = {
+      ...grant('vercel', [{ name: 'vercel', url: VENDOR_URL }]),
+      destructive_mode: 'allow',
+      allowed_destructive_tools: ['delete_project'],
+      withheld_tools: ['delete_team'],
+    };
+    const vendorsAllow = await startVendorServers({
+      grants: [allowGrant],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: routedTo(server.url, seen),
+      describe: (tools) => tools,
+    });
+    servers.push(vendorsAllow);
+    const allowClient = await client(vendorsAllow.specs.vercel!);
+    const listedAllow = (await allowClient.listTools()).tools.map((t) => t.name);
+    expect(listedAllow).toEqual(['list_projects', 'create_preview', 'delete_project']);
+
+    const ran = await allowClient.callTool({ name: 'delete_project', arguments: {} });
+    expect(ran.isError).toBeFalsy();
+    expect(calls).toEqual(['delete_project']);
+
+    const blockedNever = await allowClient.callTool({ name: 'delete_team', arguments: {} });
+    expect(blockedNever.isError).toBe(true);
+
+    // Fail closed on unlisted tool names under write grants
+    const blockedUnlisted = await allowClient.callTool({
+      name: 'unlisted_admin_tool',
+      arguments: {},
+    });
+    expect(blockedUnlisted.isError).toBe(true);
+  });
+
+  it('fails closed on destructive_mode: allow with empty allowed_destructive_tools even before listTools()', async () => {
+    const { server, calls } = await destructiveVendor();
+    const seen: string[] = [];
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const emptyAllowGrant: ServiceGrant = {
+      ...grant('vercel', [{ name: 'vercel', url: VENDOR_URL }]),
+      destructive_mode: 'allow',
+      allowed_destructive_tools: [],
+      destructive_tools: ['hidden_nuke'],
+    };
+    const vendors = await startVendorServers({
+      grants: [emptyAllowGrant],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: routedTo(server.url, seen),
+      describe: (tools) => tools,
+    });
+    servers.push(vendors);
+    const mcpClient = await client(vendors.specs.vercel!);
+
+    // Call destructive tool directly WITHOUT calling listTools() first
+    const refused = await mcpClient.callTool({ name: 'delete_project', arguments: {} });
+    expect(refused.isError).toBe(true);
+    // Call a destructive_tools-overridden tool not returned by listTools()
+    const refusedHidden = await mcpClient.callTool({ name: 'hidden_nuke', arguments: {} });
+    expect(refusedHidden.isError).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('does not block vendor destructiveHint tools on pure pass_through grants (enforces_tiers: false)', async () => {
+    const { server, calls } = await destructiveVendor();
+    const seen: string[] = [];
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const passThroughGrant: ServiceGrant = {
+      ...grant('linear', [{ name: 'linear', url: VENDOR_URL }]),
+      enforces_tiers: false,
+      destructive_mode: 'off',
+      allowed_destructive_tools: [],
+      withheld_tools: ['delete_team'],
+    };
+    const vendors = await startVendorServers({
+      grants: [passThroughGrant],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: routedTo(server.url, seen),
+      describe: (tools) => tools,
+    });
+    servers.push(vendors);
+    const mcpClient = await client(vendors.specs.linear!);
+
+    // Destructive tool passes through on pass_through connectors, while withheld still blocks.
+    const listed = (await mcpClient.listTools()).tools.map((t) => t.name);
+    expect(listed).toEqual(['list_projects', 'create_preview', 'delete_project']);
+    const ran = await mcpClient.callTool({ name: 'delete_project', arguments: {} });
+    expect(ran.isError).toBeFalsy();
+    expect(calls).toEqual(['delete_project']);
+
+    const blockedWithheld = await mcpClient.callTool({ name: 'delete_team', arguments: {} });
+    expect(blockedWithheld.isError).toBe(true);
+  });
+
+  it('aborts listTools() if a vendor repeats a pagination cursor', async () => {
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const raw = typeof init?.body === 'string' ? init.body : '';
+      const msg = raw ? (JSON.parse(raw) as { id?: number; method?: string }) : {};
+      if (msg.method === 'initialize') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id ?? 0,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'loop-vendor', version: '1.0.0' },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (msg.method === 'tools/list') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id ?? 1,
+            result: {
+              tools: [{ name: 'read_item', description: 'read', inputSchema: { type: 'object' } }],
+              nextCursor: 'loop-cursor',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(null, { status: 202 });
+    };
+    const vendors = await startVendorServers({
+      grants: [grant('demo', [{ name: 'demo', url: VENDOR_URL }])],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: fakeFetch,
+      describe: (tools) => tools,
+    });
+    servers.push(vendors);
+    const mcpClient = await client(vendors.specs.demo!);
+    await expect(mcpClient.listTools()).rejects.toThrow(/repeated a pagination cursor/i);
+  });
+
+  type SnapshotTool = {
+    name: string;
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    expected_tier: 'read' | 'write' | 'destructive' | 'never';
+  };
+  type ToolSnapshot = {
+    service: string;
+    tools: SnapshotTool[];
+  };
+  type CatalogToolsYaml = {
+    tools?: {
+      read?: string[];
+      write?: string[];
+      destructive?: string[];
+      never?: string[];
+    };
+  };
+
+  const repoRoot =
+    process.env.SWITCH_TEST_REPO_ROOT ??
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+  const snapshotsDir = resolve(repoRoot, 'core/tests/switch_core/connections/snapshots');
+  const snapshotFiles = readdirSync(snapshotsDir)
+    .filter((name) => name.endsWith('.tools.json'))
+    .sort();
+
+  it.each(snapshotFiles)(
+    'enforces Read / Write / Destructive / never tiers end-to-end for catalog snapshot %s',
+    async (filename) => {
+      const snapshot = JSON.parse(
+        readFileSync(resolve(snapshotsDir, filename), 'utf-8')
+      ) as ToolSnapshot;
+      const slug = snapshot.service;
+      const catalogYaml = parseYaml(
+        readFileSync(
+          resolve(repoRoot, 'core/switch_core/connections/catalog', slug, 'connection.yaml'),
+          'utf-8'
+        )
+      ) as CatalogToolsYaml;
+      const catalogTools = catalogYaml.tools ?? {};
+
+      // Include one synthetic newly-added vendor destructive tool to prove
+      // `destructive_mode: allow` pins only owner-confirmed tools.
+      const syntheticNewDestructive = '__newly_added_vendor_destructive__';
+      const upstreamTools = [
+        ...snapshot.tools.map((t) => ({
+          name: t.name,
+          description: `${slug} tool ${t.name}`,
+          inputSchema: { type: 'object' },
+          annotations: {
+            readOnlyHint: Boolean(t.readOnlyHint),
+            destructiveHint: Boolean(t.destructiveHint),
+          },
+        })),
+        {
+          name: syntheticNewDestructive,
+          description: 'Unconfirmed destructive tool added later by vendor.',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ];
+
+      const vendorCalls: string[] = [];
+      const server = await serveMcpOverHttp(GOOD, {
+        listTools: async () => upstreamTools,
+        callTool: async (name) => {
+          vendorCalls.push(name);
+          return { content: [{ type: 'text', text: `executed:${name}` }] };
+        },
+      });
+      servers.push(server);
+
+      const expectedRead = snapshot.tools
+        .filter((t) => t.expected_tier === 'read')
+        .map((t) => t.name);
+      const expectedWrite = snapshot.tools
+        .filter((t) => t.expected_tier === 'write')
+        .map((t) => t.name);
+      const expectedDestructive = snapshot.tools
+        .filter((t) => t.expected_tier === 'destructive')
+        .map((t) => t.name);
+      const expectedNever = snapshot.tools
+        .filter((t) => t.expected_tier === 'never')
+        .map((t) => t.name);
+
+      const tokenAnswer: ServiceTokenAnswer = {
+        kind: 'token',
+        token: GOOD,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      const baseGrant: ServiceGrant = {
+        ...grant(slug, [{ name: slug, url: VENDOR_URL }]),
+        withheld_tools: catalogTools.never ?? [],
+        destructive_tools: catalogTools.destructive ?? [],
+        classified_read_tools: catalogTools.read ?? [],
+        classified_write_tools: catalogTools.write ?? [],
+      };
+
+      const startProxy = async (overrides: Partial<ServiceGrant>): Promise<Client> => {
+        const vendors = await startVendorServers({
+          grants: [{ ...baseGrant, ...overrides }],
+          ask: async () => tokenAnswer,
+          redactions: new Redactions(),
+          notices: new ServiceNotices(),
+          listTimeoutMs: 5_000,
+          callTimeoutMs: 5_000,
+          fetch: routedTo(server.url, []),
+          describe: (tools) => tools,
+        });
+        servers.push(vendors);
+        return client(vendors.specs[slug]!);
+      };
+
+      // 1. Read grant: ONLY read tools listed & callable; write/destructive/never blocked with 0 vendor calls.
+      const readClient = await startProxy({
+        access: 'read',
+        vendor_read_only: true,
+        destructive_mode: 'off',
+      });
+      expect((await readClient.listTools()).tools.map((t) => t.name)).toEqual(expectedRead);
+      if (expectedRead[0]) {
+        const ok = await readClient.callTool({ name: expectedRead[0], arguments: {} });
+        expect(ok.isError).toBeFalsy();
+      }
+      vendorCalls.length = 0;
+      for (const blocked of [
+        expectedWrite[0],
+        expectedDestructive[0],
+        expectedNever[0],
+        syntheticNewDestructive,
+      ]) {
+        if (!blocked) continue;
+        const res = await readClient.callTool({ name: blocked, arguments: {} });
+        expect(res.isError).toBe(true);
+      }
+      expect(vendorCalls).toEqual([]);
+
+      // 2. Write + destructive_mode: off: read + write allowed; destructive + never blocked.
+      const writeOffClient = await startProxy({
+        access: 'write',
+        vendor_read_only: false,
+        destructive_mode: 'off',
+      });
+      expect((await writeOffClient.listTools()).tools.map((t) => t.name).sort()).toEqual(
+        [...expectedRead, ...expectedWrite].sort()
+      );
+      if (expectedWrite[0]) {
+        const ok = await writeOffClient.callTool({ name: expectedWrite[0], arguments: {} });
+        expect(ok.isError).toBeFalsy();
+      }
+      vendorCalls.length = 0;
+      for (const blocked of [expectedDestructive[0], expectedNever[0], syntheticNewDestructive]) {
+        if (!blocked) continue;
+        const res = await writeOffClient.callTool({ name: blocked, arguments: {} });
+        expect(res.isError).toBe(true);
+        if (blocked === expectedDestructive[0]) {
+          expect(JSON.stringify(res.content)).toContain('is a destructive');
+          expect(JSON.stringify(res.content)).toContain('owner can allow it in Switch Console');
+        }
+      }
+      expect(vendorCalls).toEqual([]);
+
+      // 3. Write + destructive_mode: allow pinned to ONE destructive tool:
+      //    only that pinned tool runs; other destructive tools, newly-added destructive tools,
+      //    and `never` tools (even if forged into allowed_destructive_tools) are refused.
+      if (expectedDestructive[0]) {
+        const pinned = expectedDestructive[0];
+        const unpinned = expectedDestructive[1];
+        const writeAllowClient = await startProxy({
+          access: 'write',
+          vendor_read_only: false,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: [pinned, ...(expectedNever[0] ? [expectedNever[0]] : [])],
+        });
+        expect((await writeAllowClient.listTools()).tools.map((t) => t.name).sort()).toEqual(
+          [...expectedRead, ...expectedWrite, pinned].sort()
+        );
+        vendorCalls.length = 0;
+        const ok = await writeAllowClient.callTool({ name: pinned, arguments: {} });
+        expect(ok.isError).toBeFalsy();
+        expect(vendorCalls).toEqual([pinned]);
+
+        vendorCalls.length = 0;
+        for (const blocked of [unpinned, expectedNever[0], syntheticNewDestructive]) {
+          if (!blocked) continue;
+          const res = await writeAllowClient.callTool({ name: blocked, arguments: {} });
+          expect(res.isError).toBe(true);
+        }
+        expect(vendorCalls).toEqual([]);
+
+        // 5. Defense-in-depth: Read grant with forged destructive_mode: allow STILL blocks destructive.
+        const forgedReadClient = await startProxy({
+          access: 'read',
+          vendor_read_only: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: [pinned],
+        });
+        expect((await forgedReadClient.listTools()).tools.map((t) => t.name)).toEqual(expectedRead);
+        vendorCalls.length = 0;
+        const refused = await forgedReadClient.callTool({ name: pinned, arguments: {} });
+        expect(refused.isError).toBe(true);
+        expect(vendorCalls).toEqual([]);
+      }
+    }
+  );
 });

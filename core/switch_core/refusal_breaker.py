@@ -38,6 +38,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from switch_core.observability.catalogue import HTTP_REFUSALS_THROTTLED
 from switch_core.observability.http import route_label
 from switch_core.observability.metrics import metrics
+from switch_core.security_events import SecuritySignal, log_security_event
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,10 @@ INITIAL_COOLDOWN_S = 60.0
 MAX_COOLDOWN_S = 900.0
 # Bounds the memory a caller sending a fresh token per request can take.
 MAX_TRACKED = 10_000
+# A token exchange carries one credential, so its body is read into memory to
+# name the caller. Anything longer is no credential and is answered 413 before
+# more of it is read.
+MAX_EXCHANGE_BODY_BYTES = 16 * 1024
 
 _COVERED_PREFIXES = ("/agents/", "/agent-sessions/", "/v1/")
 _TOKEN_EXCHANGE = re.compile(r"^/v1/management/controllers/[^/]+/token$")
@@ -55,6 +60,8 @@ _TOKEN_EXCHANGE = re.compile(r"^/v1/management/controllers/[^/]+/token$")
 # else on this app reads FastAPI's `detail`.
 _MANAGEMENT_PREFIX = "/v1/management/"
 _RATE_LIMITED = "rate_limited"
+_TOO_LARGE = "request_too_large"
+_CALLER_PREFIX = 12
 
 
 @dataclass
@@ -81,7 +88,10 @@ class RefusalBreaker:
         method = scope.get("method", "GET")
         caller = bearer_caller(scope)
         if caller is None and method == "POST" and _TOKEN_EXCHANGE.match(path):
-            body = await _read_body(receive)
+            body = await _read_body(receive, MAX_EXCHANGE_BODY_BYTES)
+            if body is None:
+                await _too_large(send)
+                return
             caller = hashlib.sha256(body).hexdigest()
             receive = _replay(body)
         if caller is None:
@@ -105,10 +115,16 @@ class RefusalBreaker:
 
         await self.app(scope, receive, capture)
         if statuses:
-            self._record(key, statuses[0], route_label(scope), method, path)
+            self._record(key, statuses[0], route_label(scope), method, path, scope)
 
     def _record(
-        self, key: tuple[str, str, str], status: int, route: str, method: str, path: str
+        self,
+        key: tuple[str, str, str],
+        status: int,
+        route: str,
+        method: str,
+        path: str,
+        scope: Scope,
     ) -> None:
         if status not in REFUSAL_STATUSES:
             self._tracked.pop(key, None)
@@ -119,7 +135,7 @@ class RefusalBreaker:
             # The one request let through after a wait was refused again.
             entry.cooldown_s = min(entry.cooldown_s * 2, MAX_COOLDOWN_S)
             entry.open_until = now + entry.cooldown_s
-            self._log_open(entry, method, path)
+            self._log_open(entry, method, path, key[0], scope)
             return
         if entry is None or entry.status != status or now - entry.first_at > WINDOW_S:
             entry = _Refusals(status=status, count=0, first_at=now, route=route)
@@ -129,11 +145,13 @@ class RefusalBreaker:
         if entry.count >= REFUSALS_TO_TRIP:
             entry.cooldown_s = INITIAL_COOLDOWN_S
             entry.open_until = now + entry.cooldown_s
-            self._log_open(entry, method, path)
+            self._log_open(entry, method, path, key[0], scope)
         while len(self._tracked) > MAX_TRACKED:
             self._tracked.popitem(last=False)
 
-    def _log_open(self, entry: _Refusals, method: str, path: str) -> None:
+    def _log_open(
+        self, entry: _Refusals, method: str, path: str, caller: str, scope: Scope
+    ) -> None:
         logger.warning(
             "%s %s was refused %d (%d times) by the same caller; answering it 429 for %d s",
             method,
@@ -141,6 +159,28 @@ class RefusalBreaker:
             entry.status,
             entry.count,
             entry.cooldown_s,
+        )
+        # Before authentication, so no tenant or account: the caller is a
+        # prefix of its hashed credential, enough to tell callers apart and
+        # too short to look the credential up by.
+        client = scope.get("client")
+        log_security_event(
+            SecuritySignal.REFUSAL_BREAKER_TRIPPED,
+            tenant_id=None,
+            actor_user_id=None,
+            target_type="route",
+            target_id=entry.route,
+            agent_id=None,
+            room_id=None,
+            details={
+                "method": method,
+                "path": path,
+                "status": entry.status,
+                "refusals": entry.count,
+                "cooldown_s": entry.cooldown_s,
+                "caller": caller[:_CALLER_PREFIX],
+                "client_ip": client[0] if client else None,
+            },
         )
 
 
@@ -155,13 +195,19 @@ def bearer_caller(scope: Scope) -> str | None:
     return None
 
 
-async def _read_body(receive: Receive) -> bytes:
+async def _read_body(receive: Receive, limit: int) -> bytes | None:
+    """The whole body, or None as soon as it runs past `limit` bytes."""
     chunks: list[bytes] = []
+    size = 0
     while True:
         message = await receive()
         if message["type"] != "http.request":
             return b"".join(chunks)
-        chunks.append(message.get("body", b""))
+        chunk = message.get("body", b"")
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
         if not message.get("more_body", False):
             return b"".join(chunks)
 
@@ -177,6 +223,34 @@ def _replay(body: bytes) -> Receive:
         return {"type": "http.request", "body": body, "more_body": False}
 
     return receive
+
+
+async def _too_large(send: Send) -> None:
+    """413 for a token exchange whose body is too long to be one, in the
+    management error envelope the controller reads."""
+    payload = json.dumps(
+        {
+            "error": {
+                "code": _TOO_LARGE,
+                "message": (
+                    "A token exchange body may be at most "
+                    f"{MAX_EXCHANGE_BODY_BYTES} bytes."
+                ),
+                "retryable": False,
+            }
+        }
+    ).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": payload})
 
 
 async def _too_many(send: Send, path: str, retry_after_s: int) -> None:

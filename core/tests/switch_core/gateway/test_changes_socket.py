@@ -24,6 +24,10 @@ from switch_core.gateway.auth import SocketCaller
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, ROOM, LocalUserChanges
 
 
+async def _no_apps() -> frozenset[str]:
+    return frozenset()
+
+
 def _app(feed: LocalUserChanges) -> FastAPI:
     app = FastAPI()
     app.include_router(changes.router)
@@ -58,6 +62,7 @@ def _signed_in(
             expires_at=time.time() + expires_in,
             session_version=0,
             session_id="session-1",
+            identity_session=None,
         )
 
     async def _current(*_: Any) -> bool:
@@ -219,19 +224,29 @@ def test_console_s_socket_opens_through_the_origin_check(
 ) -> None:
     """The change socket behind the gateway's real Origin check. Switch
     Console's main process opens it with Node's WebSocket: the cookie and no
-    Origin, Referer or Sec-Fetch-Site, so it passes (rule 3). A browser's
-    handshake with no Origin, or another site's, is still closed."""
+    Origin, Referer or Sec-Fetch-Site, so it passes (rule 3), as does a
+    handshake from an allowed Origin. A browser's handshake with no Origin,
+    or another site's, is closed."""
     from switch_core.gateway.origin_check import OriginCheckMiddleware
 
     _signed_in(monkeypatch)
     app = _app(feed)
     app.add_middleware(
-        OriginCheckMiddleware, allowed=frozenset({"https://switch.example.com"})
+        OriginCheckMiddleware,
+        allowed=frozenset({"https://switch.example.com"}),
+        installed=_no_apps,
     )
     cookie = {"cookie": "switch_auth=session-token-zz7"}
     with TestClient(app) as client:
-        node = {**cookie, "sec-fetch-mode": "websocket", "user-agent": "node"}
+        node = {
+            **cookie,
+            "sec-fetch-mode": "websocket",
+            "user-agent": "node",
+        }
         with client.websocket_connect("/changes/ws", headers=node) as ws:
+            assert ws.receive_json()["event"] == "hello"
+        allowed = {**cookie, "origin": "https://switch.example.com"}
+        with client.websocket_connect("/changes/ws", headers=allowed) as ws:
             assert ws.receive_json()["event"] == "hello"
         for refused in (
             {**cookie, "sec-fetch-site": "same-site"},

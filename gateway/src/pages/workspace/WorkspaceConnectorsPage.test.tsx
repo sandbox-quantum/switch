@@ -1,9 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkspaceService, WorkspaceServices } from "../../data/api";
+import type {
+  WorkspaceService,
+  WorkspaceServices,
+} from "@switch-console/switch-client/contracts/connectors";
 import { useAuth } from "../../data/AuthContext";
-import WorkspaceConnectorsPage, { UNAVAILABLE, blockedText, metaText } from "./WorkspaceConnectorsPage";
+import { UNAVAILABLE } from "../connectors/connectorProfile";
+import WorkspaceConnectorsPage, { blockedText, metaText } from "./WorkspaceConnectorsPage";
 
 // Read through Vite rather than node:fs, which the gateway has no types for.
 const brokerSource = Object.values(
@@ -190,6 +194,24 @@ describe("WorkspaceConnectorsPage", () => {
     expect(screen.getByText("Disabled")).toBeTruthy();
     expect(screen.getByText("Set here by Ines · Switch's app")).toBeTruthy();
     expect(screen.queryByText(/\d+ (person|people)/)).toBeNull();
+  });
+
+  it("says a replaced connector's switch reaches only its own connections", async () => {
+    asMember([
+      service({ slug: "google-workspace", name: "Google Workspace", replaced_by: ["google-drive", "google-docs"] }),
+      service({ slug: "google-drive", name: "Google Drive" }),
+      service({ slug: "google-docs", name: "Google Docs" }),
+    ]);
+    serve();
+    renderPage();
+    await loaded();
+
+    expect(
+      screen.getByText(
+        "Turning this off affects only people already connected to Google Workspace. Turn Google Drive and Docs on or off separately.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/^Turning this off/)).toHaveLength(1);
   });
 
   it.each([

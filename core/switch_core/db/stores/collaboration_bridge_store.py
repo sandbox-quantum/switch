@@ -1,6 +1,6 @@
 from collections.abc import Collection
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import CollaborationBridge, require_tenant_id
@@ -28,7 +28,15 @@ class CollaborationBridgeStore:
     async def get(
         self, session: AsyncSession, bridge_id: str
     ) -> CollaborationBridge | None:
-        return await session.get(CollaborationBridge, bridge_id)
+        """The bridge by id within the bound tenant, or None when it does not
+        exist or belongs to another tenant."""
+        result = await session.execute(
+            select(CollaborationBridge).where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalars().one_or_none()
 
     async def get_many(
         self, session: AsyncSession, bridge_ids: Collection[str]
@@ -37,7 +45,10 @@ class CollaborationBridgeStore:
         if not bridge_ids:
             return []
         result = await session.execute(
-            select(CollaborationBridge).where(CollaborationBridge.id.in_(bridge_ids))
+            select(CollaborationBridge).where(
+                CollaborationBridge.id.in_(bridge_ids),
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
         )
         return list(result.scalars().all())
 
@@ -111,7 +122,13 @@ class CollaborationBridgeStore:
         `get_default` would read *another* tenant's default as "the current
         one" whenever the bound tenant had none of its own yet, and this
         method would then demote a bridge it was never asked about."""
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        result = await session.execute(
+            select(CollaborationBridge).where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+        )
+        bridge = result.scalars().one_or_none()
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
 
@@ -129,7 +146,7 @@ class CollaborationBridgeStore:
     async def update_status(
         self, session: AsyncSession, bridge_id: str, status: str
     ) -> None:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.status = status
@@ -138,7 +155,7 @@ class CollaborationBridgeStore:
     async def set_agent_greetings_enabled(
         self, session: AsyncSession, bridge_id: str, enabled: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.agent_greetings_enabled = enabled
@@ -148,7 +165,7 @@ class CollaborationBridgeStore:
     async def set_channel_creation_enabled(
         self, session: AsyncSession, bridge_id: str, enabled: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.channel_creation_enabled = enabled
@@ -158,7 +175,7 @@ class CollaborationBridgeStore:
     async def set_preconfigured(
         self, session: AsyncSession, bridge_id: str, preconfigured: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.preconfigured = preconfigured
@@ -201,7 +218,10 @@ class CollaborationBridgeStore:
         # otherwise come back as it was first read, lock or no lock.
         row = await session.execute(
             select(CollaborationBridge)
-            .where(CollaborationBridge.id == bridge_id)
+            .where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -221,6 +241,26 @@ class CollaborationBridgeStore:
             "service_url": service_url,
         }
         await session.flush()
+
+    async def set_adapter_state(
+        self, session: AsyncSession, bridge_id: str, state: dict[str, object]
+    ) -> None:
+        """Replace what the bridge's adapter keeps between runs
+        (`adapter_state`). One statement, so the row is locked for the rest of
+        the transaction and the write cannot interleave with another. Only the
+        lifecycle's adapter-state persister calls this. Raises when the bridge
+        is gone."""
+        written = await session.execute(
+            update(CollaborationBridge)
+            .where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+            .values(adapter_state=dict(state))
+            .returning(CollaborationBridge.id)
+        )
+        if written.scalar_one_or_none() is None:
+            raise ValueError(f"Bridge not found: {bridge_id}")
 
     async def set_channel_team(
         self, session: AsyncSession, bridge_id: str, channel_id: str, team_id: str
@@ -263,7 +303,9 @@ class CollaborationBridgeStore:
         return bridge
 
     async def delete(self, session: AsyncSession, bridge_id: str) -> None:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        """The bridge by id within the bound tenant deleted, if it exists and
+        belongs to the bound tenant."""
+        bridge = await self.get(session, bridge_id)
         if bridge:
             await session.delete(bridge)
             await session.flush()

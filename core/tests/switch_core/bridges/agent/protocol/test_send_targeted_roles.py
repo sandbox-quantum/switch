@@ -50,12 +50,46 @@ class _FakeAgentStore:
 
 
 class _FakeRoomStore:
-    def __init__(self, group_id: str | None, bridge_id: str | None) -> None:
+    def __init__(
+        self,
+        group_id: str | None,
+        bridge_id: str | None,
+        *,
+        is_member: bool = True,
+        exists: bool = True,
+    ) -> None:
         self._group_id = group_id
         self._bridge_id = bridge_id
+        self._is_member = is_member
+        self._exists = exists
 
-    async def get(self, _session: Any, _room_id: str) -> Any:
-        return SimpleNamespace(group_id=self._group_id, bridge_id=self._bridge_id)
+    async def get(self, _session: Any, room_id: str) -> Any:
+        if not self._exists:
+            return None
+        return SimpleNamespace(
+            id=room_id,
+            name="room",
+            description="desc",
+            transport_room_id="!room:test",
+            archived_at=None,
+            frozen_at=None,
+            group_id=self._group_id,
+            bridge_id=self._bridge_id,
+            metadata_=None,
+        )
+
+    async def get_with_membership(
+        self, session: Any, room_id: str, _agent_id: str
+    ) -> tuple[Any, bool] | None:
+        room = await self.get(session, room_id)
+        if room is None:
+            return None
+        return room, self._is_member
+
+    async def agent_settings_in_room(
+        self, session: Any, room_id: str
+    ) -> dict[str, dict]:
+        return {}
 
     async def list_aliases(self, _session: Any, _room_id: str) -> dict[str, str]:
         return {}
@@ -107,6 +141,7 @@ def _build_service(
         thread_id: str | None = None,
         *,
         extra_content: dict[str, object] | None = None,
+        client_txn_id: str | None = None,
         ui: UISpec | None = None,
     ) -> SentMessage:
         sent_bodies.append(body)
@@ -229,19 +264,8 @@ class TestSendTargetedAddressingGate:
 
         assert bodies == ["@alice ping"]
         assert result.event_id
-
-    async def test_and_the_sender_is_told_it_will_be_declined(self) -> None:
         # Without this the sender reads "live" and has no way to tell a refusal
         # apart from an agent that simply had nothing to say.
-        svc, _bodies = _build_service(
-            participants=[_participant("alice", "agent", AgentStatus.LIVE)],
-            roles=[],
-            holders={},
-            agents={"a-alice": _agent("alice", self._restricted())},
-        )
-
-        result = await svc.send_targeted_message("sender", "room-1", ["alice"], "ping")
-
         assert result.target_statuses == {"alice": AgentStatus.NOT_PERMITTED}
 
     async def test_permitted_name_target_posts(self) -> None:
@@ -337,6 +361,13 @@ class TestSendTargetedAddressingGate:
         assert out_of_group.target_statuses == {"alice": AgentStatus.NOT_PERMITTED}
 
 
+def _room_bridge(notifies: bool, relays: bool) -> Any:
+    return SimpleNamespace(
+        adapter=SimpleNamespace(room_wide_mention_notifies=notifies),
+        relays_room=lambda _room_id: relays,
+    )
+
+
 class TestRoomWideMentionStatus:
     """What the room's bridge does with a room-wide mention, reported under
     `everyone`. Whether it wakes an agent is pinned against a real database in
@@ -355,34 +386,48 @@ class TestRoomWideMentionStatus:
         assert bodies == ["@everyone hi"]
         return result.target_statuses
 
-    @staticmethod
-    def _bridge(notifies: bool, relays: bool) -> Any:
-        return SimpleNamespace(
-            adapter=SimpleNamespace(room_wide_mention_notifies=notifies),
-            relays_room=lambda _room_id: relays,
-        )
-
-    async def test_a_platform_that_pages_the_room(self) -> None:
-        statuses = await self._send({"b1": self._bridge(True, True)}, "b1")
-        assert statuses == {"everyone": RoomWideMentionStatus.SENT}
-
-    async def test_a_platform_with_no_channel_mention(self) -> None:
-        statuses = await self._send({"b1": self._bridge(False, True)}, "b1")
-        assert statuses == {"everyone": RoomWideMentionStatus.UNSUPPORTED}
-
-    async def test_a_bridge_that_is_not_running(self) -> None:
-        statuses = await self._send({}, "b1")
-        assert statuses == {"everyone": RoomWideMentionStatus.BRIDGE_UNAVAILABLE}
-
-    async def test_a_bridge_with_no_channel_for_the_room(self) -> None:
-        # Registered is not relaying: a bridge still starting, or one with no
-        # channel mapped for this room, drops the message.
-        statuses = await self._send({"b1": self._bridge(True, False)}, "b1")
-        assert statuses == {"everyone": RoomWideMentionStatus.BRIDGE_UNAVAILABLE}
-
-    async def test_a_room_with_no_bridge(self) -> None:
-        statuses = await self._send({}, None)
-        assert statuses == {"everyone": RoomWideMentionStatus.NO_BRIDGE}
+    @pytest.mark.parametrize(
+        ("bridges", "bridge_id", "expected"),
+        [
+            pytest.param(
+                {"b1": _room_bridge(True, True)},
+                "b1",
+                RoomWideMentionStatus.SENT,
+                id="a-platform-that-pages-the-room",
+            ),
+            pytest.param(
+                {"b1": _room_bridge(False, True)},
+                "b1",
+                RoomWideMentionStatus.UNSUPPORTED,
+                id="a-platform-with-no-channel-mention",
+            ),
+            pytest.param(
+                {},
+                "b1",
+                RoomWideMentionStatus.BRIDGE_UNAVAILABLE,
+                id="a-bridge-that-is-not-running",
+            ),
+            # Registered is not relaying: a bridge still starting, or one with
+            # no channel mapped for this room, drops the message.
+            pytest.param(
+                {"b1": _room_bridge(True, False)},
+                "b1",
+                RoomWideMentionStatus.BRIDGE_UNAVAILABLE,
+                id="a-bridge-with-no-channel-for-the-room",
+            ),
+            pytest.param(
+                {}, None, RoomWideMentionStatus.NO_BRIDGE, id="a-room-with-no-bridge"
+            ),
+        ],
+    )
+    async def test_the_status_follows_the_rooms_bridge(
+        self,
+        bridges: dict[str, Any],
+        bridge_id: str | None,
+        expected: RoomWideMentionStatus,
+    ) -> None:
+        statuses = await self._send(bridges, bridge_id)
+        assert statuses == {"everyone": expected}
 
     async def test_a_platform_word_points_at_the_real_target(self) -> None:
         svc, bodies = _build_service(
@@ -424,4 +469,71 @@ class TestRoomWideMentionStatus:
             await svc.send_targeted_message(
                 "sender", "room-1", ["everyone"], "hi", thread_id="sw_root"
             )
+        assert bodies == []
+
+
+class TestSendTargetedMembershipGate:
+    async def test_non_member_cannot_probe_room_participants(self) -> None:
+        svc, bodies = _build_service(
+            participants=[
+                _participant("secret-agent", "agent", AgentStatus.LIVE),
+                _participant("cto-user", "user", None),
+            ],
+            roles=[],
+            holders={},
+            agents={},
+        )
+        svc.room_store = _FakeRoomStore(None, None, is_member=False)  # type: ignore[assignment]
+        participants_queried = False
+
+        async def _list_participants(_room_id: str) -> list[Any]:
+            nonlocal participants_queried
+            participants_queried = True
+            return []
+
+        svc.list_participants = _list_participants  # type: ignore[assignment]
+
+        with pytest.raises(PermissionError, match="not a member") as exc_info:
+            await svc.send_targeted_message(
+                "attacker", "confidential-room", ["__probe__"], "ping"
+            )
+
+        assert not participants_queried
+        assert "secret-agent" not in str(exc_info.value)
+        assert "cto-user" not in str(exc_info.value)
+        assert bodies == []
+
+    async def test_non_member_cannot_probe_room_roles(self) -> None:
+        svc, bodies = _build_service(
+            participants=[],
+            roles=[SimpleNamespace(id="r-exec", name="executive-approver")],
+            holders={},
+            agents={},
+        )
+        svc.room_store = _FakeRoomStore(None, None, is_member=False)  # type: ignore[assignment]
+
+        with pytest.raises(PermissionError, match="not a member") as exc_info:
+            await svc.send_targeted_message(
+                "attacker",
+                "confidential-room",
+                [],
+                "ping",
+                target_roles=["__probe__"],
+            )
+
+        assert "executive-approver" not in str(exc_info.value)
+        assert bodies == []
+
+    async def test_missing_room_raises_before_querying_participants(self) -> None:
+        svc, bodies = _build_service(
+            participants=[_participant("alice", "agent", AgentStatus.LIVE)],
+            roles=[],
+            holders={},
+            agents={},
+        )
+        svc.room_store = _FakeRoomStore(None, None, exists=False)  # type: ignore[assignment]
+
+        with pytest.raises(ValueError, match="Room not found"):
+            await svc.send_targeted_message("sender", "no-such-room", ["alice"], "ping")
+
         assert bodies == []

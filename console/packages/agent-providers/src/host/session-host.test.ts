@@ -20,6 +20,7 @@ import {
   unpostedReply,
   usageLimitReply,
 } from './session-host';
+import { explainTurnFailure } from './turn-failure';
 
 // Every step here is a journal write flushed to disk, and Windows runners take
 // many times longer over that. The waits have no deadline of their own (see
@@ -1134,6 +1135,187 @@ it('publishes context usage when a turn ends and clears it on reset', async () =
   expect(host.snapshot().session.context).toBeNull();
 });
 
+it("keeps an ended turn's context and compactions for Switch, across a restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-turn-end-test-'));
+  roots.push(root);
+  const fixture = setup('claude');
+  fixture.adapter.contextUsage = vi.fn(async () => ({ usedTokens: 82000, windowTokens: 200000 }));
+  const host = await startHost(root, fixture.config, fixture.adapter);
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+  await host.command(message('turn'));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(1));
+  const compaction = { trigger: 'auto' as const, tokensBefore: 190000, tokensAfter: 30000 };
+  fixture.emit({
+    type: 'item.completed',
+    turnId: 'turn',
+    item: {
+      id: 'compaction',
+      type: 'context_compaction',
+      status: 'completed',
+      title: 'Context compaction',
+      compaction,
+    },
+  });
+  fixture.emit({ type: 'turn.completed', turnId: 'turn', outcome: 'completed', usage: [] });
+  const end = {
+    usage: [],
+    errorKind: null,
+    context: { usedTokens: 82000, windowTokens: 200000 },
+    compactions: [compaction],
+  };
+  await until(() => expect(host.endOf('turn')).toEqual(end));
+  await host.shutdown();
+  const again = await startHost(root, fixture.config, fixture.adapter);
+  hosts.push(again);
+  expect(again.endOf('turn')).toEqual(end);
+});
+
+it('says how much a requested compaction freed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-compact-size-test-'));
+  roots.push(root);
+  const fixture = setup('claude');
+  let used = 160000;
+  fixture.adapter.contextUsage = vi.fn(async () => ({ usedTokens: used, windowTokens: 200000 }));
+  fixture.adapter.compactSession = vi.fn(async () => {
+    used = 22000;
+  });
+  const host = await startHost(root, fixture.config, fixture.adapter);
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.capabilities.compact).toBe(true));
+  await host.command({ ...message('compact'), body: { type: 'session.compact' } });
+  await until(() =>
+    expect(
+      host
+        .replay(0)
+        .events.some(
+          (event) =>
+            event.body.type === 'notice' &&
+            event.body.code === 'COMPACTION_COMPLETED' &&
+            event.body.message.includes('160k → 22k tokens')
+        )
+    ).toBe(true)
+  );
+  expect(host.snapshot().session.context).toMatchObject({ usedTokens: 22000 });
+});
+
+/** A Claude host that compacts early at 150k tokens, with its context at `used`. */
+async function startCompactingEarly(used: { tokens: number; afterCompaction: number }) {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-compact-early-test-'));
+  roots.push(root);
+  const fixture = setup('claude');
+  // Tells `until` a line was posted, as a publish would.
+  const reply = vi.fn(async (_reply: RoomReply) => changed());
+  fixture.adapter.contextUsage = vi.fn(async () => ({
+    usedTokens: used.tokens,
+    windowTokens: 200000,
+  }));
+  fixture.adapter.compactSession = vi.fn(async () => {
+    used.tokens = used.afterCompaction;
+  });
+  const host = await startHost(
+    root,
+    { ...fixture.config, replyToRoom: reply, compactAtTokens: 150000 },
+    fixture.adapter
+  );
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.capabilities.compact).toBe(true));
+  const roomLines = () => reply.mock.calls.map(([call]) => call.body);
+  return { ...fixture, root, host, roomLines };
+}
+
+it('compacts early when a turn ends past the threshold, says so in the room, then runs the next turn', async () => {
+  const used = { tokens: 120000, afterCompaction: 30000 };
+  const { host, adapter, emit, root, roomLines } = await startCompactingEarly(used);
+  await host.command(roomMessage('under', 'thread'));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(1));
+  emit({ type: 'turn.completed', turnId: 'under', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().session.context).toMatchObject({ usedTokens: 120000 }));
+  expect(adapter.compactSession).not.toHaveBeenCalled();
+
+  used.tokens = 160000;
+  let finishCompaction!: () => void;
+  adapter.compactSession = vi.fn(
+    () =>
+      new Promise<void>((done) => {
+        finishCompaction = () => {
+          used.tokens = used.afterCompaction;
+          done();
+        };
+      })
+  );
+  await host.command(roomMessage('over', 'thread'));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  // Claude Code says it is ready again only after the turn has ended.
+  emit({ type: 'session.state.changed', status: 'running' });
+  emit({ type: 'turn.completed', turnId: 'over', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().session.context).toMatchObject({ usedTokens: 160000 }));
+  expect(adapter.compactSession).not.toHaveBeenCalled();
+  emit({ type: 'session.state.changed', status: 'ready' });
+  await until(() => expect(adapter.compactSession).toHaveBeenCalledTimes(1));
+  // A message arriving while it compacts waits for the compaction.
+  await host.command(roomMessage('next', 'thread'));
+  expect(adapter.sendTurn).toHaveBeenCalledTimes(2);
+  finishCompaction();
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(3));
+  // The turn that set it off says so in its summary, with the context it left;
+  // the room gets no message of its own.
+  expect(host.endOf('over')).toMatchObject({
+    context: { usedTokens: 30000, windowTokens: 200000 },
+    compactions: [{ trigger: 'early', tokensBefore: 160000, tokensAfter: 30000 }],
+  });
+  const overUpserts = host
+    .replay(0)
+    .events.filter((event) => event.body.type === 'turn.upsert' && event.body.turnId === 'over');
+  expect(overUpserts.at(-1)?.body).toMatchObject({ status: 'completed' });
+  expect(roomLines().filter((line) => line.startsWith('Compacted'))).toEqual([]);
+  expect(host.snapshot().session.context).toMatchObject({ usedTokens: 30000 });
+  await host.shutdown();
+  const restarted = await startHost(
+    root,
+    { ...setup('claude').config, compactAtTokens: 150000 },
+    setup('claude').adapter
+  );
+  hosts.push(restarted);
+  expect(restarted.endOf('over').compactions).toEqual([
+    { trigger: 'early', tokensBefore: 160000, tokensAfter: 30000 },
+  ]);
+});
+
+it('does not compact early again after a compaction that stayed past the threshold, until the context is under it', async () => {
+  const used = { tokens: 170000, afterCompaction: 155000 };
+  const { host, adapter, emit } = await startCompactingEarly(used);
+  const turn = async (id: string) => {
+    await host.command(roomMessage(id, null));
+    await until(() =>
+      expect(adapter.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ turnId: id }))
+    );
+    emit({ type: 'turn.completed', turnId: id, outcome: 'completed', usage: [] });
+    await until(() =>
+      expect(host.snapshot().turns.find((entry) => entry.turnId === id)?.status).toBe('completed')
+    );
+  };
+  await turn('first');
+  await until(() => expect(host.endOf('first').compactions).toHaveLength(1));
+  await until(() =>
+    expect(
+      host
+        .replay(0)
+        .events.some(
+          (event) => event.body.type === 'notice' && event.body.code === 'EARLY_COMPACTION_STALLED'
+        )
+    ).toBe(true)
+  );
+  await turn('second');
+  expect(adapter.compactSession).toHaveBeenCalledTimes(1);
+  used.tokens = 90000;
+  await turn('third');
+  used.tokens = 165000;
+  used.afterCompaction = 40000;
+  await turn('fourth');
+  await until(() => expect(adapter.compactSession).toHaveBeenCalledTimes(2));
+});
+
 it('stages attachments before dispatch and never executes after shutdown during transfer', async () => {
   const { adapter, config } = setup('codex');
   let resolve!: (files: Array<{ path: string; mimeType: string }>) => void;
@@ -1759,6 +1941,81 @@ it('posts nothing for a room turn in which the agent acted through a Switch tool
   expect(await roomReplyRecords(root)).toEqual([]);
 });
 
+it('still answers the asking room when a completed turn posted only to another room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('elsewhere-ok', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('another-room');
+  emit({ type: 'turn.completed', turnId: 'elsewhere-ok', outcome: 'completed', usage: [] });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying.',
+  });
+});
+
+it('still answers the asking room when a failed turn posted only to another room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('elsewhere-err', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('another-room');
+  emit({
+    type: 'turn.completed',
+    turnId: 'elsewhere-err',
+    outcome: 'error',
+    message: 'boom',
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying. The turn failed:\n> boom',
+  });
+});
+
+it('counts a post that names the asking room (or omits room_id) as its answer', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('named', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('room');
+  emit({ type: 'turn.completed', turnId: 'named', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+  await host.barrier();
+  expect(reply).not.toHaveBeenCalled();
+
+  await host.command(roomMessage('legacy', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  host.agentPostedToRoom(undefined);
+  emit({ type: 'turn.completed', turnId: 'legacy', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().turns[1]?.status).toBe('completed'));
+  await host.barrier();
+  expect(reply).not.toHaveBeenCalled();
+});
+
+it('does not echo another room refusal into the asking room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('refused-elsewhere', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostFailed(
+    'Targets not in room: ghost. Room participants: secret-alice, secret-bob.',
+    'another-room'
+  );
+  emit({ type: 'turn.completed', turnId: 'refused-elsewhere', outcome: 'completed', usage: [] });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying.',
+  });
+  expect(reply.mock.calls[0]![0]!.body).not.toContain('secret-alice');
+});
+
 it('tells the room a turn failed after the agent acted, when no post landed', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, emit, adapter } = await startReplying(reply);
@@ -1769,14 +2026,14 @@ it('tells the room a turn failed after the agent acted, when no post landed', as
     type: 'turn.completed',
     turnId: 'acted',
     outcome: 'error',
-    message: 'Upgrade your plan to continue',
+    message: 'Tool runner crashed',
     usage: [],
   });
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Upgrade your plan to continue',
+    body: 'I finished without replying. The turn failed:\n> Tool runner crashed',
   });
 });
 
@@ -1816,7 +2073,7 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
     type: 'turn.completed',
     turnId: 'turn',
     outcome: 'error',
-    message: 'Upgrade your plan to continue',
+    message: 'Tool runner crashed',
     usage: [],
   });
   await until(() =>
@@ -1825,7 +2082,7 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
   expect(reply).toHaveBeenCalledExactlyOnceWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Upgrade your plan to continue',
+    body: 'I finished without replying. The turn failed:\n> Tool runner crashed',
   });
   expect(await roomReplyRecords(root)).toEqual([{ type: 'room-reply', commandId: 'turn' }]);
 
@@ -1835,6 +2092,35 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
   await recovered.host.barrier();
   expect(again).not.toHaveBeenCalled();
   expect(await roomReplyRecords(root)).toHaveLength(1);
+});
+
+it('says when the provider refused a turn for its sign-in, and only then', async () => {
+  const { host, emit, adapter } = await startReplying(vi.fn(async (_reply: RoomReply) => {}));
+  const refused = vi.fn();
+  host.onSignInRefused(refused);
+  await host.command(roomMessage('slow', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  emit({
+    type: 'turn.completed',
+    turnId: 'slow',
+    outcome: 'error',
+    message: 'Overloaded',
+    usage: [],
+  });
+  await host.command(roomMessage('refused', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  emit({
+    type: 'turn.completed',
+    turnId: 'refused',
+    outcome: 'error',
+    message: 'Google Cloud authentication failed',
+    usage: [],
+  });
+  await until(() =>
+    expect(host.snapshot().turns.map((turn) => turn.status)).toEqual(['error', 'error'])
+  );
+  await until(() => expect(refused).toHaveBeenCalledOnce());
+  await host.shutdown();
 });
 
 it('tells the room to !reset when the provider refused the turn for size', async () => {
@@ -1848,7 +2134,7 @@ it('tells the room to !reset when the provider refused the turn for size', async
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: `I finished without replying. The turn failed: Use !reset to start a fresh session, then send your message again. ${error}`,
+    body: `I finished without replying. The turn failed: The conversation is too long for the model. Use \`!reset\` to start a fresh session, then send your message again.\n\nCursor said:\n> ${error}`,
   });
   await host.shutdown();
 });
@@ -1872,7 +2158,7 @@ it('tells the room the agent stopped at its usage limit, and when it resets, tho
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: `I stopped before finishing: my provider's usage limit was reached. It resets at 2026-11-11 08:40 UTC. Address me again after it resets to continue.\n\nThe provider said: ${notice}`,
+    body: `I stopped before finishing: Cursor's usage limit for this account is used up. It resets at 2026-11-11 08:40 UTC; address me again after that, or raise the plan's limit.\n\nCursor said:\n> ${notice}`,
   });
   expect(host.snapshot().turns[0]?.status).toBe('error');
   expect(await roomReplyRecords(root)).toEqual([{ type: 'room-reply', commandId: 'limited' }]);
@@ -1901,7 +2187,7 @@ it('leaves a room turn alone when the agent posted to the room during it', async
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: null,
-    body: 'I finished without replying. The turn failed: boom',
+    body: 'I finished without replying. The turn failed:\n> boom',
   });
 });
 
@@ -1914,15 +2200,28 @@ it('tells the room a failed turn with nothing to show failed, and why', async ()
     type: 'turn.completed',
     turnId: 'failed',
     outcome: 'error',
-    message: 'Not signed in.',
+    message: 'Please sign in to continue',
     usage: [],
   });
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Not signed in.',
+    body: "I finished without replying. The turn failed: Cursor rejected the agent's sign-in. The agent's owner needs to sign in again on its machine.\n\nCursor said:\n> Please sign in to continue",
   });
+});
+
+it('does not blame the provider for the host’s own failure', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, adapter } = await startReplying(reply);
+  vi.mocked(adapter.sendTurn).mockRejectedValueOnce(
+    new Error('connect ECONNREFUSED 127.0.0.1:8000')
+  );
+  await host.command(roomMessage('local', null));
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply.mock.calls[0]![0].body).toBe(
+    'I finished without replying. The turn failed:\n> Error: connect ECONNREFUSED 127.0.0.1:8000'
+  );
 });
 
 it('tells the room a turn that never reached the provider failed', async () => {
@@ -1932,7 +2231,59 @@ it('tells the room a turn that never reached the provider failed', async () => {
   await host.command(roomMessage('unsent', null));
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply.mock.calls[0]![0].body).toBe(
-    'I finished without replying. The turn failed: Error: quota exhausted'
+    'I finished without replying. The turn failed:\n> Error: quota exhausted'
+  );
+});
+
+it('scrubs service tokens from room fallback replies', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(dir);
+  const fixture = setup('cursor');
+  const redactions = new Redactions();
+  const secret = 'secret-service-token-12345';
+  redactions.add(secret);
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const host = await startHost(
+    dir,
+    { ...fixture.config, replyToRoom: reply, redactions },
+    fixture.adapter
+  );
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+
+  await host.command(roomMessage('provider-err', 'thread'));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(1));
+  fixture.emit({
+    type: 'turn.completed',
+    turnId: 'provider-err',
+    outcome: 'error',
+    message: `401 Unauthorized: Bearer ${secret}`,
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledTimes(1));
+  expect(reply.mock.calls[0]![0].body).not.toContain(secret);
+  expect(reply.mock.calls[0]![0].body).toContain('Bearer [REDACTED]');
+
+  vi.mocked(fixture.adapter.sendTurn).mockRejectedValueOnce(
+    new Error(`stage failed with ${'x'.repeat(960)}${secret} tail long`)
+  );
+  await host.command(roomMessage('host-err', null));
+  await until(() => expect(reply).toHaveBeenCalledTimes(2));
+  expect(reply.mock.calls[1]![0].body).not.toContain(secret.slice(0, 5));
+  expect(reply.mock.calls[1]![0].body).toContain('[REDACTED]');
+
+  await host.command(roomMessage('post-refused', null));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(3));
+  host.agentPostFailed(`rejected token ${secret}`);
+  fixture.emit({
+    type: 'turn.completed',
+    turnId: 'post-refused',
+    outcome: 'completed',
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledTimes(3));
+  expect(reply.mock.calls[2]![0].body).toBe(
+    "I couldn't post my reply here: rejected token [REDACTED]"
   );
 });
 
@@ -1984,34 +2335,52 @@ it('keeps the session working when the room reply cannot be posted', async () =>
 });
 
 it('says a turn failed, and why, or only that it finished; nothing for one stopped', () => {
-  expect(unpostedReply('completed', null)).toBe('I finished without replying.');
-  expect(unpostedReply('interrupted', 'Stopped by a person')).toBeNull();
-  expect(unpostedReply('error', null)).toBe('I finished without replying. The turn failed.');
-  expect(unpostedReply('error', 'Not signed in.')).toBe(
-    'I finished without replying. The turn failed: Not signed in.'
+  const reply = (outcome: 'completed' | 'interrupted' | 'error', detail: string | null) =>
+    unpostedReply(outcome, detail, explain('claude', detail), 'claude');
+  expect(reply('completed', null)).toBe('I finished without replying.');
+  expect(reply('interrupted', 'Stopped by a person')).toBeNull();
+  expect(reply('error', null)).toBe('I finished without replying. The turn failed.');
+  expect(reply('error', 'Other error')).toBe(
+    'I finished without replying. The turn failed:\n> Other error'
   );
 });
 
-it('leads with a !reset hint when the provider refuses the request for size', () => {
-  const hint = 'Use !reset to start a fresh session, then send your message again. ';
+it('leads a failure it recognises with what it means, the provider’s words under it', () => {
   const tooLarge = 'API Error: 400 The message size (30296644 bytes) exceeds 30.000MB limit.';
-  expect(unpostedReply('error', tooLarge)).toBe(
-    `I finished without replying. The turn failed: ${hint}${tooLarge}`
+  expect(unpostedReply('error', tooLarge, explain('claude', tooLarge), 'claude')).toBe(
+    'I finished without replying. The turn failed: The conversation is too long for the model. Use `!reset` to start a fresh session, then send your message again.' +
+      `\n\nClaude said:\n> ${tooLarge}`
   );
-  expect(unpostedReply('error', 'Prompt is too long')).toContain(hint);
-  expect(unpostedReply('error', 'Other error')).toBe(
-    'I finished without replying. The turn failed: Other error'
+  const throttled =
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of requests has exceeded your rate limit."},"request_id":"req_1"}';
+  expect(unpostedReply('error', throttled, explain('claude', throttled), 'claude')).toBe(
+    "I finished without replying. The turn failed: Claude is rate-limiting this account. This usually clears within a minute; if it keeps happening, the subscription's usage limit has probably been reached." +
+      '\n\nClaude said:\n> Number of requests has exceeded your rate limit.'
   );
 });
 
 it('says the agent stopped at its usage limit, without a reset time the provider did not give', () => {
-  expect(usageLimitReply({ resetsAt: null }, null)).toBe(
-    "I stopped before finishing: my provider's usage limit was reached. Address me again after it resets to continue."
+  const limited = (detail: string | null) =>
+    usageLimitReply(
+      explainTurnFailure({
+        provider: 'claude',
+        message: detail,
+        errorKind: null,
+        usageLimit: { resetsAt: null },
+      }),
+      'claude'
+    );
+  expect(limited(null)).toBe(
+    "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit."
   );
-  expect(usageLimitReply({ resetsAt: null }, 'Try again at 8:40 AM.')).toBe(
-    "I stopped before finishing: my provider's usage limit was reached. Address me again after it resets to continue.\n\nThe provider said: Try again at 8:40 AM."
+  expect(limited('Try again at 8:40 AM.')).toBe(
+    "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit.\n\nClaude said:\n> Try again at 8:40 AM."
   );
 });
+
+function explain(provider: string, message: string | null) {
+  return explainTurnFailure({ provider, message, errorKind: null, usageLimit: null });
+}
 
 /**
  * One turn, as the provider reports it, with or without its reasoning; what

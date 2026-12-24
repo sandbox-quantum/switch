@@ -1,0 +1,6 @@
+{"type":"session","sessionId":"session-235aaad3-02e1-4d05-9a63-b1371da7d830","cwd":"/work"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"AccessDeniedException: Invalid API Key format: Must start with pre-defined prefix","code":"PI_AI_ERROR"}}}
+{"type":"final","sessionId":"session-235aaad3-02e1-4d05-9a63-b1371da7d830","reason":{"kind":"error","error":{"message":"AccessDeniedException: Invalid API Key format: Must start with pre-defined prefix","code":"PI_AI_ERROR"}},"text":""}

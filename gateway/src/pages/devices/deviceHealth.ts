@@ -4,7 +4,8 @@
  * each provider's install and sign-in. The table says it in a line; the
  * device's details dialog says all of it.
  */
-import type { ProviderStatus, WorkspaceDevice } from "../../data/management";
+import type { WorkspaceDevice } from "@switch-console/switch-client/contracts/management";
+import type { ProviderStatus } from "@switch-console/switch-client/contracts/management";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 
 const DISCONNECT_REASON: Record<string, string> = {
@@ -46,7 +47,9 @@ export interface ControllerHealth {
 export function controllerHealth(device: WorkspaceDevice): ControllerHealth {
   const running = device.version;
   const release = device.release;
-  if (release === null || release.current) {
+  // Ahead of the release, or not comparable: nothing to flag. A server too old
+  // to say (`behind` absent) reads any difference as behind.
+  if (release === null || release.current || (release.behind !== undefined && release.behind !== true && device.update?.target !== release.wanted)) {
     return {
       running,
       problem: null,
@@ -96,6 +99,7 @@ export function controllerHealth(device: WorkspaceDevice): ControllerHealth {
  *  nothing is: one it reported missing is not a problem, only absent. */
 export function providerProblem(report: ProviderStatus): string | null {
   if (!report.installed || report.auth === "ok") return null;
+  if (report.auth === "unconfirmed") return "sign-in not confirmed";
   return report.auth === "unknown" ? "sign-in unknown" : `sign-in ${report.auth}`;
 }
 

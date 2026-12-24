@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
+import { Check, Ellipsis } from "lucide-react";
 import {
   Alert,
   Button,
@@ -18,14 +17,14 @@ import ConfirmDialog from "../../../components/ConfirmDialog";
 import CatalogueGrid from "../../../components/connectors/CatalogueGrid";
 import ConnectorAvailability from "../../../components/connectors/ConnectorAvailability";
 import ConnectorCard from "../../../components/connectors/ConnectorCard";
+import { replacedNote } from "../../../components/connectors/replacedNote";
 import InfoTip from "../../../components/InfoTip";
-import {
-  type ConnectorApp,
-  type OrganizationService,
-  type OrganizationServices,
-  clearOrganizationService,
-  setOrganizationService,
-} from "../../../data/api";
+import type {
+  OrganizationService,
+  OrganizationServices,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../../data/clients";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 import {
   POLICIES,
   type Policy,
@@ -68,7 +67,7 @@ function PolicyMenu({
         onClick={(event) => setAnchor(event.currentTarget)}
         sx={{ width: 32, height: 32 }}
       >
-        <MoreHorizOutlined fontSize="small" />
+        <Ellipsis size={18} />
       </IconButton>
       <Menu
         anchorEl={anchor}
@@ -89,7 +88,7 @@ function PolicyMenu({
             sx={{ alignItems: "flex-start", maxWidth: 340, whiteSpace: "normal" }}
           >
             <ListItemIcon sx={{ mt: 0.25 }}>
-              {option.value === policy && <CheckOutlined fontSize="small" />}
+              {option.value === policy && <Check size={18} />}
             </ListItemIcon>
             <ListItemText primary={option.label} secondary={option.detail} />
           </MenuItem>
@@ -131,8 +130,8 @@ export default function ConnectorsTab({
     const setting = settingOf(to);
     const { warning: left } =
       setting === null
-        ? await clearOrganizationService(service.slug)
-        : await setOrganizationService(service.slug, setting);
+        ? await workspaceClient.clearOrganizationService(service.slug)
+        : await workspaceClient.setOrganizationService(service.slug, setting);
     setWarning(left);
     onChanged(policyChanged(service.name, to));
   };
@@ -160,7 +159,7 @@ export default function ConnectorsTab({
 
   return (
     <Stack spacing={2}>
-      <Typography variant="body2" color="text.secondary" component="div">
+      <Typography variant="body2" component="div" sx={{ color: "text.secondary" }}>
         Choose which connectors {organizationName} can use. Switching one off takes it out of every
         workspace.{" "}
         <InfoTip>
@@ -187,12 +186,15 @@ export default function ConnectorsTab({
           renderCard={(service) => {
             const policy = policyOf(service.setting);
             const chip = policyChip(policy);
-            const need = setupNeed(service, appBySlug.get(service.slug));
+            // Google's products are set up through the app Google Workspace owns.
+            const appSlug = service.app_slug ?? service.slug;
+            const need = setupNeed(service, appBySlug.get(appSlug));
             return (
               <ConnectorCard
                 connector={service}
                 badges={chip && <Chip size="small" label={chip} />}
                 meta={reachText(service, services.workspaces)}
+                note={replacedNote(service, services.services)}
                 onOpen={() =>
                   navigate(`/connectors/${service.slug}`, {
                     state: { back: { label: "Connectors", to: "/settings/org/connectors" } },
@@ -200,15 +202,15 @@ export default function ConnectorsTab({
                 }
                 trailing={
                   service.server_switched_off !== null ? (
-                    <Typography variant="body2" color="text.secondary">
+                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
                       Off for everyone
                     </Typography>
                   ) : need?.kind === "blocked" ? (
-                    <Typography variant="body2" color="text.secondary" component="div">
+                    <Typography variant="body2" component="div" sx={{ color: "text.secondary" }}>
                       Can't be set up yet <InfoTip>{need.reason}</InfoTip>
                     </Typography>
                   ) : need !== null ? (
-                    <Button variant="outlined" size="small" onClick={() => onSetUp(service.slug)}>
+                    <Button variant="outlined" size="small" onClick={() => onSetUp(appSlug)}>
                       {SETUP_LABEL[need.kind]}
                     </Button>
                   ) : (

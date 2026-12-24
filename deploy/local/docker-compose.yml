@@ -1,8 +1,12 @@
+# Every port binds to loopback: switch-core runs on this machine and reaches
+# each service on localhost. POSTGRES_BIND_ADDR moves Postgres off it, for
+# whoever knowingly wants it reachable from elsewhere; SWITCH_BIND_ADDR does
+# not, since in the standalone stack it is what opens Switch itself to a team.
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
     ports:
-      - "${SWITCH_BIND_ADDR:-127.0.0.1}:5432:5432"
+      - "${POSTGRES_BIND_ADDR:-127.0.0.1}:5432:5432"
     environment:
       # The container's bootstrapped superuser is the SCHEMA OWNER
       # (DB_OWNER_USER), not the runtime role Switch serves requests as
@@ -21,7 +25,7 @@ services:
       retries: 10
 
   init-db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
     environment:
       PGPASSWORD: ${DB_OWNER_PASSWORD}
     # Runs as the owner: creating a role needs privileges
@@ -52,11 +56,11 @@ services:
   # (the `mail` profile keeps it out of `just up`). It accepts anything on
   # 1025 and shows it at http://localhost:8025; nothing is delivered onwards.
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
     profiles: ["mail"]
     ports:
-      - "${SWITCH_BIND_ADDR:-127.0.0.1}:1025:1025"
-      - "${SWITCH_BIND_ADDR:-127.0.0.1}:8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
 
   # ── Decision service (auto-route) ───────────────────────────────────────────
   # `just decision-up [cpu|gpu|strands]`, or one of these profiles. Each starts
@@ -78,7 +82,7 @@ services:
   # On CPU each decision takes several seconds (far over the one-second target
   # a GPU meets), hence the longer timeout; fine for trying auto-route out.
   decision-model-download:
-    image: curlimages/curl:8.11.1
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     profiles: ["decision", "decision-gpu"]
     # The fresh named volume is root's.
     user: "0:0"
@@ -120,7 +124,7 @@ services:
       - decision-models:/models
 
   decision-model:
-    image: ghcr.io/ggml-org/llama.cpp:server
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:7751a6c0dc3d019c231d42678abbb0fac1a13a24c17c956109ed27533139f280
     profiles: ["decision"]
     command:
       - -m
@@ -147,7 +151,7 @@ services:
         condition: service_completed_successfully
 
   decision-model-gpu:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:d68ec493c0ff9105ddfe2e909fff304117bc6e1fffbbd8d94182bd455983c264
     profiles: ["decision-gpu"]
     command:
       - -m
@@ -225,7 +229,7 @@ services:
     image: switch-decision:local
     profiles: ["decision", "decision-gpu"]
     ports:
-      - "${SWITCH_BIND_ADDR:-127.0.0.1}:${DECISION_PORT:-8230}:8230"
+      - "127.0.0.1:${DECISION_PORT:-8230}:8230"
     # Docker Desktop and OrbStack define host.docker.internal; Linux Docker
     # only does when asked. It is how this container reaches a collector on
     # the host (see OTLP_ENDPOINT below).
@@ -281,7 +285,68 @@ services:
       decision-model-strands:
         condition: service_healthy
 
+  # ── Optional local S3 (RustFS) for skill file storage ──────────────────────
+  # Off by default; start with `docker compose --profile s3 up -d`.
+  # Uses an alpha RustFS image for local testing only (not for production).
+  # Exposes S3 API on 127.0.0.1:9000 and console on 127.0.0.1:9001, and
+  # runs a one-shot `s3-init` container to create the bucket. Point host-run
+  # switch-core at it in `.env`:
+  #   SKILL_STORAGE=s3
+  #   SKILL_S3_BUCKET=switch-skills
+  #   SKILL_S3_PREFIX=dev
+  #   SKILL_S3_ENDPOINT_URL=http://127.0.0.1:9000
+  #   SKILL_S3_ADDRESSING_STYLE=path
+  #   SKILL_S3_ALLOW_INSECURE_ENDPOINT=true
+  #   AWS_ACCESS_KEY_ID=switchdev
+  #   AWS_SECRET_ACCESS_KEY=switchdev
+  #   AWS_REGION=us-east-1
+  s3:
+    image: rustfs/rustfs:1.0.0-alpha.85@sha256:23ff2af1ec2d64e0fb9608a1c39b5eb96fcff3a8efecf332986c948b0e3e4f8a
+    profiles: ["s3"]
+    # The fresh named volume is owned by root.
+    user: "0:0"
+    command: ["/data"]
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${LOCAL_S3_ACCESS_KEY:-switchdev}
+      RUSTFS_SECRET_KEY: ${LOCAL_S3_SECRET_KEY:-switchdev}
+    volumes:
+      - s3-data:/data
+
+  s3-init:
+    image: amazon/aws-cli:2.27.3@sha256:cbabc31bc9904adde660719c591d67f2208d8b97ae79eb2b30e5c3c54f45f92e
+    profiles: ["s3"]
+    depends_on:
+      - s3
+    environment:
+      AWS_ACCESS_KEY_ID: ${LOCAL_S3_ACCESS_KEY:-switchdev}
+      AWS_SECRET_ACCESS_KEY: ${LOCAL_S3_SECRET_KEY:-switchdev}
+      AWS_DEFAULT_REGION: us-east-1
+      SKILL_S3_BUCKET: ${SKILL_S3_BUCKET:-switch-skills}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        i=0
+        until aws --endpoint-url http://s3:9000 s3api list-buckets >/dev/null 2>&1; do
+          i=$$((i+1))
+          if [ $$i -ge 30 ]; then
+            echo "s3-init: local S3 service did not become ready in time" >&2
+            exit 1
+          fi
+          sleep 1
+        done
+        aws --endpoint-url http://s3:9000 s3api head-bucket --bucket "$$SKILL_S3_BUCKET" >/dev/null 2>&1 ||
+          aws --endpoint-url http://s3:9000 s3api create-bucket --bucket "$$SKILL_S3_BUCKET"
+
 volumes:
   pgdata:
   decision-models:
   decision-hf:
+  s3-data:

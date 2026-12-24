@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -21,20 +22,29 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from switch_core.config import SwitchConfig
 from switch_core.connections.adapters import (
     AccessToken,
+    ConnectionNotRevocable,
     ConnectionSecret,
     IssueRequest,
     ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
 )
+from switch_core.connections.adapters import github as github_adapter
 from switch_core.connections.adapters.github import GitHubAdapter, load_github_app
 from switch_core.connections.loader import CATALOG
+from switch_core.providers import github as github_provider
 from switch_core.providers.github import (
     GitHubAuthorizationError,
     GitHubError,
     GitHubUnavailableError,
+    TokenOwner,
+    token_owner,
 )
-from switch_core.providers.github_installation import InstallationToken
+from switch_core.providers.github_installation import (
+    AppPermissions,
+    InstallationPermissions,
+    InstallationToken,
+)
 
 READ = CATALOG["github"].definition.access.read.model_dump(exclude_none=True)  # type: ignore[union-attr]
 WRITE = CATALOG["github"].definition.access.write.model_dump(exclude_none=True)  # type: ignore[union-attr]
@@ -56,6 +66,7 @@ def _request(access: str, resources: dict) -> IssueRequest:
         access=access,  # type: ignore[arg-type]
         reach=WRITE if access == "write" else READ,
         resources=resources,
+        pasted=False,
     )
 
 
@@ -74,6 +85,36 @@ def github() -> AsyncMock:
     return connections
 
 
+def _installed(**permissions: str) -> InstallationPermissions:
+    return InstallationPermissions(
+        permissions={"metadata": "read", **permissions},
+        account="example-org",
+        html_url="https://github.com/organizations/example-org/settings/installations/456",
+    )
+
+
+# An installation that accepted everything the catalog asks for.
+ACCEPTED_ALL = _installed(contents="write", pull_requests="write", issues="write")
+# One from before the App asked for Issues.
+ACCEPTED_BEFORE_ISSUES = _installed(contents="write", pull_requests="write")
+APP_SETTINGS = (
+    "https://github.com/organizations/example-org/settings/apps/example-switch"
+)
+
+
+def _app(**permissions: str) -> AppPermissions:
+    return AppPermissions(
+        permissions={"metadata": "read", **permissions},
+        owner="example-org",
+        settings_url=APP_SETTINGS,
+    )
+
+
+# The App as the catalog wants it, and one set up before it asked for Issues.
+APP_ASKS_ALL = _app(contents="write", pull_requests="write", issues="write")
+APP_BEFORE_ISSUES = _app(contents="write", pull_requests="write")
+
+
 @pytest.fixture
 def signer() -> AsyncMock:
     signer = AsyncMock()
@@ -82,12 +123,14 @@ def signer() -> AsyncMock:
             "ghs_synthetic", datetime.now(UTC) + timedelta(hours=1), [789]
         )
     )
+    signer.installation = AsyncMock(return_value=ACCEPTED_ALL)
+    signer.app = AsyncMock(return_value=APP_ASKS_ALL)
     return signer
 
 
 @pytest.fixture
 def adapter(github: AsyncMock, signer: AsyncMock) -> GitHubAdapter:
-    return GitHubAdapter(github, signer, read_only=False)
+    return GitHubAdapter(CATALOG["github"].definition, github, signer, read_only=False)
 
 
 class TestRefresh:
@@ -150,7 +193,11 @@ class TestGrantChecks:
             "gho_user",
             _request("read", {"installation_id": 456, "repository_ids": [790, 789]}),
         )
-        assert checked == {"installation_id": 456, "repository_ids": [789, 790]}
+        assert checked == {
+            "installation_id": 456,
+            "repository_ids": [789, 790],
+            "repository_names": ["example-org/app", "example-org/docs"],
+        }
 
     @pytest.mark.parametrize(
         "resources",
@@ -220,11 +267,278 @@ class TestIssue:
             "gho_user", 456, {789}
         )
         signer.mint.assert_awaited_once_with(
-            456, [789], {"contents": "read", "pull_requests": "read"}
+            456, [789], {"contents": "read", "pull_requests": "read", "issues": "read"}
         )
+        assert issued.reach == {
+            "permissions": {
+                "contents": "read",
+                "pull_requests": "read",
+                "issues": "read",
+            }
+        }
+        assert issued.withheld == []
+        signer.app.assert_not_awaited()
         assert issued.revocable
-        assert issued.resources == {"installation_id": 456, "repository_ids": [789]}
+        assert issued.resources == {
+            "installation_id": 456,
+            "repository_ids": [789],
+            "repository_names": ["example-org/app"],
+        }
         assert issued.token not in repr(issued)
+
+    async def test_an_installation_from_before_issues_still_gets_a_token(
+        self, adapter: GitHubAdapter, signer: AsyncMock
+    ) -> None:
+        """Its owner has not accepted Issues: the token is made without it,
+        rather than refused, and says what it was made without."""
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        issued = await adapter.issue(
+            AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8)),
+            _request("write", {"installation_id": 456, "repository_ids": [789]}),
+        )
+        signer.installation.assert_awaited_once_with(456)
+        signer.mint.assert_awaited_once_with(
+            456, [789], {"contents": "write", "pull_requests": "write"}
+        )
+        assert issued.reach == {
+            "permissions": {"contents": "write", "pull_requests": "write"}
+        }
+        assert issued.withheld == [
+            {
+                "permission": "issues",
+                "level": "write",
+                "given": None,
+                "missing_from": "installation",
+                "account": "example-org",
+                "url": "https://github.com/organizations/example-org/settings/installations/456",
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        ("app", "installed", "given"),
+        [
+            (APP_BEFORE_ISSUES, ACCEPTED_BEFORE_ISSUES, None),
+            (
+                _app(contents="write", pull_requests="write", issues="read"),
+                _installed(contents="write", pull_requests="write", issues="read"),
+                "read",
+            ),
+        ],
+        ids=["app-without-issues", "app-asks-read-only"],
+    )
+    async def test_where_the_app_asks_for_less_its_owner_is_named(
+        self,
+        adapter: GitHubAdapter,
+        signer: AsyncMock,
+        app: AppPermissions,
+        installed: InstallationPermissions,
+        given: str | None,
+    ) -> None:
+        """No installation can accept more than the App asks for, so the
+        App's owner has to change it, not the installation's."""
+        signer.app.return_value = app
+        signer.installation.return_value = installed
+        issued = await adapter.issue(
+            AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8)),
+            _request("write", {"installation_id": 456, "repository_ids": [789]}),
+        )
+        assert issued.withheld == [
+            {
+                "permission": "issues",
+                "level": "write",
+                "given": given,
+                "missing_from": "app",
+                "account": "example-org",
+                "url": APP_SETTINGS,
+            }
+        ]
+
+    async def test_what_the_app_asks_for_is_read_once_a_while(
+        self,
+        adapter: GitHubAdapter,
+        signer: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(github_adapter.time, "monotonic", lambda: now[0])
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        request = _request("write", {"installation_id": 456, "repository_ids": [789]})
+        await adapter.issue(access, request)
+        now[0] += 299
+        await adapter.issue(access, request)
+        assert signer.app.await_count == 1
+        now[0] += 2
+        await adapter.issue(access, request)
+        assert signer.app.await_count == 2
+
+    async def test_a_token_is_still_issued_when_the_app_cannot_be_read(
+        self,
+        adapter: GitHubAdapter,
+        signer: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Who has to act is only an explanation: a token that was made is
+        handed out, saying it could not tell, rather than thrown away."""
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        signer.app.side_effect = GitHubUnavailableError("down")
+        with caplog.at_level("WARNING"):
+            issued = await adapter.issue(
+                AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8)),
+                _request("write", {"installation_id": 456, "repository_ids": [789]}),
+            )
+        assert issued.token == "ghs_synthetic"
+        assert issued.withheld == [
+            {
+                "permission": "issues",
+                "level": "write",
+                "given": None,
+                "missing_from": None,
+                "account": None,
+                "url": None,
+            }
+        ]
+        assert "lacks issues" in caplog.text
+
+    async def test_an_installation_that_accepted_less_gives_that_much(
+        self, adapter: GitHubAdapter, signer: AsyncMock
+    ) -> None:
+        signer.installation.return_value = _installed(
+            contents="write", pull_requests="write", issues="read"
+        )
+        issued = await adapter.issue(
+            AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8)),
+            _request("write", {"installation_id": 456, "repository_ids": [789]}),
+        )
+        signer.mint.assert_awaited_once_with(
+            456,
+            [789],
+            {"contents": "write", "pull_requests": "write", "issues": "read"},
+        )
+        assert [(w["permission"], w["level"], w["given"]) for w in issued.withheld] == [
+            ("issues", "write", "read")
+        ]
+
+    async def test_what_an_installation_accepted_is_read_again_after_a_while(
+        self,
+        adapter: GitHubAdapter,
+        signer: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An owner who accepts Issues on GitHub is seen within five minutes,
+        without a token per command asking GitHub."""
+        now = [1000.0]
+        monkeypatch.setattr(github_adapter.time, "monotonic", lambda: now[0])
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        request = _request("read", {"installation_id": 456, "repository_ids": [789]})
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        first = await adapter.issue(access, request)
+        signer.installation.return_value = ACCEPTED_ALL
+        now[0] += 299
+        kept = await adapter.issue(access, request)
+        now[0] += 2
+        accepted = await adapter.issue(access, request)
+        assert signer.installation.await_count == 2
+        assert [i.withheld != [] for i in (first, kept, accepted)] == [
+            True,
+            True,
+            False,
+        ]
+        assert signer.mint.await_args_list[-1].args[2] == {
+            "contents": "read",
+            "pull_requests": "read",
+            "issues": "read",
+        }
+
+    async def test_a_refusal_on_what_was_kept_reads_it_again_and_tries_once_more(
+        self, adapter: GitHubAdapter, signer: AsyncMock
+    ) -> None:
+        """The App lost Issues since it was read: the next token asks again
+        rather than failing for the cache's time."""
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        request = _request("read", {"installation_id": 456, "repository_ids": [789]})
+        await adapter.issue(access, request)
+        token = signer.mint.return_value
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        signer.mint.side_effect = [GitHubError("not granted"), token]
+        issued = await adapter.issue(access, request)
+        assert signer.installation.await_count == 2
+        assert [call.args[2] for call in signer.mint.await_args_list[-2:]] == [
+            {"contents": "read", "pull_requests": "read", "issues": "read"},
+            {"contents": "read", "pull_requests": "read"},
+        ]
+        assert issued.withheld[0]["permission"] == "issues"
+
+    async def test_a_refusal_reread_refreshes_app_permissions_before_blaming_installation(
+        self, adapter: GitHubAdapter, signer: AsyncMock
+    ) -> None:
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        # Warm the App cache as asking for everything, and installation 456 as
+        # having accepted everything.
+        await adapter._app_permissions(signer)
+        assert signer.app.await_count == 1
+        signer.installation.return_value = ACCEPTED_ALL
+        await adapter.issue(
+            access, _request("read", {"installation_id": 456, "repository_ids": [789]})
+        )
+        # Issues is then removed from the App itself; the next mint fails and
+        # re-reads installation 456, which must also invalidate cached App state.
+        signer.app.return_value = APP_BEFORE_ISSUES
+        signer.installation.return_value = ACCEPTED_BEFORE_ISSUES
+        signer.mint.side_effect = [GitHubError("not granted"), signer.mint.return_value]
+        issued = await adapter.issue(
+            access, _request("read", {"installation_id": 456, "repository_ids": [789]})
+        )
+        assert signer.app.await_count == 2
+        assert issued.withheld[0]["missing_from"] == "app"
+
+    async def test_a_refusal_the_read_does_not_explain_is_not_tried_again(
+        self,
+        adapter: GitHubAdapter,
+        signer: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """GitHub refuses for another reason: what the installation accepted
+        is read again at most once a while, and the same permissions are not
+        asked for twice."""
+        now = [1000.0]
+        monkeypatch.setattr(github_adapter.time, "monotonic", lambda: now[0])
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        request = _request("read", {"installation_id": 456, "repository_ids": [789]})
+        await adapter.issue(access, request)
+        signer.mint.reset_mock()
+        signer.mint.side_effect = GitHubError("not granted")
+        with pytest.raises(ServiceAdapterError):
+            await adapter.issue(access, request)
+        assert signer.installation.await_count == 2
+        assert signer.mint.await_count == 1
+        # Kept from that read, so the next refusal is GitHub's answer.
+        now[0] += 10
+        with pytest.raises(ServiceAdapterError):
+            await adapter.issue(access, request)
+        assert signer.installation.await_count == 2
+        assert signer.mint.await_count == 2
+
+    @pytest.mark.parametrize(
+        "kept", [False, True], ids=["read-just-now", "github-unavailable"]
+    )
+    async def test_no_second_try_where_it_would_not_help(
+        self, adapter: GitHubAdapter, signer: AsyncMock, kept: bool
+    ) -> None:
+        """Read just now, a refusal is GitHub's answer; and an outage is not
+        cured by asking again at once."""
+        access = AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8))
+        request = _request("read", {"installation_id": 456, "repository_ids": [789]})
+        if kept:
+            await adapter.issue(access, request)
+        signer.mint.reset_mock()
+        signer.mint.side_effect = (
+            GitHubUnavailableError("down") if kept else GitHubError("not granted")
+        )
+        with pytest.raises(ServiceAdapterError):
+            await adapter.issue(access, request)
+        assert signer.mint.await_count == 1
+        assert signer.installation.await_count == 1
 
     async def test_nothing_is_minted_when_the_person_lost_access(
         self, adapter: GitHubAdapter, signer: AsyncMock
@@ -244,6 +558,15 @@ class TestIssue:
         assert adapter.summary("Reader", "read", {"repository_ids": [1]}) == (
             "Reader can read 1 repository, acting as the GitHub App."
         )
+
+    def test_the_summary_names_what_it_reaches_where_it_knows(
+        self, adapter: GitHubAdapter
+    ) -> None:
+        assert adapter.summary(
+            "Build bot",
+            "write",
+            {"repository_ids": [1, 2], "repository_names": ["o/a", "o/b"]},
+        ) == ("Build bot can read and push to o/a, o/b, acting as the GitHub App.")
 
 
 _BASE = dict(
@@ -350,5 +673,260 @@ class TestSettings:
         assert app is not None and app.signer is None
         assert "GITHUB_APP_CONFIG_PATH" in caplog.text
         assert "not granted to agents" in caplog.text
-        adapter = GitHubAdapter(app.connections, app.signer, read_only=app.read_only)
+        adapter = GitHubAdapter(
+            CATALOG["github"].definition,
+            app.connections,
+            app.signer,
+            read_only=app.read_only,
+        )
         assert not adapter.can_issue
+
+
+TOKEN = CATALOG["github"].definition.auth.paste_method("token")
+
+
+class TestPastedToken:
+    def test_the_secret_is_the_token_itself(self, adapter: GitHubAdapter) -> None:
+        assert TOKEN is not None
+        secret = adapter.pasted_secret(TOKEN, {"pat": "github_pat_SYNTHETIC"}, {})
+
+        assert secret.values == {
+            "access_token": "github_pat_SYNTHETIC",
+            "method": "token",
+        }
+        pasted = adapter.pasted(secret)
+        assert pasted is not None
+        assert (pasted.method, pasted.values, pasted.choices) == (
+            TOKEN,
+            {"pat": "github_pat_SYNTHETIC"},
+            {},
+        )
+
+    def test_a_sign_in_holds_no_pasted_token(self, adapter: GitHubAdapter) -> None:
+        assert adapter.pasted(ConnectionSecret({"access_token": "ghu_x"})) is None
+
+    def test_a_method_github_no_longer_takes_must_be_pasted_again(
+        self, adapter: GitHubAdapter
+    ) -> None:
+        with pytest.raises(ReauthorizationRequiredError):
+            adapter.pasted(ConnectionSecret({"access_token": "x", "method": "keys"}))
+
+    @pytest.mark.parametrize(("expires", "ends"), [(True, "vendor"), (False, "never")])
+    async def test_github_says_whether_the_token_ends(
+        self, adapter: GitHubAdapter, monkeypatch, expires: bool, ends: str
+    ) -> None:
+        assert TOKEN is not None
+        seen: list[dict] = []
+
+        async def owner(headers: dict[str, str]) -> TokenOwner:
+            seen.append(headers)
+            return TokenOwner(1001, "ada-gh", expires=expires)
+
+        monkeypatch.setattr(github_adapter, "token_owner", owner)
+
+        assert await adapter.check_pasted(TOKEN, {"pat": "github_pat_X"}, {}) == ends
+        identity = await adapter.identify_pasted(TOKEN, {"pat": "github_pat_X"}, {})
+        assert (identity.account_id, identity.label) == ("1001", "ada-gh")
+        assert seen == [{"Authorization": "Bearer github_pat_X"}] * 2
+
+    async def test_a_refused_token_must_be_pasted_again(
+        self, adapter: GitHubAdapter, monkeypatch
+    ) -> None:
+        assert TOKEN is not None
+
+        async def refused(headers: dict[str, str]) -> TokenOwner:
+            raise GitHubAuthorizationError("401")
+
+        monkeypatch.setattr(github_adapter, "token_owner", refused)
+
+        with pytest.raises(ReauthorizationRequiredError, match="pasted token"):
+            await adapter.check_pasted(TOKEN, {"pat": "github_pat_X"}, {})
+
+    async def test_a_pasted_token_is_not_refreshed(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        with pytest.raises(ServiceAdapterError, match="not refreshed"):
+            await adapter.refresh(
+                ConnectionSecret({"access_token": "x", "method": "token"})
+            )
+        github.exchange.assert_not_called()
+
+    async def test_issue_hands_out_the_token_and_mints_nothing(
+        self, adapter: GitHubAdapter, signer: AsyncMock
+    ) -> None:
+        request = IssueRequest(
+            service="github", access="write", reach=WRITE, resources={}, pasted=True
+        )
+
+        issued = await adapter.issue(AccessToken("github_pat_X", None), request)
+
+        assert (
+            issued.token,
+            issued.expires_at,
+            issued.resources,
+            issued.revocable,
+        ) == (
+            "github_pat_X",
+            None,
+            {},
+            False,
+        )
+        signer.mint.assert_not_called()
+
+    async def test_a_pasted_token_cannot_be_revoked_by_switch(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        with pytest.raises(ConnectionNotRevocable, match="Delete it in GitHub"):
+            await adapter.revoke_connection(
+                ConnectionSecret({"access_token": "x", "method": "token"}), "token"
+            )
+        github.revoke.assert_not_called()
+
+    def test_the_summary_says_it_acts_as_the_owner(
+        self, adapter: GitHubAdapter
+    ) -> None:
+        assert adapter.summary("planner", "write", {}) == (
+            "planner can use GitHub with your personal access token, as far as "
+            "it allows, acting as you."
+        )
+
+
+def _github_answering(monkeypatch, handler) -> None:
+    real = httpx.AsyncClient
+
+    def client(**kwargs):
+        return real(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(github_provider.httpx, "AsyncClient", client)
+
+
+class TestTokenOwner:
+    async def test_reads_the_account_and_the_expiration_header(
+        self, monkeypatch
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url == "https://api.github.com/user"
+            assert request.headers["Authorization"] == "Bearer github_pat_X"
+            return httpx.Response(
+                200,
+                json={"id": 1001, "login": "ada-gh"},
+                headers={
+                    "GitHub-Authentication-Token-Expiration": "2027-01-01 00:00:00 UTC"
+                },
+            )
+
+        _github_answering(monkeypatch, handler)
+
+        owner = await token_owner({"Authorization": "Bearer github_pat_X"})
+
+        assert owner == TokenOwner(1001, "ada-gh", expires=True)
+
+    async def test_no_expiration_header_is_a_token_that_never_ends(
+        self, monkeypatch
+    ) -> None:
+        _github_answering(
+            monkeypatch,
+            lambda request: httpx.Response(200, json={"id": 1001, "login": "ada-gh"}),
+        )
+
+        owner = await token_owner({"Authorization": "Bearer ghp_X"})
+
+        assert owner.expires is False
+
+    @pytest.mark.parametrize(
+        ("status", "raised"),
+        [
+            (401, GitHubAuthorizationError),
+            (503, GitHubUnavailableError),
+            (403, GitHubError),
+        ],
+    )
+    async def test_refusals(self, monkeypatch, status: int, raised) -> None:
+        _github_answering(monkeypatch, lambda request: httpx.Response(status, json={}))
+
+        with pytest.raises(raised):
+            await token_owner({"Authorization": "Bearer x"})
+
+    async def test_an_answer_without_an_account_is_refused(self, monkeypatch) -> None:
+        _github_answering(
+            monkeypatch, lambda request: httpx.Response(200, json={"id": "1"})
+        )
+
+        with pytest.raises(GitHubError, match="did not name"):
+            await token_owner({"Authorization": "Bearer x"})
+
+
+class TestGrantResources:
+    async def test_lists_installations_and_repositories_for_app_sign_in(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=False
+            )
+        )
+
+        found = await adapter.list_grant_resources("gho_x", pasted=False)
+
+        assert found is not None
+        assert found.resource_kind == "repositories"
+        assert found.resource_key == "repositories"
+        assert len(found.groups) == 1
+        assert found.groups[0].id == "456"
+        assert found.groups[0].label == "example-org"
+        assert [(i.id, i.writable) for i in found.groups[0].items] == [
+            ("example-org/app", True),
+            ("example-org/docs", False),
+        ]
+        assert "SSO" not in (found.hint or "")
+
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=True
+            )
+        )
+        sso_found = await adapter.list_grant_resources("gho_x", pasted=False)
+        assert sso_found is not None
+        assert "SSO" in (sso_found.hint or "")
+
+    async def test_pasted_token_is_not_resource_selectable(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        github.repositories = AsyncMock()
+
+        assert await adapter.list_grant_resources("ghp_x", pasted=True) is None
+        github.repositories.assert_not_awaited()
+
+    async def test_resolves_repository_names_and_passes_normalized_dicts_through(
+        self, adapter: GitHubAdapter, github: AsyncMock
+    ) -> None:
+        github.repositories = AsyncMock(
+            return_value=github_provider.GitHubReach(
+                installations=INSTALLATIONS, sso_hidden=False
+            )
+        )
+
+        resolved = await adapter.resolve_grant_resources(
+            "gho_x",
+            {"repositories": ["example-org/docs", "example-org/app"]},
+            pasted=False,
+        )
+        assert resolved == {"installation_id": 456, "repository_ids": [789, 790]}
+
+        normalized = {"installation_id": 456, "repository_ids": [789]}
+        assert (
+            await adapter.resolve_grant_resources("gho_x", normalized, pasted=False)
+            == normalized
+        )
+
+        with pytest.raises(ServiceAdapterError, match="Pass only"):
+            await adapter.resolve_grant_resources(
+                "gho_x",
+                {"repositories": ["example-org/app"], "installation_id": 456},
+                pasted=False,
+            )
+
+        with pytest.raises(ServiceAdapterError, match="Choose 1 to 50"):
+            await adapter.resolve_grant_resources(
+                "gho_x", {"repositories": []}, pasted=False
+            )

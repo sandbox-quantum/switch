@@ -6,8 +6,16 @@ import { AGENTIC_SCENARIO_DIR, loadAgenticScenarios } from '../agentic/scenario-
 import { BROWSER_SCENARIOS } from '../browser/index.ts';
 import { olderThanFrom, timestampMs } from '../cleanup.ts';
 import { FAST_SCENARIOS } from '../fast/index.ts';
+import { PROVIDER_BY_AGENT_TYPE, ROLE_BY_AGENT_TYPE } from '../provider/harness.ts';
 import { SCENARIOS as PROVIDER_SCENARIOS } from '../provider/scenarios.ts';
-import { laneFrom, loadEnv, MissingConfigError, strictFrom, type HarnessEnv } from './env.ts';
+import {
+  AGENT_TYPES,
+  laneFrom,
+  loadEnv,
+  MissingConfigError,
+  strictFrom,
+  type HarnessEnv,
+} from './env.ts';
 import { assertAllowed, ReadOnlyEnvironmentError } from './guard.ts';
 import { isHarnessArtifact, isValidMattermostUsername, RunContext } from './run.ts';
 import { admit, assertValidHeaders, headerProblems, type ScenarioHeader } from './scenario.ts';
@@ -73,6 +81,38 @@ describe('configuration', () => {
     expect(loadEnv('fast', BASE, { SWITCH_E2E_STRICT: '1' }).strict).toBe(true);
     expect(laneFrom({ SWITCH_E2E_LANE: 'provider' }, { SWITCH_E2E_LANE: 'fast' })).toBe('provider');
   });
+
+  it('takes every provider as the agent type, and refuses an unknown one', () => {
+    for (const type of AGENT_TYPES) {
+      const env = loadEnv('provider', { ...BASE, SWITCH_E2E_AGENT_TYPE: type }, {});
+      expect(env.provider.agentType).toBe(type);
+    }
+    expect(loadEnv('provider', BASE, {}).provider.agentType).toBe('opencode');
+    expect(() => loadEnv('provider', { ...BASE, SWITCH_E2E_AGENT_TYPE: 'gemini' }, {})).toThrow(
+      /gemini/
+    );
+  });
+
+  it('asks in prose by default only where the provider has no question tool', () => {
+    const mode = (type: string, override?: string) =>
+      loadEnv(
+        'provider',
+        {
+          ...BASE,
+          SWITCH_E2E_AGENT_TYPE: type,
+          ...(override ? { SWITCH_E2E_QUESTION_MODE: override } : {}),
+        },
+        {}
+      ).provider.questionMode;
+    for (const type of ['claude-code', 'codex', 'opencode', 'cursor', 'qwen', 'mistral-vibe']) {
+      expect(mode(type)).toBe('numbered');
+    }
+    for (const type of ['copilot', 'pi', 'droid', 'cline', 'goose', 'junie', 'kiro', 'hermes']) {
+      expect(mode(type)).toBe('prose');
+    }
+    expect(mode('kiro', 'numbered')).toBe('numbered');
+    expect(mode('qwen', 'prose')).toBe('prose');
+  });
 });
 
 describe('read-only guard', () => {
@@ -102,6 +142,24 @@ describe('run naming', () => {
     expect(run.owns('e2e-zzz999a-snd')).toBe(false);
   });
 
+  it('has 136 scopes of distinct names, the wipe recognising only the 26 letter ones', () => {
+    const run = new RunContext('abc123');
+    const scopes = Array.from({ length: 136 }, () => run.scope());
+    const names = scopes.map((scope) => scope.name('role'));
+    expect(new Set(names).size).toBe(136);
+    expect(names[35]).toBe('e2e-abc1239-role');
+    expect(names[36]).toBe('e2e-abc12300-role');
+    expect(names.at(-1)).toBe('e2e-abc12399-role');
+    expect(names.every(isValidMattermostUsername)).toBe(true);
+    expect(names.every((name) => run.owns(name))).toBe(true);
+    expect(scopes.map((scope) => scope.wipeable)).toEqual([
+      ...Array(26).fill(true),
+      ...Array(110).fill(false),
+    ]);
+    expect(names.map(isHarnessArtifact)).toEqual(scopes.map((scope) => scope.wipeable));
+    expect(() => run.scope()).toThrow(/ran out of name scopes/);
+  });
+
   it('refuses a name too long for a bot username, or one handed out twice', () => {
     const scope = new RunContext('abc123').scope();
     expect(() => scope.name('much-too-long')).toThrow(/Shorten/);
@@ -110,8 +168,14 @@ describe('run naming', () => {
   });
 
   it('fits every provider agent role', () => {
-    for (const role of ['opencode', 'antigrav', 'cursor', 'claude', 'codex', 'deepseek']) {
-      expect(isValidMattermostUsername(`e2e-abc123a-${role}`)).toBe(true);
+    for (const type of AGENT_TYPES) {
+      expect(isValidMattermostUsername(`e2e-abc123a-${ROLE_BY_AGENT_TYPE[type]}`)).toBe(true);
+    }
+  });
+
+  it('runs each agent type on its own provider, Claude Code on `claude`', () => {
+    for (const type of AGENT_TYPES) {
+      expect(PROVIDER_BY_AGENT_TYPE[type]).toBe(type === 'claude-code' ? 'claude' : type);
     }
   });
 });
@@ -201,6 +265,51 @@ describe('admission', () => {
   });
 });
 
+describe('replica faults', () => {
+  const replicas = {
+    pidDir: '/tmp/replicas',
+    logDir: '/tmp/out',
+    haproxyAdmin: '127.0.0.1:9999',
+    startScript: '/tmp/replica.sh',
+  };
+
+  it('runs a scenario that faults replicas only on a stack of two', () => {
+    const needsReplicas = header({ requires: ['replicas'] });
+    expect(admit(needsReplicas, env({ replicas }))).toEqual({ run: true });
+    expect(admit(needsReplicas, env({ strict: true }))).toMatchObject({
+      run: false,
+      failure: true,
+      reason: expect.stringContaining('SWITCH_E2E_HAPROXY_ADMIN'),
+    });
+  });
+
+  it('skips without failing, even when strict, on a stack that runs one server by design', () => {
+    expect(
+      admit(header({ requires: ['replicas'] }), env({ strict: true, noReplicas: true }))
+    ).toMatchObject({ run: false, failure: false, reason: expect.stringContaining('one server') });
+  });
+
+  it('reads the stack from the environment, and refuses half of it', () => {
+    const given = {
+      SWITCH_E2E_HAPROXY_ADMIN: '127.0.0.1:9999',
+      SWITCH_E2E_REPLICAS_DIR: '/tmp/replicas',
+      SWITCH_E2E_REPLICA_LOGS: '/tmp/out',
+    };
+    expect(loadEnv('fast', BASE, given).replicas).toMatchObject({
+      pidDir: '/tmp/replicas',
+      logDir: '/tmp/out',
+      haproxyAdmin: '127.0.0.1:9999',
+    });
+    expect(loadEnv('fast', BASE, {}).replicas).toBe(null);
+    expect(() => loadEnv('fast', BASE, { SWITCH_E2E_HAPROXY_ADMIN: '127.0.0.1:9999' })).toThrow(
+      /SWITCH_E2E_REPLICAS_DIR/
+    );
+    expect(() => loadEnv('fast', BASE, { ...given, SWITCH_E2E_NO_REPLICAS: '1' })).toThrow(
+      /Unset one/
+    );
+  });
+});
+
 describe('cleanup scope', () => {
   it('takes every name the harness builds, and none of the e2e- names people choose', () => {
     const scope = new RunContext('k3x9q2').scope();
@@ -214,6 +323,8 @@ describe('cleanup scope', () => {
       'e2e-hub-shared',
       'e2e-k3x9q2a',
       'my-e2e-k3x9q2a-x',
+      'e2e-test123-bot',
+      'e2e-build12-agent',
     ]) {
       expect(isHarnessArtifact(name)).toBe(false);
     }

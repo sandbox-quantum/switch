@@ -1,0 +1,309 @@
+{
+  "_comment": "Shared by switch-core (core/tests/switch_core/test_skill_pieces.py) and agent-providers: the transport's limits, which file paths a device writes into a skill's folder (agent-providers' isSafeSkillFilePath), and piece digests. Change both sides together.",
+  "limits": {
+    "skill_piece_max_bytes": 1048576
+  },
+  "paths": [
+    {
+      "path": "notes.md",
+      "safe": true
+    },
+    {
+      "path": "scripts/run.sh",
+      "safe": true
+    },
+    {
+      "path": "a/b/c/d.txt",
+      "safe": true
+    },
+    {
+      "path": "r\u00e9sum\u00e9.md",
+      "safe": true
+    },
+    {
+      "path": "\u65e5\u672c\u8a9e/\u30d5\u30a1\u30a4\u30eb.md",
+      "safe": true
+    },
+    {
+      "path": "emoji-\ud83d\ude00.md",
+      "safe": true
+    },
+    {
+      "path": "",
+      "safe": false
+    },
+    {
+      "path": "/abs.md",
+      "safe": false
+    },
+    {
+      "path": "dir/",
+      "safe": false
+    },
+    {
+      "path": "back\\slash.md",
+      "safe": false
+    },
+    {
+      "path": "nul\u0000byte.md",
+      "safe": false
+    },
+    {
+      "path": "c:drive.md",
+      "safe": false
+    },
+    {
+      "path": "colon:name.md",
+      "safe": false
+    },
+    {
+      "path": "lt<.md",
+      "safe": false
+    },
+    {
+      "path": "gt>.md",
+      "safe": false
+    },
+    {
+      "path": "quote\".md",
+      "safe": false
+    },
+    {
+      "path": "pipe|.md",
+      "safe": false
+    },
+    {
+      "path": "q?.md",
+      "safe": false
+    },
+    {
+      "path": "star*.md",
+      "safe": false
+    },
+    {
+      "path": "tab\t.md",
+      "safe": false
+    },
+    {
+      "path": "newline\n.md",
+      "safe": false
+    },
+    {
+      "path": "del\u007f.md",
+      "safe": false
+    },
+    {
+      "path": "nbsp\u00a0.md",
+      "safe": false
+    },
+    {
+      "path": "ls\u2028.md",
+      "safe": false
+    },
+    {
+      "path": "ps\u2029.md",
+      "safe": false
+    },
+    {
+      "path": "filler\u3164.md",
+      "safe": false
+    },
+    {
+      "path": "zwj\u200d.md",
+      "safe": false
+    },
+    {
+      "path": "rtl\u202e.md",
+      "safe": false
+    },
+    {
+      "path": "bom\ufeff.md",
+      "safe": false
+    },
+    {
+      "path": "a//b.md",
+      "safe": false
+    },
+    {
+      "path": "./a.md",
+      "safe": false
+    },
+    {
+      "path": "a/./b.md",
+      "safe": false
+    },
+    {
+      "path": "../up.md",
+      "safe": false
+    },
+    {
+      "path": "a/../b.md",
+      "safe": false
+    },
+    {
+      "path": "trailing.",
+      "safe": false
+    },
+    {
+      "path": "trailing ",
+      "safe": false
+    },
+    {
+      "path": "dir./x.md",
+      "safe": false
+    },
+    {
+      "path": "dir /x.md",
+      "safe": false
+    },
+    {
+      "path": "con",
+      "safe": false
+    },
+    {
+      "path": "CON.txt",
+      "safe": false
+    },
+    {
+      "path": "nul.md",
+      "safe": false
+    },
+    {
+      "path": "com1",
+      "safe": false
+    },
+    {
+      "path": "COM9.log",
+      "safe": false
+    },
+    {
+      "path": "com\u00b9.md",
+      "safe": false
+    },
+    {
+      "path": "lpt\u00b3",
+      "safe": false
+    },
+    {
+      "path": "lpt0.md",
+      "safe": true
+    },
+    {
+      "path": "com0.md",
+      "safe": true
+    },
+    {
+      "path": "console.md",
+      "safe": true
+    },
+    {
+      "path": "SKILL.md",
+      "safe": false
+    },
+    {
+      "path": "skill.md",
+      "safe": false
+    },
+    {
+      "path": "Skill.MD",
+      "safe": false
+    },
+    {
+      "path": "SKILL.md/x.md",
+      "safe": false
+    },
+    {
+      "path": "skill.md/notes.md",
+      "safe": false
+    },
+    {
+      "path": "skills.md",
+      "safe": true
+    },
+    {
+      "path": "x/SKILL.md",
+      "safe": true
+    },
+    {
+      "path": "\u212aelvin.md",
+      "safe": true
+    },
+    {
+      "path": "\u017fkill.md",
+      "safe": true
+    },
+    {
+      "path": "soft\u00adhyphen.md",
+      "safe": false
+    },
+    {
+      "path": "\u0085nel.md",
+      "safe": false
+    },
+    {
+      "path": "e\u0301.md",
+      "safe": true
+    }
+  ],
+  "digests": [
+    {
+      "skill": {
+        "name": "release-checklist",
+        "content": "---\nname: release-checklist\ndescription: Steps\n---\n# Release\n"
+      },
+      "files": ["SKILL.md"],
+      "digest": "5d61928e4617f4cca513944ab0dda787f09a3823ac1589045319a9930411a74c"
+    },
+    {
+      "skill": {
+        "name": "hostile-text",
+        "content": "quotes \" and \\ backslash\r\nline sep \u2028 para \u2029 nul-free ctrl \u0001\u001f del \u007f astral \ud83d\ude00 bom \ufeff\n",
+        "files": {
+          "notes/r\u00e9sum\u00e9.md": "\u00e9\n",
+          "scripts/run.sh": "#!/bin/sh\necho \"hi\"\n",
+          "empty.txt": ""
+        }
+      },
+      "files": ["SKILL.md", "empty.txt", "notes/r\u00e9sum\u00e9.md", "scripts/run.sh"],
+      "digest": "0d11413b813ddca1d643d8ec2d2349cc6d6a9acd81dcd6323ce8db707173a3ac"
+    },
+    {
+      "skill": {
+        "name": "sort-order",
+        "content": "x",
+        "files": {
+          "B.md": "1",
+          "a.md": "2",
+          "\u00e9.md": "3",
+          "z/1.md": "4",
+          "\ud83d\ude00.md": "5",
+          "\uff5a.md": "6"
+        }
+      },
+      "files": ["B.md", "SKILL.md", "a.md", "z/1.md", "\u00e9.md", "\uff5a.md", "\ud83d\ude00.md"],
+      "digest": "e45f6ba50eedfffe6c2262fc52d21706a902d131aa3467bab7e292aa92b3d01d"
+    },
+    {
+      "skill": {
+        "name": "unsafe-paths-dropped",
+        "content": "main",
+        "files": {
+          "../up.md": "no",
+          "SKILL.md": "no",
+          "con.txt": "no",
+          "ok.md": "yes"
+        }
+      },
+      "files": ["SKILL.md", "ok.md"],
+      "digest": "59c377c358421fb2d62df4a07598b535e60376d2c088d0f2ea3c1e61cc0b7973"
+    },
+    {
+      "skill": {
+        "name": "newline-heavy",
+        "content": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+      },
+      "files": ["SKILL.md"],
+      "digest": "0e443c8d61bbef8826944215538d4d4235e8ff525c6c3125f71a24f47ed484f9"
+    }
+  ]
+}

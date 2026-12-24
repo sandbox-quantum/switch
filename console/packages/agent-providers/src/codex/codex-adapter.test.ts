@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,10 +9,13 @@ import {
 } from '../adapter';
 import type { ProviderRuntimeEvent, ProviderRuntimeEventType } from '../events';
 import { FakeAppServer, type FakeJsonRpcMessage } from './fake-app-server';
+import { managedCodexSandbox, prepareCodexSessionHome } from './home';
 
 const servers: FakeAppServer[] = [];
 let account: Record<string, unknown> | null = { type: 'apiKey' };
 let requiresOpenaiAuth = true;
+/** The models `model/list` offers this sign-in; none says nothing, and nothing is replaced. */
+let offered: { model: string; isDefault?: boolean }[] = [];
 
 vi.mock('node:child_process', () => ({
   spawn: (_command: string, args: string[]) => {
@@ -24,12 +27,14 @@ vi.mock('node:child_process', () => ({
       requiresOpenaiAuth,
     }));
     server.replyAlways('thread/start', () => ({ thread: { id: 'thread-1' } }));
+    server.replyAlways('model/list', () => ({ data: offered, nextCursor: null }));
     servers.push(server);
     return server;
   },
 }));
 
-const { CODEX_SIGN_IN_REQUIRED, createCodexAdapter } = await import('./codex-adapter');
+const { CODEX_PLAN_WITHOUT_CODEX, CODEX_SIGN_IN_REQUIRED, createCodexAdapter } =
+  await import('./codex-adapter');
 
 const THREAD = 'thread-1';
 
@@ -68,6 +73,7 @@ describe('CodexAdapter', () => {
     servers.length = 0;
     account = { type: 'apiKey' };
     requiresOpenaiAuth = true;
+    offered = [];
   });
 
   it('checks authentication on the session process before opening a thread', async () => {
@@ -128,6 +134,7 @@ describe('CodexAdapter', () => {
       { type: 'chatgpt', email: null, planType: null },
     ]) {
       account = recognized;
+      offered = [{ model: 'gpt-6-astra', isDefault: true }];
       const { adapter, session } = await start();
       expect(session.nativeSessionId).toBe(THREAD);
       await adapter.stopAll();
@@ -199,13 +206,10 @@ describe('CodexAdapter', () => {
         connectorMcpServers: [],
       });
       const server = servers.at(-1)!;
-      server.replyAlways('model/list', () => ({
-        data: [
-          { model: 'gpt-6-astra', isDefault: true },
-          { model: 'gpt-6-sol', isDefault: false },
-        ],
-        nextCursor: null,
-      }));
+      offered = [
+        { model: 'gpt-6-astra', isDefault: true },
+        { model: 'gpt-6-sol', isDefault: false },
+      ];
       await pending;
       const opened = server.received.find((message) => message.method === 'thread/start');
       expect(opened?.params).toMatchObject({ model: 'gpt-6-astra' });
@@ -249,20 +253,101 @@ describe('CodexAdapter', () => {
           ...(model ? { model } : {}),
         });
         const server = servers.at(-1)!;
-        server.replyAlways('model/list', () => ({
-          data: [{ model: 'gpt-6-sol', isDefault: false }],
-          nextCursor: null,
-        }));
+        offered = [
+          { model: 'gpt-6-sol', isDefault: false },
+          { model: 'gpt-6-luna', isDefault: false },
+        ];
         await pending;
         const opened = server.received.find((message) => message.method === 'thread/start');
         if (model) expect(opened?.params).toMatchObject({ model: 'gpt-6-luna' });
         else expect(opened?.params).not.toHaveProperty('model');
-        if (model) expect(server.received.some((m) => m.method === 'model/list')).toBe(false);
         await adapter.stopAll();
       }
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+
+  // A model chosen for the agent that its ChatGPT plan doesn't cover failed
+  // every turn, while sign-in said all was well.
+  it('runs the sign-in’s default in place of a chosen model it cannot use, saying so, on every turn', async () => {
+    const adapter = createCodexAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    const pending = adapter.startSession({
+      sessionId: 'chosen',
+      cwd: '/work',
+      runtimeMode: 'full-access',
+      env: { PATH: '/usr/bin' },
+      mcpServers: {},
+      connectorMcpServers: [],
+      model: { id: 'gpt-6.1-sol', options: {} },
+    });
+    const server = servers.at(-1)!;
+    offered = [{ model: 'gpt-6-astra', isDefault: true }];
+    await pending;
+    expect(
+      server.received.find((message) => message.method === 'thread/start')?.params
+    ).toMatchObject({ model: 'gpt-6-astra' });
+    expect(eventsOf(events, 'runtime.warning').map((event) => event.message)).toEqual([
+      expect.stringContaining('cannot use gpt-6.1-sol, the model chosen for this agent'),
+    ]);
+    server.reply('turn/start', { turn: { id: 'native-1', status: 'inProgress' } });
+    await adapter.sendTurn({
+      sessionId: 'chosen',
+      turnId: 'first',
+      text: 'hi',
+      model: { id: 'gpt-6.1-sol', options: {} },
+    });
+    expect(
+      server.received.find((message) => message.method === 'turn/start')?.params
+    ).toMatchObject({ model: 'gpt-6-astra' });
+    await adapter.stopAll();
+  });
+
+  // With no model named, Codex ran its built-in default, which a Free plan's
+  // catalog leaves out, and every turn failed on it.
+  it('runs the sign-in’s default when no model is named at all, quietly', async () => {
+    const adapter = createCodexAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    const pending = adapter.startSession({
+      sessionId: 'unnamed',
+      cwd: '/work',
+      runtimeMode: 'full-access',
+      env: { PATH: '/usr/bin' },
+      mcpServers: {},
+      connectorMcpServers: [],
+    });
+    const server = servers.at(-1)!;
+    offered = [
+      { model: 'gpt-6-sol', isDefault: false },
+      { model: 'gpt-6-astra', isDefault: true },
+    ];
+    await pending;
+    expect(
+      server.received.find((message) => message.method === 'thread/start')?.params
+    ).toMatchObject({ model: 'gpt-6-astra' });
+    expect(eventsOf(events, 'runtime.warning')).toEqual([]);
+    await adapter.stopAll();
+  });
+
+  it('refuses a ChatGPT sign-in whose plan offers no Codex model, saying so', async () => {
+    account = { type: 'chatgpt', email: 'someone@example.com', planType: 'free' };
+    const adapter = createCodexAdapter();
+    await expect(
+      adapter.startSession({
+        sessionId: 'no-codex',
+        cwd: '/work',
+        runtimeMode: 'full-access',
+        env: { PATH: '/usr/bin' },
+        mcpServers: {},
+        connectorMcpServers: [],
+      })
+    ).rejects.toThrow(CODEX_PLAN_WITHOUT_CODEX);
+    expect(servers.at(-1)!.received.some((message) => message.method === 'thread/start')).toBe(
+      false
+    );
   });
 
   it('fails resume without silently opening a fresh thread', async () => {
@@ -388,6 +473,53 @@ describe('CodexAdapter', () => {
       }
     } finally {
       await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('runs a managed session in the sandbox its host names, never unsandboxed in auto', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-host-'));
+    try {
+      for (const [host, mode, sent] of [
+        ['read-only', 'full-access', 'read-only'],
+        ['read-only', 'auto', 'read-only'],
+        ['read-only', 'approval-required', 'read-only'],
+        ['danger-full-access', 'auto', 'workspace-write'],
+        ['danger-full-access', 'full-access', 'danger-full-access'],
+        [null, 'full-access', 'danger-full-access'],
+        [null, 'auto', 'workspace-write'],
+        [null, 'approval-required', 'workspace-write'],
+      ] as const) {
+        const sourceHome = join(root, `${host}-${mode}`);
+        await mkdir(sourceHome);
+        if (host) await writeFile(join(sourceHome, 'config.toml'), `sandbox_mode = "${host}"\n`);
+        const { home } = await prepareCodexSessionHome({
+          root: join(root, 'sessions'),
+          sessionId: `${host}-${mode}`,
+          sourceHome,
+          config: 'model = "m"\n',
+          defaultSandbox: managedCodexSandbox(mode),
+          sandboxNetwork: false,
+        });
+        const adapter = createCodexAdapter();
+        await adapter.startSession({
+          sessionId: `${host}-${mode}`,
+          cwd: '/work',
+          runtimeMode: mode,
+          env: { PATH: '/usr/bin', CODEX_HOME: home },
+          mcpServers: {},
+          connectorMcpServers: [],
+          model: { id: 'm' },
+        });
+        const threadStart = servers
+          .at(-1)!
+          .received.find((message) => message.method === 'thread/start');
+        expect(threadStart?.params, `${host} in ${mode}`).toMatchObject({
+          sandbox: sent,
+        });
+        await adapter.stopAll();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -719,7 +851,7 @@ describe('CodexAdapter', () => {
   });
 
   it('refuses an authorized steer Codex declines instead of starting a turn of its own', async () => {
-    const { adapter, server } = await start();
+    const { adapter, server, events } = await start();
     server.replyAlways('turn/start', () => ({ turn: { id: 'native-a', status: 'inProgress' } }));
     server.on('message', (message: FakeJsonRpcMessage) => {
       if (message.method !== 'turn/steer' || message.id === undefined) return;
@@ -737,6 +869,8 @@ describe('CodexAdapter', () => {
       })
     ).rejects.toBeInstanceOf(SteerNotSentError);
     expect(server.received.filter((message) => message.method === 'turn/start')).toHaveLength(1);
+    // The host queues it and posts its own notice: Codex's warning would say it twice.
+    expect(eventsOf(events, 'runtime.warning')).toEqual([]);
   });
 
   it('interrupts the active turn, not a turn that was queued behind it', async () => {
@@ -1180,4 +1314,29 @@ it('keeps child completion on its original turn when a later turn waits for it',
     eventsOf(events, 'item.completed').find((event) => event.item.nativeChildId === 'child')
   ).toMatchObject({ turnId: 'first', item: { status: 'completed' } });
   await adapter.stopAll();
+});
+
+it('names the failure from Codex’s own error info, not its words', async () => {
+  const { codexErrorKind, codexUsageLimit } = await import('./codex-adapter');
+  expect(codexErrorKind('contextWindowExceeded')).toBe('too_large');
+  expect(codexErrorKind('serverOverloaded')).toBe('overloaded');
+  expect(codexErrorKind('unauthorized')).toBe('auth');
+  expect(codexErrorKind({ responseTooManyFailedAttempts: { httpStatusCode: 429 } })).toBe(
+    'rate_limited'
+  );
+  expect(codexErrorKind({ httpConnectionFailed: { httpStatusCode: 502 } })).toBe('overloaded');
+  expect(codexErrorKind({ httpConnectionFailed: { httpStatusCode: null } })).toBe('network');
+  expect(codexErrorKind('other')).toBeNull();
+  const failed = (message: string) => ({
+    id: 't',
+    status: 'failed' as const,
+    error: { message, codexErrorInfo: 'usageLimitExceeded' },
+  });
+  expect(codexUsageLimit(failed('You’ve hit your usage limit. Try again at 4:14 PM.'))).toEqual({
+    resetsAt: null,
+  });
+  // Codex files quota and plan errors under the same info, in words of their own.
+  expect(
+    codexUsageLimit(failed('Quota exceeded. Check your plan and billing details.'))
+  ).toBeNull();
 });

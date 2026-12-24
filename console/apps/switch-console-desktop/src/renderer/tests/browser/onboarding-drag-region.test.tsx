@@ -1,7 +1,12 @@
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
-import { OnboardingSurface, type WizardExit } from '@renderer/lib/ui/wizard-frame';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FirstRunFrame } from '@renderer/features/onboarding/first-run-frame';
+import {
+  OnboardingSurface,
+  WizardChromeProvider,
+  type WizardExit,
+} from '@renderer/lib/ui/wizard-frame';
 import '@renderer/index.css';
 
 /**
@@ -56,7 +61,10 @@ describe('onboarding drag region', () => {
   });
 
   it('keeps the title bar draggable around the way out, and the way out clickable', async () => {
-    const el = await renderSurface({ label: 'Back to the app', onExit: () => {} });
+    const el = await renderSurface({
+      label: 'Back to the app',
+      onExit: () => {},
+    });
     const bar = titlebar(el);
     const exit = [...el.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === 'Back to the app'
@@ -78,5 +86,50 @@ describe('onboarding drag region', () => {
     expect(heading!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       bar!.getBoundingClientRect().bottom
     );
+  });
+});
+
+describe('the dashboard’s first-run frame in this window', () => {
+  async function renderFrame(exit: WizardExit | null): Promise<HTMLDivElement> {
+    return render(
+      <WizardChromeProvider chrome="page" exit={exit}>
+        <FirstRunFrame
+          intro={null}
+          step="license"
+          title="Review the license"
+          lines={['First things first – the license.']}
+          actions={<button type="button">Back</button>}
+        >
+          <button type="button">I have reviewed and accept the license</button>
+        </FirstRunFrame>
+      </WizardChromeProvider>
+    );
+  }
+
+  it('is moved by its own title bar, with the way out in it still clickable', async () => {
+    const el = await renderFrame({ label: 'Finish later', onExit: () => {} });
+    const bar = titlebar(el);
+    const exit = [...el.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Finish later'
+    );
+
+    expect(bar?.className).toContain(DRAG);
+    expect(bar?.getBoundingClientRect().height).toBe(44);
+    expect(bar?.contains(exit ?? null)).toBe(true);
+    expect(exit?.className).toContain(NO_DRAG);
+  });
+
+  it('leaves the step’s buttons out of the drag region', async () => {
+    const el = await renderFrame(null);
+    await vi.waitFor(() =>
+      expect(el.textContent).toContain('I have reviewed and accept the license')
+    );
+    for (const label of ['I have reviewed and accept the license', 'Back']) {
+      const button = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === label
+      );
+      expect(button, `no ${label} button`).toBeDefined();
+      expect(button!.closest(`[class*="${DRAG}"]`)).toBeNull();
+    }
   });
 });

@@ -33,7 +33,7 @@ const authorizedUserSchema = z.looseObject({
   refresh_token: nonEmpty,
 });
 
-const serviceAccountSchema = z.looseObject({
+export const serviceAccountSchema = z.looseObject({
   type: z.literal('service_account'),
   client_email: z.email(),
   private_key: z.string().includes('PRIVATE KEY'),
@@ -58,6 +58,35 @@ export const vertexLoginSchema = z.strictObject({
   credentials: googleCredentialsSchema,
 });
 export type VertexLogin = z.infer<typeof vertexLoginSchema>;
+
+/**
+ * The Vertex AI locations Antigravity's `agy` runs at on a person's computer:
+ * where Google serves the Gemini models it is given. (On a Switch Cloud box
+ * it runs at `global` alone, which the box says.)
+ */
+export const ANTIGRAVITY_VERTEX_REGIONS: readonly string[] = ['global', 'us', 'eu'];
+
+/** Why `provider` can't sign in to Vertex AI at `region`, with what to give instead; null where it can. */
+export function vertexRegionRefusal(provider: VertexProvider, region: string): string | null {
+  if (provider !== 'antigravity' || ANTIGRAVITY_VERTEX_REGIONS.includes(region)) return null;
+  return `Antigravity runs on Vertex AI only at location global, us or eu, where Google serves the Gemini models it uses, not at ${region}. Give it a Vertex AI login at one of those.`;
+}
+
+/**
+ * The Google credential `provider`'s sessions are given for `login`, as
+ * written to `VERTEX_CREDENTIALS_FILE`. Antigravity's bills the credential's
+ * `quota_project_id` over `GOOGLE_CLOUD_QUOTA_PROJECT`, so its copy names the
+ * login's project there: a person's own sign-in made for another project
+ * doesn't bill that one. The login itself is left as given.
+ */
+export function vertexSessionCredentials(
+  provider: VertexProvider,
+  login: VertexLogin
+): GoogleCredentials {
+  return provider === 'antigravity'
+    ? { ...login.credentials, quota_project_id: login.project }
+    : login.credentials;
+}
 
 /** Where a Vertex login's Google credential is written, under the agent host's state root. */
 export const VERTEX_CREDENTIALS_FILE = 'provider-home/google-credentials.json';

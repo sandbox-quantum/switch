@@ -31,7 +31,7 @@ async def test_one_process_sweeps_and_another_takes_over(
 ) -> None:
     sweeping: list[str] = []
 
-    async def loop(_factory: Any) -> None:
+    async def loop(_factory: Any, _telemetry: Any) -> None:
         process = asyncio.current_task().get_name()  # type: ignore[union-attr]
         sweeping.append(process)
         try:
@@ -54,7 +54,7 @@ async def test_one_process_sweeps_and_another_takes_over(
             store=OwnershipLeaseStore(),
             processes=SwitchCoreProcessStore(),
         )
-        kind = maintenance.own_maintenance(ownership, session_factory)
+        kind = maintenance.own_maintenance(ownership, session_factory, None)
         processes.append((lease, ownership, kind))
 
     for _, ownership, _ in processes:
@@ -87,7 +87,7 @@ async def test_sweeps_that_end_with_an_error_are_restarted(
     runs: list[int] = []
     second_run = asyncio.Event()
 
-    async def loop(_factory: Any) -> None:
+    async def loop(_factory: Any, _telemetry: Any) -> None:
         runs.append(len(runs))
         if len(runs) == 1:
             raise RuntimeError("sweep broke")
@@ -107,7 +107,7 @@ async def test_sweeps_that_end_with_an_error_are_restarted(
             starts["start"], starts["stop"] = start, stop
             return _Kind()
 
-    maintenance.own_maintenance(_Ownership(), session_factory)  # type: ignore[arg-type]
+    maintenance.own_maintenance(_Ownership(), session_factory, None)  # type: ignore[arg-type]
     await starts["start"](maintenance.SWEEP_KEY, None)
     await asyncio.wait_for(second_run.wait(), timeout=1)
     assert runs == [0, 1]

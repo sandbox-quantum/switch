@@ -6,30 +6,17 @@
           "block_id": "switch-request:tok-plan",
           "tasks": [
             {
-              "status": "in_progress",
-              "task_id": "switch-session",
-              "title": "Switch session"
-            },
-            {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
               "status": "complete",
               "task_id": "i1",
-              "title": "Read README.md"
+              "title": "Read README.md · OK"
             },
             {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
               "status": "in_progress",
               "task_id": "i2",
               "title": "Run pytest"
             }
           ],
-          "title": "Working… · Running: Run pytest",
+          "title": "Run pytest",
           "type": "plan"
         },
         {
@@ -37,9 +24,8 @@
           "elements": [
             {
               "action_id": "switch:turn-interrupt",
-              "style": "danger",
               "text": {
-                "text": "Stop current work",
+                "text": "Stop",
                 "type": "plain_text"
               },
               "type": "button",
@@ -57,7 +43,7 @@
         },
         "event_type": "switch_publication"
       },
-      "text": "Working… · Running: Run pytest",
+      "text": "Run pytest",
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
@@ -73,26 +59,13 @@
           "tasks": [
             {
               "status": "complete",
-              "task_id": "switch-session",
-              "title": "Switch session"
-            },
-            {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
-              "status": "complete",
               "task_id": "i1",
-              "title": "Read README.md"
+              "title": "Read README.md · OK"
             },
             {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
               "status": "complete",
               "task_id": "i2",
-              "title": "Run pytest"
+              "title": "Run pytest · OK"
             }
           ],
           "title": "Worked for 42s. 2 tool calls.",

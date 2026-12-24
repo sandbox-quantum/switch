@@ -11,6 +11,8 @@ import {
   randomBytes,
 } from 'node:crypto';
 import { z } from 'zod';
+import { parseBedrockLogin } from './bedrock-login';
+import { parseModelKeyLogin } from './model-key-login';
 import { parseVertexLogin } from './vertex-login';
 
 /**
@@ -18,7 +20,7 @@ import { parseVertexLogin } from './vertex-login';
  * and relays only ciphertext. The controller makes an X25519 keypair and
  * gives Switch the public half; Console seals a login to it; only the
  * controller can open it. Switch Core checks the envelope's shape and the key
- * it names (`core/switch_core/management/sealed_logins.py`).
+ * it names (`core/switch_core/sealed_envelope.py`).
  *
  * - an ephemeral X25519 keypair, and its shared secret with the controller's key;
  * - `HKDF-SHA256(shared, salt = ephemeral public || controller public,
@@ -44,14 +46,20 @@ export type SealedLogin = z.infer<typeof sealedLoginSchema>;
 
 /**
  * What is sealed: a login as Switch's provider connections hold one. A
- * `vertex` login (Claude or Antigravity) holds a `VertexLogin` as JSON.
+ * `vertex` login (Claude or Antigravity) holds a `VertexLogin` as JSON, a
+ * `model-key` login a `ModelKeyLogin`, and a `bedrock` login (Claude) a
+ * `BedrockLogin`.
  */
 export const providerLoginSchema = z
   .strictObject({
-    kind: z.enum(['api-key', 'setup-token', 'auth-json', 'vertex']),
+    kind: z.enum(['api-key', 'setup-token', 'auth-json', 'vertex', 'model-key', 'bedrock']),
     credential: z.string().min(1).max(16384),
   })
-  .superRefine(refineVertexCredential);
+  .superRefine((login, context) => {
+    refineVertexCredential(login, context);
+    refineModelKeyCredential(login, context);
+    refineBedrockCredential(login, context);
+  });
 export type ProviderLogin = z.infer<typeof providerLoginSchema>;
 
 /** A controller's keypair, each half the raw 32 bytes in base64. */
@@ -72,32 +80,28 @@ export function sealingKeyId(publicKey: string): string {
   return createHash('sha256').update(rawKey(publicKey, 'public key')).digest('hex').slice(0, 16);
 }
 
+/**
+ * A key's fingerprint as people compare it: the first 128 bits of its SHA-256,
+ * in eight groups of four hex digits. Console shows it where a login is given,
+ * and the controller's `status` and `sealing-key` print the same.
+ */
+export function sealingKeyFingerprint(publicKey: string): string {
+  const hex = createHash('sha256').update(rawKey(publicKey, 'public key')).digest('hex');
+  return (hex.slice(0, 32).match(/.{4}/g) ?? []).join(' ');
+}
+
 export function sealProviderLogin(input: {
   publicKey: string;
   controllerId: string;
   provider: string;
   login: ProviderLogin;
 }): SealedLogin {
-  const controller = importPublic(input.publicKey);
-  const ephemeral = generateKeyPairSync('x25519');
-  const ephemeralPublic = rawPublic(ephemeral.publicKey);
-  const key = derive(
-    diffieHellman({ privateKey: ephemeral.privateKey, publicKey: controller }),
-    ephemeralPublic,
-    rawKey(input.publicKey, 'public key')
-  );
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
-  cipher.setAAD(aad(input.controllerId, input.provider));
-  const plaintext = Buffer.from(JSON.stringify(providerLoginSchema.parse(input.login)));
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
-  return {
-    alg: SEALED_LOGIN_ALG,
-    key_id: sealingKeyId(input.publicKey),
-    ephemeral_key: ephemeralPublic.toString('base64'),
-    nonce: nonce.toString('base64'),
-    ciphertext: ciphertext.toString('base64'),
-  };
+  return sealEnvelope({
+    publicKey: input.publicKey,
+    info: INFO,
+    aad: aad(input.controllerId, input.provider),
+    plaintext: Buffer.from(JSON.stringify(providerLoginSchema.parse(input.login))),
+  });
 }
 
 /** Opens a login sealed to `keys`; a wrong key, controller, provider or a tampered envelope throws. */
@@ -107,11 +111,70 @@ export function openProviderLogin(input: {
   provider: string;
   sealed: SealedLogin;
 }): ProviderLogin {
+  const plaintext = openEnvelope({
+    keys: input.keys,
+    sealed: input.sealed,
+    info: INFO,
+    aad: aad(input.controllerId, input.provider),
+    refusals: {
+      otherKey:
+        'The login was sealed to another key than this controller’s; give the machine the login again.',
+      empty: 'The sealed login holds no ciphertext.',
+      unopened:
+        'The sealed login does not open with this controller’s key for this provider; it was tampered with or sealed for another.',
+    },
+  });
+  return providerLoginSchema.parse(JSON.parse(plaintext.toString('utf8')));
+}
+
+/**
+ * Seals `plaintext` to `publicKey` under the envelope above, with the HKDF
+ * `info` and the GCM `aad` the kind of payload names. Each kind has an `info`
+ * of its own, so one kind never opens as another.
+ */
+export function sealEnvelope(input: {
+  publicKey: string;
+  info: Buffer;
+  aad: Buffer;
+  plaintext: Buffer;
+}): SealedLogin {
+  const controller = importPublic(input.publicKey);
+  const ephemeral = generateKeyPairSync('x25519');
+  const ephemeralPublic = rawPublic(ephemeral.publicKey);
+  const key = derive(
+    diffieHellman({ privateKey: ephemeral.privateKey, publicKey: controller }),
+    ephemeralPublic,
+    rawKey(input.publicKey, 'public key'),
+    input.info
+  );
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
+  cipher.setAAD(input.aad);
+  const ciphertext = Buffer.concat([
+    cipher.update(input.plaintext),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  return {
+    alg: SEALED_LOGIN_ALG,
+    key_id: sealingKeyId(input.publicKey),
+    ephemeral_key: ephemeralPublic.toString('base64'),
+    nonce: nonce.toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  };
+}
+
+/** Opens an envelope `sealEnvelope` made, throwing the matching refusal when it does not open. */
+export function openEnvelope(input: {
+  keys: SealingKeyPair;
+  sealed: SealedLogin;
+  info: Buffer;
+  aad: Buffer;
+  refusals: { otherKey: string; empty: string; unopened: string };
+}): Buffer {
   const sealed = sealedLoginSchema.parse(input.sealed);
   if (sealed.key_id !== sealingKeyId(input.keys.publicKey))
-    throw new Error(
-      'The login was sealed to another key than this controller’s; give the machine the login again.'
-    );
+    throw new Error(input.refusals.otherKey);
   const ephemeralPublic = rawKey(sealed.ephemeral_key, 'ephemeral key');
   const key = derive(
     diffieHellman({
@@ -119,27 +182,24 @@ export function openProviderLogin(input: {
       publicKey: importPublic(sealed.ephemeral_key),
     }),
     ephemeralPublic,
-    rawKey(input.keys.publicKey, 'public key')
+    rawKey(input.keys.publicKey, 'public key'),
+    input.info
   );
   const body = Buffer.from(sealed.ciphertext, 'base64');
-  if (body.length <= TAG_BYTES) throw new Error('The sealed login holds no ciphertext.');
+  if (body.length <= TAG_BYTES) throw new Error(input.refusals.empty);
   const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(sealed.nonce, 'base64'), {
     authTagLength: TAG_BYTES,
   });
-  decipher.setAAD(aad(input.controllerId, input.provider));
+  decipher.setAAD(input.aad);
   decipher.setAuthTag(body.subarray(body.length - TAG_BYTES));
-  let plaintext: Buffer;
   try {
-    plaintext = Buffer.concat([
+    return Buffer.concat([
       decipher.update(body.subarray(0, body.length - TAG_BYTES)),
       decipher.final(),
     ]);
   } catch {
-    throw new Error(
-      'The sealed login does not open with this controller’s key for this provider; it was tampered with or sealed for another.'
-    );
+    throw new Error(input.refusals.unopened);
   }
-  return providerLoginSchema.parse(JSON.parse(plaintext.toString('utf8')));
 }
 
 /** Adds why a `vertex` login's credential is not one, as an issue on `credential`. */
@@ -159,13 +219,52 @@ export function refineVertexCredential(
   }
 }
 
+/** Refuses a `model-key` login whose credential is not a model provider login. */
+export function refineModelKeyCredential(
+  login: { kind: string; credential: string },
+  context: z.core.$RefinementCtx
+): void {
+  if (login.kind !== 'model-key') return;
+  try {
+    parseModelKeyLogin(login.credential);
+  } catch (error) {
+    context.addIssue({
+      code: 'custom',
+      path: ['credential'],
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Refuses a `bedrock` login whose credential is not a Bedrock API key login. */
+export function refineBedrockCredential(
+  login: { kind: string; credential: string },
+  context: z.core.$RefinementCtx
+): void {
+  if (login.kind !== 'bedrock') return;
+  try {
+    parseBedrockLogin(login.credential);
+  } catch (error) {
+    context.addIssue({
+      code: 'custom',
+      path: ['credential'],
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 function aad(controllerId: string, provider: string): Buffer {
   return Buffer.from(`switch-provider-login-v1\n${controllerId}\n${provider}`);
 }
 
-function derive(shared: Buffer, ephemeralPublic: Buffer, controllerPublic: Buffer): Buffer {
+function derive(
+  shared: Buffer,
+  ephemeralPublic: Buffer,
+  controllerPublic: Buffer,
+  info: Buffer
+): Buffer {
   return Buffer.from(
-    hkdfSync('sha256', shared, Buffer.concat([ephemeralPublic, controllerPublic]), INFO, 32)
+    hkdfSync('sha256', shared, Buffer.concat([ephemeralPublic, controllerPublic]), info, 32)
   );
 }
 

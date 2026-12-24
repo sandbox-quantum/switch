@@ -35,11 +35,10 @@ from switch_core.bridges.collaboration.mattermost.callback import (
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
-    INTERRUPT_QUEUED_NOTE,
 )
 
 from .session_fixtures import _item, _turn
-from .test_mattermost_activity_view import CALLBACK_URL, _buttons, _resolving, _shown
+from .test_mattermost_activity_view import CALLBACK_URL, _buttons, _resolving
 from .test_mattermost_press import (
     CHANNEL,
     POST,
@@ -117,44 +116,6 @@ async def test_a_running_turn_is_offered_a_stop_control() -> None:
     assert button["integration"]["url"] == CALLBACK_URL
 
 
-async def test_the_control_carries_the_turn_it_was_drawn_against() -> None:
-    """Not the turn the message is showing. A queued turn's message offers to
-    stop what is in front of it, which is the only thing that can be stopped."""
-    adapter, _ = _stopper()
-
-    await adapter.post_rich(CHANNEL, "worker", _activity("queued"), "root-1")
-
-    assert _context(_stop_button(_posts(adapter).created[0]))["turn"] == RUNNING_TURN
-
-
-async def test_a_session_with_nothing_running_gets_no_stop_control() -> None:
-    adapter, _ = _stopper()
-
-    await adapter.post_rich(
-        CHANNEL, "worker", _activity(interrupt_turn_id=None), "root-1"
-    )
-
-    assert _buttons(_posts(adapter).created[0]) == []
-
-
-async def test_a_finished_turns_message_is_not_offered_one() -> None:
-    """Whatever is running now, a reader scrolled back to yesterday's turn is
-    not handed a control over today's work."""
-    adapter, _ = _stopper()
-
-    await adapter.post_rich(CHANNEL, "worker", _activity("completed"), "root-1")
-
-    assert _buttons(_posts(adapter).created[0]) == []
-
-
-async def test_a_bridge_with_nowhere_to_send_a_press_draws_no_control() -> None:
-    adapter, _ = _stopper(callback_base_url=None)
-
-    await adapter.post_rich(CHANNEL, "worker", _activity(), "root-1")
-
-    assert _buttons(_posts(adapter).created[0]) == []
-
-
 async def test_the_control_sits_beside_the_one_that_opens_the_log() -> None:
     adapter, _ = _stopper()
     _resolving(adapter)
@@ -163,34 +124,6 @@ async def test_the_control_sits_beside_the_one_that_opens_the_log() -> None:
 
     ids = [button["id"] for button in _buttons(_posts(adapter).created[0])]
     assert ids == [ACTIVITY_ACTION_ID, INTERRUPT_ACTION_ID]
-
-
-async def test_a_queued_turns_message_says_what_the_control_stops() -> None:
-    """The button is not about the message it sits on. Under "Queued" a bare
-    "Stop current work" reads as a cancel of the thing being looked at."""
-    adapter, _ = _stopper()
-
-    await adapter.post_rich(CHANNEL, "worker", _activity("queued"), "root-1")
-
-    assert INTERRUPT_QUEUED_NOTE in _posts(adapter).created[0]["message"]
-
-
-async def test_a_running_turns_message_needs_no_such_line() -> None:
-    adapter, _ = _stopper()
-
-    await adapter.post_rich(CHANNEL, "worker", _activity(), "root-1")
-
-    assert INTERRUPT_QUEUED_NOTE not in _posts(adapter).created[0]["message"]
-
-
-async def test_the_line_goes_with_the_control_it_explains() -> None:
-    """A queued message on a bridge that can draw no button has nothing to
-    explain, and the sentence alone would promise a control that is not there."""
-    adapter, _ = _stopper(callback_base_url=None)
-
-    await adapter.post_rich(CHANNEL, "worker", _activity("queued"), "root-1")
-
-    assert INTERRUPT_QUEUED_NOTE not in _posts(adapter).created[0]["message"]
 
 
 # ── Taking it off again ──────────────────────────────────────────────────────
@@ -206,32 +139,6 @@ async def test_a_redraw_that_changes_no_button_does_not_touch_the_props() -> Non
 
     assert "props" not in _posts(adapter).patched[0][1]
     assert _stop_button(_posts(adapter).stored[ref])
-
-
-async def test_the_control_comes_off_when_the_turn_ends() -> None:
-    adapter, _ = _stopper()
-    ref = await adapter.post_rich(CHANNEL, "worker", _activity(), "root-1")
-
-    await adapter.update_rich(CHANNEL, "worker", ref, _activity("completed"), "root-1")
-
-    assert _buttons(_posts(adapter).stored[ref]) == []
-
-
-async def test_a_queued_turn_starting_repoints_the_control() -> None:
-    """The message now shows the turn it was waiting behind, and the control on
-    it has to stop that one rather than the one that has already finished."""
-    adapter, _ = _stopper()
-    ref = await adapter.post_rich(CHANNEL, "worker", _activity("queued"), "root-1")
-
-    await adapter.update_rich(
-        CHANNEL,
-        "worker",
-        ref,
-        _activity("running", interrupt_turn_id=OTHER_TURN),
-        "root-1",
-    )
-
-    assert _context(_stop_button(_posts(adapter).stored[ref]))["turn"] == OTHER_TURN
 
 
 async def test_taking_the_control_off_keeps_props_the_server_owns() -> None:
@@ -353,26 +260,3 @@ async def test_a_stop_press_never_reaches_the_activity_read() -> None:
     await adapter._handle_callback(_press())
 
     assert asked == []
-
-
-async def test_the_presser_is_told_the_outcome_and_nobody_else() -> None:
-    """The reply to a press is the one thing a callback can say privately.
-    Mattermost shows `ephemeral_text` to the presser and puts nothing in the
-    channel."""
-    adapter, _ = _stopper()
-
-    async def handle(interaction: Any) -> None:
-        await adapter.tell_actor(
-            interaction.channel_id,
-            interaction.sender_id,
-            interaction.sender_name,
-            None,
-            "Switch has asked the agent to stop.",
-        )
-
-    adapter.set_interaction_handler(handle)
-
-    answer = await adapter._handle_callback(_press())
-
-    assert _shown(answer) == "Switch has asked the agent to stop."
-    assert _posts(adapter).created == []

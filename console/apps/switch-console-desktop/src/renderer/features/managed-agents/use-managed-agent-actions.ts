@@ -5,7 +5,8 @@ import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { managedAgentLabel } from './managed-agent-state';
 import { MANAGED_AGENTS_KEY } from './use-managed-agents';
 
@@ -39,6 +40,15 @@ export function useManagedAgentActions(agent: ManagedAgentView) {
           serverId: agent.serverId,
           agentId: agent.agentId,
           desiredState,
+          ...(agent.machine
+            ? {
+                names: {
+                  provider:
+                    providerDisplayName(agent.definition.provider) ?? agent.definition.provider,
+                  machine: isCloudMachine(agent.machine) ? 'Switch Cloud' : agent.machine.name,
+                },
+              }
+            : {}),
         })
     );
   const remove = () =>

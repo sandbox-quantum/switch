@@ -16,20 +16,36 @@ import {
   probeSecretService,
 } from './app/linux-password-store';
 import { setupApplicationMenu } from './app/menu';
-import { APP_ORIGIN, registerAppScheme, setupAppProtocol } from './app/protocol';
+import {
+  APP_ORIGIN,
+  registerAppScheme,
+  setupAppProtocol,
+  setupDevRendererCsp,
+} from './app/protocol';
 import { LaunchesWhileQuitting } from './app/relaunch-on-quit';
+import { registerWebSecurity } from './app/web-security';
 import { createMainWindow, getMainWindow } from './app/window';
 import { startAutoMigration, stopAutoMigration } from './core/agent-migration/agent-migration';
+import { managedRecordFor } from './core/agent-migration/managed-agents-store';
 import { bridgeAgentEventsToRenderer } from './core/agents/agent-events-renderer-bridge';
+import { getAgentLocation } from './core/agents/agent-location';
 import { setAgentStorageMigrationReady } from './core/agents/agent-storage-migration-ready';
+import { getAgents } from './core/agents/getAgents';
 import { migrateAgentStorage } from './core/agents/migrate-agent-storage';
-import { initializeRemoteDiscovery, initializeRemoteWatchers } from './core/agents/remote-watcher';
+import {
+  initializeRemoteDiscovery,
+  initializeRemoteWatchers,
+  refreshLocalWatcher,
+} from './core/agents/remote-watcher';
 import { appService } from './core/app/service';
 import { controlService } from './core/control-api/control-service';
 import { localDependencyManager } from './core/dependencies/dependency-managers';
 import { embeddedControllerService } from './core/embedded-controller/embedded-controllers';
 import { featureFlagsService } from './core/feature-flags/feature-flags';
+import { hostControllerService } from './core/host-controllers/host-controllers';
+import { localAppsService } from './core/local-apps/service';
 import { locationManager } from './core/locations/location-manager';
+import { locationTransport } from './core/locations/location-transport';
 import { locationSettingsService } from './core/locations/settings/location-settings-service';
 import { deleteUnusedLocations } from './core/locations/store';
 import { localServerService } from './core/managed-switch-server/local-server-service';
@@ -45,14 +61,20 @@ import { reapDetachedLocalWatchers } from './core/sdk-host/reap-local-hosts';
 import { searchService } from './core/search/search-service';
 import { appSettingsService } from './core/settings/settings-service';
 import { sshConnectionManager } from './core/ssh/lifecycle/production-ssh-connection-manager';
+import { listStoppedControllerAgentIds } from './core/switch-rooms/auto-session-store';
 import { autoSessionWatcher } from './core/switch-rooms/auto-session-watcher';
 import { clearDashboardWindowSessions } from './core/switch-servers/dashboard-window-sessions';
 import { retireDashboardFallbacks } from './core/switch-servers/server-address';
+import { loadServerDeploymentKinds } from './core/switch-servers/server-deployment-kind';
 import { bridgeSessionEndedToRenderer } from './core/switch-servers/session-ended-bridge';
+import { sessionRenewal } from './core/switch-servers/session-renewal';
 import { currentInternalFlag } from './core/telemetry/internal-account';
 import { readThisLaunch, reportLaunch } from './core/telemetry/launch-history';
 import { registerTelemetryListeners } from './core/telemetry/telemetry-listeners';
-import { telemetryService } from './core/telemetry/telemetry-service';
+import {
+  forgetInstallIdWithoutConsent,
+  telemetryService,
+} from './core/telemetry/telemetry-service';
 import { updateService } from './core/updates/update-service';
 import { viewStateService } from './core/view-state/view-state-service';
 import { reconcileAllWorkspaces } from './core/workspaces/reconcile-workspaces';
@@ -95,6 +117,7 @@ if (process.platform === 'linux') {
 }
 
 registerAppScheme();
+registerWebSecurity();
 setupDeeplinks();
 
 initializeFileLogger();
@@ -182,6 +205,12 @@ void app.whenReady().then(async () => {
   // before it is sent, and never before the database it is read from.
   registerTelemetryListeners();
   telemetryService.setInternalSource(currentInternalFlag);
+  void loadServerDeploymentKinds().catch((error: unknown) => {
+    log.warn('telemetry: could not read which kind of server each server said it is', { error });
+  });
+  void forgetInstallIdWithoutConsent().catch((error: unknown) => {
+    log.error('telemetry: could not delete the install id while sharing is off', { error });
+  });
   void reportLaunch(readThisLaunch);
 
   // Kept off the boot path: this can open an SSH/SFTP connection per remote
@@ -213,6 +242,27 @@ void app.whenReady().then(async () => {
   );
 
   void reconcileResourceSampler();
+  void localAppsService.cleanupStaleDiscovery().catch((error: unknown) => {
+    log.error('Failed to clean up stale LocalAppBroker discovery files:', error);
+  });
+  localAppsService.setOnLocalWatchersNeedRefresh(async ({ agentIds }) => {
+    const filter = agentIds ? new Set(agentIds) : null;
+    const stopped = new Set(await listStoppedControllerAgentIds());
+    const agents = await getAgents();
+    for (const agent of agents) {
+      if (!agent.switchAgentId || stopped.has(agent.id)) continue;
+      if (filter && !filter.has(agent.switchAgentId) && !filter.has(agent.id)) continue;
+      if (await managedRecordFor(agent.id, agent.switchAgentId)) continue;
+      const location = await getAgentLocation(agent).catch(() => null);
+      if (!location || locationTransport(location).kind === 'ssh') continue;
+      await refreshLocalWatcher(agent.id).catch((error: unknown) => {
+        log.warn('Could not refresh local watcher after local-apps change', {
+          agentId: agent.id,
+          error: String(error),
+        });
+      });
+    }
+  });
 
   // Reflect a managed local Switch stack that is still running (a Console that
   // crashed leaves it up), and start one that the last quit stopped.
@@ -232,6 +282,12 @@ void app.whenReady().then(async () => {
     .then(reconcileAllWorkspaces)
     .catch((error: unknown) => {
       log.error('Workspace reconcile could not run; every server was left as it was:', error);
+    })
+    // Once the servers' sessions are back: finish cleaning up any standard
+    // install on an SSH host that failed and couldn't be cleaned up then.
+    .then(() => hostControllerService.retryCleanups())
+    .catch((error: unknown) => {
+      log.warn('Could not retry cleaning up failed installs on SSH hosts:', error);
     });
 
   // A server registered with a separate dashboard address keeps it until the
@@ -250,6 +306,11 @@ void app.whenReady().then(async () => {
   // A signed-in call refused with 401 tells the window to re-check that server's
   // sign-in, so a revoked session reads as signed out rather than offline.
   bridgeSessionEndedToRenderer();
+
+  // Every signed-in server's session renewed ahead of its expiry, whether or
+  // not anything calls the server, so an idle Console stays signed in. After
+  // the bridge above, which is how a session that could not be renewed shows.
+  sessionRenewal.start();
 
   // Each server's feature flags, read on a schedule so a redeploy that changes
   // them reaches the window without a restart. Started once the managed stacks
@@ -321,9 +382,13 @@ void app.whenReady().then(async () => {
     log.info('powerMonitor: system resumed — refreshing SSH connections');
     sshConnectionManager.handleSystemResume();
     hostReachabilityService.handleSystemResume();
+    // Timers stand still while the computer sleeps, so a session may be due,
+    // or nearly expired, the moment it wakes.
+    void sessionRenewal.checkNow();
   });
 
   setupAppProtocol(join(app.getAppPath(), 'out', 'renderer'));
+  if (import.meta.env.DEV) setupDevRendererCsp(process.env.ELECTRON_RENDERER_URL!);
   setupApplicationMenu();
   createMainWindow();
   // A deeplink that launched the app (cold start) is buffered until the
@@ -359,6 +424,7 @@ app.on('before-quit', (event) => {
   stopAutoMigration();
   stopResourceSampler();
   featureFlagsService.stop();
+  sessionRenewal.stop();
   localServerService.dispose();
   remoteServerService.dispose();
   updateService.dispose();
@@ -391,6 +457,9 @@ app.on('before-quit', (event) => {
     });
     await locationManager.dispose().catch((e) => {
       log.error('Failed to shutdown location manager:', e);
+    });
+    await localAppsService.stop().catch((e) => {
+      log.error('Failed to stop LocalAppBroker:', e);
     });
     const relaunchArgs = launchesWhileQuitting.relaunchArgs();
     if (relaunchArgs && !updaterRestarts) {

@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   ready: vi.fn(),
   sidecarEnsure: vi.fn(),
   watchers: vi.fn(),
+  resolveWatcherRoot: vi.fn(),
 }));
 
 // Console runs every agent here; none was moved to a managed machine.
@@ -67,6 +68,7 @@ vi.mock('./shared-host-deployment', () => ({
     entrypoint: 'run.mjs',
   })),
   runSharedHostCommand: vi.fn(),
+  resolveWatcherRoot: mocks.resolveWatcherRoot,
   sharedHostBundle: async () => ({ identity: 'this-build', file: 'shared-host-this-build.mjs' }),
 }));
 vi.mock('./host-watchers', async (importOriginal) => ({
@@ -76,6 +78,7 @@ vi.mock('./host-watchers', async (importOriginal) => ({
 vi.mock('./local-host', () => ({
   startLocalSession: mocks.runHost,
   readLocalHostFailure: mocks.readFailure,
+  localWatcherRoot: (identity: string) => `/state/sdk-watchers/${identity}`,
 }));
 vi.mock('./stop-shared-session', () => ({ stopSharedSession: vi.fn() }));
 vi.mock('@main/core/switch-rooms/switch-notification-poller', () => ({
@@ -104,6 +107,17 @@ vi.mock('@main/core/dependencies/host-dependency-store', () => ({
 }));
 vi.mock('@main/core/providers/plugin-registry', () => ({
   getPlugin: () => ({ behavior: mocks.behavior }),
+}));
+vi.mock('@main/core/feature-flags/feature-flags', () => ({
+  featureFlagsService: {
+    get: () => ({ flags: { local_apps: false } }),
+    anyEnabled: () => false,
+  },
+}));
+vi.mock('@main/core/local-apps/service', () => ({
+  localAppsService: {
+    provisionSessionMcpServers: vi.fn(async () => ({ mcpServers: {}, connectorMcpServers: [] })),
+  },
 }));
 vi.mock('@main/lib/logger', () => ({ log: { warn: vi.fn(), error: vi.fn() } }));
 
@@ -581,17 +595,17 @@ it('keeps a background authentication failure visible without sending the first 
 
 it('fails as soon as the host stops on a recorded failure, without waiting to poll for it', async () => {
   mocks.snapshot.mockRejectedValue(
-    new SessionHostFailedError('Sign in on the execution machine with claude auth login.')
+    new SessionHostFailedError('Run claude auth login on this device to sign in.')
   );
   const agent = runtime();
   const started = Date.now();
   await expect(agent.start(session, false, 'Say hello')).rejects.toThrow(
-    'Shared SDK host failed: Sign in on the execution machine with claude auth login.'
+    'Shared SDK host failed: Run claude auth login on this device to sign in.'
   );
   expect(Date.now() - started).toBeLessThan(1000);
   expect(agent.startupStatus()).toEqual({
     status: 'error',
-    message: 'Shared SDK host failed: Sign in on the execution machine with claude auth login.',
+    message: 'Shared SDK host failed: Run claude auth login on this device to sign in.',
   });
   expect(mocks.submit).not.toHaveBeenCalled();
 });
@@ -697,4 +711,39 @@ it('waits for the server’s update before starting the session', async () => {
   ready();
   await started;
   expect(mocks.submit).toHaveBeenCalledTimes(1);
+});
+
+it('gives a Qwen Code session the memory folder of its own agent, under its watcher’s state root', async () => {
+  const qwen = { ...session, providerId: 'qwen' } as Session;
+  const local = await buildSharedHostConfig(qwen, { sessionPath: '/work', sessionEnvVars: {} }, {
+    kind: 'local',
+  } as LocationTransport);
+  expect(local.start.input.env.QWEN_CODE_MEMORY_BASE_DIR).toBe(
+    '/state/sdk-watchers/remote-agent/provider-memory'
+  );
+  mocks.resolveWatcherRoot.mockResolvedValue({ ctx: {}, root: '/home/me/.state/remote-agent' });
+  const ssh = await buildSharedHostConfig(qwen, { sessionPath: '/work', sessionEnvVars: {} }, {
+    kind: 'ssh',
+    host: 'box',
+    dir: '/work',
+    connectionId: 'c1',
+  } as LocationTransport);
+  expect(mocks.resolveWatcherRoot).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'ssh' }),
+    '/work',
+    'remote-agent'
+  );
+  expect(ssh.start.input.env.QWEN_CODE_MEMORY_BASE_DIR).toBe(
+    '/home/me/.state/remote-agent/provider-memory'
+  );
+});
+
+it('asks no other provider’s host for its watcher’s state root', async () => {
+  const config = await buildSharedHostConfig(
+    session,
+    { sessionPath: '/work', sessionEnvVars: { KEEP: 'this' } },
+    { kind: 'ssh', host: 'box', dir: '/work', connectionId: 'c1' } as LocationTransport
+  );
+  expect(mocks.resolveWatcherRoot).not.toHaveBeenCalled();
+  expect(config.start.input.env).toEqual({ KEEP: 'this' });
 });

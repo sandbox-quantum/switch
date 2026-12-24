@@ -26,6 +26,9 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    # The larger of switchCore.skills.uploadMaxBytes and plugins.relayMaxBytes,
+    # + 1 MiB ("51m" matches the 50 MiB relay default).
+    nginx.ingress.kubernetes.io/proxy-body-size: "51m"
 spec:
   ingressClassName: nginx
   tls:
@@ -70,6 +73,18 @@ spec:
           # only if you offer workspace installs; Slack dials these from the
           # internet, so they must be reachable and on a trusted certificate.
           - path: /messaging
+            pathType: Prefix
+            backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
+          # Plug-ins telling Switch one of their items changed, and agents
+          # reaching plug-ins' stores through Switch's relay. Needed only with
+          # plug-ins; notices are signed, relayed requests carry a pass.
+          - path: /plugins
+            pathType: Prefix
+            backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
+          # The screens of plug-ins Switch hosts, answered only on the apps
+          # address (plugins.appsUrl): a host of its own, whose every path
+          # goes to switch-core.
+          - path: /apps
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
           - path: /health

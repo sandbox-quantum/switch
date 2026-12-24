@@ -21,15 +21,17 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations import definitions
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.context import (
+    PostingRoom,
     bound_rooms,
     init_operations_protocol,
+    posting_room,
     require_connected_room,
 )
 from switch_core.bridges.agent.protocol.agent_connections import (
@@ -39,8 +41,14 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 )
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer, Reader
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
+from switch_core.bridges.agent.protocol.types import (
+    AgentStatus,
+    SendTargetedResult,
+    SentMessage,
+)
 from switch_core.db.models import TENANT_ZERO_ID
 from switch_core.tenant_context import tenant_scope
+from switch_core.transport.content import CROSS_ROOM_POST_KEY
 from tests.db_buffer import say, seed_member
 
 AGENT = "agent-1"
@@ -49,6 +57,10 @@ ROOM_A = "room-a"
 ROOM_B = "room-b"
 HOST = "host-1"
 EPOCH = "epoch-1"
+
+
+async def _records_nothing(*_: object) -> None:
+    return None
 
 
 def _caller(session_id: str, room_id: str | None) -> CallContext:
@@ -401,7 +413,9 @@ def _protocol_for(
     the database: a test about the count passes a db-buffer, and every other
     one gets a stand-in that keeps nothing.
     """
-    room = SimpleNamespace(id=room_id, name="Room C", description="A room")
+    room = SimpleNamespace(
+        id=room_id, name="Room C", description="A room", room_kind=None
+    )
     profile = {
         "connection_model": "session_addressable",
         "message_exchange": True,
@@ -424,6 +438,10 @@ def _protocol_for(
         return _get
 
     return SimpleNamespace(
+        # Skills off: the room payload carries no room skill index.
+        config=SimpleNamespace(feature_flags={}),
+        # Recorded in the database by the real agent core; not here.
+        note_rooms_used=_records_nothing,
         connections=registry,
         event_buffer=event_buffer or _UncountedBuffer(),
         agent_session_store=_AbsentSessionStore(),
@@ -439,7 +457,8 @@ def _protocol_for(
             )
         ),
         room_store=SimpleNamespace(
-            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None))
+            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None)),
+            touch_agent_connected=_returning(None),
         ),
         require_room_member=_returning(room),
         list_participants=_returning([]),
@@ -453,4 +472,131 @@ def _protocol_for(
             }
         ),
         list_room_roles=_returning([]),
+        list_room_items=_returning({"items": [], "item_types": []}),
     )
+
+
+@pytest.mark.asyncio
+async def test_a_post_can_name_a_room_the_agent_belongs_to() -> None:
+    """A session posts somewhere else without moving there: a named room wins
+    over the bound one, but only a room the agent is a member of."""
+    checked: list[tuple[str, str]] = []
+
+    async def require_room_member(agent_id: str, room_id: str) -> None:
+        checked.append((agent_id, room_id))
+        if room_id not in (ROOM_A, ROOM_B):
+            raise PermissionError("not a member")
+
+    init_operations_protocol(SimpleNamespace(require_room_member=require_room_member))  # type: ignore[arg-type]
+    try:
+        with call_context(_caller("session-a", ROOM_A)):
+            assert await posting_room(None) == PostingRoom(
+                room_id=ROOM_A, origin_room_id=None, cross_room=False
+            )
+            assert await posting_room(ROOM_A) == PostingRoom(
+                room_id=ROOM_A, origin_room_id=None, cross_room=False
+            )
+            assert await posting_room(ROOM_B) == PostingRoom(
+                room_id=ROOM_B, origin_room_id=ROOM_A, cross_room=True
+            )
+            with pytest.raises(PermissionError):
+                await posting_room("room-c")
+        # A session in no room may still post to a room it names (cross-room, no origin).
+        with call_context(_caller("session-b", None)):
+            assert await posting_room(ROOM_B) == PostingRoom(
+                room_id=ROOM_B, origin_room_id=None, cross_room=True
+            )
+    finally:
+        init_operations_protocol(None)  # type: ignore[arg-type]
+    assert checked == [
+        (AGENT, ROOM_A),
+        (AGENT, ROOM_B),
+        (AGENT, "room-c"),
+        (AGENT, ROOM_B),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_posting_to_another_room_leaves_the_session_where_it_is(
+    registry,
+) -> None:
+    """Both post_message and send_targeted_message reach the named room, return
+    its room_id, stamp the cross-room marker, and leave every session's
+    placement untouched."""
+    connection = _open(registry)
+    registry.replace_placements(connection, {"session-a": ROOM_A, "session-b": ROOM_B})
+    sent_plain: list[tuple[str, str, str, dict[str, object] | None]] = []
+    sent_targeted: list[tuple[str, str, list[str], str, dict[str, object] | None]] = []
+
+    async def send_message(
+        agent_id: str,
+        room_id: str,
+        body: str,
+        *,
+        thread_id: str | None = None,
+        extra_content: dict[str, object] | None = None,
+        client_txn_id: str | None = None,
+        ui: Any = None,
+    ) -> SentMessage:
+        sent_plain.append((agent_id, room_id, body, extra_content))
+        return SentMessage(event_id="$event", trust=None)
+
+    async def send_targeted_message(
+        agent_id: str,
+        room_id: str,
+        target_names: list[str],
+        body: str,
+        *,
+        thread_id: str | None = None,
+        target_roles: list[str] | None = None,
+        extra_content: dict[str, object] | None = None,
+        client_txn_id: str | None = None,
+        ui: Any = None,
+    ) -> SendTargetedResult:
+        sent_targeted.append((agent_id, room_id, target_names, body, extra_content))
+        return SendTargetedResult(
+            event_id="$targeted",
+            target_statuses={"bob": AgentStatus.LIVE},
+            trust=None,
+        )
+
+    async def require_room_member(agent_id: str, room_id: str) -> None:
+        return None
+
+    init_operations_protocol(
+        SimpleNamespace(
+            connections=registry,
+            send_message=send_message,
+            send_targeted_message=send_targeted_message,
+            require_room_member=require_room_member,
+        )  # type: ignore[arg-type]
+    )
+    try:
+        with tenant_scope(TENANT_ZERO_ID), call_context(_caller("session-a", ROOM_A)):
+            plain_result = await definitions.post_message("done", room_id=ROOM_B)
+            targeted_result = await definitions.send_targeted_message(
+                "hi", target_names=["bob"], room_id=ROOM_B
+            )
+    finally:
+        init_operations_protocol(None)  # type: ignore[arg-type]
+
+    assert plain_result == {"event_id": "$event", "room_id": ROOM_B}
+    assert targeted_result == {
+        "event_id": "$targeted",
+        "room_id": ROOM_B,
+        "target_statuses": {"bob": "live"},
+    }
+    assert sent_plain == [
+        (AGENT, ROOM_B, "done", {CROSS_ROOM_POST_KEY: {"from_room_id": ROOM_A}})
+    ]
+    assert sent_targeted == [
+        (
+            AGENT,
+            ROOM_B,
+            ["bob"],
+            "hi",
+            {CROSS_ROOM_POST_KEY: {"from_room_id": ROOM_A}},
+        )
+    ]
+    assert registry.session_room(AGENT, "session-a") == ROOM_A
+    assert registry.session_room(AGENT, "session-b") == ROOM_B

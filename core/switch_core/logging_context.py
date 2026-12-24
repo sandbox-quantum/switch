@@ -59,6 +59,11 @@ CONTEXT_FIELDS: tuple[str, ...] = (
     # these say which side, as fields a search can filter on.
     "bridge",
     "platform",
+    # Which bridge (and its display name), platform channel and agent session.
+    "bridge_id",
+    "bridge_name",
+    "channel_id",
+    "session_id",
     # One auto-route decision (`delivery/router.py`): every line logged while a
     # message is being decided carries it, and the decision backend is sent it
     # as the request's id, so its own log line for the decision can be found.
@@ -79,6 +84,10 @@ class LogContext:
     console_name: str | None = None
     bridge: str | None = None
     platform: str | None = None
+    bridge_id: str | None = None
+    bridge_name: str | None = None
+    channel_id: str | None = None
+    session_id: str | None = None
     decision_id: str | None = None
 
 
@@ -151,7 +160,7 @@ def restore_unless_finalising(restore: Callable[[], None]) -> Iterator[None]:
     all.
 
     Shared by every scope built on a context-variable token — `log_context`
-    below, and the call context in `bridges/agent/operations/callctx.py`,
+    below, and the call context in `bridges/agent/callctx.py`,
     which restores both a call token and a log token together — so the
     finalisation check is written once rather than duplicated per token type.
     """

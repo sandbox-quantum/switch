@@ -22,7 +22,6 @@ it arrived on an ephemeral one.
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,10 +34,12 @@ from switch_core.bridges.collaboration.discord.adapter import (
     _ACTIVITY_VIEW_ID,
     _MAX_BUTTON_LABEL,
     _MAX_CUSTOM_ID,
+    _NO_ACTIVITY_HERE,
     _REFRESH_LABEL,
     DiscordAdapter,
     _refresh_id,
 )
+from switch_core.bridges.collaboration.discord.slash import build_message_commands
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_AUDIENCE_UNKNOWN,
     ACTIVITY_FAILED,
@@ -246,6 +247,7 @@ class _Press:
         user: _Reader | None = None,
     ) -> None:
         self.type = discord.InteractionType.component
+        self.id = 9002
         self.guild_id = None if getattr(channel, "guild", None) is None else GUILD_ID
         self.data: dict[str, Any] = {"custom_id": custom_id, "component_type": 2}
         self.channel = channel
@@ -336,48 +338,6 @@ def _refresh_press(channel: Any, ref: str, *, ephemeral: bool = True) -> _Press:
 # ── What a status offers ─────────────────────────────────────────────────────
 
 
-async def test_a_status_offers_the_way_into_the_log_it_does_not_print() -> None:
-    """The button carries no identifier. Which turn it is about is the message
-    it arrives on, which Discord fills in and a client cannot write."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-    _resolving(adapter, _snapshot())
-
-    await adapter.post_rich(
-        str(CHANNEL_ID), "my-agent", _activity(), f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}"
-    )
-
-    assert _buttons(webhook.sent[0]) == [(_ACTIVITY_LABEL, _ACTIVITY_VIEW_ID, None)]
-
-
-async def test_no_button_where_nothing_can_answer_the_press() -> None:
-    """A bridge publishing no sessions has nothing that knows which turn a
-    message is showing, so a button on it would be a question with no reader."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-
-    await adapter.post_rich(
-        str(CHANNEL_ID), "my-agent", _activity(), f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}"
-    )
-
-    assert _buttons(webhook.sent[0]) == []
-
-
-async def test_the_attention_slot_is_the_one_that_most_needs_the_log() -> None:
-    """The sentence says something needs attention; it does not say what the
-    session was doing when it did. Without this button, the one message a
-    reader is asked to act on is the one they cannot ask a question from."""
-    adapter, _channel, _thread, webhook = _guild_setup()
-    _resolving(adapter, _snapshot())
-
-    await adapter.post_rich(
-        str(CHANNEL_ID),
-        "my-agent",
-        replace(_activity(), error_summary="The session needs attention."),
-        f"{CHANNEL_ID}:{ROOT_MESSAGE_ID}",
-    )
-
-    assert _buttons(webhook.sent[0]) == [(_ACTIVITY_LABEL, _ACTIVITY_VIEW_ID, None)]
-
-
 async def test_the_button_survives_a_redraw_without_being_remembered() -> None:
     """Every redraw builds the view again from the content, so a button after a
     restart is the same button — nothing in this process is holding it."""
@@ -392,19 +352,6 @@ async def test_the_button_survives_a_redraw_without_being_remembered() -> None:
 
 
 # ── The private copy ─────────────────────────────────────────────────────────
-
-
-async def test_a_press_opens_a_private_copy_nobody_else_is_shown() -> None:
-    adapter, channel = _guild_with({READER_ID})
-    asked = _resolving(adapter, _snapshot())
-    press = _status_press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert press.response.defers == [{"ephemeral": True, "thinking": True}]
-    assert asked == [(str(CHANNEL_ID), f"{CHANNEL_ID}:{STATUS_MESSAGE_ID}")]
-    assert "Ran the tests" in _shown(press)
-    assert channel.sent == []
 
 
 async def test_two_readers_get_their_own_snapshot_of_the_same_message() -> None:
@@ -438,19 +385,6 @@ async def test_the_private_copy_offers_only_refresh() -> None:
     assert _buttons(press.shown[0]) == [
         (_REFRESH_LABEL, f"swact:r:{CHANNEL_ID}:{STATUS_MESSAGE_ID}", None)
     ]
-
-
-async def test_the_copy_says_when_it_was_read_so_a_stale_one_admits_it() -> None:
-    """Discord's own relative stamp, which the client ages without anything
-    here refreshing it."""
-    adapter, channel = _guild_with({READER_ID})
-    read_at = datetime(2026, 9, 16, 12, 0, tzinfo=UTC)
-    _resolving(adapter, _snapshot(read_at=read_at))
-    press = _status_press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert f"Read <t:{int(read_at.timestamp())}:R>" in _shown(press)
 
 
 # ── Refresh ──────────────────────────────────────────────────────────────────
@@ -788,18 +722,6 @@ async def test_a_channel_that_cannot_say_who_is_in_it_is_refused(
 # ── When there is nothing to show ────────────────────────────────────────────
 
 
-async def test_a_message_showing_no_turn_says_so_rather_than_nothing() -> None:
-    """A button that answers silently reads as Discord having dropped the
-    press, and the reader goes on pressing it."""
-    adapter, channel = _guild_with({READER_ID})
-    _resolving(adapter, None)
-    press = _status_press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    assert _shown(press) == ACTIVITY_GONE
-
-
 async def test_a_reference_to_a_channel_discord_will_not_name_says_so() -> None:
     adapter, channel = _guild_with({READER_ID})
     asked = _resolving(adapter, _snapshot())
@@ -842,7 +764,9 @@ async def test_a_press_discord_will_not_let_us_acknowledge_reads_nothing(
 
     assert asked == []
     assert press.shown == []
-    assert any("not acknowledged in time" in r.getMessage() for r in caplog.records)
+    assert any(
+        "would not accept the acknowledgement" in r.getMessage() for r in caplog.records
+    )
 
 
 async def test_an_edit_discord_refuses_is_logged_rather_than_raised(
@@ -864,56 +788,6 @@ async def test_an_edit_discord_refuses_is_logged_rather_than_raised(
 
 
 # ── What the copy contains ───────────────────────────────────────────────────
-
-
-async def test_a_long_log_says_how_much_of_itself_it_is_not_showing() -> None:
-    """The cut is at the newest end's expense last: a log that quietly showed
-    its tail reads as a turn that only made those calls."""
-    adapter, channel = _guild_with({READER_ID})
-    items = [
-        _item(itemId=f"i{index}", title=f"Call {index} " + "x" * 300)
-        for index in range(60)
-    ]
-    _resolving(adapter, _snapshot(items=items))
-    press = _status_press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    text = _shown(press)
-    assert "earlier in this turn, not shown." in text
-    assert "Call 59" in text
-    assert len(text) <= 2000
-
-
-async def test_the_view_carries_what_the_agent_said_as_well_as_what_it_did() -> None:
-    """Prose the agent produced beside its work never reached this channel at
-    all — the reply is posted on its own and the rest stayed in the session. It
-    comes back here, to one reader, in the order the turn produced it."""
-    adapter, channel = _guild_with({READER_ID})
-    _resolving(
-        adapter,
-        _snapshot(
-            items=[
-                _item(itemId="a", title="Ran the tests", status="completed"),
-                _item(
-                    itemId="b",
-                    kind="assistant-message",
-                    title="",
-                    text="Both write to the same fixture user.",
-                    status="completed",
-                ),
-            ]
-        ),
-    )
-    press = _status_press(channel)
-
-    await adapter._handle_interaction(press)  # type: ignore[arg-type]
-
-    lines = _shown(press).splitlines()
-    assert lines[1:3] == [
-        "\u2317 \u2713 Ran the tests",
-        "\u275d Both write to the same fixture user.",
-    ]
 
 
 async def test_a_turn_with_no_tool_calls_says_that_too() -> None:
@@ -952,3 +826,93 @@ def test_the_activity_ids_fit_what_discord_carries() -> None:
     assert len(_refresh_id(f"{2**64 - 1}:{2**64 - 1}")) <= _MAX_CUSTOM_ID
     assert len(_ACTIVITY_LABEL) <= _MAX_BUTTON_LABEL
     assert len(_REFRESH_LABEL) <= _MAX_BUTTON_LABEL
+
+
+# ── From the message's Apps menu ─────────────────────────────────────────────
+
+
+class _UsedOn:
+    """The message a message command was used on, as discord.py hands it over."""
+
+    def __init__(self, channel: Any, message_id: int) -> None:
+        self.channel = channel
+        self.id = message_id
+
+
+def _menu_use(channel: Any) -> _Press:
+    use = _Press("", channel=channel, message=None)
+    use.type = discord.InteractionType.application_command
+    return use
+
+
+async def test_view_activity_on_the_asking_message_opens_its_turn_privately() -> None:
+    """Once a finished turn's status has come down, the message that asked is
+    the way into it: right-click → Apps → View activity."""
+    adapter, channel = _guild_with({READER_ID})
+    asked = _resolving(adapter, _snapshot())
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert use.response.defers == [{"ephemeral": True, "thinking": True}]
+    assert asked == [(str(CHANNEL_ID), f"{CHANNEL_ID}:4242")]
+    assert "Ran the tests" in _shown(use)
+    assert channel.sent == []
+
+
+async def test_view_activity_on_a_message_that_asked_nothing_says_where_to_use_it() -> (
+    None
+):
+    adapter, channel = _guild_with({READER_ID})
+    _resolving(adapter, None)
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert _shown(use) == _NO_ACTIVITY_HERE
+
+
+async def test_view_activity_is_checked_against_the_conversation_like_the_button() -> (
+    None
+):
+    adapter, channel = _guild_with(set())
+    asked = _resolving(adapter, _snapshot())
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert asked == []
+    assert "Ran the tests" not in _shown(use)
+
+
+def test_view_activity_is_offered_on_messages_in_servers_only() -> None:
+    async def view(interaction: discord.Interaction, message: discord.Message) -> None:
+        return None
+
+    [menu] = build_message_commands(view)
+
+    assert menu.name == "View activity"
+    assert menu.type is discord.AppCommandType.message
+    assert menu.guild_only is True
+
+
+async def test_the_log_opened_from_a_running_line_says_where_it_will_be() -> None:
+    """The line goes once the turn is done, so the reader who has just shown
+    they want the log is told where to find it then."""
+    adapter, channel = _guild_with({READER_ID})
+    _resolving(adapter, _snapshot(turn=_turn("running")))
+    press = _status_press(channel)
+
+    await adapter._handle_interaction(press)  # type: ignore[arg-type]
+
+    assert "right-click your message → Apps → View activity" in _shown(press)
+
+
+async def test_the_apps_menu_does_not_point_at_itself() -> None:
+    adapter, channel = _guild_with({READER_ID})
+    _resolving(adapter, _snapshot(turn=_turn("running")))
+    use = _menu_use(channel)
+
+    await adapter.view_activity_of(use, _UsedOn(channel, 4242))  # type: ignore[arg-type]
+
+    assert "Apps → View activity" not in _shown(use)

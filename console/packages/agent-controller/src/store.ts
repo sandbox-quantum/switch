@@ -20,6 +20,9 @@ export type Identity = {
   enrolledAt: string;
 };
 
+/** The workspace a controller enrolled in, as the server named it then. */
+export type Workspace = { id: string; name: string };
+
 export type CachedAssignment =
   | { kind: 'none' }
   | { kind: 'saved'; assignment: Assignment; etag: string | null }
@@ -75,6 +78,39 @@ const MIGRATIONS: readonly string[] = [
 
 export const STORE_SCHEMA_VERSION = MIGRATIONS.length;
 
+/**
+ * Whether the store file at `path` opens and passes `PRAGMA quick_check`,
+ * read without writing to it; false for one that is missing or not a store.
+ */
+export function storeQuickCheck(path: string): boolean {
+  const { DatabaseSync } = loadNodeSqlite();
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+  } catch {
+    return false;
+  }
+  try {
+    const row = db.prepare('PRAGMA quick_check').get() as Row | undefined;
+    return row?.quick_check === 'ok';
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+/** The schema version of the store at `path`, read without writing to it. */
+export function storeSchemaVersion(path: string): number {
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return Number((db.prepare('PRAGMA user_version').get() as Row).user_version);
+  } finally {
+    db.close();
+  }
+}
+
 type Row = Record<string, unknown>;
 
 export class ControllerStore {
@@ -84,13 +120,39 @@ export class ControllerStore {
     const { DatabaseSync } = loadNodeSqlite();
     const db = new DatabaseSync(path);
     try {
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+      // The wait first: switching to WAL takes a lock another process may hold.
+      db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
       migrate(db);
     } catch (error) {
       db.close();
       throw error;
     }
     return new ControllerStore(db);
+  }
+
+  /**
+   * The identity a store at `path` holds, read without writing anything: a
+   * controller running on it, or starting beside it, is not held up. Null
+   * when it holds none, or no table to hold one in.
+   */
+  static peek(
+    path: string
+  ): { identity: Identity; revoked: boolean; workspace: Workspace | null } | null {
+    const { DatabaseSync } = loadNodeSqlite();
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 5000;');
+      const hasMeta = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+        .get();
+      if (!hasMeta) return null;
+      const store = new ControllerStore(db);
+      const identity = store.identity();
+      if (!identity) return null;
+      return { identity, revoked: store.revokedAt() !== null, workspace: store.workspace() };
+    } finally {
+      db.close();
+    }
   }
 
   close(): void {
@@ -112,13 +174,57 @@ export class ControllerStore {
     };
   }
 
+  /** Records the identity, forgetting the workspace of another one before it. */
   saveIdentity(identity: Identity): void {
     this.transaction(() => {
+      if (this.meta('controller_id') !== identity.controllerId)
+        this.db
+          .prepare(
+            "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace', 'additional_providers')"
+          )
+          .run();
       this.setMeta('controller_id', identity.controllerId);
       this.setMeta('server', identity.server);
       this.setMeta('name', identity.name);
       this.setMeta('enrolled_at', identity.enrolledAt);
       this.db.prepare("DELETE FROM meta WHERE key = 'revoked_at'").run();
+    });
+  }
+
+  /**
+   * The workspace the identity belongs to. Null for one enrolled before the
+   * server said, or with a server that does not.
+   */
+  workspace(): Workspace | null {
+    const id = this.meta('workspace_id');
+    if (!id) return null;
+    return { id, name: this.meta('workspace_name') ?? id };
+  }
+
+  /**
+   * The workspace whose folder agents with no directory of their own work in
+   * (`serverWorkspacesDir`): the identity's, unless it ran agents before it
+   * knew its workspace, which keep the server's folder.
+   */
+  agentsWorkspace(): string | null {
+    return this.meta('agents_by_workspace') === '1' ? (this.workspace()?.id ?? null) : null;
+  }
+
+  /**
+   * Records the identity's workspace, or forgets an earlier identity's when
+   * null, and whether its agents work in the workspace's folder.
+   */
+  saveWorkspace(workspace: Workspace | null, agentsByWorkspace: boolean): void {
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace')"
+        )
+        .run();
+      if (workspace === null) return;
+      this.setMeta('workspace_id', workspace.id);
+      this.setMeta('workspace_name', workspace.name);
+      if (agentsByWorkspace) this.setMeta('agents_by_workspace', '1');
     });
   }
 
@@ -220,6 +326,16 @@ export class ControllerStore {
       .run(agentId, revision, at);
   }
 
+  /** The failure recorded on an agent no longer holds; what it applied stays. */
+  clearFailure(agentId: string): void {
+    this.db
+      .prepare(
+        `UPDATE agents SET failure_revision = NULL, failure_reason = NULL, failure_detail = NULL
+         WHERE agent_id = ?`
+      )
+      .run(agentId);
+  }
+
   recordFailure(
     agentId: string,
     failure: { revision: number; reason: ReasonCode; detail: string },
@@ -299,6 +415,21 @@ export class ControllerStore {
     this.db.prepare('DELETE FROM agent_users WHERE agent_id = ?').run(agentId);
   }
 
+  /**
+   * Whether the server offered its additional providers (and with them box
+   * model logins) in its last status answer, as `additionalProvidersOffered`
+   * read it; null where no answer said yet. A restarted controller goes by it
+   * until its server answers.
+   */
+  additionalProvidersOffered(): boolean | null {
+    const value = this.meta('additional_providers');
+    return value === null ? null : value === '1';
+  }
+
+  saveAdditionalProvidersOffered(offered: boolean): void {
+    this.setMeta('additional_providers', offered ? '1' : '0');
+  }
+
   /** The loopback port the relay last listened on, which running watchers were given. */
   relayPort(): number | null {
     const value = this.meta('relay_port');
@@ -347,8 +478,11 @@ export class ControllerStore {
       if (typeof parsed.target === 'string' && typeof parsed.at === 'number')
         return {
           target: parsed.target,
+          // Saved by a controller before attempts carried these.
+          sha256: typeof parsed.sha256 === 'string' ? parsed.sha256 : null,
           at: parsed.at,
           problem: typeof parsed.problem === 'string' ? parsed.problem : null,
+          hold: parsed.hold === 'day' ? 'day' : 'hour',
         };
     } catch {
       // Unreadable: as if no attempt was recorded.
@@ -359,6 +493,14 @@ export class ControllerStore {
   saveUpdateAttempt(attempt: UpdateAttempt | null): void {
     if (attempt === null) this.db.prepare("DELETE FROM meta WHERE key = 'update_attempt'").run();
     else this.setMeta('update_attempt', JSON.stringify(attempt));
+  }
+
+  /**
+   * A consistent copy of the whole store in a new file at `path`
+   * (`VACUUM INTO`), as one file with no WAL beside it.
+   */
+  snapshotTo(path: string): void {
+    this.db.prepare('VACUUM INTO ?').run(path);
   }
 
   private meta(key: string): string | null {

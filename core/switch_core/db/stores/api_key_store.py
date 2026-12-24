@@ -1,4 +1,6 @@
-from sqlalchemy import select
+from datetime import datetime
+
+from sqlalchemy import literal, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import Agent, ApiKey, require_tenant_id
@@ -10,7 +12,13 @@ class ApiKeyStore:
         await session.flush()
 
     async def get(self, session: AsyncSession, key_id: str) -> ApiKey | None:
-        return await session.get(ApiKey, key_id)
+        result = await session.execute(
+            select(ApiKey).where(
+                ApiKey.id == key_id,
+                ApiKey.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_hash(self, session: AsyncSession, key_hash: str) -> ApiKey | None:
         result = await session.execute(
@@ -56,11 +64,40 @@ class ApiKeyStore:
         )
         return list(result.scalars().all())
 
+    async def page(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: str | None,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[ApiKey]:
+        """The bound tenant's keys, `user_id`'s alone unless it is None, oldest
+        first, past `after` (a key's creation and id): `limit` keys and one
+        more, so the caller knows whether a page follows."""
+        stmt = select(ApiKey).where(ApiKey.tenant_id == require_tenant_id())
+        if user_id is not None:
+            stmt = stmt.where(ApiKey.user_id == user_id)
+        if after is not None:
+            stmt = stmt.where(
+                tuple_(ApiKey.created_at, ApiKey.id)
+                > tuple_(literal(after[0]), literal(after[1]))
+            )
+        result = await session.execute(
+            stmt.order_by(ApiKey.created_at, ApiKey.id).limit(limit + 1)
+        )
+        return list(result.scalars().all())
+
     async def get_by_user_and_type(
         self, session: AsyncSession, user_id: str, key_type: str
     ) -> list[ApiKey]:
+        """`user_id`'s keys of type `key_type` in the bound tenant."""
         result = await session.execute(
-            select(ApiKey).where(ApiKey.user_id == user_id, ApiKey.type == key_type)
+            select(ApiKey).where(
+                ApiKey.tenant_id == require_tenant_id(),
+                ApiKey.user_id == user_id,
+                ApiKey.type == key_type,
+            )
         )
         return list(result.scalars().all())
 
@@ -86,7 +123,7 @@ class ApiKeyStore:
         return list(result.scalars().all())
 
     async def delete(self, session: AsyncSession, key_id: str) -> None:
-        key = await session.get(ApiKey, key_id)
+        key = await self.get(session, key_id)
         if key:
             await session.delete(key)
             await session.flush()

@@ -8,6 +8,7 @@ tap leaves behind, since a claim row is what every owner check trusts.
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 import pytest
@@ -15,7 +16,13 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import PROMPT_LIMIT, PROMPT_WINDOW, is_prompt_token
+from switch_core import chat_account_links
+from switch_core.account_links import (
+    PROMPT_LIMIT,
+    PROMPT_WINDOW,
+    is_prompt_token,
+    prompt_offer_value,
+)
 from switch_core.bridges.collaboration import link_prompts
 from switch_core.bridges.collaboration.link_prompts import NOT_ME_LABEL, answer_prompt
 from switch_core.bridges.collaboration.models import (
@@ -45,6 +52,9 @@ from switch_core.gateway.collaborations import (
     issue_identity_link_code,
 )
 from switch_core.gateway.schemas import ClaimIdentityRequest, IssueLinkCodeRequest
+from switch_core.telemetry.attribution import chat_account_key
+from switch_core.telemetry.pseudonyms import Pseudonyms
+from tests.telemetry_records import recording_telemetry
 
 _STORE = ExternalUserStore()
 
@@ -60,6 +70,7 @@ class _Adapter:
         self.sent: list[tuple[str, DirectPrompt]] = []
         self.settled: list[tuple[str, str]] = []
         self.told: list[str] = []
+        self.dashboard_base_url: str | None = None
 
     async def account_unlinkable_reason(self, _external_user_id: str) -> None:
         return None
@@ -126,6 +137,7 @@ class _World:
         self.bridge_id = bridge_id
         self.account = account
         self.ada = ada
+        self.telemetry, self.sink = recording_telemetry()
 
 
 async def _client(session: AsyncSession, client_type: str) -> str:
@@ -232,6 +244,39 @@ async def _tap(
         external_user_store=_STORE,
         user_store=UserStore(),
         bridge_id=world.bridge_id if bridge_id is None else bridge_id,
+        telemetry=world.telemetry,
+    )
+
+
+async def _vote(
+    world: _World,
+    adapter: _Adapter,
+    prompt: DirectPrompt,
+    *,
+    label: str,
+    sender: str = "U-ada",
+    bridge_id: str | None = None,
+) -> None:
+    """Vote for `label` on `prompt` where the platform's control carries no
+    token (a Zulip poll): the press names the numbers the prompt offered."""
+    position = prompt.labels.index(label) + 1
+    await answer_prompt(
+        InboundInteraction(
+            channel_id=f"dm:{sender}",
+            sender_id=sender,
+            sender_name="ada",
+            sender_display_name="Ada",
+            action_id=position_action(position),
+            value=prompt_offer_value([int(n) for n in prompt.labels[:-1]]),
+            message_ref="poll-1",
+        ),
+        adapter=adapter,  # type: ignore[arg-type]
+        session_factory=world.session_factory,
+        tenant_id=TENANT_ZERO_ID,
+        external_user_store=_STORE,
+        user_store=UserStore(),
+        bridge_id=world.bridge_id if bridge_id is None else bridge_id,
+        telemetry=world.telemetry,
     )
 
 
@@ -275,9 +320,7 @@ class TestSendingAPrompt:
         assert prompt.labels[-1] == NOT_ME_LABEL
         assert str(code.prompt.number) in prompt.labels[:-1]
         assert len(set(prompt.labels)) == len(prompt.labels)
-        # Says who is asking, so someone who did not start it knows to decline.
-        assert world.ada.name in prompt.text
-        assert world.ada.email in prompt.text
+        assert prompt.text.startswith("Someone is linking this ")
 
     async def test_a_claim_that_does_not_ask_sends_nothing(self, world: _World) -> None:
         adapter = _Adapter()
@@ -313,17 +356,18 @@ class TestSendingAPrompt:
         assert "link-account" in answered.value.detail
         assert adapter.sent == []
 
-    async def test_who_is_asking_goes_through_the_platforms_escape(
-        self, world: _World
-    ) -> None:
-        # The requester sets their own name; the bot's message must not carry
-        # a link or a mention written into it.
+    async def test_the_account_is_not_told_who_is_asking(self, world: _World) -> None:
+        # The account may be someone else's, picked by mistake: a stranger must
+        # not learn the requester's name or email from it.
         adapter = _Adapter()
 
         await _claim(world, adapter)
+        await _issue(world, adapter)
 
-        [(_to, prompt)] = adapter.sent
-        assert f"**<{world.ada.name}>** (<{world.ada.email}>)" in prompt.text
+        assert len(adapter.sent) == 2
+        for _to, prompt in adapter.sent:
+            assert world.ada.name not in prompt.text
+            assert world.ada.email not in prompt.text
 
     async def test_a_platform_that_can_never_send_one_spends_no_allowance(
         self, world: _World
@@ -399,6 +443,20 @@ class TestTappingAPrompt:
 
         assert await _verified(world)
         assert not await _waiting(world)
+        # Reported as Ada, whose account it now is.
+        [linked] = world.sink.events("chat_account_linked")
+        assert linked["bridge_platform"] == "slack"
+        assert linked["method"] == "prompt"
+        # The chat account was first seen moments ago, when it was claimed.
+        assert 0 <= linked["hours_since_first_seen"] < 0.1
+        # Her account with the chat account's device, so Amplitude merges
+        # what that chat account did before it was hers into her account.
+        assert world.sink.sent[0].identity == {
+            "user_id": world.telemetry.person_ids(world.ada.id).user_id,  # type: ignore[union-attr]
+            "switch_trust.client_id": Pseudonyms(bytes(32)).chat_device_id(
+                chat_account_key(world.bridge_id, "U-ada")
+            ),
+        }
         [(ref, text)] = adapter.settled
         assert ref == "D-U-ada:1"
         assert "Linked this Acme Slack account" in text
@@ -608,3 +666,167 @@ class TestTappingAPrompt:
             await session.commit()
 
         assert await _verified(world)
+
+
+class TestAVoteThatCarriesNoToken:
+    """A Zulip poll can't carry the prompt's token, so its vote names the
+    numbers the prompt offered, and those with the account that voted find
+    the request the token would."""
+
+    async def test_the_right_number_confirms_the_link(self, world: _World) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _vote(world, adapter, prompt, label=str(code.prompt.number))
+
+        assert await _verified(world)
+        [(ref, text)] = adapter.settled
+        assert ref == "poll-1" and "Linked" in text
+
+    async def test_a_wrong_number_or_not_me_cancels_the_request(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+        wrong = next(
+            label for label in prompt.labels[:-1] if label != str(code.prompt.number)
+        )
+
+        await _vote(world, adapter, prompt, label=wrong)
+
+        assert not await _verified(world)
+        assert not await _waiting(world)
+        assert adapter.settled[0][1] == link_prompts.WRONG_NUMBER
+
+        await _claim(world, adapter)
+        await _vote(world, adapter, adapter.sent[-1][1], label=NOT_ME_LABEL)
+        assert adapter.settled[1][1] == link_prompts.DECLINED
+
+    async def test_another_account_voting_the_same_numbers_finds_nothing(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _vote(
+            world, adapter, prompt, label=str(code.prompt.number), sender="U-mallory"
+        )
+        await _vote(
+            world,
+            adapter,
+            prompt,
+            label=str(code.prompt.number),
+            bridge_id=str(uuid.uuid4()),
+        )
+
+        assert not await _verified(world)
+        assert await _waiting(world)
+        assert adapter.told == [link_prompts.NOT_WAITING] * 2
+
+    async def test_a_newer_code_retires_the_older_polls_numbers(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        first = await _claim(world, adapter)
+        [(_to, old_prompt)] = adapter.sent
+        await _issue(world, adapter)
+
+        await _vote(world, adapter, old_prompt, label=str(first.prompt.number))
+
+        assert not await _verified(world)
+        assert await _waiting(world)
+        assert adapter.told == [link_prompts.NOT_WAITING]
+
+    async def test_a_second_vote_does_not_undo_the_first(self, world: _World) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+        wrong = next(
+            label for label in prompt.labels[:-1] if label != str(code.prompt.number)
+        )
+
+        await _vote(world, adapter, prompt, label=str(code.prompt.number))
+        await _vote(world, adapter, prompt, label=wrong)
+
+        assert await _verified(world)
+        assert adapter.told == [link_prompts.NOT_WAITING]
+
+
+BACK = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"
+
+
+class TestTheMessagesPointBackToSwitch:
+    """Most people start a link in the browser and confirm it in the chat app,
+    so what the bot sends them says where to go back to."""
+
+    async def test_the_prompt_ends_with_the_dashboard_page(self, world: _World) -> None:
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+
+        await _claim(world, adapter)
+
+        [(_to, prompt)] = adapter.sent
+        assert prompt.text.endswith(BACK)
+
+    async def test_the_answer_to_a_person_who_started_it_ends_with_it(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _tap(world, adapter, prompt, label=str(code.prompt.number))
+
+        [(_ref, text)] = adapter.settled
+        assert text.startswith("✅ Linked this Acme Slack account")
+        # Back to the page saying it is linked, for the app it was linked in.
+        assert text.endswith(f"anywhere in Acme Slack.{BACK}?linked={world.bridge_id}")
+
+    async def test_a_wrong_number_points_back_to_start_again(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+        wrong = next(
+            label for label in prompt.labels[:-1] if label != str(code.prompt.number)
+        )
+
+        await _tap(world, adapter, prompt, label=wrong)
+
+        assert adapter.settled[0][1] == link_prompts.WRONG_NUMBER + BACK
+
+    async def test_not_me_is_not_sent_to_switch(self, world: _World) -> None:
+        # Whoever taps it did not start the link, and has no reason to go there.
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+        await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _tap(world, adapter, prompt, label=NOT_ME_LABEL)
+
+        assert adapter.settled[0][1] == link_prompts.DECLINED
+
+    async def test_a_server_with_no_dashboard_says_so_once_and_points_nowhere(
+        self,
+        world: _World,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(chat_account_links, "_warned_no_dashboard", False)
+        adapter = _Adapter()
+
+        with caplog.at_level(logging.WARNING, logger=chat_account_links.__name__):
+            code = await _claim(world, adapter)
+            [(_to, prompt)] = adapter.sent
+            await _tap(world, adapter, prompt, label=str(code.prompt.number))
+
+        assert "Back to Switch" not in prompt.text
+        assert "Back to Switch" not in adapter.settled[0][1]
+        [warning] = [r for r in caplog.records if r.name == chat_account_links.__name__]
+        assert "no dashboard address" in warning.getMessage()

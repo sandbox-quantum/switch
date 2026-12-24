@@ -210,6 +210,33 @@ def test_channel_deeplink_is_built_from_ids() -> None:
     assert "tenantId=tenant-9" in link
 
 
+def test_a_group_chats_deeplink_opens_the_chat() -> None:
+    link = _run(_adapter().channel_deeplink("19:grp@thread.v2"))
+
+    assert link == (
+        "https://teams.microsoft.com/l/chat/19%3Agrp%40thread.v2/conversations"
+        "?tenantId=tenant-9"
+    )
+
+
+def test_a_chat_between_people_opens_as_a_chat_too() -> None:
+    link = _run(_adapter().channel_deeplink("19:a_b@unq.gbl.spaces"))
+
+    assert link is not None
+    assert link.startswith(
+        "https://teams.microsoft.com/l/chat/19%3Aa_b%40unq.gbl.spaces/"
+    )
+
+
+def test_the_bots_own_one_to_one_chat_links_to_the_chat_with_the_app() -> None:
+    # Teams' chat links take a `19:` chat id; the bot's 1:1 chat is an `a:` id,
+    # so its link is the one that opens the chat with the bot.
+    link = _run(_adapter().channel_deeplink("a:1personal"))
+
+    assert link is not None
+    assert link.startswith("https://teams.microsoft.com/l/chat/0/0?users=28:")
+
+
 # ── add_users_to_channel ─────────────────────────────────────────────────────
 
 
@@ -233,8 +260,9 @@ def test_add_users_standard_channel_adds_team_members() -> None:
     adapter._graph = fake  # type: ignore[assignment]
     adapter._channel_type["19:c@thread.tacv2"] = "channel_public"
 
-    _run(adapter.add_users_to_channel("19:c@thread.tacv2", ["bob"], ["aad-b"]))
+    failed = _run(adapter.add_users_to_channel("19:c@thread.tacv2", ["bob"], ["aad-b"]))
 
+    assert failed == []
     assert fake.team_members == [{"team_id": "team-7", "user": "aad-b"}]
     assert fake.channel_members == []
 
@@ -268,16 +296,3 @@ def test_add_users_reports_partial_failure_without_raising() -> None:
     assert failed == ["aad-bad"]
     # The user that could be added was added rather than abandoned partway.
     assert fake.team_members == [{"team_id": "team-7", "user": "aad-good"}]
-
-
-def test_add_users_reports_nothing_when_all_succeed() -> None:
-    adapter = _adapter()
-    fake = _FakeGraph()
-    adapter._graph = fake  # type: ignore[assignment]
-    adapter._channel_type["19:c@thread.tacv2"] = "channel_public"
-
-    failed = _run(
-        adapter.add_users_to_channel("19:c@thread.tacv2", ["good"], ["aad-good"])
-    )
-
-    assert failed == []

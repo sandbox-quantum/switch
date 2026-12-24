@@ -1,43 +1,51 @@
-import { observable, runInAction } from 'mobx';
-import { rpc } from '@renderer/lib/ipc';
-import { log } from '@renderer/utils/logger';
-import { type SwitchServer, urlOrigin } from '@shared/core/switch-servers/switch-servers';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import type { Workspace } from '@shared/core/workspaces/workspaces';
+import { isSwitchCloudServer, switchCloudStore } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
 
-/**
- * Switch Cloud's origin, as the main process names it: null until it has been
- * read, and when this build names no Cloud. Read once; the answer belongs to
- * the build or the run, not to anything that changes while the app is open.
- */
-const switchCloudOrigin = observable.box<string | null>(null);
-let switchCloudRead: Promise<void> | null = null;
+export { isSwitchCloudServer };
 
-/** Read where Switch Cloud is, once; settles when the answer is in. */
+/**
+ * Read where Switch Cloud is; settles when the answer is in. The one read is
+ * {@link switchCloudStore}'s, so a failed configuration is kept, and shown,
+ * in one place.
+ */
 export function loadSwitchCloudOrigin(): Promise<void> {
-  switchCloudRead ??= Promise.resolve()
-    .then(() => rpc.switchServers.switchCloud())
-    .then(
-      (endpoint) => runInAction(() => switchCloudOrigin.set(endpoint?.url ?? null)),
-      (error: unknown) =>
-        log.error('Could not read where Switch Cloud is; cloud agents are not offered', { error })
-    );
-  return switchCloudRead;
-}
-
-/**
- * Whether this server is Switch Cloud, the deployment that runs cloud agents.
- * False until the Cloud's address has been read; observers render again once
- * it has.
- */
-export function isSwitchCloudServer(server: Pick<SwitchServer, 'url'>): boolean {
-  void loadSwitchCloudOrigin();
-  const origin = switchCloudOrigin.get();
-  return origin !== null && urlOrigin(server.url) === urlOrigin(origin);
+  return switchCloudStore.load().then(() => undefined);
 }
 
 /** The Switch Cloud server registered here, or null when there is none or no Cloud is named. */
 export function managedCloudServerId(): string | null {
-  void loadSwitchCloudOrigin();
-  if (switchCloudOrigin.get() === null) return null;
+  if (switchCloudStore.origin === null) return null;
   return switchServersStore.servers.find(isSwitchCloudServer)?.id ?? null;
+}
+
+/**
+ * Whether Switch Cloud's onboarding has been done on its server entry: a
+ * workspace there was matched to a membership. Rows are kept through signing
+ * out, so this outlives the session; a sign-in that never reached a workspace
+ * (an account that stopped before setting up its organization) is not it.
+ */
+export function cloudOnboardingDone(workspaces: Pick<Workspace, 'tenantId'>[]): boolean {
+  return workspaces.some((workspace) => workspace.tenantId !== null);
+}
+
+/**
+ * The build's Switch Cloud entry: whether this Console is signed in to it
+ * (null until its status has been read), and whether its onboarding was done
+ * there ({@link cloudOnboardingDone}).
+ */
+export type CloudEntry = { connected: boolean | null; onboarded: boolean };
+
+/** The build's Switch Cloud entry here, or null when there is none or no Cloud is named. */
+export function cloudEntry(): CloudEntry | null {
+  const serverId = managedCloudServerId();
+  if (serverId === null) return null;
+  return {
+    connected:
+      switchServersStore.statusFor(serverId) === null
+        ? null
+        : switchServersStore.isConnected(serverId),
+    onboarded: cloudOnboardingDone(workspacesStore.onServer(serverId)),
+  };
 }

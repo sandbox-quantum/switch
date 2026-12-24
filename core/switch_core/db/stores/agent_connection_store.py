@@ -14,13 +14,16 @@ unrestricted deployment) run on is exempt from row-level security.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
+    Text,
     and_,
+    cast,
     delete,
     exists,
     func,
@@ -33,13 +36,23 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.fingerprint import row_hash
 from switch_core.db.models import (
+    Agent,
     AgentConnectionRecord,
     AgentConnectionRoom,
     AgentSessionCommandRelay,
     AgentSessionPlacement,
     SwitchCoreProcess,
+    Tenant,
 )
+
+#: How long a closed connection's row is still read with the agent's slots
+#: (`read_agent`, `read_tenant`): long enough for every process to see a close
+#: as such rather than as a row gone, far shorter than the hour it is kept for
+#: (`connection_rows.py`'s prune), so a move and the periodic re-check read
+#: only the connections that can matter.
+CLOSED_ROWS_READ = timedelta(minutes=2)
 
 
 @dataclass(frozen=True)
@@ -154,6 +167,100 @@ class AgentConnectionStore:
             AgentSlotRows(connections={}, stored_claims={}, stored_placements={}),
         )
 
+    async def tenant_fingerprint(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        *,
+        process_id: str,
+        lease_ttl: timedelta,
+    ) -> tuple[int, ...]:
+        """What a pass over the tenant (`SharedConnections.recheck_all`) acts
+        on, in one row: the count and hash sum of its connection rows with
+        whether each holder still holds its lease, of its claims and of its
+        placements; the count and hash sum of the session commands waiting
+        for `process_id`, by id, so one command taken and another arriving
+        does not read as no change; how many agents with a connection row are
+        suspended; and whether the tenant is archived. Equal fingerprints mean
+        a full read would find what the last one did."""
+        connection_hash = row_hash(
+            AgentConnectionRecord.id,
+            AgentConnectionRecord.agent_id,
+            AgentConnectionRecord.process_id,
+            cast(AgentConnectionRecord.incarnation, Text),
+            AgentConnectionRecord.scope,
+            AgentConnectionRecord.delivery_filter,
+            cast(AgentConnectionRecord.spawn_capable, Text),
+            AgentConnectionRecord.transport,
+            func.coalesce(cast(AgentConnectionRecord.speaks, Text), ""),
+            func.coalesce(cast(AgentConnectionRecord.accepts, Text), ""),
+            cast(AgentConnectionRecord.closed_at.is_not(None), Text),
+            cast(_held(process_id, lease_ttl), Text),
+        )
+        claim_hash = row_hash(
+            AgentConnectionRoom.agent_id,
+            AgentConnectionRoom.room_id,
+            AgentConnectionRoom.connection_id,
+        )
+        placement_hash = row_hash(
+            AgentSessionPlacement.agent_id,
+            AgentSessionPlacement.session_id,
+            AgentSessionPlacement.room_id,
+            AgentSessionPlacement.connection_id,
+        )
+
+        def total(
+            hashed: ColumnElement[int], where: ColumnElement[bool]
+        ) -> ColumnElement[int]:
+            return (
+                select(func.coalesce(func.sum(hashed), 0))
+                .where(where)
+                .scalar_subquery()
+            )
+
+        def count(table: Any, where: ColumnElement[bool]) -> ColumnElement[int]:
+            return (
+                select(func.count()).select_from(table).where(where).scalar_subquery()
+            )
+
+        connections_in = AgentConnectionRecord.tenant_id == tenant_id
+        claims_in = AgentConnectionRoom.tenant_id == tenant_id
+        placements_in = AgentSessionPlacement.tenant_id == tenant_id
+        relays_in = and_(
+            AgentSessionCommandRelay.tenant_id == tenant_id,
+            AgentSessionCommandRelay.process_id == process_id,
+        )
+        row = (
+            await session.execute(
+                select(
+                    count(AgentConnectionRecord, connections_in),
+                    total(connection_hash, connections_in),
+                    count(AgentConnectionRoom, claims_in),
+                    total(claim_hash, claims_in),
+                    count(AgentSessionPlacement, placements_in),
+                    total(placement_hash, placements_in),
+                    count(AgentSessionCommandRelay, relays_in),
+                    total(row_hash(AgentSessionCommandRelay.id), relays_in),
+                    count(
+                        Agent,
+                        and_(
+                            Agent.tenant_id == tenant_id,
+                            Agent.suspended_at.is_not(None),
+                            exists().where(
+                                AgentConnectionRecord.tenant_id == tenant_id,
+                                AgentConnectionRecord.agent_id == Agent.id,
+                            ),
+                        ),
+                    ),
+                    select(func.count())
+                    .select_from(Tenant)
+                    .where(Tenant.id == tenant_id, Tenant.archived_at.is_not(None))
+                    .scalar_subquery(),
+                )
+            )
+        ).one()
+        return tuple(int(value) for value in row)
+
     async def read_tenant(
         self,
         session: AsyncSession,
@@ -196,7 +303,13 @@ class AgentConnectionStore:
                 AgentConnectionRecord.accepts,
                 AgentConnectionRecord.closed_at.is_not(None),
                 _held(process_id, lease_ttl),
-            ).where(connections_where)
+            ).where(
+                connections_where,
+                or_(
+                    AgentConnectionRecord.closed_at.is_(None),
+                    AgentConnectionRecord.closed_at > func.now() - CLOSED_ROWS_READ,
+                ),
+            )
         )
         by_agent: dict[str, AgentSlotRows] = {}
 
@@ -383,6 +496,22 @@ class AgentConnectionStore:
         )
         return True
 
+    async def suspended_among(
+        self, session: AsyncSession, tenant_id: str, agent_ids: Iterable[str]
+    ) -> list[str]:
+        """Which of `agent_ids` are suspended (`accounts/suspension.py`)."""
+        return list(
+            await session.scalars(
+                select(Agent.id)
+                .where(
+                    Agent.tenant_id == tenant_id,
+                    Agent.id.in_(list(agent_ids)),
+                    Agent.suspended_at.is_not(None),
+                )
+                .order_by(Agent.id)
+            )
+        )
+
     async def delete_agent(
         self, session: AsyncSession, *, tenant_id: str, agent_id: str
     ) -> None:
@@ -424,13 +553,16 @@ class AgentConnectionStore:
         *,
         process_id: str,
         agent_id: str | None,
+        kept: timedelta,
     ) -> list[tuple[str, dict[str, Any]]]:
         """Delete and return the commands waiting for this process, for one
         agent or for every agent of the tenant, oldest first, as (agent id,
-        frame)."""
+        frame). A command written more than `kept` ago is left for the prune:
+        it was meant for a turn that may have ended since."""
         where = [
             AgentSessionCommandRelay.tenant_id == tenant_id,
             AgentSessionCommandRelay.process_id == process_id,
+            AgentSessionCommandRelay.created_at >= func.now() - literal(kept),
         ]
         if agent_id is not None:
             where.append(AgentSessionCommandRelay.agent_id == agent_id)

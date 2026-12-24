@@ -20,11 +20,14 @@ from typing import TYPE_CHECKING, Any
 from switch_core.events import (
     AgentRuntimeStateEvent,
     CommandEvent,
+    ItemChange,
     LlmCallReport,
     SwitchEvent,
     ToolCallReport,
 )
+from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.transport import (
+    DeliveryDeferred,
     InboundCustomEvent,
     InboundEvent,
     InboundMedia,
@@ -54,6 +57,11 @@ class Consumer[ActorT: Actor[Any]]:
     # names them is woken only for those and reads past the rest
     # (`MessageTransport.receive_forever`).
     ROW_TYPES: frozenset[str] | None = None
+    # How many of its rooms this consumer is handed rows of at the same time,
+    # each room still one row at a time and in order. One unless the consumer
+    # is safe to run in several rooms at once and gains from it
+    # (`MessageTransport.receive_forever`).
+    ROOMS_AT_ONCE = 1
 
     def __init__(self, *, actor: ActorT) -> None:
         self.actor = actor
@@ -123,7 +131,9 @@ class Consumer[ActorT: Actor[Any]]:
         while self._running:
             try:
                 await self._transport.receive_forever(
-                    progress, row_types=self.ROW_TYPES
+                    progress,
+                    row_types=self.ROW_TYPES,
+                    rooms_at_once=self.ROOMS_AT_ONCE,
                 )
                 retries = 0
             except Exception:
@@ -184,6 +194,9 @@ class Consumer[ActorT: Actor[Any]]:
             return
         try:
             await self.on_message(room, event)
+        except DeliveryDeferred:
+            # Not acted on yet: the transport hands it over again later.
+            raise
         except Exception:
             logger.exception(
                 "Error in on_message for %s in %s", self.transport_user_id, room.room_id
@@ -194,6 +207,9 @@ class Consumer[ActorT: Actor[Any]]:
             return
         try:
             await self.on_media(room, event)
+        except DeliveryDeferred:
+            # Not acted on yet: the transport hands it over again later.
+            raise
         except Exception:
             logger.exception(
                 "Error in on_media for %s in %s", self.transport_user_id, room.room_id
@@ -278,6 +294,7 @@ class Consumer[ActorT: Actor[Any]]:
             AgentRuntimeStateEvent,
             "on_agent_runtime_state",
         ),
+        ITEM_EVENT_TYPE: (ItemChange, "on_item_change"),
     }
 
     async def _handle_custom_event(
@@ -327,6 +344,8 @@ class Consumer[ActorT: Actor[Any]]:
 
         try:
             await getattr(self, method_name)(room, typed_event)
+        except DeliveryDeferred:
+            raise
         except Exception:
             logger.exception(
                 "Error in handler for %s in %s", event.event_type, room.room_id
@@ -386,3 +405,7 @@ class Consumer[ActorT: Actor[Any]]:
         self, room: RoomRef, event: AgentRuntimeStateEvent
     ) -> None:
         pass
+
+    async def on_item_change(self, room: RoomRef, event: ItemChange) -> None:
+        """Nothing: an item change is for the room's chat streams alone, and
+        a messaging platform is never told of it."""

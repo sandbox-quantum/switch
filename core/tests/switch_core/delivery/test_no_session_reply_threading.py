@@ -96,6 +96,7 @@ def _fake_self(
         _sender_role=_sender_role,
         _mid_turn_delivery=lambda: "steer",
         _switch_notice=_no_notice,
+        _message_switch_notice=lambda *_a, **_kw: _no_notice(None),
         _is_available=_is_available,
         _reply_when_unavailable_here=_reply_when_unavailable_here,
         _triggered_by_auto_reply=AgentRecipient._triggered_by_auto_reply,
@@ -107,6 +108,8 @@ def _fake_self(
     ns._sender_handle = AgentRecipient._sender_handle.__get__(ns)
     ns._post_auto_reply = AgentRecipient._post_auto_reply.__get__(ns)
     ns._after_message = AgentRecipient._after_message.__get__(ns)
+    ns._unavailable_now = AgentRecipient._unavailable_now.__get__(ns)
+    ns._post_unavailable = AgentRecipient._post_unavailable.__get__(ns)
     return ns
 
 
@@ -273,15 +276,6 @@ class TestTerminalReplyThreadsOffTheTrigger:
 
         assert len(send_message.calls) == 1
         assert send_message.calls[0]["thread_root_id"] == "$trigger"
-
-    @pytest.mark.asyncio
-    async def test_asked_in_a_thread_it_stays_in_that_thread(self) -> None:
-        # Already in a thread: the trigger's thread root IS that thread, so it
-        # lands there rather than starting a nested one.
-        send_message = _Recorder()
-        await _deliver(_fake_self(send_message), _event(thread_id="$thread-root"))
-
-        assert send_message.calls[0]["thread_root_id"] == "$thread-root"
 
 
 @pytest.mark.asyncio

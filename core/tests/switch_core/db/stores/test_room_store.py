@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
     Agent,
     ApiKey,
     Client,
+    CollaborationBridge,
     Package,
     Reference,
     Room,
@@ -248,3 +250,134 @@ class TestAddAgents:
 
         async with session_factory() as session:
             assert await store.get_agent_ids(session, room.id) == [agent.id]
+
+
+class TestCountByBridge:
+    async def test_counts_the_bridges_rooms_that_are_not_archived(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = RoomStore()
+        async with session_factory() as session:
+            bridge_ids = []
+            for name in ("slack", "discord"):
+                client = Client(
+                    transport_user_id=f"@{name}-bridge:test.local",
+                    display_name=name,
+                    type="collaboration_bridge",
+                )
+                session.add(client)
+                await session.flush()
+                bridge = CollaborationBridge(
+                    type=name, display_name=name, client_id=client.id, status="active"
+                )
+                session.add(bridge)
+                await session.flush()
+                bridge_ids.append(bridge.id)
+            slack, discord = bridge_ids
+
+            for transport_room_id, bridge_id, archived in [
+                ("!live-1:test.local", slack, False),
+                ("!live-2:test.local", slack, False),
+                ("!archived:test.local", slack, True),
+                ("!other-bridge:test.local", discord, False),
+                ("!unbridged:test.local", None, False),
+            ]:
+                room = await _make_room(session, transport_room_id)
+                room.bridge_id = bridge_id
+                room.archived_at = datetime.now(UTC) if archived else None
+            await session.flush()
+
+            assert await store.count_by_bridge(session, slack) == 2
+            assert await store.count_by_bridge(session, discord) == 1
+
+
+class TestTouchAgentConnected:
+    """When an agent last used a room: written on connect, at most every ten
+    minutes, and only for a room the agent is in."""
+
+    async def test_it_records_a_use_and_skips_a_reconnect_within_the_window(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = RoomStore()
+
+        async def used(room_id: str, agent_id: str) -> datetime | None:
+            async with session_factory() as session:
+                return await session.scalar(
+                    select(room_agents.c.last_connected_at).where(
+                        room_agents.c.room_id == room_id,
+                        room_agents.c.agent_id == agent_id,
+                    )
+                )
+
+        async with session_factory() as session:
+            user = User(
+                name="toucher", email="toucher@test", role="user", password_hash="x"
+            )
+            session.add(user)
+            await session.flush()
+            agent = await _make_agent(session, user.id)
+            room = await _make_room(session, f"!touch-{uuid.uuid4().hex[:6]}:test")
+            elsewhere = await _make_room(session, f"!away-{uuid.uuid4().hex[:6]}:test")
+            await store.add_agents(session, room.id, [agent.id])
+            await session.commit()
+        assert await used(room.id, agent.id) is None
+
+        async with session_factory() as session:
+            await store.touch_agent_connected(session, room.id, agent.id)
+            # Not a member: no row, and none made.
+            await store.touch_agent_connected(session, elsewhere.id, agent.id)
+            await session.commit()
+        first = await used(room.id, agent.id)
+        assert first is not None
+        async with session_factory() as session:
+            rows = await session.scalar(
+                select(func.count()).where(room_agents.c.room_id == elsewhere.id)
+            )
+        assert rows == 0
+
+        async with session_factory() as session:
+            await store.touch_agent_connected(session, room.id, agent.id)
+            await session.commit()
+        assert await used(room.id, agent.id) == first
+
+        stale = first - store.LAST_CONNECTED_GRANULARITY - timedelta(seconds=1)
+        async with session_factory() as session:
+            await session.execute(
+                update(room_agents)
+                .where(room_agents.c.room_id == room.id)
+                .values(last_connected_at=stale)
+            )
+            await store.touch_agent_connected(session, room.id, agent.id)
+            await session.commit()
+        refreshed = await used(room.id, agent.id)
+        assert refreshed is not None and refreshed > first
+
+    async def test_a_touch_in_another_workspace_writes_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        other = f"touch-{uuid.uuid4().hex[:8]}"
+        async with session_factory() as session:
+            session.add(Tenant(id=other, slug=other, name=other))
+            user = User(
+                name="toucher2", email="toucher2@test", role="user", password_hash="x"
+            )
+            session.add(user)
+            await session.flush()
+            agent = await _make_agent(session, user.id)
+            room = await _make_room(session, f"!touch2-{uuid.uuid4().hex[:6]}:test")
+            await RoomStore().add_agents(session, room.id, [agent.id])
+            await session.commit()
+
+        # The same room and agent ids, asked while bound to another workspace.
+        async with tenant_session(session_factory, other) as session:
+            await RoomStore().touch_agent_connected(session, room.id, agent.id)
+            await session.commit()
+
+        async with session_factory() as session:
+            used = await session.scalar(
+                select(room_agents.c.last_connected_at).where(
+                    room_agents.c.room_id == room.id,
+                    room_agents.c.agent_id == agent.id,
+                )
+            )
+        assert used is None

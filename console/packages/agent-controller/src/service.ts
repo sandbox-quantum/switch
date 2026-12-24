@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
+import { systemdEnvironment, systemdExecCommand } from '@switch-console/agent-providers';
 import { ConfigurationError } from './errors';
 import { defaultDataDir } from './paths';
 import { CommandFailure, type CommandRunner } from './secrets';
+import { guardUnitName } from './start-guard';
 
 /**
  * What the installed service runs: `node <cli> run` on one data directory,
@@ -15,6 +17,12 @@ export type ServiceSpec = {
   node: string;
   cli: string;
   dataDir: string;
+  /**
+   * The workspace argument the service names its controller by, with its
+   * data directory: `<server>/<workspace id>`, or null when the controller
+   * knows no workspace and `dataDir` alone names it.
+   */
+  workspace: { dataDir: string; argument: string } | null;
   envFile: string | null;
   sharedHostBundle: string | null;
   /** The releases directory the service runs through (`<releases>/current`), and the controller installs releases into; null when it runs from where it is. */
@@ -52,8 +60,9 @@ function runArguments(spec: ServiceSpec, launchd: boolean): string[] {
     spec.node,
     spec.cli,
     'run',
-    '--data-dir',
-    spec.dataDir,
+    ...(spec.workspace
+      ? ['--data-dir', spec.workspace.dataDir, '--workspace', spec.workspace.argument]
+      : ['--data-dir', spec.dataDir]),
     ...(spec.envFile ? ['--env-file', spec.envFile] : []),
     ...(spec.sharedHostBundle ? ['--shared-host-bundle', spec.sharedHostBundle] : []),
     ...(spec.releasesDir ? ['--releases-dir', spec.releasesDir] : []),
@@ -66,7 +75,6 @@ function runArguments(spec: ServiceSpec, launchd: boolean): string[] {
  * into an update), not on 2 to 6, which would fail the same way again.
  */
 export function systemdUnit(spec: ServiceSpec): string {
-  const quote = (value: string) => `"${value.replace(/(["\\])/g, '\\$1')}"`;
   return [
     '[Unit]',
     'Description=Switch agent controller',
@@ -74,8 +82,8 @@ export function systemdUnit(spec: ServiceSpec): string {
     'Wants=network-online.target',
     '',
     '[Service]',
-    `ExecStart=${runArguments(spec, false).map(quote).join(' ')}`,
-    `Environment=${quote(`PATH=${spec.path}`)}`,
+    `ExecStart=${systemdExecCommand(runArguments(spec, false))}`,
+    `Environment=${systemdEnvironment(`PATH=${spec.path}`)}`,
     'Restart=on-failure',
     'RestartSec=5',
     'RestartPreventExitStatus=2 3 4 5 6',
@@ -147,7 +155,7 @@ export type ServicePaths = {
   logFile: string | null;
 };
 
-function systemdUserDir(env: NodeJS.ProcessEnv, home: string): string {
+export function systemdUserDir(env: NodeJS.ProcessEnv, home: string): string {
   const config = env.XDG_CONFIG_HOME;
   return join(config && isAbsolute(config) ? config : join(home, '.config'), 'systemd', 'user');
 }
@@ -212,7 +220,13 @@ export async function uninstallService(dataDir: string, run: CommandRunner): Pro
     await run('launchctl', ['bootout', `gui/${userInfo().uid}/${identity.label}`], null).catch(
       () => {}
     );
-  else await run('systemctl', ['--user', 'disable', '--now', identity.unit], null).catch(() => {});
+  else {
+    // The start guard first: inside its window it could start the service again.
+    const guard = `${guardUnitName(identity.unit)}.service`;
+    await run('systemctl', ['--user', 'disable', '--now', guard], null).catch(() => {});
+    await rm(join(dirname(paths.file), guard), { force: true });
+    await run('systemctl', ['--user', 'disable', '--now', identity.unit], null).catch(() => {});
+  }
   await rm(paths.file, { force: true });
   if (process.platform === 'linux')
     await run('systemctl', ['--user', 'daemon-reload'], null).catch(() => {});

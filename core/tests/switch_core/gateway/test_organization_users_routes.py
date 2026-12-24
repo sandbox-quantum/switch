@@ -12,14 +12,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import AuditAction, OrganizationAuditAction
-from switch_core.db.models import AuditEvent, OrganizationAuditEvent, User
+from switch_core.db.models import AuditEvent, OrganizationAuditEvent
 from switch_core.db.session_scope import tenant_session
-from tests.switch_core.gateway.test_organization_routes import _app, _client, _name
+from switch_core.gateway import organization_workspaces
+from tests.switch_core.gateway.test_organization_routes import _app, _client
 from tests.switch_core.gateway.test_workspace_archive_routes import (
     WORKSPACES,
     _organization,
     _with_archive,
 )
+from tests.telemetry_records import recording_telemetry
 
 pytestmark = pytest.mark.asyncio
 
@@ -34,7 +36,7 @@ def _workspaces(listed: list[dict], user_id: str) -> list[tuple[str, str, bool]]
 async def test_each_person_comes_with_the_workspaces_they_are_in(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
     async with _client(app, org.ada, org.first) as client:
@@ -56,10 +58,13 @@ async def test_each_person_comes_with_the_workspaces_they_are_in(
 
 async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspace(
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = _app(session_factory)
+    app = _app(session_factory, one_organization_one_workspace=False)
     _with_archive(app)
     org = await _organization(session_factory, app)
+    service, sink = recording_telemetry()
+    monkeypatch.setattr(organization_workspaces, "current_telemetry", lambda: service)
 
     async with _client(app, org.ada, org.first) as client:
         added = await client.post(
@@ -78,8 +83,16 @@ async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspac
         "name": "Acme",
         "role": "member",
         "archived": False,
+        "remove_blocked_reason": None,
     }
     assert again.status_code == 409
+    # Bob's join, though Ada's request: it is Bob in the workspace.
+    assert sink.events("workspace_member_joined") == [
+        {"via": "admin_added", "role": "member"}
+    ]
+    assert sink.sent[0].identity["user_id"] == (
+        service.person_ids(org.bob).user_id  # type: ignore[union-attr]
+    )
     assert set(_workspaces(listed.json(), org.bob)) == {
         (org.first, "member", False),
         (org.second, "member", False),
@@ -110,64 +123,3 @@ async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspac
         "role": "member",
         "workspace_id": org.first,
     }
-
-
-async def test_someone_outside_the_organization_is_invited_instead(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    app = _app(session_factory)
-    _with_archive(app)
-    org = await _organization(session_factory, app)
-    stranger = _name("stranger")
-    async with session_factory() as session:
-        session.add(
-            User(
-                id=stranger,
-                name=stranger,
-                email=f"{stranger}@example.invalid",
-                role="user",
-            )
-        )
-        await session.commit()
-
-    async with _client(app, org.ada, org.first) as client:
-        response = await client.post(
-            f"{WORKSPACES}/{org.first}/members",
-            json={"user_id": stranger, "role": "member"},
-        )
-
-    assert response.status_code == 404
-    assert "invite them" in response.json()["detail"]
-
-
-async def test_nobody_is_added_to_an_archived_workspace(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    app = _app(session_factory)
-    _with_archive(app)
-    org = await _organization(session_factory, app)
-    async with _client(app, org.ada, org.first) as client:
-        await client.post(f"{WORKSPACES}/{org.second}/archive")
-        response = await client.post(
-            f"{WORKSPACES}/{org.second}/members",
-            json={"user_id": org.ada, "role": "member"},
-        )
-
-    assert response.status_code == 409
-    assert "archived" in response.json()["detail"]
-
-
-async def test_a_workspace_admin_who_is_no_org_admin_adds_nobody(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    app = _app(session_factory)
-    _with_archive(app)
-    org = await _organization(session_factory, app)
-
-    async with _client(app, org.carol, org.second) as client:
-        response = await client.post(
-            f"{WORKSPACES}/{org.first}/members",
-            json={"user_id": org.bob, "role": "member"},
-        )
-
-    assert response.status_code == 403

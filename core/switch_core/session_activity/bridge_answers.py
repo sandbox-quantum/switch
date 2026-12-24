@@ -1,7 +1,9 @@
 """Answers to request cards, given on a platform, recorded against the request.
 
 The inbound half of `bridge_publisher`. A press carries the card's token and
-the option; a typed answer names the card by its handle (`A3 yes`, `A3 q1=2
+the option, or, on a platform whose vote cannot carry a token (a Zulip poll,
+which is the card's own post), the positions voted for, and the card is found
+by its post; a typed answer names the card by its handle (`A3 yes`, `A3 q1=2
 q2=use staging`), or is a bare "yes" / "no" as the first reply to an approval
 card, or is one option of a single-question card, word for word or by number,
 replied in that card's thread. Either resolves to one `approval_request_posts` row, and from there to
@@ -18,6 +20,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,6 +28,7 @@ from switch_core.bridges.collaboration.models import InboundInteraction, Inbound
 from switch_core.bridges.collaboration.session.form import (
     Unanswerable,
     posted_form,
+    resolve_picked_positions,
     resolve_plain_reply,
     resolve_pressed_option,
     resolve_pressed_position,
@@ -33,6 +37,7 @@ from switch_core.bridges.collaboration.session.form import (
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
 from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
     parse_answer_action,
     parse_answer_position,
 )
@@ -77,6 +82,55 @@ class Answered:
     handle: str
 
 
+def _picked(form: dict[str, Any], picked: list[str]) -> RequestResult | Unanswerable:
+    """The answer a list of ticked positions comes to.
+
+    Read as strictly as a single position is: ASCII digits and nothing else,
+    because what arrives is whatever the platform handed back.
+    """
+    if not all(value.isascii() and value.isdecimal() for value in picked):
+        return Unanswerable("that list named something the card did not offer")
+    return resolve_picked_positions(form, [int(value) for value in picked])
+
+
+def _voted_on(interaction: InboundInteraction) -> str | None:
+    """The post a vote with no token was cast on, where the card is that post
+    (a Zulip poll): the picks control, with positions and no token. None for
+    every other press, which names its card by its token."""
+    if (
+        interaction.action_id != PICKS_ACTION
+        or interaction.value
+        or not interaction.picked
+    ):
+        return None
+    return interaction.message_ref
+
+
+def _takes_several(form: dict[str, Any]) -> bool:
+    """Whether the card asks one question that takes as many options as
+    apply, the one card a list of ticks answers (`resolve_picked_positions`)."""
+    questions = form.get("questions") if form.get("kind") == "questions" else None
+    return (
+        isinstance(questions, list)
+        and len(questions) == 1
+        and isinstance(questions[0], dict)
+        and bool(questions[0].get("multiSelect"))
+    )
+
+
+def _voted(form: dict[str, Any], picked: list[str]) -> RequestResult | Unanswerable:
+    """The answer a vote on the card's own post comes to: on a card that
+    takes one option, a single position, as a press on it would be; on one
+    that takes several, the positions ticked (`_picked`). Several positions on
+    a card that takes one are refused there."""
+    if len(picked) != 1 or _takes_several(form):
+        return _picked(form, picked)
+    [value] = picked
+    if not (value.isascii() and value.isdecimal()):
+        return Unanswerable("that vote named something the card did not offer")
+    return resolve_pressed_position(form, int(value))
+
+
 class ApprovalAnswers:
     def __init__(
         self,
@@ -99,15 +153,22 @@ class ApprovalAnswers:
     async def for_press(
         self, interaction: InboundInteraction
     ) -> Answered | Refused | None:
+        picks = interaction.action_id == PICKS_ACTION
         pressed: str | int | None = parse_answer_action(interaction.action_id)
         if pressed is None:
             pressed = parse_answer_position(interaction.action_id)
-        if pressed is None:
+        if pressed is None and not picks:
             return None
+        voted_on = _voted_on(interaction)
         async with tenant_session(self._sessions, require_tenant_id()) as db:
-            post = await self._posts.get_by_token(
-                db, self._bridge_id, interaction.value
-            )
+            if voted_on is not None:
+                post = await self._posts.get_by_post(
+                    db, self._bridge_id, interaction.channel_id, voted_on
+                )
+            else:
+                post = await self._posts.get_by_token(
+                    db, self._bridge_id, interaction.value
+                )
             if post is None:
                 return None
             row = await self._request_of(db, post)
@@ -129,11 +190,15 @@ class ApprovalAnswers:
         if row is None:
             return _gone(post)
         form = posted_form(approval_request(row, None))
-        answer = (
-            resolve_pressed_option(form, pressed)
-            if isinstance(pressed, str)
-            else resolve_pressed_position(form, pressed)
-        )
+        answer: RequestResult | Unanswerable
+        if isinstance(pressed, str):
+            answer = resolve_pressed_option(form, pressed)
+        elif pressed is not None:
+            answer = resolve_pressed_position(form, pressed)
+        elif voted_on is not None:
+            answer = _voted(form, interaction.picked)
+        else:
+            answer = _picked(form, interaction.picked)
         return await self._answer(interaction, post, answer)
 
     async def for_text(self, message: InboundMessage) -> Answered | Refused | None:
@@ -304,10 +369,14 @@ def _card_thread(post: ApprovalRequestPost) -> str | None:
 
 
 def _waiting(handle: str) -> str:
+    """Points at the card rather than saying how to answer it. Only the card
+    knows whether it was drawn with buttons, which typed form fits its
+    questions and where a reply has to go on this platform, and it says so in
+    its own footer; a notice that guesses gets one of them wrong somewhere, and
+    one delivered by direct message invites a reply where no answer lands."""
     return (
         f"The agent is waiting for an answer to {handle} and will read your "
-        f"message once it is answered. Press a button on {handle}, reply "
-        f"`{handle} 1`, or reply in its thread with one of its options."
+        f"message once it is answered. Answer {handle} first; its card shows how."
     )
 
 

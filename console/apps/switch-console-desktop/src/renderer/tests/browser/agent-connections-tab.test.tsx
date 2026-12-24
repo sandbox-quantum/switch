@@ -25,6 +25,8 @@ vi.mock('@renderer/lib/ipc', () => ({
 }));
 
 import { AgentConnectionsTab } from '@renderer/features/managed-agents/agent-connections-tab';
+import { modalStore } from '@renderer/lib/modal/modal-store';
+import { appState } from '@renderer/lib/stores/app-state';
 
 const GITHUB = {
   status: 'connected' as const,
@@ -48,19 +50,29 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     name: slug[0].toUpperCase() + slug.slice(1),
     category: 'Tools',
     description: `What ${slug} is.`,
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
     status: 'connected',
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
     key: null,
     external_identity: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     read_only_reason: null,
     sign_in_choices: null,
     paste: [],
@@ -71,6 +83,7 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     choices: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -97,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  sessionStorage.clear();
   if (root) await act(async () => root!.unmount());
   container?.remove();
   container = null;
@@ -157,6 +171,62 @@ it('offers to change a GitHub grant nothing stops', async () => {
   await vi.waitFor(() => expect(button(drawer, 'Change')).toBeDefined());
   await act(async () => button(drawer, 'Change')!.click());
   expect(drawer.textContent).toContain('Change which repositories helper reaches');
+});
+
+it('marks a GitHub grant short of its repositories, and offers to fix it', async () => {
+  const short: ServiceGrant = {
+    ...GITHUB_GRANT,
+    resources: { installation_id: 7, repository_ids: [70, 72] },
+    reach: {
+      state: 'partial',
+      checked_at: '2026-12-01T09:00:00Z',
+      repositories: [
+        { id: 70, name: 'example-org/project', state: 'ok', reason: null, fix_url: null },
+        {
+          id: 72,
+          name: 'example-org/gone',
+          state: 'missing',
+          reason: 'not_in_installation',
+          fix_url: null,
+        },
+      ],
+    },
+  };
+  const el = await render([github({})], [short]);
+  await vi.waitFor(() => expect(card(el, 'GitHub')!.textContent).toContain('Partial access'));
+  const drawer = await openDrawer(el, 'GitHub');
+  expect(drawer.textContent).toContain('It reaches 1 of its 2 repositories.');
+  expect(drawer.textContent).not.toContain('web dashboard');
+  expect(button(drawer, 'Fix access')).toBeDefined();
+});
+
+it('says on the grant what its agent goes without, who adds it and where', async () => {
+  const withheld: ServiceGrant = {
+    ...GITHUB_GRANT,
+    withheld_permissions: [
+      {
+        permission: 'issues',
+        level: 'write',
+        given: null,
+        missing_from: 'installation',
+        account: 'example-org',
+        url: 'https://github.com/organizations/example-org/settings/installations/7',
+      },
+    ],
+  };
+  const el = await render([github({})], [withheld]);
+  const drawer = await openDrawer(el, 'GitHub');
+  await vi.waitFor(() =>
+    expect(drawer.textContent).toContain(
+      "No Issues for now: example-org hasn't accepted it for the Switch GitHub App yet."
+    )
+  );
+  const link = Array.from(drawer.querySelectorAll<HTMLAnchorElement>('a')).find(
+    (anchor) => anchor.textContent === 'Review on GitHub'
+  );
+  expect(link?.href).toBe('https://github.com/organizations/example-org/settings/installations/7');
+  // Not something to fix here: the card keeps its usual badge.
+  expect(card(el, 'GitHub')!.textContent).not.toContain('Partial access');
 });
 
 it('says why a GitHub the workspace switched off does nothing, as its card does, and offers only Remove', async () => {
@@ -231,4 +301,78 @@ it('says once why an on/off service does nothing, and can still turn it off', as
       service: 'example',
     })
   );
+});
+
+it('opens a not-connected service from its chip, and back on the tab opens its drawer once connected', async () => {
+  const navigate = vi.spyOn(appState.navigation, 'navigate').mockImplementation(() => {});
+  const linear = entry('linear', { status: 'not_connected' });
+  const el = await render([github({}), linear], [GITHUB_GRANT]);
+  await vi.waitFor(() => expect(el.querySelector('ul[aria-label="Not connected"]')).not.toBeNull());
+  const chips = el.querySelector('ul[aria-label="Not connected"]')!;
+  expect(el.textContent).toContain(
+    'Not connected yet. Connect it in Connectors to turn it on here.'
+  );
+  await act(async () => button(chips, 'Linear')!.click());
+  expect(navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'linear',
+    back: { label: 'helper', view: appState.navigation.currentViewId },
+  });
+  navigate.mockRestore();
+
+  await act(async () => root!.unmount());
+  container!.remove();
+  const back = await render([github({}), { ...linear, status: 'connected' }], [GITHUB_GRANT]);
+  await vi.waitFor(() =>
+    expect(back.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Linear')
+  );
+  expect(back.querySelector('ul[aria-label="Not connected"]')).toBeNull();
+});
+
+it('says a connection made at Read holds the agent to Read, and opens its page to change it', async () => {
+  const navigate = vi.spyOn(appState.navigation, 'navigate').mockImplementation(() => {});
+  const setModal = vi.spyOn(modalStore, 'setModal').mockImplementation(() => {});
+  const docs = entry('docs', { consent: 'read', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+
+  expect(drawer.textContent).toContain('Your Docs connection allows only Read.');
+  // Raising the connection reaches every agent with it on, so it is not offered from one agent's tab.
+  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
+  await act(async () => button(drawer, 'Change it on the Docs page')!.click());
+  expect(setModal).not.toHaveBeenCalled();
+  expect(navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'docs',
+    back: { label: 'helper', view: appState.navigation.currentViewId },
+  });
+  navigate.mockRestore();
+  setModal.mockRestore();
+});
+
+it('says nothing of the level where the connection already allows writing', async () => {
+  const docs = entry('docs', { consent: 'write', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+  expect(drawer.textContent).not.toContain('allows only Read');
+});
+
+it('says nothing of the level on a connection others replace', async () => {
+  const docs = entry('docs', {
+    consent: 'read',
+    connect_levels: ['read', 'write'],
+    replaced_by: ['docs-2'],
+  });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+  expect(drawer.textContent).not.toContain('allows only Read');
 });

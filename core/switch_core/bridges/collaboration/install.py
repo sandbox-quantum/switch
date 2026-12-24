@@ -56,10 +56,6 @@ def oauth_callback_path(platform: str) -> str:
     return f"{PUBLIC_PATH_PREFIX}/{platform}/oauth/callback"
 
 
-def oauth_confirm_path(platform: str) -> str:
-    return f"{PUBLIC_PATH_PREFIX}/{platform}/oauth/confirm"
-
-
 def events_path(platform: str) -> str:
     return f"{PUBLIC_PATH_PREFIX}/{platform}/events"
 
@@ -291,11 +287,10 @@ ClaimRefusal = Literal[
 class ClaimProposal:
     """What a claim would connect its chat to, for the chat's admins to check.
 
-    The claim-based counterpart of OAuth's confirmation page. A link can be
-    forwarded to anyone, so whoever used it may not be whoever asked for it,
-    and nothing is connected until an admin of the chat has seen which Switch
-    organisation it is for and chosen Connect. `requested_by` is a name, not
-    the email the page shows: everyone in the chat sees this.
+    A link can be forwarded to anyone, so whoever used it may not be whoever
+    asked for it, and nothing is connected until an admin of the chat has seen
+    which Switch organisation it is for and chosen Connect. `requested_by` is a
+    name, not an email: everyone in the chat sees this.
     """
 
     organisation: str

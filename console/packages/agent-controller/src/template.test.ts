@@ -2,6 +2,7 @@ import { controllerConnectionId, sharedConfigSchema } from '@switch-console/agen
 import { sessionLaunchConfig } from '@switch-console/plugins/agents';
 import { SWITCH_SKILL_CONTEXT, SWITCH_SKILL_FILE } from '@switch-console/plugins/switch-skill';
 import { describe, expect, it } from 'vitest';
+import { modelLoginOf } from './reconcile';
 import { PROVIDERS } from './schemas';
 import {
   advancedConfigDefinitionProblem,
@@ -19,12 +20,116 @@ const definition = {
 };
 
 describe('buildWatcherTemplate', () => {
+  it.each(PROVIDERS)(
+    "carries a %s agent's definition for each room where it has settings of its own",
+    (provider) => {
+      const template = buildWatcherTemplate({
+        agentId: 'agent-1',
+        provider,
+        definition: {
+          ...definition,
+          model: 'fable',
+          room_settings: {
+            'room-1': { model: 'opus', instructions: 'Review security changes carefully.' },
+          },
+        },
+        cwd: '/work/scout',
+        credentialsPath: '/data/agents/agent-1/credentials.json',
+        binaryPath: `/usr/bin/${provider}`,
+      });
+      expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+      const room = template.rooms?.['room-1'];
+      expect(room?.model?.id).not.toBe(template.start.input.model?.id);
+      expect(room?.instructions).toContain('Review pull requests.');
+      expect(room?.instructions).toContain('Review security changes carefully.');
+    }
+  );
+
+  it('attaches the local-app MCP servers Console published for this machine', () => {
+    const spec = {
+      transport: 'http' as const,
+      url: 'http://127.0.0.1:1234/mcp',
+      headers: { Authorization: 'Bearer token' },
+    };
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+      localAppMcp: {
+        mcpServers: { switch_blender: spec, switch_blender_guarded: spec },
+        connectorMcpServers: ['switch_blender_guarded'],
+      },
+    });
+    expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+    expect(template.start.input.mcpServers).toEqual({
+      switch_blender: spec,
+      switch_blender_guarded: spec,
+    });
+    expect(template.start.input.connectorMcpServers).toEqual(['switch_blender_guarded']);
+  });
+
+  it('carries the context size to compact early at, for the agent and for a room of its own, to the host and not the provider', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition: {
+        ...definition,
+        advanced_config: { effort: 'high', compactAtTokens: 150000 },
+        room_settings: {
+          'room-1': { advanced_config: { compactAtTokens: 90000 } },
+          'room-2': { instructions: 'Be brief.' },
+        },
+      },
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+    expect(template.compactAtTokens).toBe(150000);
+    expect(template.rooms?.['room-1']?.compactAtTokens).toBe(90000);
+    expect(template.rooms?.['room-2']?.compactAtTokens).toBe(150000);
+    expect(JSON.stringify(template.start.input.agentDefinition)).not.toContain('compactAtTokens');
+    expect(
+      advancedConfigDefinitionProblem('claude', {
+        ...definition,
+        advanced_config: { compactAtTokens: 150000 },
+      })
+    ).toBeNull();
+  });
+
+  it('leaves compaction to the provider when the agent sets no size to compact early at', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(template).not.toHaveProperty('compactAtTokens');
+  });
+
+  it('carries no room definitions for an agent with no settings of its own in any room', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(template).not.toHaveProperty('rooms');
+  });
+
   it.each([
     ['claude', 'steer'],
     ['codex', 'steer'],
     ['opencode', 'steer'],
     ['cursor', 'queue'],
-    ['antigravity', 'queue'],
+    ['antigravity', 'steer'],
   ] as const)('advertises what %s does with a message sent mid-turn', (provider, input) => {
     const template = buildWatcherTemplate({
       agentId: 'agent-1',
@@ -35,6 +140,18 @@ describe('buildWatcherTemplate', () => {
       binaryPath: `/usr/bin/${provider}`,
     });
     expect(template.session.capabilities.input).toBe(input);
+  });
+
+  it('advertises queueing for an Antigravity agent on the retired antigravity-acp runtime', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'antigravity',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/home/u/.local/bin/antigravity-acp',
+    });
+    expect(template.session.capabilities.input).toBe('queue');
   });
 
   it.each(PROVIDERS)('builds a configuration the shared host accepts for %s', (provider) => {
@@ -66,11 +183,10 @@ describe('buildWatcherTemplate', () => {
     expect(template.execution).toMatchObject({
       credentialsPath: '/data/agents/agent-1/credentials.json',
       binaryPath: `/usr/bin/${provider}`,
-      codexConfig:
-        provider === 'codex'
-          ? 'sandbox_mode = "workspace-write"\ndeveloper_instructions = "Review pull requests."\n'
-          : '',
+      codexConfig: provider === 'codex' ? 'developer_instructions = "Review pull requests."\n' : '',
     });
+    if (provider === 'codex') expect(template.execution!.defaultCodexSandbox).toBe(true);
+    else expect(template.execution).not.toHaveProperty('defaultCodexSandbox');
     expect(template.execution!.inheritEnv).toEqual(
       expect.arrayContaining(['PATH', 'HOME', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'])
     );
@@ -106,7 +222,7 @@ describe('buildWatcherTemplate', () => {
   });
 
   it.each(PROVIDERS)(
-    'runs %s in auto mode, which bypass wins over, keeping Codex in its workspace sandbox',
+    'runs %s in auto mode, which bypass wins over, leaving Codex’s sandbox to its host',
     (provider) => {
       const build = (auto_approve: boolean) =>
         buildWatcherTemplate({
@@ -122,10 +238,11 @@ describe('buildWatcherTemplate', () => {
       expect(auto.start.input.runtimeMode).toBe('auto');
       expect(build(true).start.input.runtimeMode).toBe('full-access');
       if (provider === 'codex') {
-        expect(auto.execution!.codexConfig).toMatch(/^sandbox_mode = "workspace-write"\n/);
-        expect(build(true).execution!.codexConfig).toMatch(
-          /^sandbox_mode = "danger-full-access"\n/
-        );
+        // The default is applied on the host, under any sandbox_mode its own
+        // Codex configuration names (`prepareCodexSessionHome`).
+        expect(auto.execution!.codexConfig).not.toContain('sandbox_mode');
+        expect(build(true).execution!.codexConfig).not.toContain('sandbox_mode');
+        expect(build(true).execution!.defaultCodexSandbox).toBe(true);
       }
     }
   );
@@ -159,9 +276,7 @@ describe('buildWatcherTemplate', () => {
       ...advanced,
     });
     expect(template.start.input.model).toEqual({ id: 'gpt-5.5', options: { effort: 'high' } });
-    expect(template.execution!.codexConfig).toBe(
-      `sandbox_mode = "workspace-write"\n${console.codexConfig}`
-    );
+    expect(template.execution!.codexConfig).toBe(console.codexConfig);
     expect(template.execution!.codexConfig).toContain('model_verbosity = "low"');
     expect(template.execution!.codexConfig).toContain('web_search = "live"');
     expect(template.start.input).not.toHaveProperty('agentDefinition');
@@ -270,6 +385,23 @@ describe('advancedConfigDefinitionProblem', () => {
         advanced_config: { effort: 'high' },
       })
     ).toMatch(/'effort'/);
+  });
+
+  it('takes the box model login an agent picks, which no session applies', () => {
+    expect(
+      advancedConfigDefinitionProblem('goose', {
+        ...definition,
+        advanced_config: { modelLogin: 'groq' },
+      })
+    ).toBeNull();
+    expect(
+      advancedConfigDefinitionProblem('claude', {
+        ...definition,
+        advanced_config: { modelLogin: 'amazon-bedrock' },
+      })
+    ).toBeNull();
+    expect(modelLoginOf({ advanced_config: { modelLogin: 'groq' } })).toBe('groq');
+    expect(modelLoginOf({ advanced_config: {} })).toBeUndefined();
   });
 
   it('accepts an empty configuration for a provider that applies no settings', () => {

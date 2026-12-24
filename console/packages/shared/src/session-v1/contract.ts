@@ -51,6 +51,29 @@ export type Item = {
    * turn of its own. Absent for a message that started a turn straight away.
    */
   delivery?: 'steered' | 'queued';
+  /**
+   * For a tool call: what it is for, in the agent's own words, where the
+   * agent said ("Run the unit tests"). Absent where it did not.
+   */
+  description?: string;
+  /**
+   * For a tool call: the raw name of the tool the agent called ("Bash",
+   * "mcp__switch__post_message"). Absent where the provider does not say.
+   */
+  tool?: string;
+  /**
+   * For a Switch posting tool call: the target `room_id` passed by the agent
+   * (empty string: a failed cross-room call to a room the agent isn't in).
+   * Absent for in-room posts and every other tool call.
+   */
+  targetRoomId?: string;
+};
+/** Work the agent left running in the background: a subagent, a shell command. */
+export type BackgroundTask = {
+  taskId: Id;
+  /** What it is doing, in the agent's own words. */
+  description: string;
+  kind: 'subagent' | 'shell' | 'other';
 };
 export type ApprovalOption = {
   optionId: Id;
@@ -80,6 +103,14 @@ export type Request = {
 export type SessionModel = { id: string; options: Record<string, string> };
 /** How full the provider's context window was when last measured; `windowTokens` null when the provider does not say. */
 export type SessionContext = { usedTokens: number; windowTokens: number | null; updatedAt: string };
+/** How full the context was as a turn ended. */
+export type TurnContext = { usedTokens: number; windowTokens: number | null };
+/** A compaction the provider made during a turn; sizes null where it does not say. */
+export type TurnCompaction = {
+  trigger: 'auto' | 'manual' | 'early';
+  tokensBefore: number | null;
+  tokensAfter: number | null;
+};
 export type ModelChoice = {
   id: string;
   label: string;
@@ -109,6 +140,20 @@ export type HostBody =
       turnId: Id;
       status: 'queued' | 'running' | 'completed' | 'interrupted' | 'error';
       commandId: Id | null;
+      /**
+       * Tokens the agent has written so far in this turn, where the provider
+       * counts them as they stream. Absent where it does not.
+       */
+      outputTokens?: number;
+      /**
+       * The work the agent has running in the background, as it stands now: on
+       * the running turn, or on the turn that started it once that turn ended.
+       */
+      background?: BackgroundTask[];
+      /** On an ended turn, where the provider said. */
+      context?: TurnContext | null;
+      /** On an ended turn: the compactions the provider made during it. */
+      compactions?: TurnCompaction[];
     }
   | { type: 'item.upsert'; item: Item }
   | { type: 'request.opened'; request: Request }

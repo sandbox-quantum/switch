@@ -1,4 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
+import { Copy } from "lucide-react";
 import {
   Alert,
   Button,
@@ -15,12 +15,8 @@ import {
   TextField,
 } from "@mui/material";
 import { useCallback, useState } from "react";
-import {
-  type KnownAgentType,
-  type RegisterResult,
-  registerKnownAgent,
-  registerOtherAgent,
-} from "../../data/api";
+import type { KnownAgentType, AgentRegistered } from "@switch-console/switch-client/contracts/agents";
+import { agentDirectory } from "../../data/clients";
 import { useKnownAgentTypes } from "../../data/hooks";
 import { extractDefaults, renderOptionFields } from "./optionFields";
 
@@ -56,7 +52,7 @@ export default function RegisterAgentDialog({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [agentResult, setAgentResult] = useState<RegisterResult | null>(null);
+  const [agentResult, setAgentResult] = useState<AgentRegistered | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
   const hasResult = agentResult !== null;
@@ -104,13 +100,13 @@ export default function RegisterAgentDialog({
     try {
       const res =
         selectedKind === "known"
-          ? await registerKnownAgent(
+          ? await agentDirectory.registerKnown(
               selectedKey,
               name,
               description,
               knownAgentOptions,
             )
-          : await registerOtherAgent(name, description);
+          : await agentDirectory.registerOther(name, description);
       setAgentResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add the agent.");
@@ -152,7 +148,7 @@ export default function RegisterAgentDialog({
   const copyAdornment = (value: string, label: string) => (
     <InputAdornment position="end">
       <IconButton onClick={() => handleCopy(value, label)} size="small" aria-label={`Copy ${label}`}>
-        <ContentCopy fontSize="small" />
+        <Copy size={18} />
       </IconButton>
     </InputAdornment>
   );

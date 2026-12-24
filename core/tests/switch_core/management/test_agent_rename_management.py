@@ -24,7 +24,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.models import TENANT_ZERO_ID, Agent, AgentDefinition
-from switch_core.management.service import _inside_workspaces
+from switch_core.management.schemas import DefinitionV1
+from switch_core.management.service import (
+    _inside_workspaces,
+    default_directory,
+    with_directory,
+)
+from tests.switch_core.bridges.agent.protocol.test_rename_agent import (
+    _Bridges,
+    _FakeAdapter,
+    _FakeBridge,
+)
 from tests.switch_core.management.harness import (
     WORKSPACES_DIR,
     Harness,
@@ -121,28 +131,6 @@ class TestTheToolRenames:
         assert "can manage agents" in response.json()["detail"]
         assert (await _agent(harness, target_id)).name == "notes-taker"
 
-    async def test_without_the_capability_other_fields_still_change(
-        self, harness: Harness, client: httpx.AsyncClient
-    ) -> None:
-        owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
-            harness, owner, "helper", can_manage_agents=False
-        )
-        target_id, _ = await _agent_with_key(
-            harness, owner, "notes-taker", can_manage_agents=False
-        )
-
-        response = await _call(
-            client,
-            helper_id,
-            "update_agent_detail",
-            bearer(key),
-            {"agent_id": target_id, "description": "Takes the notes"},
-        )
-
-        assert response.status_code == 200, response.text
-        assert (await _agent(harness, target_id)).description == "Takes the notes"
-
     async def test_a_name_and_display_name_change_together(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
@@ -203,6 +191,40 @@ class TestTheToolRenames:
         result = response.json()["result"]
         assert (result["name"], result["display_name"]) == ("meeting-scribe", "Scribe")
         assert result["renamed"]["old_name"] == "notes-taker"
+
+    async def test_a_display_name_a_messaging_app_refuses_changes_nothing(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        """Without a new name too, the display name is still checked with the
+        platforms before anything is written."""
+        harness.protocol.collab_lifecycle = _Bridges(  # type: ignore[assignment]
+            [_FakeBridge(_FakeAdapter(conflict="Zulip already has 'Scribe'"))]
+        )
+        owner = await add_member(harness.session_factory, "ada")
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        target_id, _ = await _agent_with_key(
+            harness, owner, "notes-taker", can_manage_agents=False
+        )
+
+        response = await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {
+                "agent_id": target_id,
+                "display_name": "Scribe",
+                "description": "Takes notes",
+            },
+        )
+
+        assert response.status_code == 400, response.text
+        assert "'Scribe'" in response.json()["detail"]
+        agent = await _agent(harness, target_id)
+        assert agent.display_name is None
+        assert agent.description != "Takes notes"
 
     async def test_the_same_name_reports_no_rename(
         self, harness: Harness, client: httpx.AsyncClient
@@ -448,3 +470,45 @@ class TestAMoveAfterARename:
     def test_a_machine_that_never_said_where_is_not_matched(self) -> None:
         unknown = SimpleNamespace(status=None, platform=None)
         assert not _inside_workspaces(unknown, "/anywhere/notes-taker")
+
+    def test_default_directory_joins_safe_agent_names(self) -> None:
+        laptop = self._controller("/Users/ada/.switch/workspaces")
+        pc = self._controller("C:\\Users\\ada\\workspaces", os_name="windows")
+        assert (
+            default_directory(laptop, "notes-taker")
+            == "/Users/ada/.switch/workspaces/notes-taker"
+        )
+        assert (
+            default_directory(pc, "notes-taker")
+            == "C:\\Users\\ada\\workspaces\\notes-taker"
+        )
+        assert default_directory(None, "notes-taker") is None
+
+    @pytest.mark.parametrize(
+        "unsafe_name",
+        [
+            "../../etc",
+            "..\\..\\Windows",
+            "/root/.ssh",
+            "/etc",
+            "C:\\Windows\\System32",
+            "..",
+            ".",
+            ".ssh",
+            "a..b",
+            "sub/dir",
+            "sub\\dir",
+            "bad\x00name",
+            "",
+        ],
+    )
+    def test_default_directory_refuses_path_traversal_and_absolute_names(
+        self, unsafe_name: str
+    ) -> None:
+        laptop = self._controller("/Users/ada/.switch/workspaces")
+        pc = self._controller("C:\\Users\\ada\\workspaces", os_name="windows")
+        for ctrl in (laptop, pc, None):
+            with pytest.raises(ValueError, match="Invalid agent name"):
+                default_directory(ctrl, unsafe_name)
+            with pytest.raises(ValueError, match="Invalid agent name"):
+                with_directory(DefinitionV1(provider="claude"), ctrl, unsafe_name)
