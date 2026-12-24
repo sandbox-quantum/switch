@@ -208,6 +208,18 @@ export function inProcessSupervision(
   };
 }
 
+/**
+ * The state root's saved config names another session, agent, provider or
+ * working directory than the one asked for: it is never started over it. The
+ * caller replaces the saved identity (removes `config.json`) to start afresh.
+ */
+export class SessionIdentityChangedError extends Error {
+  constructor() {
+    super('The saved SDK host identity or working directory differs from the requested session.');
+    this.name = 'SessionIdentityChangedError';
+  }
+}
+
 export async function ensureSharedProcess(input: LaunchInput): Promise<{ created: boolean }> {
   return withOwnershipLock(join(input.root, 'launch'), () => launch(input));
 }
@@ -287,9 +299,7 @@ async function commitLaunch(
     saved.start.provider !== input.config.start.provider ||
     saved.start.input.cwd !== input.config.start.input.cwd
   )
-    throw new Error(
-      'The saved SDK host identity or working directory differs from the requested session.'
-    );
+    throw new SessionIdentityChangedError();
   if (input.restart) await input.supervision.stop(input.root);
   // Every connection here is derived from the agent rather than minted for the
   // run, so the caller's wins: an agent whose identity was re-resolved gets a

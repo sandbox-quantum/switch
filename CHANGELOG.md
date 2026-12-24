@@ -11351,6 +11351,12 @@ tags; see RELEASING.md.
   starts or wakes an agent host.
 
 #### Fixed
+- **A Switch Cloud agent starts after its provider is changed.** Switching an
+  agent from one provider to another (Codex to Claude Code, say) left its saved
+  host configuration naming the old one, and the agent never started again:
+  "The launcher did not start the agent host (failed)". The launcher now
+  replaces that configuration itself. A launch the launcher can't do now says
+  why on the agent's page, rather than a bare "failed".
 - **A Vertex AI login Google stopped accepting reads as a refused sign-in on
   a box.** When Google refuses the gateway's token exchange (a revoked key or
   sign-in), or OpenAI the renewal of a ChatGPT sign-in, the gateway answers

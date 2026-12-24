@@ -224,6 +224,25 @@ describe('LauncherRunner', () => {
     expect(tickets.take(AGENT, launch.ticket)).toEqual({ ok: false, reason: 'expired' });
   });
 
+  it('asks for reasons only from a launcher that named launch-reasons, and says the reason it gives', async () => {
+    const plain = setup(() => ({ ok: false, code: 'failed' }));
+    await expect(plain.runner.launch(AGENT, template(), options)).rejects.toThrow(
+      'The launcher did not start the agent host (failed): The launcher gave no reason'
+    );
+    expect(plain.orders[0]).not.toHaveProperty('reasons');
+    expect(launcherOrderSchema.safeParse({ ...plain.orders[0], id: 1 }).success).toBe(true);
+
+    const told = setup(
+      () => ({ ok: false, code: 'host_identity_changed' }),
+      new Set(['launch-reasons'])
+    );
+    await expect(told.runner.launch(AGENT, template(), options)).rejects.toThrow(
+      'The launcher did not start the agent host (host_identity_changed): The agent’s saved configuration names another session, agent, provider or working directory'
+    );
+    expect(told.orders[0]).toMatchObject({ reasons: true });
+    expect(launcherOrderSchema.safeParse({ ...told.orders[0], id: 1 }).success).toBe(true);
+  });
+
   it('stopping ends any unspent ticket', async () => {
     const { runner, orders, tickets } = setup();
     await runner.launch(AGENT, template(), options);
