@@ -220,7 +220,14 @@ class TestDeclaration:
     async def test_the_gateway_lists_it(self) -> None:
         service = _service(MagicMock())
         service.register_adapter("webhook", WebhookAdapter, WebhookConnectionConfig)
-        listed = {t.key: t for t in await list_bridge_types(service, MagicMock())}
+        listed = {
+            t.key: t
+            for t in await list_bridge_types(
+                collab_lifecycle=service,
+                config=MagicMock(),
+                _user=MagicMock(),
+            )
+        }
         assert listed["webhook"].receives_webhooks is True
         assert listed["webhook"].channel_creation_supported is False
         assert set(listed["webhook"].config_schema["required"]) == {
@@ -687,7 +694,9 @@ class TestVerifyCredentials:
     ) -> None:
         receiver_at(receiver)
 
-        await WebhookAdapter.verify_credentials(_config().model_dump())
+        await WebhookAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
         assert receiver.requests[0].headers["x-switch-event"] == "health.check"
         assert receiver.events()[0]["event"] == "health.check"
@@ -696,41 +705,25 @@ class TestVerifyCredentials:
         self,
         receiver: _Receiver,
         receiver_at: Callable[[_Receiver], list[tuple[OutboundPolicy, dict[str, Any]]]],
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv(
-            "OUTBOUND_ALLOWED_PRIVATE_HOSTS", "chat.internal,10.1.0.0/16"
-        )
+        policy = OutboundPolicy.parse("chat.internal,10.1.0.0/16")
         calls = receiver_at(receiver)
 
-        await WebhookAdapter.verify_credentials(_config().model_dump())
+        await WebhookAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=policy
+        )
 
-        ((policy, kwargs),) = calls
-        assert policy.allowed_hostnames == frozenset({"chat.internal"})
-        assert len(policy.allowed_networks) == 1
+        ((used, kwargs),) = calls
+        assert used is policy
         assert kwargs["follow_redirects"] is False
 
-    async def test_with_no_allowed_hosts_the_policy_allows_none(
-        self,
-        receiver: _Receiver,
-        receiver_at: Callable[[_Receiver], list[tuple[OutboundPolicy, dict[str, Any]]]],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.delenv("OUTBOUND_ALLOWED_PRIVATE_HOSTS", raising=False)
-        calls = receiver_at(receiver)
-
-        await WebhookAdapter.verify_credentials(_config().model_dump())
-
-        assert calls[0][0] == OutboundPolicy.parse("")
-
-    async def test_a_private_receiver_is_refused_at_connect_time(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("OUTBOUND_ALLOWED_PRIVATE_HOSTS", raising=False)
+    async def test_a_private_receiver_is_refused_at_connect_time(self) -> None:
         config = _config(outbound_url="https://169.254.169.254/hook")
 
         with pytest.raises(BridgeOperationError, match="metadata"):
-            await WebhookAdapter.verify_credentials(config.model_dump())
+            await WebhookAdapter.verify_credentials(
+                config.model_dump(), outbound_policy=OutboundPolicy.parse("")
+            )
 
     async def test_a_receiver_that_rejects_the_signature_fails_the_connection(
         self,
@@ -741,7 +734,9 @@ class TestVerifyCredentials:
         receiver_at(receiver)
 
         with pytest.raises(BridgeCredentialError):
-            await WebhookAdapter.verify_credentials(_config().model_dump())
+            await WebhookAdapter.verify_credentials(
+                _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+            )
 
     async def test_a_receiver_that_errors_fails_the_connection(
         self,
@@ -752,7 +747,9 @@ class TestVerifyCredentials:
         receiver_at(receiver)
 
         with pytest.raises(BridgeOperationError, match="502"):
-            await WebhookAdapter.verify_credentials(_config().model_dump())
+            await WebhookAdapter.verify_credentials(
+                _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+            )
 
 
 # ── Session activity and request cards ───────────────────────────────────────
@@ -1325,6 +1322,7 @@ class TestDispatchMessages:
 
         assert heard.app_joins[0].channel_name == "Ops"
         assert heard.agent_joins[0].agent_name == "builder"
+        assert heard.agent_joins[0].adder_unknown is False
         assert heard.user_joins[0].external_user_id == "u-1"
         assert heard.user_joins[0].external_username == "ada"
 

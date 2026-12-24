@@ -21,7 +21,6 @@ import hmac
 import ipaddress
 import json
 import logging
-import os
 import re
 import time
 import uuid
@@ -108,8 +107,6 @@ _SIGNATURE_TOLERANCE_SECONDS = 300
 _TIMEOUT_SECONDS = 10.0
 
 _MAX_TIMESTAMP_DIGITS = 16
-
-_ALLOWED_HOSTS_ENV = "OUTBOUND_ALLOWED_PRIVATE_HOSTS"
 
 # What a receiver is asked to hold in one message. A longer post is split; a
 # turn's status is edited in place, so it is cut to fit instead.
@@ -371,20 +368,20 @@ class WebhookAdapter(PlatformAdapter):
         return [WebhookConnectionConfig.model_validate(connection_config).outbound_url]
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Send `health.check` as `start` will send everything else.
 
         A receiver that cannot be reached, or rejects the signature, fails the
         connection here instead of at the first message.
         """
         config = WebhookConnectionConfig.model_validate(connection_config)
-        # A classmethod has no adapter to hand it the policy, so it is read the
-        # way `SwitchConfig.outbound_allowed_private_hosts` is: from the
-        # environment. The connection is then checked as it is made, which the
-        # registration-time URL check cannot do.
-        policy = OutboundPolicy.parse(os.environ.get(_ALLOWED_HOSTS_ENV, ""))
         async with guarded_async_client(
-            policy, follow_redirects=False, timeout=_TIMEOUT_SECONDS
+            outbound_policy, follow_redirects=False, timeout=_TIMEOUT_SECONDS
         ) as client:
             await _post_event(client, config, "health.check", {})
 
@@ -539,6 +536,9 @@ class WebhookAdapter(PlatformAdapter):
                     channel_id=event.channel_id,
                     channel_type=event.channel_type,
                     agent_name=event.agent_name,
+                    # The integrator's signed event names no adder, and it is the
+                    # one authority here: the room is made as for any other add.
+                    adder_unknown=False,
                     channel_name=event.channel_name,
                 )
             )
@@ -970,6 +970,7 @@ class WebhookAdapter(PlatformAdapter):
             responder=None,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=None,
+            tick_menu=False,
         )
         controls: list[dict[str, Any]] = []
         if self._on_interaction is not None and drawn.answerable:
