@@ -12,9 +12,11 @@ from sqlalchemy import select
 from switch_core.db.audit import AuditAction, ServerAuditAction
 from switch_core.db.models import AuditEvent, CloudMachine
 from switch_core.tenant_context import tenant_scope
+from switch_core.visibility.audit_log import record_operator_request
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.keyed_id import KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
+from switch_core.visibility.operator_limits import RATE_LIMITED
 from tests.conftest import RLSHarness
 from tests.switch_core.visibility.test_hosted_access import (
     KEY,
@@ -494,6 +496,7 @@ async def test_a_restart_failing_partway_still_counts_towards_a11(
         raised = await open_alerts(session, (Condition.OPERATOR_BULK_ACTIONS,))
     operator_keyed = KEY.keyed_id(KeyedIdKind.USER, operator_id)
     assert [(a.target_id, a.figure) for a in raised] == [(operator_keyed, 3)]
+    assert await _actions(rls_harness).open_actions("restart") == []
 
 
 async def test_only_the_boxs_current_generation_resolves(
@@ -520,3 +523,83 @@ async def test_only_the_boxs_current_generation_resolves(
             actor_id=operator_id, box_keyed_id=retired, reason="old name"
         )
     assert refused.value.status == 404
+
+
+async def test_requests_without_an_open_window_never_break_open_or_step(
+    rls_harness: RLSHarness,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A `requested` audit entry with no result yet and no `expires_at` (an
+    in-flight `not_found` restart or drain), one marked `not_found` or
+    `rate_limited`, or one with a malformed `expires_at` is skipped by `_open`
+    without expiring or raising KeyError, and refused 409 by `step`, while a
+    real open request still lists and malformed timestamps log a warning."""
+    user_id, operator_id, [x] = await _world(rls_harness)
+    machine_id, _ = await _box(rls_harness, user_id, [x])
+    now = datetime.now(UTC)
+    actions = _actions(rls_harness, now=lambda: now)
+
+    missing_expires = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_BOX_RESTARTED,
+        target_type="box",
+        target_keyed_id=_box_keyed("missing"),
+        reason="not found in flight",
+        extra=None,
+    )
+    drain_not_found = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_MACHINE_DRAINED,
+        target_type="machine",
+        target_keyed_id=KEY.keyed_id(KeyedIdKind.MACHINE, "node-1"),
+        reason="missing node",
+        extra={"kind": "drain", "not_found": True},
+    )
+    rate_limited = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_BOX_RESTARTED,
+        target_type="box",
+        target_keyed_id=_box_keyed("limited"),
+        reason="over limit",
+        extra={
+            "kind": "restart",
+            "expires_at": (now + timedelta(minutes=10)).isoformat(),
+            RATE_LIMITED: True,
+        },
+    )
+    malformed_expires = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_BOX_RESTARTED,
+        target_type="box",
+        target_keyed_id=_box_keyed("bad-ts"),
+        reason="corrupted expiry",
+        extra={"kind": "restart", "expires_at": "not-a-timestamp"},
+    )
+    valid = await actions.request_restart(
+        actor_id=operator_id,
+        box_keyed_id=_box_keyed(machine_id),
+        reason="real restart",
+    )
+
+    with caplog.at_level("WARNING", logger="switch_core.visibility.operator_actions"):
+        opened = await actions._open(["restart", "drain"])
+        listed = await actions.open_actions("restart")
+
+    assert [event.id for event, _step, _expires in opened] == [valid.event_id]
+    assert [item.action_id for item in listed] == [valid.event_id]
+    assert malformed_expires.event_id in caplog.text
+
+    for closed_id in (
+        missing_expires.event_id,
+        drain_not_found.event_id,
+        rate_limited.event_id,
+        malformed_expires.event_id,
+    ):
+        with pytest.raises(ActionRefused) as refused:
+            await actions.step(closed_id, "claimed", "running")
+        assert refused.value.status == 409
+        assert await _linked(rls_harness, closed_id) == []

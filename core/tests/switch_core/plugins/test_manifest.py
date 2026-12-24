@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -14,6 +18,18 @@ from switch_core.plugins.manifest import (
     require_ref,
     require_summary,
 )
+
+REGISTER_SCRIPT = (
+    Path(__file__).resolve().parents[4] / "scripts" / "plugins" / "register.py"
+)
+
+
+def _register_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("register_plugin", REGISTER_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _type(**overrides: Any) -> dict[str, Any]:
@@ -84,3 +100,140 @@ def test_a_summary_over_the_cap_is_refused() -> None:
     with pytest.raises(PluginError) as refused:
         require_summary({"a": "x" * SUMMARY_MAX_BYTES})
     assert refused.value.code == "SUMMARY_TOO_LARGE"
+
+
+def test_register_reads_an_instructions_file_under_the_manifest_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _register_script()
+    folder = tmp_path / "plugin"
+    (folder / "agents").mkdir(parents=True)
+    (folder / "agents" / "designer.md").write_text("Design the page.", encoding="utf-8")
+    manifest_path = folder / "plugin.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "slug": "playground",
+                "name": "Playground",
+                "agents": [
+                    {
+                        "key": "designer",
+                        "description": "Designer",
+                        "instructionsFile": "agents/designer.md",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_call(
+        opener: Any, method: str, url: str, body: dict[str, Any] | None = None
+    ) -> Any:
+        calls.append((method, url, body))
+        if url.endswith("/plugins"):
+            return {
+                "plugin": {"pluginId": "pid-1", "slug": "playground", "store": None},
+                "secret": None,
+            }
+        return None
+
+    monkeypatch.setattr(module, "_call", fake_call)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "register.py",
+            "--switch",
+            "http://127.0.0.1:8000",
+            "--email",
+            "admin@switch.local",
+            "--password",
+            "secret",
+            "--manifest",
+            str(manifest_path),
+        ],
+    )
+
+    assert module.main() == 0
+    assert calls[1] == (
+        "POST",
+        "http://127.0.0.1:8000/gateway/plugins",
+        {
+            "slug": "playground",
+            "name": "Playground",
+            "agents": [
+                {
+                    "key": "designer",
+                    "description": "Designer",
+                    "instructions": "Design the page.",
+                }
+            ],
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "instructions_file",
+    [
+        "/etc/passwd",
+        "../secret.txt",
+        "agents/../../secret.txt",
+        "..\\secret.txt",
+        "outside-link.md",
+        "agents",
+        "agents/missing.md",
+        ".",
+        "",
+        None,
+    ],
+)
+def test_register_refuses_an_instructions_file_outside_the_manifest_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    instructions_file: Any,
+) -> None:
+    module = _register_script()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("top-secret", encoding="utf-8")
+    folder = tmp_path / "plugin"
+    (folder / "agents").mkdir(parents=True)
+    (folder / "outside-link.md").symlink_to(outside)
+    manifest_path = folder / "plugin.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "slug": "playground",
+                "name": "Playground",
+                "agents": [
+                    {
+                        "key": "designer",
+                        "description": "Designer",
+                        "instructionsFile": instructions_file,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[Any] = []
+    monkeypatch.setattr(module, "_call", lambda *args: calls.append(args))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "register.py",
+            "--switch",
+            "http://127.0.0.1:8000",
+            "--email",
+            "admin@switch.local",
+            "--password",
+            "secret",
+            "--manifest",
+            str(manifest_path),
+        ],
+    )
+
+    assert module.main() == 2
+    assert calls == []
+    assert "instructionsFile" in capsys.readouterr().err

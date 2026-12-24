@@ -1144,3 +1144,37 @@ async def test_a_plugin_says_what_it_needs_and_the_workspace_fills_it_in(
         ("channel", "#studio"),
         ("colour", "blue"),
     ]
+
+
+async def test_malformed_multipart_uploads_are_refused_with_415(world: World) -> None:
+    admin = world.as_user(world.admin)
+    headers = {
+        **admin,
+        "content-type": "multipart/form-data; boundary=abc",
+    }
+    body = b"--abc\r\nFalse--abc--\r\n"
+
+    pkg = await world.client.post("/plugins/packages", content=body, headers=headers)
+    assert (pkg.status_code, _code(pkg)) == (415, "NOT_A_PACKAGE"), pkg.text
+
+    cover = await world.client.put(
+        "/plugins/studio/cover", content=body, headers=headers
+    )
+    assert (cover.status_code, _code(cover)) == (415, "NOT_AN_IMAGE"), cover.text
+
+
+@pytest.mark.parametrize("version", [9_223_372_036_854_775_808, -2_029_680_200_996, 0])
+async def test_out_of_range_plugin_version_is_refused_with_422(
+    world: World, version: int
+) -> None:
+    admin = world.as_user(world.admin)
+
+    live = await world.client.post(
+        f"/plugins/studio/versions/{version}/live", headers=admin
+    )
+    assert live.status_code == 422, live.text
+
+    removed = await world.client.delete(
+        f"/plugins/studio/versions/{version}", headers=admin
+    )
+    assert removed.status_code == 422, removed.text
