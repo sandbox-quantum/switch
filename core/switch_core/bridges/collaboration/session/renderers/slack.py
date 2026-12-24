@@ -147,7 +147,9 @@ _MAX_PLAN_TASKS = 50
 # What a section spends on the turn, the remaining row being the session card.
 _MAX_PLAN_TITLE = 150
 _MAX_PLAN_TASK_TITLE = 200
-_MAX_PLAN_TASK_DETAILS = 200
+# A tool call's detail is what it was given and returned, which a reader
+# opens on purpose. `_fit_details` pulls it back whenever the message is heavy.
+_MAX_PLAN_TASK_DETAILS = 2000
 # Prose gets more room than a tool result because it is read rather than
 # scanned, and because a card's detail is the one part of this block Slack will
 # expand on request.
@@ -1728,8 +1730,10 @@ def _step_card(
     block's own glyph from its cards, and one failed step does not make a
     failed turn.
 
-    The card is its one line and opens to nothing: Slack draws a card with
-    details as a disclosure of its own inside the status.
+    The card is its one line and opens to nothing, because Slack draws a card
+    with details as a disclosure of its own inside the status. The exception is
+    a call that carries what it was given and returned, which only a room that
+    opted into tool details is sent: that is what the reader asked to open.
     """
     name = _named(item)
     if at_work:
@@ -1744,11 +1748,15 @@ def _step_card(
         if state and seconds is not None and seconds >= 5:
             state += f" · {_took(seconds)}"
     suffix = f" · {state}" if state else ""
-    return {
+    card: dict[str, Any] = {
         "task_id": _task_id(item.item_id),
         "title": _truncate(name, _MAX_PLAN_TASK_TITLE - len(suffix)) + suffix,
         "status": "in_progress" if at_work else "complete",
     }
+    # Not `plain_text`: tool output is code, and stripping its `*` and `_` alters it.
+    if shown := item.text.strip():
+        card["details"] = _rich_text(_truncate_prose(shown, _MAX_PLAN_TASK_DETAILS))
+    return card
 
 
 def _status(
@@ -1963,7 +1971,8 @@ def _plan_task(item: Item) -> dict[str, Any]:
         },
         "status": _TASK_STATUS[item.status],
     }
-    details = plain_text(item.text) if item.text else ""
+    # Not `plain_text`: tool output is code, and stripping its `*` and `_` alters it.
+    details = item.text.strip()
     if details:
         task["details"] = _rich_text(_truncate_prose(details, _MAX_PLAN_TASK_DETAILS))
     return task

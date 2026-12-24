@@ -282,9 +282,9 @@ def test_a_call_left_open_when_the_turn_stopped_is_unfinished() -> None:
 
 def test_a_step_is_one_line_that_opens_to_nothing() -> None:
     items = [
-        _call("d1", tool="Bash", title="npm test", text="3 passed", description="Test"),
+        _call("d1", tool="Bash", title="npm test", description="Test"),
         _call("d2", title="mcp__switch__post_message"),
-        _open("c1", tool="Bash", title="make", text="building"),
+        _open("c1", tool="Bash", title="make"),
         _subagent("a1", "Review the diff"),
     ]
     cards = [card for card in _plan(items, _turn())["tasks"]]
@@ -295,6 +295,17 @@ def test_a_step_is_one_line_that_opens_to_nothing() -> None:
         "Sub-agent: Review the diff",
     ]
     assert not any("details" in card for card in cards)
+
+
+def test_a_step_carrying_tool_details_opens_to_them_whole() -> None:
+    text = "Input: $ npm test *_spec\nOutput:\n3 passed"
+    items = [
+        _call("d1", tool="Bash", title="npm test", text=text, description="Test"),
+        _open("c1", tool="Bash", title="make", text="Output:\nbuilding"),
+    ]
+    done, running = _plan(items, _turn())["tasks"]
+    assert _listed(done) == text.split("\n")
+    assert _listed(running) == ["Output:", "building"]
 
 
 def test_between_two_calls_a_last_card_keeps_the_status_spinning() -> None:

@@ -192,7 +192,8 @@ _AFTER_TWENTY_SECOND = (
 # joining that with the nineteenth, the twenty-first, joining that with
 # main's revision after the nineteenth, the twenty-second, joining that
 # with main's two after it, and the twenty-third, joining that with main's
-# one after those: the head.
+# one after those. Ours after that merge, the head, shows an agent's tool
+# details.
 _ROOM_USER_SKILLS = "c4a7e2d9b815"
 _ROOM_SKILLS_MERGE = "cf05faad0ccd"
 _TWENTIETH_MERGE = "abad68c23610"
@@ -201,6 +202,7 @@ _TWENTY_SECOND_MERGE = "be7ac84f0b14"
 _TWENTY_THIRD_MERGE = "2ad7638fad12"
 _AFTER_TWENTY_THIRD = (
     "b7d2e9f4a1c8",  # the files an item holds, uploads and object deletions
+    "c3f8a1d27e54",  # agents.tool_details
 )
 _HEAD = _AFTER_TWENTY_THIRD[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
@@ -447,7 +449,8 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The twenty-second merge last, with main's two after the nineteenth's
+    # Ours after the twenty-third merge last; then the twenty-third merge; then the
+    # twenty-second merge, with main's two after the nineteenth's
     # line once each, in order, after their parent; then the twenty-first
     # last; the twentieth once, after the nineteenth; our room_user_skills
     # merge once, after both its parents; room_user_skills once, after its
@@ -593,6 +596,12 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    for revision, parent in zip(
+        _AFTER_TWENTY_THIRD, (_TWENTY_THIRD_MERGE, *_AFTER_TWENTY_THIRD), strict=False
+    ):
+        after = script.get_revision(revision)
+        assert after is not None
+        assert set(after._all_down_revisions) == {parent}
     twenty_third = script.get_revision(_TWENTY_THIRD_MERGE)
     assert twenty_third is not None
     assert set(twenty_third._all_down_revisions) == {
