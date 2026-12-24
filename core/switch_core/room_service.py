@@ -1496,6 +1496,31 @@ class RoomService:
         )
 
     async def create_room(self, config: RoomCreateConfig) -> RoomCreateResult:
+        return await self._create_room(config, platform_delivered=False)
+
+    async def adopt_platform_channel(
+        self, config: RoomCreateConfig
+    ) -> RoomCreateResult:
+        """Create a room for a channel the platform just delivered to its bridge.
+
+        Unlike `create_room`, this skips `_check_existing_channel` because the
+        bridge received the channel directly from the platform rather than from
+        a caller-supplied `external_channel_id`.
+        """
+        if (
+            config.bridge_id is None
+            or config.external_channel_id is None
+            or config.created_by_kind != "system"
+        ):
+            raise ValueError(
+                "adopt_platform_channel requires bridge_id, external_channel_id, "
+                "and created_by_kind='system'"
+            )
+        return await self._create_room(config, platform_delivered=True)
+
+    async def _create_room(
+        self, config: RoomCreateConfig, *, platform_delivered: bool
+    ) -> RoomCreateResult:
         await self._validate_attachments(config)
         # Before anything is provisioned: a name refused after the channel and
         # the room exist would leave both behind. Alias collisions need the
@@ -1540,7 +1565,7 @@ class RoomService:
         bound_by_id = (
             collaboration_core is not None
             and external_channel_id is not None
-            and config.created_by_kind != "system"
+            and not platform_delivered
         )
         if bound_by_id:
             assert collaboration_core is not None and external_channel_id is not None

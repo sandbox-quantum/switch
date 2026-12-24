@@ -24,7 +24,7 @@ def _make_bridge(**overrides: Any) -> CollaborationCore:
         id="room-uuid", tenant_id="tenant-1", transport_room_id="!m:switch.local"
     )
 
-    async def create_room(config: Any) -> SimpleNamespace:
+    async def adopt_platform_channel(config: Any) -> SimpleNamespace:
         created_configs.append(config)
         return SimpleNamespace(room=room)
 
@@ -54,7 +54,7 @@ def _make_bridge(**overrides: Any) -> CollaborationCore:
     bridge._bridge_display_name = "Switch"
     bridge._adapter = _Adapter()  # type: ignore[assignment]
     bridge._room_service = SimpleNamespace(  # type: ignore[assignment]
-        create_room=create_room,
+        adopt_platform_channel=adopt_platform_channel,
         room_for_channel_elsewhere=AsyncMock(return_value=None),
     )
     # Instance attrs shadow the class methods so the DB is never touched.
@@ -136,13 +136,13 @@ async def test_integrity_error_falls_back_to_existing_room() -> None:
         # committed by the racing winner only by the time the except runs.
         return ("winner-room", "!winner:switch.local") if calls["adopt"] > 1 else None
 
-    async def create_room(config: Any) -> SimpleNamespace:
+    async def adopt_platform_channel(config: Any) -> SimpleNamespace:
         raise IntegrityError("INSERT INTO rooms", {}, Exception("duplicate key"))
 
     bridge = _make_bridge(
         _adopt_existing_room=_adopt,
         _room_service=SimpleNamespace(
-            create_room=create_room,
+            adopt_platform_channel=adopt_platform_channel,
             room_for_channel_elsewhere=AsyncMock(return_value=None),
         ),
     )
