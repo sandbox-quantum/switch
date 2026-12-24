@@ -484,7 +484,11 @@ class RoomStore:
         if not room_ids:
             return set()
         result = await session.execute(
-            select(Room.id).where(Room.id.in_(room_ids), visible)
+            select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+                visible,
+            )
         )
         return set(result.scalars().all())
 
@@ -499,7 +503,11 @@ class RoomStore:
         if not room_ids:
             return {}
         result = await session.execute(
-            select(Room.id, Room.name).where(any_of(Room.id, room_ids), visible)
+            select(Room.id, Room.name).where(
+                Room.tenant_id == require_tenant_id(),
+                any_of(Room.id, room_ids),
+                visible,
+            )
         )
         return {room_id: name for room_id, name in result.tuples()}
 
@@ -510,7 +518,11 @@ class RoomStore:
         if not room_ids:
             return set()
         result = await session.execute(
-            select(Room.id).where(Room.id.in_(room_ids), involves(user_id))
+            select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+                involves(user_id),
+            )
         )
         return set(result.scalars().all())
 
@@ -521,7 +533,11 @@ class RoomStore:
         if not room_ids:
             return set()
         result = await session.execute(
-            select(Room.id).where(Room.id.in_(room_ids), is_in_person(user_id))
+            select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+                is_in_person(user_id),
+            )
         )
         return set(result.scalars().all())
 
@@ -1168,7 +1184,11 @@ class RoomStore:
             select(member.c.agent_id, Room.id, Room.name, Room.archived_at)
             .select_from(member)
             .join(Room, Room.id == member.c.room_id)
-            .where(any_of(member.c.agent_id, by_agent), visible)
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                any_of(member.c.agent_id, by_agent),
+                visible,
+            )
         )
         for agent_id, room_id, name, archived_at in result.tuples():
             by_agent[agent_id].append(AgentRoom(room_id, name, archived_at is not None))

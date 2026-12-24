@@ -441,6 +441,22 @@ class TestRoomStoreQueryTenantScoping:
                     member_agent_id="agent-1",
                     include_archived=False,
                 )
+            with pytest.raises(TenantNotBoundError):
+                await store.visible_room_ids(
+                    mock_session, ["room-1"], readable_by(operator)
+                )
+            with pytest.raises(TenantNotBoundError):
+                await store.visible_names(
+                    mock_session, ["room-1"], readable_by(operator)
+                )
+            with pytest.raises(TenantNotBoundError):
+                await store.involved_room_ids(mock_session, "user-1", ["room-1"])
+            with pytest.raises(TenantNotBoundError):
+                await store.person_room_ids(mock_session, "user-1", ["room-1"])
+            with pytest.raises(TenantNotBoundError):
+                await store.rooms_of_agents(
+                    mock_session, ["agent-1"], readable_by(operator)
+                )
         mock_session.execute.assert_not_called()
 
     async def test_visibility_predicates_and_listings_filter_by_bound_tenant(
@@ -450,6 +466,7 @@ class TestRoomStoreQueryTenantScoping:
         mock_session = AsyncMock()
         mock_result = MagicMock()
         mock_result.scalars.return_value.all.return_value = []
+        mock_result.tuples.return_value = []
         mock_session.execute.return_value = mock_result
 
         reader = Principal("user-1", is_admin=False, is_operator=False)
@@ -461,6 +478,18 @@ class TestRoomStoreQueryTenantScoping:
                 open_to_workspace().compile(compile_kwargs={"literal_binds": True})
             )
             assert "rooms.tenant_id = 'tenant-abc'" in open_compiled
+
+            operator_readable_compiled = str(
+                readable_by(operator).compile(compile_kwargs={"literal_binds": True})
+            )
+            assert "rooms.tenant_id = 'tenant-abc'" in operator_readable_compiled
+
+            operator_agent_compiled = str(
+                visible_to_agent(operator, agent_id="agent-1").compile(
+                    compile_kwargs={"literal_binds": True}
+                )
+            )
+            assert "rooms.tenant_id = 'tenant-abc'" in operator_agent_compiled
 
             for principal in (reader, ownerless, operator):
                 await store.list_readable(mock_session, principal)
@@ -487,9 +516,18 @@ class TestRoomStoreQueryTenantScoping:
                     member_agent_id="agent-1",
                     include_archived=False,
                 )
+            await store.visible_room_ids(
+                mock_session, ["room-1"], readable_by(operator)
+            )
+            await store.visible_names(mock_session, ["room-1"], readable_by(operator))
+            await store.involved_room_ids(mock_session, "user-1", ["room-1"])
+            await store.person_room_ids(mock_session, "user-1", ["room-1"])
+            await store.rooms_of_agents(
+                mock_session, ["agent-1"], readable_by(operator)
+            )
             await store.get_all(mock_session)
 
-        assert mock_session.execute.call_count == 13
+        assert mock_session.execute.call_count == 18
         for call in mock_session.execute.call_args_list:
             stmt = call[0][0]
             compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
@@ -508,24 +546,49 @@ class TestRoomStoreQueryTenantScoping:
             session.add(user)
             await session.flush()
             own_room = await _make_room(session, "!own-public:switch.local")
-            own_id, user_id = own_room.id, user.id
+            own_private = Room(
+                transport_room_id="!own-private:switch.local",
+                name="own-private",
+                description="Private room in own tenant",
+                owner_id=user.id,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            session.add(own_private)
+            await session.flush()
+            own_id, own_private_id, user_id = own_room.id, own_private.id, user.id
             await session.commit()
 
         async with tenant_session(session_factory, other_tenant) as other_session:
             other_room = await _make_room(other_session, "!other-public:switch.local")
             other_room.owner_id = user_id
-            other_id = other_room.id
+            other_private = Room(
+                transport_room_id="!other-private:switch.local",
+                name="other-private",
+                description="Private room in other tenant",
+                owner_id=user_id,
+                read_visibility="private",
+                write_visibility="private",
+            )
+            other_session.add(other_private)
+            await other_session.flush()
+            other_id, other_private_id = other_room.id, other_private.id
             await other_session.commit()
 
         reader = Principal(user_id, is_admin=False, is_operator=False)
         operator = Principal(user_id, is_admin=True, is_operator=True)
+        all_room_ids = [own_id, own_private_id, other_id, other_private_id]
 
         async with session_factory() as verify:
-            assert [r.id for r in await store.list_readable(verify, reader)] == [own_id]
-            assert [r.id for r in await store.list_readable(verify, operator)] == [
-                own_id
-            ]
-            assert [
+            assert {r.id for r in await store.list_readable(verify, reader)} == {
+                own_id,
+                own_private_id,
+            }
+            assert {r.id for r in await store.list_readable(verify, operator)} == {
+                own_id,
+                own_private_id,
+            }
+            assert {
                 r.id
                 for r in await store.page_readable(
                     verify,
@@ -535,8 +598,19 @@ class TestRoomStoreQueryTenantScoping:
                     after=None,
                     limit=10,
                 )
-            ] == [own_id]
-            assert [
+            } == {own_id, own_private_id}
+            assert {
+                r.id
+                for r in await store.page_readable(
+                    verify,
+                    operator,
+                    include_archived=False,
+                    search=None,
+                    after=None,
+                    limit=10,
+                )
+            } == {own_id, own_private_id}
+            assert {
                 r.id
                 for r in await store.list_visible_to_agent(
                     verify,
@@ -544,11 +618,45 @@ class TestRoomStoreQueryTenantScoping:
                     member_agent_id="agent-none",
                     include_archived=False,
                 )
-            ] == [own_id]
-            assert [r.id for r in await store.get_all(verify)] == [own_id]
+            } == {own_id, own_private_id}
+            assert {
+                r.id
+                for r in await store.list_visible_to_agent(
+                    verify,
+                    reader=operator,
+                    member_agent_id="agent-none",
+                    include_archived=False,
+                )
+            } == {own_id, own_private_id}
+            assert await store.visible_room_ids(
+                verify, all_room_ids, readable_by(operator)
+            ) == {own_id, own_private_id}
+            assert set(
+                await store.visible_names(verify, all_room_ids, readable_by(operator))
+            ) == {own_id, own_private_id}
+            assert await store.involved_room_ids(verify, user_id, all_room_ids) == {
+                own_id,
+                own_private_id,
+            }
+            assert await store.person_room_ids(verify, user_id, all_room_ids) == {
+                own_id,
+                own_private_id,
+            }
+            assert {r.id for r in await store.get_all(verify)} == {
+                own_id,
+                own_private_id,
+            }
 
         async with tenant_session(session_factory, other_tenant) as verify:
-            assert [r.id for r in await store.list_readable(verify, reader)] == [
-                other_id
-            ]
-            assert [r.id for r in await store.get_all(verify)] == [other_id]
+            assert {r.id for r in await store.list_readable(verify, reader)} == {
+                other_id,
+                other_private_id,
+            }
+            assert {r.id for r in await store.list_readable(verify, operator)} == {
+                other_id,
+                other_private_id,
+            }
+            assert {r.id for r in await store.get_all(verify)} == {
+                other_id,
+                other_private_id,
+            }
