@@ -65,4 +65,46 @@ describe("a GitHub token's expiry", () => {
     expect(await withGitHubTokenExpiry(signedIn, {}, never)).toBe(signedIn);
     expect(asked).toHaveLength(1);
   });
+
+  it('never sends the token to a host other than github.com or a GHE.com tenant', async () => {
+    const asked: { url: string; auth: string }[] = [];
+    const spy = github(200, '2026-12-31 00:00:00 UTC', asked);
+    const signedIn = { status: 'authenticated' as const, message: 'Signed in.', models: [] };
+    for (const bad of [
+      '@attacker.com',
+      'attacker.com',
+      'github.com@attacker.com',
+      'github.com/path',
+      'github.com?x=1',
+      'github.com#x',
+      'github.com:8443',
+      'api.github.com',
+      'api.example.ghe.com',
+      'example.ghe.com.attacker.com',
+      'http://github.com',
+      'http://example.ghe.com',
+      'localhost',
+    ]) {
+      expect(await githubTokenExpiry(TOKEN, bad, spy)).toBeNull();
+      expect(
+        await withGitHubTokenExpiry(
+          signedIn,
+          { COPILOT_GITHUB_TOKEN: TOKEN, COPILOT_GH_HOST: bad },
+          spy
+        )
+      ).toBe(signedIn);
+    }
+    expect(await githubTokenExpiry(TOKEN, '', spy)).toBeNull();
+    expect(asked).toEqual([]);
+    expect((await githubTokenExpiry(TOKEN, 'https://GitHub.com/', spy))?.toISOString()).toBe(
+      '2026-12-31T00:00:00.000Z'
+    );
+    expect((await githubTokenExpiry(TOKEN, 'https://Example.ghe.com/', spy))?.toISOString()).toBe(
+      '2026-12-31T00:00:00.000Z'
+    );
+    expect(asked.map((each) => each.url)).toEqual([
+      'https://api.github.com/rate_limit',
+      'https://api.example.ghe.com/rate_limit',
+    ]);
+  });
 });

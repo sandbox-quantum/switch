@@ -1,10 +1,44 @@
 import type { AgentCommand, CommandContext } from '../capabilities/prompt';
 
+const SHELL_RESERVED_WORDS = new Set([
+  '!',
+  '[',
+  ']',
+  '[[',
+  ']]',
+  '{',
+  '}',
+  'case',
+  'coproc',
+  'do',
+  'done',
+  'elif',
+  'else',
+  'esac',
+  'fi',
+  'for',
+  'function',
+  'if',
+  'in',
+  'select',
+  'then',
+  'time',
+  'until',
+  'while',
+]);
+
 /** Quote a single shell argument safely for POSIX shells. */
 export function quoteShellArg(arg: string): string {
-  if (arg === '') return "''";
-  if (!/[^a-zA-Z0-9.,_:/@=+-]/u.test(arg)) return arg;
-  return `'${arg.replaceAll("'", "'\\''")}'`;
+  const sanitized = arg.replaceAll('\0', '');
+  if (sanitized === '') return "''";
+  if (
+    !/[^a-zA-Z0-9.,_:/@=+-]/u.test(sanitized) &&
+    !/^[a-zA-Z_][a-zA-Z0-9_]*=/u.test(sanitized) &&
+    !SHELL_RESERVED_WORDS.has(sanitized)
+  ) {
+    return sanitized;
+  }
+  return `'${sanitized.replaceAll("'", "'\\''")}'`;
 }
 
 /** Wrap a command with stdin pipe delivery for an initial prompt. */

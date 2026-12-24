@@ -317,6 +317,16 @@ def test_a_press_against_any_record_refuses_rather_than_raises() -> None:
             ), f"{option_id!r} against {form}"
 
 
+def test_a_plain_reply_with_non_decimal_digits_does_not_raise() -> None:
+    request = _one_question()
+    form = posted_form(request)
+
+    for body in ("፩", "፩፪", "𐩀"):
+        assert resolve_plain_reply(request, form, body) is None
+    resolved = resolve_plain_reply(request, form, "1")
+    assert isinstance(resolved, QuestionsResult)
+
+
 # ── Several options ticked and sent at once ──────────────────────────────────
 
 

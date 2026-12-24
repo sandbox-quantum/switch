@@ -17,6 +17,12 @@ import type { FastContext, FastScenario } from './scenario.ts';
 /** Slack on every deadline derived from the timers: a poll, a request, a slow CI runner. */
 const MARGIN_MS = 15_000;
 /**
+ * Logged by a replica paused (`SIGSTOP`) past its lease once it runs again; on
+ * a slow CI runner a pause long enough for HAProxy to mark it DOWN can cross
+ * the lease deadline.
+ */
+const SUSPENDED = /^This process's lease .* was not renewed in time; stopping every piece of work it owns/;
+/**
  * Reads in a row that must agree before a status counts as every replica's:
  * HAProxy deals requests round robin, and each replica answers from its own
  * copy of the connections.
@@ -190,6 +196,7 @@ export const controllerSocketHolderPaused: FastScenario = {
     owner: 'platform',
     requires: ['replicas'],
   },
+  expectedServerErrors: [SUSPENDED],
   async run({ switchClient, replicas, names, log, fixtures }) {
     const controller = await switchClient.enrollController(names.name('controller'));
     fixtures.defer(`controller ${controller.id}`, () => switchClient.revokeController(controller.id));

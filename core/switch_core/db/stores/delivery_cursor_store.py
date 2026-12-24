@@ -86,7 +86,7 @@ _SEED_MEMBERSHIPS = text(
     INSERT INTO delivery_cursors (tenant_id, client_id, room_id, last_seq)
     SELECT member.tenant_id, member.client_id, member.room_id,
            GREATEST(COALESCE(
-               (SELECT max(m.seq) FROM messages m WHERE m.room_id = member.room_id),
+               (SELECT max(m.seq) FROM messages m WHERE m.room_id = member.room_id AND m.tenant_id = member.tenant_id),
                0
            ), 0)
     FROM client_rooms member

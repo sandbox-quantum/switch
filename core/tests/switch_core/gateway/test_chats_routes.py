@@ -2881,3 +2881,21 @@ async def test_an_over_long_upload_or_request_id_is_refused(chats: _Harness) -> 
     chat = await chats.create_chat(chats.alice, agent, too_long)
     assert (chat.status_code, _code(chat)) == (422, "ID_TOO_LONG")
     assert (await chats.send(chats.alice, room_id, longest, "hello")).status_code == 200
+
+
+async def test_before_seq_outside_bigint_range_is_refused(chats: _Harness) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    root = (await chats.send(chats.alice, room_id, "s1", "hello")).json()["messages"][0]
+    overflow = "10418895793530433536"
+
+    messages = await chats.client.get(
+        f"/chats/{room_id}/messages?beforeSeq={overflow}",
+        headers=chats.as_user(chats.alice),
+    )
+    thread = await chats.client.get(
+        f"/chats/{room_id}/threads/{root['messageId']}/messages?beforeSeq={overflow}",
+        headers=chats.as_user(chats.alice),
+    )
+    assert messages.status_code == 422, messages.text
+    assert thread.status_code == 422, thread.text
