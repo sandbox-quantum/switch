@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { forRoom } from './agent-host';
 import { isSafeSkillFilePath, type ManagedSkill } from './managed-skills';
 import {
   SKILL_PIECE_MAX_BYTES,
@@ -11,6 +12,7 @@ import {
   prunePieces,
   readPiece,
   shareTreeWithGroup,
+  skillRefsFor,
   stageSessionPieces,
   verifiedPieces,
   writePiece,
@@ -165,5 +167,32 @@ describe("a session's own copy of its skills", () => {
       skills: [],
       missing: ['one', 'absent'],
     });
+  });
+
+  it('picks only own properties of index.rooms in skillRefsFor', () => {
+    const digest = (n: number) => String(n).repeat(64);
+    const index = {
+      skills: [
+        { name: 'own-skill', digest: digest(1) },
+        { name: 'room-skill', digest: digest(2) },
+      ],
+      own: [0],
+      rooms: { 'room-1': [1] },
+    };
+    expect(skillRefsFor(index, 'room-1')).toEqual([
+      { name: 'own-skill', digest: digest(1) },
+      { name: 'room-skill', digest: digest(2) },
+    ]);
+    for (const protoKey of ['toString', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty']) {
+      expect(skillRefsFor(index, protoKey)).toEqual([{ name: 'own-skill', digest: digest(1) }]);
+      const template = {
+        start: { input: { model: { id: 'fable' } } },
+        execution: { skillIndex: index },
+        rooms: {},
+      } as unknown as Parameters<typeof forRoom>[0];
+      const resolved = forRoom(template, protoKey);
+      expect(resolved.execution?.skillRefs).toEqual([{ name: 'own-skill', digest: digest(1) }]);
+      expect(resolved.start.input.model).toEqual({ id: 'fable' });
+    }
   });
 });
