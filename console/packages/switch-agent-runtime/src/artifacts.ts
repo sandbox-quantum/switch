@@ -20,18 +20,18 @@ export interface ContractRange {
  * `CONTRACTS` below. The two must never be derived from one another.
  */
 export const ARTIFACT_VERSIONS = {
-  'switch-core': '0.33.4',
+  'switch-core': '0.34.0',
   'switch-console': '0.43.0',
   'agent-runtime': '0.8.8',
   'switch-client': '0.2.0',
   sidecar: '1.9.12',
-  gateway: '0.33.4',
-  'switch-decision': '0.33.4',
-  'switch-decision-strands': '0.33.4',
-  'helm-chart': '0.33.4',
-  'hosted-controller': '0.33.4',
-  'hosted-controller-chart': '0.33.4',
-  compose: '0.33.4',
+  gateway: '0.34.0',
+  'switch-decision': '0.34.0',
+  'switch-decision-strands': '0.34.0',
+  'helm-chart': '0.34.0',
+  'hosted-controller': '0.34.0',
+  'hosted-controller-chart': '0.34.0',
+  compose: '0.34.0',
 } as const satisfies Record<string, string>;
 
 export type ArtifactName = keyof typeof ARTIFACT_VERSIONS;
