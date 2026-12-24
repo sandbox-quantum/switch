@@ -39,9 +39,21 @@ export const LAUNCHER_ORDER_LINE_MAX = 2 * 1024 * 1024;
  * `skills-prune`, `skills-index`), its agent hosts read the index beside the
  * config, and it answers an `observe` asked with `extras`. Without it, skills
  * go inline in the launch's template, and `observe` is asked plainly.
+ *
+ * `launch-reasons`: a launch asked with `reasons` that fails says why with one
+ * of the launch codes (`LAUNCH_REPLY_CODES`) rather than a bare `failed`.
+ * Without it the controller never asks, so an older controller never gets a
+ * code it would refuse the reply for.
  */
-export const LAUNCHER_FEATURES = ['skill-pieces'] as const;
+export const LAUNCHER_FEATURES = ['skill-pieces', 'launch-reasons'] as const;
 export type LauncherFeature = (typeof LAUNCHER_FEATURES)[number];
+
+/** Whether the connected launcher named `launch-reasons` in its `features` line. */
+export function launcherGivesLaunchReasons(
+  features: ReadonlySet<string> | null | undefined
+): boolean {
+  return features?.has('launch-reasons') === true;
+}
 
 /** Whether the connected launcher named `skill-pieces` in its `features` line. */
 export function launcherTakesPieces(features: ReadonlySet<string> | null | undefined): boolean {
@@ -106,6 +118,11 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
       restart: z.boolean(),
       replaceIdentity: z.boolean(),
       clearTakenOver: z.boolean(),
+      /**
+       * Say why a failed launch failed, with a launch code. Sent only to a
+       * launcher that named `launch-reasons`: an older one refuses the field.
+       */
+      reasons: z.literal(true).optional(),
     })
     .strict(),
   z
@@ -280,8 +297,9 @@ export function hostFailureCode(message: string): HostFailure {
 const SAFE_LABEL = /^[A-Za-z0-9._+-]{1,64}$/;
 
 /**
- * Every reason a reply can give for not doing an order. The first four come
- * from the launcher; the controller's link makes the last two itself.
+ * Every reason a reply can give for not doing an order. The launcher gives
+ * all but `launcher_lost` and `timed_out`, which the controller's link makes
+ * itself.
  */
 export const REPLY_CODES = [
   'bad_template', // a launch's template failed the launcher's own schema
@@ -290,8 +308,18 @@ export const REPLY_CODES = [
   'failed', // the order was understood but could not be done
   'launcher_lost', // the controller's link: no launcher connected
   'timed_out', // the controller's link: no answer in time
+  // Why a launch asked with `reasons` failed (`LAUNCH_REPLY_CODES`):
+  'host_identity_changed', // the agent's saved config names another session or agent
+  'launch_failed', // anything else; the launcher's log says which step
 ] as const;
 export type ReplyCode = (typeof REPLY_CODES)[number];
+
+/** The codes only a launch asked with `reasons` replies with. */
+export const LAUNCH_REPLY_CODES = [
+  'host_identity_changed',
+  'launch_failed',
+] as const satisfies readonly ReplyCode[];
+export type LaunchReplyCode = (typeof LAUNCH_REPLY_CODES)[number];
 
 export const launcherReportSchema = z.discriminatedUnion('kind', [
   z

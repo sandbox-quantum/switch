@@ -141,6 +141,7 @@ export {
   inProcessSupervision,
   liveSupervisor,
   SDK_SESSIONS_DIR_ENV,
+  SessionIdentityChangedError,
   sessionsBaseIn,
   sharedSessionRoot,
 } from './host/launch';

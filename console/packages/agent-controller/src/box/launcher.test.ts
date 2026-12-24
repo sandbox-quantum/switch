@@ -3,16 +3,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createSessionSecretsDir,
+  ensureSharedProcess,
   pieceDigest,
   pieceOf,
   readPiece,
   SDK_SESSIONS_DIR_ENV,
+  type SharedHostConfig,
+  sharedConfigSchema,
   SKILL_INDEX_FILE,
   type SkillPiece,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DetachedRuntime } from '../detached-runtime';
 import { LaunchOutcomeUnknown } from '../errors';
 import { HostTickets } from '../host-tickets';
+import { dataLayout } from '../paths';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
 import { Launcher, type LauncherDeps, type PushOutcome, type SpawnRecorder } from './launcher';
@@ -134,7 +139,12 @@ function process(
   );
 }
 
-function launchOrder(agentId: string, marker: string, id: number) {
+function launchOrder(
+  agentId: string,
+  marker: string,
+  id: number,
+  provider: 'claude' | 'codex' = 'claude'
+) {
   return {
     kind: 'launch' as const,
     id,
@@ -142,7 +152,7 @@ function launchOrder(agentId: string, marker: string, id: number) {
     launchId: id,
     template: buildWatcherTemplate({
       agentId,
-      provider: 'claude',
+      provider,
       definition: {
         name: 'a',
         model: null,
@@ -153,7 +163,7 @@ function launchOrder(agentId: string, marker: string, id: number) {
       },
       cwd: '/data/workspaces/a',
       credentialsPath: join(dir, 'agents', agentId, 'credentials.json'),
-      binaryPath: '/usr/bin/claude',
+      binaryPath: `/usr/bin/${provider}`,
     }) as unknown as Record<string, unknown>,
     marker,
     ticket: 'c'.repeat(32),
@@ -229,7 +239,7 @@ describe('Launcher', () => {
     expect(sent).toEqual([
       // Exactly main's hello: a controller from before features reads it strictly.
       { kind: 'hello', version: '0.2.0', bundle: 'bundle-1', bootId: l.bootId },
-      { kind: 'features', features: ['skill-pieces'] },
+      { kind: 'features', features: ['skill-pieces', 'launch-reasons'] },
     ]);
     // One write, so the controller has the features before anything its hello sets off.
     expect(writes).toBe(1);
@@ -966,6 +976,103 @@ describe('a launch held up and overtaken', () => {
     release();
     await answered(1, 2);
     expect(events).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  });
+});
+
+describe('an agent whose provider changed, launched with the launcher’s own runtime', () => {
+  // The launcher's real runtime and the shared host's own launch, with a
+  // stand-in for the supervisor it would spawn.
+  let starts: string[];
+  const realRunner = (): Partial<LauncherDeps> => ({
+    runner: () =>
+      new DetachedRuntime({
+        layout: dataLayout(dir),
+        bundlePath: join(dir, 'bundle.mjs'),
+        box: true,
+        start: async (_agentId, stateRoot, templatePath) => {
+          await ensureSharedProcess({
+            root: stateRoot,
+            config: sharedConfigSchema.parse(JSON.parse(readFileSync(templatePath, 'utf8'))),
+            resuming: false,
+            watcher: true,
+            restart: false,
+            startSource: null,
+            supervision: {
+              build: 'test',
+              links: null,
+              start: async ({ configPath }) => {
+                const saved = JSON.parse(readFileSync(configPath, 'utf8')) as SharedHostConfig;
+                starts.push(saved.start.provider);
+              },
+              stop: async () => {},
+            },
+          });
+        },
+      }),
+  });
+  beforeEach(() => (starts = []));
+  const savedProvider = () =>
+    (JSON.parse(readFileSync(join(root(X), 'config.json'), 'utf8')) as SharedHostConfig).start
+      .provider;
+
+  // A Cloud controller can't see the saved config through the launcher
+  // (`configured` is always null there), so it orders a provider change with
+  // `replaceIdentity: false`, as it orders any other change.
+  it('starts the agent on its new provider when its saved config names the old one', async () => {
+    const l = launcher(realRunner());
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1, 'codex'))));
+    await answered(1);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
+    expect(savedProvider()).toBe('codex');
+
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 2, 'claude'))));
+    await answered(2);
+    expect(sent).toContainEqual({ kind: 'reply', id: 2, ok: true });
+    expect(savedProvider()).toBe('claude');
+    expect(starts).toEqual(['codex', 'claude']);
+  });
+  it('says why a launch failed when asked for reasons, and only `failed` when not', async () => {
+    // A saved config of another agent: never started over, whatever the order says.
+    const l = launcher(realRunner());
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
+    await answered(1);
+    const saved = JSON.parse(
+      readFileSync(join(root(X), 'config.json'), 'utf8')
+    ) as SharedHostConfig;
+    writeFileSync(
+      join(root(X), 'config.json'),
+      JSON.stringify({ ...saved, session: { ...saved.session, agentId: Y } })
+    );
+    l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 2))));
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 3), reasons: true })));
+    await answered(2, 3);
+    expect(sent).toContainEqual({ kind: 'reply', id: 2, ok: false, code: 'failed' });
+    expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'host_identity_changed' });
+    // Its log line names the code, never the error's words.
+    expect(logged).toContainEqual([
+      'order_failed',
+      { kind: 'launch', agentId: X, code: 'host_identity_changed' },
+    ]);
+    expect(starts).toEqual(['claude']);
+  });
+
+  it('answers launch_failed for any other failure', async () => {
+    const l = launcher({
+      runner: () => ({
+        observe: async () => {
+          throw new Error('unreadable');
+        },
+        launch: async () => {
+          throw new Error('disk full');
+        },
+        stop: async () => {},
+        close: async () => {},
+      }),
+    });
+    l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), reasons: true })));
+    await answered(1);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: false, code: 'launch_failed' });
+    expect(logged).toContainEqual(['identity_unread', { agentId: X }]);
   });
 });
 

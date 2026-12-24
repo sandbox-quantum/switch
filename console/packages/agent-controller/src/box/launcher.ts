@@ -5,8 +5,10 @@ import {
   pieceDigest,
   prunePieces,
   readSkillIndexFile,
+  SessionIdentityChangedError,
   SKILL_PIECE_MAX_BYTES,
   sharedConfigSchema,
+  type SharedHostConfig,
   sweepSessionSecrets,
   verifiedPieces,
   writePiece,
@@ -23,6 +25,7 @@ import {
   hostFailureCode,
   LAUNCHER_FEATURES,
   LAUNCHER_ORDER_LINE_MAX,
+  type LaunchReplyCode,
   launcherOrderSchema,
   type LauncherReport,
   LineReader,
@@ -342,8 +345,23 @@ export class Launcher {
     this.hostExited(agentId, reason);
   }
 
-  /** One launch, once the agent's earlier ones are done: refused if a newer one was ordered meanwhile. */
+  /**
+   * One launch, once the agent's earlier ones are done. One that fails says
+   * why with a launch code when the controller asked for `reasons`, and with
+   * `failed` otherwise; its log line carries the code either way.
+   */
   private async launchOne(order: Extract<LauncherOrder, { kind: 'launch' }>): Promise<void> {
+    try {
+      return await this.launchSteps(order);
+    } catch (error) {
+      const code = launchFailureCode(error);
+      this.deps.log('order_failed', { kind: 'launch', agentId: order.agentId, code });
+      return this.reply(order.id, false, order.reasons ? code : 'failed');
+    }
+  }
+
+  /** `launchOne`'s work: refused if a newer launch was ordered meanwhile. */
+  private async launchSteps(order: Extract<LauncherOrder, { kind: 'launch' }>): Promise<void> {
     const superseded = () => this.newestLaunch.get(order.agentId) !== order.launchId;
     if (superseded()) return this.reply(order.id, false, 'failed');
     const template = sharedConfigSchema.safeParse(order.template);
@@ -387,15 +405,39 @@ export class Launcher {
     await this.swept;
     // Checked again just before anything is written or started.
     if (superseded()) return this.reply(order.id, false, 'failed');
+    // The controller can't see the agent's saved config through this launcher,
+    // so it never knows its provider or working directory changed (a switch
+    // from Codex to Claude Code): the saved one is replaced here, as the
+    // controller replaces it where it can see it. Kept, the host refuses to
+    // start on it.
+    const identityChanged = await this.identityChanged(order.agentId, template.data);
     await this.runner.launch(order.agentId, template.data, {
       isolation: 'isolated',
-      restart: order.restart,
-      replaceIdentity: order.replaceIdentity,
+      restart: order.restart || identityChanged,
+      replaceIdentity: order.replaceIdentity || identityChanged,
       clearTakenOver: order.clearTakenOver,
     });
     this.awaitConfirmation(order.agentId);
     this.handOver(order.agentId, order.ticket);
     return this.reply(order.id, true);
+  }
+
+  /** Whether the agent's saved config names another provider or working directory than `template`. */
+  private async identityChanged(agentId: string, template: SharedHostConfig): Promise<boolean> {
+    let configured: AgentObservation['configured'];
+    try {
+      ({ configured } = await this.runner.observe(agentId));
+    } catch {
+      // Unread, the launch goes ahead as ordered; the host still refuses a
+      // config that names another identity, and says so.
+      this.deps.log('identity_unread', { agentId });
+      return false;
+    }
+    return (
+      configured !== null &&
+      (configured.provider !== template.start.provider ||
+        configured.cwd !== template.start.input.cwd)
+    );
   }
 
   private async handle(order: LauncherOrder): Promise<void> {
@@ -693,4 +735,9 @@ export class Launcher {
   private report(report: LauncherReport): void {
     if (!this.closed) this.deps.send(encodeLine(report));
   }
+}
+
+/** A failed launch's reason, as a fixed code: never the error's own words (C6). */
+export function launchFailureCode(error: unknown): LaunchReplyCode {
+  return error instanceof SessionIdentityChangedError ? 'host_identity_changed' : 'launch_failed';
 }
