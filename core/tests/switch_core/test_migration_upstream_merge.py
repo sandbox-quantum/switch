@@ -186,7 +186,6 @@ _AFTER_TWENTY_FIRST = (
 )
 _AFTER_TWENTY_SECOND = (
     "6c2a9e4f1b37",  # service_grants.withheld_permissions
-    "b7d2e9f4a1c8",  # the files an item holds, uploads and object deletions
 )
 # Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
 # merge joining it with main's hosted plug-ins revision, the twentieth merge
@@ -200,7 +199,10 @@ _TWENTIETH_MERGE = "abad68c23610"
 _TWENTY_FIRST_MERGE = "923ef0b01066"
 _TWENTY_SECOND_MERGE = "be7ac84f0b14"
 _TWENTY_THIRD_MERGE = "2ad7638fad12"
-_HEAD = _TWENTY_THIRD_MERGE
+_AFTER_TWENTY_THIRD = (
+    "b7d2e9f4a1c8",  # the files an item holds, uploads and object deletions
+)
+_HEAD = _AFTER_TWENTY_THIRD[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -450,6 +452,8 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     # last; the twentieth once, after the nineteenth; our room_user_skills
     # merge once, after both its parents; room_user_skills once, after its
     # parent.
+    assert tuple(ran[-len(_AFTER_TWENTY_THIRD) :]) == _AFTER_TWENTY_THIRD
+    ran = ran[: -len(_AFTER_TWENTY_THIRD)]
     assert ran[-1] == _TWENTY_THIRD_MERGE
     ran = ran[:-1]
     after = (*_AFTER_NINETEENTH, *_AFTER_TWENTY_FIRST, *_AFTER_TWENTY_SECOND)
@@ -1461,6 +1465,7 @@ async def test_a_database_at_target_room_id_upgrades_to_head_and_runs_mains_two_
             _TWENTY_SECOND_MERGE,
             *_AFTER_TWENTY_SECOND,
             _TWENTY_THIRD_MERGE,
+            *_AFTER_TWENTY_THIRD,
         }
         assert await _version(engine) == [_HEAD]
         assert (

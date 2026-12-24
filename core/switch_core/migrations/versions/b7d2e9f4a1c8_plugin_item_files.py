@@ -14,7 +14,7 @@ added afterwards has to bring its own. That DDL is a verbatim copy of
 Expand only: a release from before this revision never reads the new tables.
 
 Revision ID: b7d2e9f4a1c8
-Revises: 6c2a9e4f1b37
+Revises: 2ad7638fad12
 Create Date: 2026-12-23 12:00:00.000000
 
 """
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "b7d2e9f4a1c8"
-down_revision: str | None = "6c2a9e4f1b37"
+down_revision: str | None = "2ad7638fad12"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
