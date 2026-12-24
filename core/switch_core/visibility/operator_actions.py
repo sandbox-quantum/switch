@@ -38,6 +38,7 @@ machine keyed id. Core checks it and records it; the operator does the work.
 from __future__ import annotations
 
 import hmac
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -70,6 +71,8 @@ from switch_core.visibility.operator_limits import (
     limited_request,
 )
 from switch_core.visibility.read_views import box_node
+
+logger = logging.getLogger(__name__)
 
 #: How long an action may stay open before it's recorded as expired.
 TTL = {"restart": timedelta(minutes=10)}
@@ -209,6 +212,11 @@ def _expires_at(event: ServerAuditEvent) -> datetime | None:
     try:
         expires = datetime.fromisoformat(raw)
     except ValueError:
+        logger.warning(
+            "Ignoring operator action %s with malformed expires_at %r",
+            event.id,
+            raw,
+        )
         return None
     return expires.replace(tzinfo=UTC) if expires.tzinfo is None else expires
 

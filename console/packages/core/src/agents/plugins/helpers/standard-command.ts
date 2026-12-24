@@ -1,53 +1,10 @@
 import type { AgentCommand, CommandContext } from '../capabilities/prompt';
 
-// Close the active single-quoted string ('), emit a backslash-escaped single
-// quote (\'), and reopen the single-quoted string (').
-const POSIX_SINGLE_QUOTE_ESCAPE = ["'", '\\', "'", "'"].join('');
-
-const SHELL_RESERVED_WORDS = new Set([
-  '!',
-  '.',
-  ':',
-  '[',
-  ']',
-  '[[',
-  ']]',
-  '{',
-  '}',
-  'case',
-  'coproc',
-  'do',
-  'done',
-  'elif',
-  'else',
-  'esac',
-  'eval',
-  'exec',
-  'fi',
-  'for',
-  'function',
-  'if',
-  'in',
-  'select',
-  'source',
-  'then',
-  'time',
-  'until',
-  'while',
-]);
-
 /** Quote a single shell argument safely for POSIX shells. */
 export function quoteShellArg(arg: string): string {
-  const sanitized = arg.replaceAll('\0', '');
-  if (sanitized === '') return "''";
-  if (
-    !/[^a-zA-Z0-9.,_:/@=+-]/u.test(sanitized) &&
-    !/^[a-zA-Z_][a-zA-Z0-9_]*=/u.test(sanitized) &&
-    !SHELL_RESERVED_WORDS.has(sanitized)
-  ) {
-    return sanitized;
-  }
-  return `'${sanitized.split("'").join(POSIX_SINGLE_QUOTE_ESCAPE)}'`;
+  if (arg === '') return "''";
+  if (!/[^a-zA-Z0-9.,_:/@=+-]/u.test(arg)) return arg;
+  return `'${arg.replaceAll("'", "'\\''")}'`;
 }
 
 /** Wrap a command with stdin pipe delivery for an initial prompt. */

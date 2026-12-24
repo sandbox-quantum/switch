@@ -179,6 +179,8 @@ def test_register_reads_an_instructions_file_under_the_manifest_folder(
         "agents/../../secret.txt",
         "..\\secret.txt",
         "outside-link.md",
+        "agents",
+        "agents/missing.md",
         ".",
         "",
         None,
@@ -194,7 +196,7 @@ def test_register_refuses_an_instructions_file_outside_the_manifest_folder(
     outside = tmp_path / "secret.txt"
     outside.write_text("top-secret", encoding="utf-8")
     folder = tmp_path / "plugin"
-    folder.mkdir()
+    (folder / "agents").mkdir(parents=True)
     (folder / "outside-link.md").symlink_to(outside)
     manifest_path = folder / "plugin.json"
     manifest_path.write_text(

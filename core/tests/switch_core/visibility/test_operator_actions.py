@@ -12,9 +12,11 @@ from sqlalchemy import select
 from switch_core.db.audit import AuditAction, ServerAuditAction
 from switch_core.db.models import AuditEvent, CloudMachine
 from switch_core.tenant_context import tenant_scope
+from switch_core.visibility.audit_log import record_operator_request
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.keyed_id import KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
+from switch_core.visibility.operator_limits import RATE_LIMITED
 from tests.conftest import RLSHarness
 from tests.switch_core.visibility.test_hosted_access import (
     KEY,
@@ -524,117 +526,80 @@ async def test_only_the_boxs_current_generation_resolves(
 
 
 async def test_requests_without_an_open_window_never_break_open_or_step(
-    monkeypatch: pytest.MonkeyPatch,
+    rls_harness: RLSHarness,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A `requested` audit entry with no result yet and no `expires_at` (an
-    in-flight `not_found` restart or drain), or one marked `not_found` or
-    `rate_limited`, is skipped by `_open` without expiring or raising KeyError,
-    and refused 409 by `step`, while a real open request still lists."""
-    from contextlib import asynccontextmanager
+    in-flight `not_found` restart or drain), one marked `not_found` or
+    `rate_limited`, or one with a malformed `expires_at` is skipped by `_open`
+    without expiring or raising KeyError, and refused 409 by `step`, while a
+    real open request still lists and malformed timestamps log a warning."""
+    user_id, operator_id, [x] = await _world(rls_harness)
+    machine_id, _ = await _box(rls_harness, user_id, [x])
+    now = datetime.now(UTC)
+    actions = _actions(rls_harness, now=lambda: now)
 
-    from switch_core.db.models import ServerAuditEvent
-    from switch_core.visibility import operator_actions as operator_actions_module
-
-    now = datetime(2026, 12, 23, 1, 0, tzinfo=UTC)
-    valid_expires = (now + timedelta(minutes=10)).isoformat()
-    events = {
-        "missing-expires": ServerAuditEvent(
-            id="missing-expires",
-            action=ServerAuditAction.HOSTED_BOX_RESTARTED.value,
-            target_type="box",
-            target_id=_box_keyed("missing"),
-            occurred_at=now,
-            details={"phase": "requested", "reason": "not found in flight"},
-        ),
-        "drain-not-found": ServerAuditEvent(
-            id="drain-not-found",
-            action=ServerAuditAction.HOSTED_MACHINE_DRAINED.value,
-            target_type="machine",
-            target_id=KEY.keyed_id(KeyedIdKind.MACHINE, "node-1"),
-            occurred_at=now,
-            details={"phase": "requested", "kind": "drain", "not_found": True},
-        ),
-        "rate-limited": ServerAuditEvent(
-            id="rate-limited",
-            action=ServerAuditAction.HOSTED_BOX_RESTARTED.value,
-            target_type="box",
-            target_id=_box_keyed("limited"),
-            occurred_at=now,
-            details={
-                "phase": "requested",
-                "kind": "restart",
-                "expires_at": valid_expires,
-                "rate_limited": True,
-            },
-        ),
-        "valid-open": ServerAuditEvent(
-            id="valid-open",
-            action=ServerAuditAction.HOSTED_BOX_RESTARTED.value,
-            target_type="box",
-            target_id=_box_keyed("live-box"),
-            occurred_at=now,
-            details={
-                "phase": "requested",
-                "kind": "restart",
-                "expires_at": valid_expires,
-            },
-        ),
-    }
-
-    class FakeSession:
-        async def get(self, _model, key, **_kwargs):
-            return events.get(key)
-
-        async def commit(self) -> None:
-            return None
-
-    @asynccontextmanager
-    async def fake_session_factory():
-        yield FakeSession()
-
-    async def no_last_step(_session, _event_id):
-        return None
-
-    async def no_lock(_session, _key):
-        return None
-
-    monkeypatch.setattr(operator_actions_module, "last_recorded_step", no_last_step)
-    monkeypatch.setattr(operator_actions_module, "_lock", no_lock)
-
-    actions = OperatorActions(
-        session_factory=fake_session_factory,  # type: ignore[arg-type]
-        key=KEY,
-        now=lambda: now,
+    missing_expires = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_BOX_RESTARTED,
+        target_type="box",
+        target_keyed_id=_box_keyed("missing"),
+        reason="not found in flight",
+        extra=None,
     )
-    monkeypatch.setattr(
-        actions, "_requests", lambda _session, _kinds: _async_list(events.values())
+    drain_not_found = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_MACHINE_DRAINED,
+        target_type="machine",
+        target_keyed_id=KEY.keyed_id(KeyedIdKind.MACHINE, "node-1"),
+        reason="missing node",
+        extra={"kind": "drain", "not_found": True},
     )
-    monkeypatch.setattr(
-        actions,
-        "_steps_of",
-        lambda _session, _aid: _async_dict({"seen": [], "last": None, "result": False}),
+    rate_limited = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_BOX_RESTARTED,
+        target_type="box",
+        target_keyed_id=_box_keyed("limited"),
+        reason="over limit",
+        extra={
+            "kind": "restart",
+            "expires_at": (now + timedelta(minutes=10)).isoformat(),
+            RATE_LIMITED: True,
+        },
     )
-    expired: list[str] = []
+    malformed_expires = await record_operator_request(
+        rls_harness.restricted,
+        actor_user_id=operator_id,
+        action=ServerAuditAction.HOSTED_BOX_RESTARTED,
+        target_type="box",
+        target_keyed_id=_box_keyed("bad-ts"),
+        reason="corrupted expiry",
+        extra={"kind": "restart", "expires_at": "not-a-timestamp"},
+    )
+    valid = await actions.request_restart(
+        actor_id=operator_id,
+        box_keyed_id=_box_keyed(machine_id),
+        reason="real restart",
+    )
 
-    async def record_expired(event_id: str, _step: str | None) -> None:
-        expired.append(event_id)
+    with caplog.at_level("WARNING", logger="switch_core.visibility.operator_actions"):
+        opened = await actions._open(["restart", "drain"])
+        listed = await actions.open_actions("restart")
 
-    monkeypatch.setattr(actions, "_expire", record_expired)
+    assert [event.id for event, _step, _expires in opened] == [valid.event_id]
+    assert [item.action_id for item in listed] == [valid.event_id]
+    assert malformed_expires.event_id in caplog.text
 
-    opened = await actions._open(["restart", "drain"])
-    assert [event.id for event, _step, _expires in opened] == ["valid-open"]
-    assert expired == []
-
-    for closed_id in ("missing-expires", "drain-not-found", "rate-limited"):
+    for closed_id in (
+        missing_expires.event_id,
+        drain_not_found.event_id,
+        rate_limited.event_id,
+        malformed_expires.event_id,
+    ):
         with pytest.raises(ActionRefused) as refused:
             await actions.step(closed_id, "claimed", "running")
         assert refused.value.status == 409
-    assert expired == []
-
-
-async def _async_list(items):
-    return list(items)
-
-
-async def _async_dict(value: dict) -> dict:
-    return value
+        assert await _linked(rls_harness, closed_id) == []

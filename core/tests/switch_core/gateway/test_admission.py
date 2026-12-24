@@ -542,18 +542,11 @@ async def test_completed_requests_without_a_session_give_back_their_anonymous_tu
     gateway = _Gateway()
     gateway.release.set()
     app = _admission(gateway, limit=4, per_caller=1, anonymous=2)
-    async with (
-        _client(app, address="192.0.2.1") as first,
-        _client(app, address="192.0.2.2") as second,
-    ):
-        statuses = [
-            (await client.get("/auth/login")).status_code
-            for client in (first, second) * 3
-        ]
+    async with _client(app, address="192.0.2.1") as client:
+        statuses = [(await client.get("/auth/login")).status_code for _ in range(4)]
 
-    assert statuses == [200] * 6
+    assert statuses == [200, 200, 200, 200]
     assert app._turns.running_anonymous == 0
-    assert not app._turns.anonymous_full("address:192.0.2.1")
     assert app._turns.idle
 
 

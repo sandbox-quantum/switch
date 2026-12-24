@@ -115,6 +115,12 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 2
+            if not source.is_file():
+                print(
+                    f"instructionsFile {instructions_file!r} is not a file under {manifest_path.parent}.",
+                    file=sys.stderr,
+                )
+                return 2
             agent["instructions"] = source.read_text(encoding="utf-8")
     slug = manifest.get("slug")
     if not isinstance(slug, str):
