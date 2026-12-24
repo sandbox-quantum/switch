@@ -26,6 +26,7 @@ CA = os.environ.get("NODE_EXTRA_CA_CERTS", "/etc/switch/ca/ca.crt")
 DATA = Path(os.environ.get("SWITCH_CONTROLLER_DATA_DIR", "/data/controller"))
 CODE = Path("/etc/switch/enrol/code")
 CREDENTIAL = DATA / "stub-credential.json"
+SEQ = DATA / "stub-status-seq"
 BUSY = DATA / "stub-busy"
 REPORT_EVERY_S = 5.0
 VERSION = "0.0.0-system-lane"
@@ -82,6 +83,23 @@ def enrolled() -> dict[str, str]:
     return kept
 
 
+def next_seq(path: Path = SEQ, now_ms: int | None = None) -> int:
+    """Monotonic status sequence persisted on the controller disk so a restarted
+    box never falls behind the seq Core already stored."""
+    previous = 0
+    if path.exists():
+        raw = path.read_text().strip()
+        if raw:
+            previous = int(raw)
+    current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    value = max(previous + 1, current_ms)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(str(value))
+    tmp.replace(path)
+    return value
+
+
 def status(seq: int) -> dict[str, Any]:
     return {
         "seq": seq,
@@ -114,7 +132,6 @@ def main() -> int:
         except (urllib.error.URLError, OSError) as error:
             log(f"enrol failed ({type(error).__name__})")
         time.sleep(3)
-    seq = 0
     token: str | None = None
     while True:
         try:
@@ -127,10 +144,9 @@ def main() -> int:
             call(
                 "PUT",
                 f"/v1/management/controllers/{me['controller_id']}/status",
-                status(seq),
+                status(next_seq()),
                 token,
             )
-            seq += 1
         except urllib.error.HTTPError as error:
             log(f"report refused ({error.code})")
             token = None

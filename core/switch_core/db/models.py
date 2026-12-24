@@ -7487,6 +7487,91 @@ class PluginFile(TenantScoped, Base):
     content_type: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class PluginItemFile(TenantScoped, Base):
+    """One file of an item of a kept store whose type is of kind `files`
+    (`plugins/item_files.py`): a path within the item, with free labels the
+    plug-in gives meaning to.
+
+    Its bytes are in `plugin_blobs`, by `sha256`, or in the object store
+    under `object_key`, never both. No foreign key to the item: an item that
+    went with its room leaves its files for the next sweep, which has their
+    objects deleted (`db/stores/plugin_item_file_store.py`).
+    """
+
+    __tablename__ = "plugin_item_files"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "item_id", "path"),
+        ForeignKeyConstraint(
+            ["tenant_id", "sha256"],
+            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
+            name="fk_plugin_item_files_blob",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_plugin_item_files_blob", "tenant_id", "sha256"),
+        CheckConstraint("size >= 0", name="ck_plugin_item_files_size"),
+        CheckConstraint(
+            "(sha256 IS NULL) <> (object_key IS NULL)",
+            name="ck_plugin_item_files_bytes",
+        ),
+    )
+
+    item_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    labels: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginUpload(TenantScoped, Base):
+    """A file on its way into an item of kind `files`: asked for, its bytes
+    not yet confirmed. `object_key` is where they are sent in the object
+    store; null where they are sent to Switch itself. Deleted when the upload
+    is completed, or by a sweep once `expires_at` has passed."""
+
+    __tablename__ = "plugin_uploads"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        Index("ix_plugin_uploads_item", "tenant_id", "item_id"),
+        CheckConstraint("size >= 0", name="ck_plugin_uploads_size"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False)
+    item_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    labels: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+    object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set once the bytes sent to Switch itself are stored.
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginObjectDeletion(TenantScoped, Base):
+    """An object in the object store that nothing points at any more, to be
+    deleted there. Written in the transaction that dropped the last pointer,
+    so an object is never deleted for a change that did not commit, and never
+    forgotten by one that did."""
+
+    __tablename__ = "plugin_object_deletions"
+    __table_args__ = (PrimaryKeyConstraint("tenant_id", "object_key"),)
+
+    object_key: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class PluginVersion(TenantScoped, Base):
     """A version of a hosted plug-in's package, as it was uploaded: the
     manifest it carried and a count of its screens' files, which are

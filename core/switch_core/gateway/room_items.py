@@ -22,6 +22,7 @@ from switch_core.chats.views import CamelModel
 from switch_core.db.models import require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.chats import CurrentUser, Service
+from switch_core.plugins.item_files import ItemFiles
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.views import RoomItemView
 
@@ -33,6 +34,10 @@ def get_room_items(request: Request) -> RoomItems:
 
 
 Items = Annotated[RoomItems, Depends(get_room_items)]
+
+
+def get_item_files(request: Request) -> ItemFiles:
+    return request.app.state.item_files  # type: ignore[no-any-return]
 
 
 class ItemList(CamelModel):
@@ -104,12 +109,18 @@ async def create_item(
 
 @router.delete("/{room_id}/items/{item_id}", status_code=204)
 async def delete_item(
-    room_id: str, item_id: str, user: CurrentUser, service: Service, items: Items
+    room_id: str,
+    item_id: str,
+    request: Request,
+    user: CurrentUser,
+    service: Service,
+    items: Items,
 ) -> Response:
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
     await items.delete_item(tenant_id, room, item_id)
+    await get_item_files(request).delete_queued_objects(tenant_id)
     return Response(status_code=204)
 
 

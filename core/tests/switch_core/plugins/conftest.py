@@ -54,8 +54,14 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.plugins import router as plugins_router
+from switch_core.gateway.room_items import router as room_items_router
 from switch_core.plugins.bundle import PluginManifest
 from switch_core.plugins.hosted import Viewer, create_hosted_router
+from switch_core.plugins.item_files import (
+    FileLimits,
+    ItemFiles,
+    create_item_files_router,
+)
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.kept_store import create_kept_store_router
 from switch_core.plugins.manifest import PluginError
@@ -86,6 +92,9 @@ APPS_URL = "https://apps.example.com"
 # As a request's `Host` header.
 APPS_HOST = {"host": "apps.example.com"}
 PACKAGE_MAX_BYTES = 256 * 1024
+# What a server with an object store takes as one file, and an item as files.
+OBJECT_MAX_BYTES = 8 * 1024 * 1024
+ITEM_MAX_FILES = 5
 
 
 def playground_manifest() -> dict[str, Any]:
@@ -113,6 +122,9 @@ class World:
     chats: ChatService
     room_service: RoomService
     items: RoomItems
+    # With no object store, as a server with no bucket; a test of one sets
+    # `item_files.object_store`.
+    item_files: ItemFiles
     plugins: Plugins
     packages: PluginPackages
     protocol: Any
@@ -200,6 +212,16 @@ async def world(
         keyring=TEST_KEYRING,
         apps_url=APPS_URL,
     )
+    item_files = ItemFiles(
+        room_items=items,
+        session_factory=session_factory,
+        object_store=None,
+        limits=FileLimits(
+            through_switch_max_bytes=PACKAGE_MAX_BYTES,
+            object_max_bytes=OBJECT_MAX_BYTES,
+            item_max_files=ITEM_MAX_FILES,
+        ),
+    )
     plugins = Plugins(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
@@ -257,11 +279,14 @@ async def world(
     app = FastAPI()
     app.state.plugins = plugins
     app.state.plugin_packages = packages
+    app.state.room_items = items
+    app.state.item_files = item_files
     app.state.chat_service = chats
     app.add_exception_handler(PluginError, plugin_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
     app.include_router(plugins_router, prefix="/plugins")
     app.include_router(chats_router, prefix="/chats")
+    app.include_router(room_items_router, prefix="/chats")
 
     async def viewer_of(request: Request, tenant_id: str) -> Viewer:
         asking = request.headers.get("x-user")
@@ -282,6 +307,7 @@ async def world(
             items, session_factory, apps_url=APPS_URL, max_bytes=PACKAGE_MAX_BYTES
         )
     )
+    app.include_router(create_item_files_router(item_files, items, apps_url=APPS_URL))
 
     async def user_from_header(request: Request) -> User:
         async with session_factory() as session:
@@ -314,6 +340,7 @@ async def world(
                 chats=chats,
                 room_service=room_service,
                 items=items,
+                item_files=item_files,
                 plugins=plugins,
                 packages=packages,
                 protocol=protocol,

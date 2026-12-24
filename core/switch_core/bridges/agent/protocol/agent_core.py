@@ -36,6 +36,7 @@ from switch_core.agent_icon import (
 )
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
+from switch_core.approver_mention import approver_in
 from switch_core.authz import (
     Principal,
     require_group_filing,
@@ -83,7 +84,7 @@ from switch_core.bridges.agent.protocol.types import (
 )
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
-from switch_core.bridges.agent.turn_asker import acts_with_owner_rights
+from switch_core.bridges.agent.turn_asker import acts_with_owner_rights, turn_thread
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentIdentityConflict,
@@ -1535,9 +1536,12 @@ class AgentCore:
     ) -> str:
         """Ask, on an agent's behalf, for another agent to be deleted.
 
-        Nothing is deleted here. The request is posted in the room, and only a
-        person (the owner or a workspace admin) can carry it out, by confirming
-        with `!delete-agent <name> confirm` within two minutes. The caller's
+        Nothing is deleted here. The request is posted in the room, in the
+        thread the caller's turn there answers (`turn_thread`), tagging the
+        target's owner by their account on the room's platform
+        (`approver_in`), and only a person (the owner or a workspace admin)
+        can carry it out, by confirming with `!delete-agent <name> confirm`
+        within two minutes. The caller's
         "can manage agents" capability is the operation's to check; these are
         the limits on which agent may be asked for. Returns the target's name.
 
@@ -1590,6 +1594,17 @@ class AgentCore:
             caller_label = agent_label_with_identifier(caller.display_name, caller.name)
             target_label = agent_label_with_identifier(target.display_name, target.name)
             transport_room_id = room.transport_room_id
+            thread_root_id = await turn_thread(session, caller, room.id)
+            owner = (
+                await session.get(User, target.owner_id)
+                if target.owner_id is not None
+                else None
+            )
+            approver = (
+                await approver_in(session, owner.id, owner.name, room.bridge_id)
+                if owner is not None
+                else None
+            )
 
         await self.agent_requests.add_async(room_id, target_agent_id, caller_name)
         admin = next(
@@ -1602,14 +1617,20 @@ class AgentCore:
         )
         if admin is None:
             raise RuntimeError("No admin client is running to post the request")
+        who = (
+            f"{approver.tagged}, its owner,"
+            if approver is not None
+            else "The agent's owner"
+        )
         await admin.send_admin(
             transport_room_id,
             f"🗑️ **{caller_label}** asks to delete **{target_label}**. Nothing has "
-            "been deleted. The agent's owner or a workspace admin can confirm with "
+            f"been deleted. {who} or a workspace admin can confirm with "
             f"`!delete-agent {target_name} confirm` within 2 minutes; otherwise "
             "the request lapses.",
             message_type=AdminMessageType.AGENT_LIFECYCLE,
-            thread_root_id=None,
+            thread_root_id=thread_root_id,
+            extra_content=approver.content() if approver is not None else None,
         )
         logger.info(
             "Agent %s asked to delete agent %s in room %s",

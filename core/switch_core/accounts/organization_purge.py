@@ -135,6 +135,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_organization,
     tenants_of_user,
 )
+from switch_core.plugins.object_storage import best_effort_delete_workspace_objects
 from switch_core.skill_storage import best_effort_delete_workspace_skill_objects
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.box_removal import removal_state
@@ -474,6 +475,7 @@ class OrganizationPurge:
                 await self._end_installs(workspace, outcome)
             await self._purge_workspace(workspace, members[workspace.id], request)
             await best_effort_delete_workspace_skill_objects(workspace.id)
+            await best_effort_delete_workspace_objects(workspace.id)
         outcome.finished = True
         return outcome
 

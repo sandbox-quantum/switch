@@ -1,0 +1,82 @@
+{
+  "slug": "shared-files",
+  "name": "Shared files",
+  "description": "Folders of files a room shares: upload, preview and download them, people and agents alike.",
+  "screens": {
+    "hosted": true
+  },
+  "items": {
+    "store": "switch",
+    "types": [
+      {
+        "name": "folder",
+        "kind": "files",
+        "accesses": [
+          "read",
+          "write"
+        ],
+        "instructions": "A folder of files the room shares: any files, of any type, each at a path within the folder (clips/intro.mp4). People see them in the Shared files app. To work with them: (1) get a pass for the item (get_item_pass, access \"read\" to list or download, \"write\" to upload or delete); it answers a pass and a url. (2) Write the pass, and nothing else, to a file with your file-writing tool; never put a pass in a command or a message. (3) If you do not have the script yet, download it once: curl -fsS <url>/files.py -o files.py. (4) Run it: python3 files.py --url <url> --pass-file <file> list; ... upload <local file> --as <path>; ... download <path> --to <local file>; ... delete <path>. A pass lasts five minutes: get a new one when it is refused. Uploading to a path that has a file replaces it. A file under .previews/ is a small picture of another file, shown in its place in the app's grid: it carries the label preview_of=<the other file's path>. When you upload a video or a large image, upload a small JPEG of it too, as .previews/<path>.jpg with --label preview_of=<path>. Say in the room what you added, replaced or deleted."
+      }
+    ]
+  },
+  "rooms": {
+    "kinds": [
+      "shared-files"
+    ],
+    "actions": [
+      {
+        "name": "new-folder",
+        "title": "New folder",
+        "agentsMayRun": true,
+        "template": {
+          "version": 2,
+          "params": {
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "The folder's name: its room's and its item's."
+            },
+            "agents": {
+              "type": "agent",
+              "multiple": true,
+              "required": false,
+              "description": "Agents in the room, by name, answering when mentioned."
+            },
+            "people": {
+              "type": "person",
+              "multiple": true,
+              "required": false,
+              "description": "Other people in the room, by user id."
+            }
+          },
+          "resources": {
+            "folder": {
+              "type": "room",
+              "name": "{name}",
+              "description": "Files shared in {name}",
+              "bridge": "Switch Console",
+              "kind": "shared-files",
+              "agents": [
+                "{agents}"
+              ],
+              "people": [
+                "{people}"
+              ],
+              "routing": {
+                "mode": "mentions_only"
+              },
+              "items": [
+                {
+                  "plugin": "shared-files",
+                  "type": "folder",
+                  "title": "{name}"
+                }
+              ],
+              "let_people_in": true
+            }
+          }
+        }
+      }
+    ]
+  }
+}

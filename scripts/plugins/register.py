@@ -90,10 +90,37 @@ def main() -> int:
     args = parser.parse_args()
 
     manifest_path = Path(args.manifest)
+    manifest_dir = manifest_path.parent.resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for agent in manifest.get("agents", []):
         if "instructionsFile" in agent:
-            source = manifest_path.parent / agent.pop("instructionsFile")
+            instructions_file = agent.pop("instructionsFile")
+            if (
+                not isinstance(instructions_file, str)
+                or not instructions_file
+                or "\x00" in instructions_file
+                or "\\" in instructions_file
+                or Path(instructions_file).is_absolute()
+                or ".." in Path(instructions_file).parts
+            ):
+                print(
+                    f"instructionsFile {instructions_file!r} must be a relative path under {manifest_path.parent}.",
+                    file=sys.stderr,
+                )
+                return 2
+            source = (manifest_dir / instructions_file).resolve()
+            if not source.is_relative_to(manifest_dir) or source == manifest_dir:
+                print(
+                    f"instructionsFile {instructions_file!r} must be a relative path under {manifest_path.parent}.",
+                    file=sys.stderr,
+                )
+                return 2
+            if not source.is_file():
+                print(
+                    f"instructionsFile {instructions_file!r} is not a file under {manifest_path.parent}.",
+                    file=sys.stderr,
+                )
+                return 2
             agent["instructions"] = source.read_text(encoding="utf-8")
     slug = manifest.get("slug")
     if not isinstance(slug, str):

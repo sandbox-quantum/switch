@@ -137,13 +137,15 @@ python_version = "3.12"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
-# `plugins/publish.py` and `plugins/publish_plugin.py` are no modules of the
-# service: they are the scripts a kept store (`plugins/kept_store.py`) and
-# package publishing (`plugins/publishing.py`) hand agents, shipped as served.
+# `plugins/publish.py`, `plugins/files_cli.py` and `plugins/publish_plugin.py`
+# are no modules of the service: they are the scripts a kept store
+# (`plugins/kept_store.py`, `plugins/item_files.py`) and package publishing
+# (`plugins/publishing.py`) hand agents, shipped as served.
 exclude = [
     "dependencies/",
     'switch_core/plugins/publish\.py$',
     'switch_core/plugins/publish_plugin\.py$',
+    'switch_core/plugins/files_cli\.py$',
 ]
 plugins = ["pydantic.mypy"]
 

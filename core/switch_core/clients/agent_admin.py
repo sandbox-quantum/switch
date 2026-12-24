@@ -104,7 +104,9 @@ class ChangeRequest:
     used by unit tests that construct a `ChangeRequest` without a database.
     `nonce` is minted when it is held and rides on the buttons of the notice
     asking the owner, so a press can only decide the request it was drawn
-    for; `notice_event_id` is that notice, once posted."""
+    for; `notice_event_id` is that notice, once posted, and `thread_root_id`
+    the thread it was posted in, None at the room's root: what follows it
+    is posted in that thread, or under the notice."""
 
     requested_by_id: str
     requested_by: str
@@ -121,6 +123,7 @@ class ChangeRequest:
     action: dict[str, Any] | None = None
     nonce: str = ""
     notice_event_id: str | None = None
+    thread_root_id: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -138,6 +141,7 @@ class ChangeRequest:
             "action": self.action,
             "nonce": self.nonce,
             "notice_event_id": self.notice_event_id,
+            "thread_root_id": self.thread_root_id,
         }
 
     @classmethod
@@ -161,6 +165,7 @@ class ChangeRequest:
             action=payload.get("action"),
             nonce=str(payload.get("nonce") or ""),
             notice_event_id=payload.get("notice_event_id"),
+            thread_root_id=payload.get("thread_root_id"),
         )
 
 

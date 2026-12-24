@@ -272,9 +272,18 @@ from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
 from switch_core.plugins.hosted import create_hosted_router, workspace_admins
+from switch_core.plugins.item_files import (
+    FileLimits,
+    ItemFiles,
+    create_item_files_router,
+)
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.kept_store import create_kept_store_router
 from switch_core.plugins.notices import create_plugin_notice_router
+from switch_core.plugins.object_storage import (
+    object_store_of,
+    set_active_object_store,
+)
 from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.publishing import create_package_publish_router
 from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
@@ -1684,6 +1693,19 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     )
     gateway_app.state.room_items = room_items
     protocol.room_items = room_items
+    plugin_object_store = object_store_of(config.plugin_object_store_settings)
+    set_active_object_store(plugin_object_store)
+    item_files = ItemFiles(
+        room_items=room_items,
+        session_factory=session_factory,
+        object_store=plugin_object_store,
+        limits=FileLimits(
+            through_switch_max_bytes=config.plugin_relay_max_bytes,
+            object_max_bytes=config.plugin_file_max_bytes,
+            item_max_files=config.plugin_item_max_files,
+        ),
+    )
+    gateway_app.state.item_files = item_files
     protocol.decisions = DecisionAvailability.from_config(config)
     plugins = Plugins(
         session_factory=session_factory,
@@ -1724,6 +1746,12 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 session_factory,
                 apps_url=config.plugin_apps_url,
                 max_bytes=config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
+        )
+        agent_bridge_app.include_router(
+            create_item_files_router(
+                item_files, room_items, apps_url=config.plugin_apps_url
             ),
             tags=["plugins"],
         )

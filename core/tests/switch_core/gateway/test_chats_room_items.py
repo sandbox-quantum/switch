@@ -34,6 +34,7 @@ from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.room_items import router as room_items_router
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.plugins.bundle import PluginManifest
+from switch_core.plugins.item_files import FileLimits, ItemFiles
 from switch_core.plugins.items import KnownPlugin, RoomItems
 from switch_core.plugins.manifest import PluginError
 from switch_core.plugins.passes import verify_pass
@@ -146,6 +147,16 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
     app = FastAPI()
     app.state.chat_service = chats.service
     app.state.room_items = items
+    app.state.item_files = ItemFiles(
+        room_items=items,
+        session_factory=chats.factory,
+        object_store=None,
+        limits=FileLimits(
+            through_switch_max_bytes=1024,
+            object_max_bytes=1024,
+            item_max_files=10,
+        ),
+    )
     app.add_exception_handler(ChatError, chat_error_response)
     app.add_exception_handler(PluginError, plugin_error_response)
     app.include_router(chats_router, prefix="/chats")

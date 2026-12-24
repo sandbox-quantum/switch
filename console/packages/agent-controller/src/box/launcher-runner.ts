@@ -18,6 +18,7 @@ import {
   type HostFailure,
   LAUNCHER_ORDER_LINE_MAX,
   type ReplyCode,
+  launcherGivesLaunchReasons,
   launcherTakesPieces,
 } from './launcher-protocol';
 import type { OwnerMarkers } from './owner-marker';
@@ -156,7 +157,21 @@ const FAILURE_LINES: Record<HostFailure | ReplyCode | 'bad_observation', string>
   launcher_lost: 'The launcher in the agents container is not connected.',
   timed_out: 'The launcher did not answer in time.',
   bad_observation: 'The launcher’s answer about this agent could not be read.',
+  host_identity_changed:
+    'The agent’s saved configuration names another session, agent, provider or working directory, so its host was not started over it.',
+  launch_failed:
+    'The launcher could not start the agent host; its log in the agents container says which step failed.',
 };
+
+/**
+ * Why a launch failed, in the controller's own words. `failed` comes from a
+ * launcher that does not give reasons (or a launch overtaken by a newer one).
+ */
+export function launchFailureLine(code: ReplyCode): string {
+  return code === 'failed'
+    ? 'The launcher gave no reason; its log in the agents container may say why.'
+    : failureLine(code);
+}
 
 /** A failure code from the launcher, as the status line to show; an unknown code is `other`. */
 export function failureLine(code: string): string {
@@ -287,6 +302,9 @@ export class LauncherRunner implements AgentRunner {
       restart: options.restart,
       replaceIdentity: options.replaceIdentity,
       clearTakenOver: options.clearTakenOver,
+      ...(launcherGivesLaunchReasons(this.deps.link.launcherFeatures)
+        ? { reasons: true as const }
+        : {}),
     });
     if (this.pending.get(agentId) === launchId) this.pending.delete(agentId);
     // Not answered: the launcher may still finish it. Its outcome is unknown,
@@ -295,7 +313,10 @@ export class LauncherRunner implements AgentRunner {
       throw new LaunchOutcomeUnknown(reply.code);
     if (!reply.ok) {
       this.deps.tickets.forget(agentId);
-      throw new Error(`The launcher did not start the agent host (${reply.code ?? 'failed'}).`);
+      const code = reply.code ?? 'failed';
+      throw new Error(
+        `The launcher did not start the agent host (${code}): ${launchFailureLine(code)}`
+      );
     }
     this.launches.set(agentId, launchId);
   }

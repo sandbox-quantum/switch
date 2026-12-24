@@ -200,7 +200,10 @@ _TWENTIETH_MERGE = "abad68c23610"
 _TWENTY_FIRST_MERGE = "923ef0b01066"
 _TWENTY_SECOND_MERGE = "be7ac84f0b14"
 _TWENTY_THIRD_MERGE = "2ad7638fad12"
-_AFTER_TWENTY_THIRD = ("c3f8a1d27e54",)  # agents.tool_details
+_AFTER_TWENTY_THIRD = (
+    "b7d2e9f4a1c8",  # the files an item holds, uploads and object deletions
+    "c3f8a1d27e54",  # agents.tool_details
+)
 _HEAD = _AFTER_TWENTY_THIRD[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
@@ -452,7 +455,7 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     # last; the twentieth once, after the nineteenth; our room_user_skills
     # merge once, after both its parents; room_user_skills once, after its
     # parent.
-    assert ran[-len(_AFTER_TWENTY_THIRD) :] == list(_AFTER_TWENTY_THIRD)
+    assert tuple(ran[-len(_AFTER_TWENTY_THIRD) :]) == _AFTER_TWENTY_THIRD
     ran = ran[: -len(_AFTER_TWENTY_THIRD)]
     assert ran[-1] == _TWENTY_THIRD_MERGE
     ran = ran[:-1]
@@ -593,9 +596,12 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
-    tool_details = script.get_revision(_AFTER_TWENTY_THIRD[-1])
-    assert tool_details is not None
-    assert set(tool_details._all_down_revisions) == {_TWENTY_THIRD_MERGE}
+    for revision, parent in zip(
+        _AFTER_TWENTY_THIRD, (_TWENTY_THIRD_MERGE, *_AFTER_TWENTY_THIRD), strict=False
+    ):
+        after = script.get_revision(revision)
+        assert after is not None
+        assert set(after._all_down_revisions) == {parent}
     twenty_third = script.get_revision(_TWENTY_THIRD_MERGE)
     assert twenty_third is not None
     assert set(twenty_third._all_down_revisions) == {

@@ -68,6 +68,7 @@ MANIFEST_FILE = "plugin.json"
 UI_FOLDER = "ui/"
 UI_INDEX = "ui/index.html"
 NOTE_MAX_CHARS = 500
+_INT32_MAX = 2_147_483_647
 
 
 @dataclass(frozen=True)
@@ -609,6 +610,8 @@ class PluginPackages:
         version's manifest where there is none, change it to that manifest
         where there is. The caller commits, then calls `Plugins.written`."""
         await self._installed.lock(session)
+        if version < 1 or version > _INT32_MAX:
+            raise no_such_version(slug, version)
         found = await self._versions.get(session, slug, version)
         if found is None:
             raise no_such_version(slug, version)
@@ -637,6 +640,8 @@ class PluginPackages:
     ) -> None:
         """Delete a version that is not live, and its files."""
         await self._installed.lock(session)
+        if version < 1 or version > _INT32_MAX:
+            raise no_such_version(slug, version)
         plugin = await self._installed.get_by_slug(session, slug)
         if plugin is not None and plugin.live_version == version:
             raise PluginError(

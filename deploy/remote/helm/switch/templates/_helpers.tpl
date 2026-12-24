@@ -1181,6 +1181,31 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: PLUGIN_APPS_URL
   value: {{ . | quote }}
 {{- end }}
+{{- $pluginS3 := (.Values.plugins.files | default dict).s3 | default dict }}
+{{- with $pluginS3.bucket }}
+- name: PLUGIN_S3_BUCKET
+  value: {{ . | quote }}
+{{- with $pluginS3.prefix }}
+- name: PLUGIN_S3_PREFIX
+  value: {{ . | quote }}
+{{- end }}
+{{- with $pluginS3.region }}
+- name: PLUGIN_S3_REGION
+  value: {{ . | quote }}
+{{- end }}
+{{- with $pluginS3.endpointUrl }}
+- name: PLUGIN_S3_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $pluginS3.addressingStyle }}
+- name: PLUGIN_S3_ADDRESSING_STYLE
+  value: {{ . | quote }}
+{{- end }}
+{{- with $pluginS3.kmsKeyId }}
+- name: PLUGIN_S3_KMS_KEY_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
 {{- if not .Values.switchCore.serveDashboard }}
 {{- /* The image points it at its dashboard build; empty serves none. */}}
 - name: GATEWAY_UI_DIR
