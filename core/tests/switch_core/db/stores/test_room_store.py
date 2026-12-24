@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -25,7 +27,13 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.package_store import PackageStore
 from switch_core.db.stores.reference_store import ReferenceStore
-from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.room_store import (
+    RoomStore,
+    open_to_workspace,
+    readable_by,
+    visible_to_agent,
+)
+from switch_core.tenant_context import no_tenant, tenant_scope
 
 
 async def _make_room(session: AsyncSession, transport_room_id: str) -> Room:
@@ -381,3 +389,166 @@ class TestTouchAgentConnected:
                 )
             )
         assert used is None
+
+
+class TestRoomStoreQueryTenantScoping:
+    async def test_visibility_predicates_and_listings_require_bound_tenant(
+        self,
+    ) -> None:
+        store = RoomStore()
+        mock_session = AsyncMock()
+        reader = Principal("user-1", is_admin=False, is_operator=False)
+        operator = Principal("op-1", is_admin=True, is_operator=True)
+
+        with no_tenant():
+            with pytest.raises(TenantNotBoundError):
+                open_to_workspace()
+            with pytest.raises(TenantNotBoundError):
+                readable_by(reader)
+            with pytest.raises(TenantNotBoundError):
+                readable_by(operator)
+            with pytest.raises(TenantNotBoundError):
+                visible_to_agent(reader, agent_id="agent-1")
+            with pytest.raises(TenantNotBoundError):
+                visible_to_agent(operator, agent_id="agent-1")
+            with pytest.raises(TenantNotBoundError):
+                await store.get_all(mock_session)
+            with pytest.raises(TenantNotBoundError):
+                await store.list_readable(mock_session, reader)
+            with pytest.raises(TenantNotBoundError):
+                await store.page_readable(
+                    mock_session,
+                    reader,
+                    include_archived=False,
+                    search=None,
+                    after=None,
+                    limit=10,
+                )
+            with pytest.raises(TenantNotBoundError):
+                await store.page_all(
+                    mock_session,
+                    include_archived=False,
+                    name_contains=None,
+                    limit=10,
+                    after=None,
+                    reader=reader,
+                    member_agent_id="agent-1",
+                )
+            with pytest.raises(TenantNotBoundError):
+                await store.list_visible_to_agent(
+                    mock_session,
+                    reader=reader,
+                    member_agent_id="agent-1",
+                    include_archived=False,
+                )
+        mock_session.execute.assert_not_called()
+
+    async def test_visibility_predicates_and_listings_filter_by_bound_tenant(
+        self,
+    ) -> None:
+        store = RoomStore()
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_session.execute.return_value = mock_result
+
+        reader = Principal("user-1", is_admin=False, is_operator=False)
+        ownerless = Principal(None, is_admin=False, is_operator=False)
+        operator = Principal("op-1", is_admin=True, is_operator=True)
+
+        with tenant_scope("tenant-abc"):
+            open_compiled = str(
+                open_to_workspace().compile(compile_kwargs={"literal_binds": True})
+            )
+            assert "rooms.tenant_id = 'tenant-abc'" in open_compiled
+
+            for principal in (reader, ownerless, operator):
+                await store.list_readable(mock_session, principal)
+                await store.page_readable(
+                    mock_session,
+                    principal,
+                    include_archived=False,
+                    search="general",
+                    after=None,
+                    limit=10,
+                )
+                await store.page_all(
+                    mock_session,
+                    include_archived=False,
+                    name_contains="general",
+                    limit=10,
+                    after=None,
+                    reader=principal,
+                    member_agent_id="agent-1",
+                )
+                await store.list_visible_to_agent(
+                    mock_session,
+                    reader=principal,
+                    member_agent_id="agent-1",
+                    include_archived=False,
+                )
+            await store.get_all(mock_session)
+
+        assert mock_session.execute.call_count == 13
+        for call in mock_session.execute.call_args_list:
+            stmt = call[0][0]
+            compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            assert "rooms.tenant_id = 'tenant-abc'" in compiled
+            assert "tenant-other" not in compiled
+
+    async def test_public_rooms_in_another_tenant_are_not_returned(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        store = RoomStore()
+        other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+        async with session_factory() as session:
+            session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+            user = User(name="shared-user", email="shared@example.com", role="user")
+            session.add(user)
+            await session.flush()
+            own_room = await _make_room(session, "!own-public:switch.local")
+            own_id, user_id = own_room.id, user.id
+            await session.commit()
+
+        async with tenant_session(session_factory, other_tenant) as other_session:
+            other_room = await _make_room(other_session, "!other-public:switch.local")
+            other_room.owner_id = user_id
+            other_id = other_room.id
+            await other_session.commit()
+
+        reader = Principal(user_id, is_admin=False, is_operator=False)
+        operator = Principal(user_id, is_admin=True, is_operator=True)
+
+        async with session_factory() as verify:
+            assert [r.id for r in await store.list_readable(verify, reader)] == [own_id]
+            assert [r.id for r in await store.list_readable(verify, operator)] == [
+                own_id
+            ]
+            assert [
+                r.id
+                for r in await store.page_readable(
+                    verify,
+                    reader,
+                    include_archived=False,
+                    search=None,
+                    after=None,
+                    limit=10,
+                )
+            ] == [own_id]
+            assert [
+                r.id
+                for r in await store.list_visible_to_agent(
+                    verify,
+                    reader=reader,
+                    member_agent_id="agent-none",
+                    include_archived=False,
+                )
+            ] == [own_id]
+            assert [r.id for r in await store.get_all(verify)] == [own_id]
+
+        async with tenant_session(session_factory, other_tenant) as verify:
+            assert [r.id for r in await store.list_readable(verify, reader)] == [
+                other_id
+            ]
+            assert [r.id for r in await store.get_all(verify)] == [other_id]
