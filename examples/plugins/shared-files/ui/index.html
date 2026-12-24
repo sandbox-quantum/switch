@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared files</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 16%, transparent);
+    --soft: color-mix(in srgb, currentColor 6%, transparent); --accent: #3b6ef5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; display: grid;
+    grid-template-columns: 240px 1fr; height: 100vh; }
+  aside { border-right: 1px solid var(--line); padding: 14px; overflow: auto; }
+  main { padding: 18px 22px; overflow: auto; }
+  h1 { font-size: 15px; margin: 0 0 12px; }
+  h2 { font-size: 18px; margin: 0; }
+  button, .button { font: inherit; padding: 6px 12px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--soft); color: inherit; text-decoration: none; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+  button:disabled { opacity: .5; cursor: default; }
+  .folders { list-style: none; padding: 0; margin: 12px 0; }
+  .folders li { padding: 7px 9px; border-radius: 7px; cursor: pointer; }
+  .folders li:hover { background: var(--soft); }
+  .folders li.open { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .bar .grow { flex: 1; }
+  .muted { opacity: .65; }
+  .note { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; }
+  .note.bad { border-color: #d9534f; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+  .file { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex;
+    flex-direction: column; }
+  .thumb { height: 120px; background: var(--soft); display: grid; place-items: center;
+    cursor: pointer; font-size: 30px; }
+  .thumb img { width: 100%; height: 120px; object-fit: cover; display: block; }
+  .meta { padding: 8px 10px; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .row { display: flex; gap: 6px; padding: 0 10px 10px; }
+  .row .button, .row button { padding: 3px 9px; font-size: 12px; }
+  progress { width: 100%; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 14px; max-width: 90vw; }
+  dialog video, dialog img { max-width: 80vw; max-height: 75vh; display: block; }
+  dialog::backdrop { background: rgb(0 0 0 / .55); }
+  .drop { outline: 2px dashed var(--accent); outline-offset: -8px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Shared files</h1>
+  <button id="new" class="primary">New folder</button>
+  <ul id="folders" class="folders"></ul>
+</aside>
+<main id="main"><p class="muted">Loading…</p></main>
+<dialog id="viewer"><div id="shown"></div><p><button id="close">Close</button></p></dialog>
+<script>
+"use strict";
+const SLUG = "shared-files", KIND = "shared-files", ACTION = "new-folder", TYPE = "folder";
+const PREVIEWS = ".previews/", THUMB_EDGE = 480;
+const $ = (id) => document.getElementById(id);
+const state = { folders: [], open: null, item: null, files: [], uploads: [], error: null };
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((child) => child != null));
+  return node;
+}
+
+/** One call to Switch's gateway, as the person signed in on this address. */
+async function gateway(path, options = {}) {
+  const response = await fetch(`/gateway${path}`, {
+    method: options.method || "GET",
+    credentials: "include",
+    headers: { "X-Switch-Client": SLUG, ...(options.body ? { "Content-Type": "application/json" } : {}) },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  if (response.status === 401) throw Object.assign(new Error("signed out"), { signedOut: true });
+  if (!response.ok) throw new Error(await why(response));
+  return response.status === 204 ? null : response.json();
+}
+
+async function why(response) {
+  try {
+    const detail = (await response.json()).detail;
+    if (typeof detail === "string") return detail;
+    if (detail && detail.message) return detail.message;
+  } catch { /* not JSON: the status says what there is to say */ }
+  return `Switch answered ${response.status}.`;
+}
+
+/** A pass to the open folder's item, and the store's address: asked for each use, as a pass lasts five minutes. */
+async function pass(access) {
+  return gateway(`/chats/${state.open}/items/${state.item.itemId}/pass`, { method: "POST", body: { access } });
+}
+
+async function store(access, path, options = {}) {
+  const granted = await pass(access);
+  const response = await fetch(`${granted.url}${path}`, {
+    method: options.method || "GET",
+    headers: { Authorization: `Bearer ${granted.pass}`, ...(options.body ? { "Content-Type": "application/json" } : {}) },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  if (!response.ok) throw new Error(await why(response));
+  return response.status === 204 ? null : response.json();
+}
+
+const filePath = (path) => path.split("/").map(encodeURIComponent).join("/");
+
+async function loadFolders() {
+  const folders = [];
+  let cursor = null;
+  do {
+    const page = await gateway(`/chats?roomKind=${KIND}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+    folders.push(...page.chats);
+    cursor = page.nextCursor;
+  } while (cursor);
+  state.folders = folders;
+}
+
+async function openFolder(roomId) {
+  state.open = roomId;
+  state.item = null;
+  state.files = [];
+  render();
+  const listed = await gateway(`/chats/${roomId}/items`);
+  state.item = listed.items.find((item) => item.plugin.slug === SLUG && item.type === TYPE) || null;
+  if (state.item) await loadFiles();
+  render();
+}
+
+async function loadFiles() {
+  const listed = await store("read", `/items/${state.item.ref}/files`);
+  state.files = listed.files;
+  // One read pass for every picture and link on the page; the page asks again when it is drawn again.
+  state.read = await pass("read");
+}
+
+const linkTo = (path, download) =>
+  `${state.read.url}/file/${state.read.pass}/${filePath(path)}${download ? "?download=1" : ""}`;
+
+/** A small JPEG of an image or of a video's frame, made here so nobody downloads the file to see what it is. */
+async function previewOf(file) {
+  const family = file.type.split("/")[0];
+  if (family !== "image" && family !== "video") return null;
+  const url = URL.createObjectURL(file);
+  try {
+    let source, width, height;
+    if (family === "image") {
+      source = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("unreadable image"));
+        image.src = url;
+      });
+      [width, height] = [source.naturalWidth, source.naturalHeight];
+    } else {
+      source = document.createElement("video");
+      source.muted = true;
+      source.preload = "metadata";
+      source.src = url;
+      await new Promise((resolve, reject) => {
+        source.onloadeddata = resolve;
+        source.onerror = () => reject(new Error("unreadable video"));
+      });
+      await new Promise((resolve) => {
+        source.onseeked = resolve;
+        source.currentTime = Math.min(1, (source.duration || 0) / 2);
+      });
+      [width, height] = [source.videoWidth, source.videoHeight];
+    }
+    if (!width || !height) return null;
+    const scale = Math.min(1, THUMB_EDGE / Math.max(width, height));
+    const canvas = el("canvas", { width: Math.round(width * scale), height: Math.round(height * scale) });
+    canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+    return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+  } catch {
+    // A file the browser cannot draw has no preview; it is uploaded all the same.
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Start, send, complete: the bytes go wherever Switch says, the object store or Switch itself. */
+async function put(path, blob, labels, onProgress) {
+  const started = await store("write", `/items/${state.item.ref}/uploads`, {
+    method: "POST",
+    body: { path, size: blob.size, contentType: blob.type || undefined, labels },
+  });
+  await new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open(started.method, new URL(started.url, state.read.url + "/").href);
+    for (const [name, value] of Object.entries(started.headers)) request.setRequestHeader(name, value);
+    request.upload.onprogress = (event) => onProgress(event.loaded / Math.max(1, event.total));
+    request.onload = () => (request.status < 300 ? resolve() : reject(new Error(`Sending ${path} was refused (${request.status}).`)));
+    request.onerror = () => reject(new Error(`Sending ${path} failed. If files go to a bucket, its CORS rules must allow PUT from this address.`));
+    request.send(blob);
+  });
+  await store("write", `/items/${state.item.ref}/uploads/${started.upload}/complete`, { method: "POST" });
+}
+
+async function upload(files) {
+  for (const file of files) {
+    const entry = { name: file.name, done: 0 };
+    state.uploads.push(entry);
+    render();
+    try {
+      const preview = await previewOf(file);
+      if (preview) await put(`${PREVIEWS}${file.name}.jpg`, preview, { preview_of: file.name }, () => {});
+      await put(file.name, file, {}, (done) => { entry.done = done; drawUploads(); });
+    } catch (error) {
+      state.error = error.message;
+    }
+    state.uploads = state.uploads.filter((other) => other !== entry);
+    await loadFiles();
+    render();
+  }
+}
+
+async function remove(file) {
+  if (!confirm(`Delete ${file.path}?`)) return;
+  const preview = previewFor(file.path);
+  await store("write", `/items/${state.item.ref}/files/${filePath(file.path)}`, { method: "DELETE" });
+  if (preview) await store("write", `/items/${state.item.ref}/files/${filePath(preview.path)}`, { method: "DELETE" });
+  await loadFiles();
+  render();
+}
+
+const previewFor = (path) => state.files.find((file) => file.labels.preview_of === path);
+const family = (file) => file.contentType.split("/")[0];
+const icon = (file) => ({ video: "🎬", audio: "🎵", image: "🖼️", text: "📄" })[family(file)] || "📦";
+
+function size(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${unit ? value.toFixed(1) : value} ${units[unit]}`;
+}
+
+function show(file) {
+  const src = linkTo(file.path, false);
+  const shown = { video: () => el("video", { src, controls: true, autoplay: true }),
+    audio: () => el("audio", { src, controls: true, autoplay: true }),
+    image: () => el("img", { src, alt: file.path }) }[family(file)];
+  if (!shown) { window.location.href = linkTo(file.path, true); return; }
+  $("shown").replaceChildren(shown());
+  $("viewer").showModal();
+}
+
+function drawUploads() {
+  const box = $("uploads");
+  if (!box) return;
+  box.replaceChildren(...state.uploads.map((entry) =>
+    el("div", { className: "note" }, `Uploading ${entry.name}`, el("progress", { value: entry.done, max: 1 }))));
+}
+
+function render() {
+  $("folders").replaceChildren(...state.folders.map((folder) => el("li", {
+    textContent: folder.name, className: folder.roomId === state.open ? "open" : "",
+    onclick: () => guard(() => openFolder(folder.roomId)),
+  })));
+  const main = $("main");
+  const error = state.error && el("div", { className: "note bad", textContent: state.error });
+  state.error = null;
+  if (!state.open) {
+    main.replaceChildren(error, el("p", { className: "muted",
+      textContent: state.folders.length ? "Pick a folder." : "No folder yet. Start one with New folder." }));
+    return;
+  }
+  const folder = state.folders.find((candidate) => candidate.roomId === state.open);
+  if (!state.item) {
+    main.replaceChildren(error, el("p", { className: "muted", textContent: "Loading…" }));
+    return;
+  }
+  const visible = state.files.filter((file) => !file.path.startsWith(PREVIEWS));
+  const picker = el("input", { type: "file", multiple: true, hidden: true,
+    onchange: () => guard(() => upload([...picker.files])) });
+  main.replaceChildren(
+    el("div", { className: "bar" },
+      el("h2", { textContent: folder ? folder.name : "Folder" }),
+      el("span", { className: "muted grow",
+        textContent: `${visible.length} files · ${size(visible.reduce((sum, file) => sum + file.size, 0))}` }),
+      picker, el("button", { className: "primary", textContent: "Upload", onclick: () => picker.click() })),
+    error, el("div", { id: "uploads" }),
+    visible.length ? el("div", { className: "grid" }, ...visible.map((file) => {
+      const preview = previewFor(file.path);
+      return el("div", { className: "file" },
+        el("div", { className: "thumb", onclick: () => show(file) },
+          preview ? el("img", { src: linkTo(preview.path, false), alt: "", loading: "lazy" }) : icon(file)),
+        el("div", { className: "meta" },
+          el("div", { className: "name", textContent: file.path }),
+          el("div", { className: "muted", textContent: `${size(file.size)} · ${file.contentType.split(";")[0]}` })),
+        el("div", { className: "row" },
+          el("a", { className: "button", href: linkTo(file.path, true), textContent: "Download" }),
+          el("button", { textContent: "Delete", onclick: () => guard(() => remove(file)) })));
+    })) : el("p", { className: "muted", textContent: "Nothing here yet. Upload a file, or drop one on this page." }));
+  drawUploads();
+}
+
+/** Runs one of the page's actions, showing why it failed where it does. */
+async function guard(action) {
+  try {
+    await action();
+  } catch (error) {
+    if (error.signedOut) {
+      $("main").replaceChildren(el("div", { className: "note" },
+        "You are not signed in to Switch on this address. Sign in (any other Switch app here does it), then reload this page."));
+      return;
+    }
+    state.error = error.message;
+    render();
+  }
+}
+
+$("new").onclick = () => guard(async () => {
+  const name = prompt("Name the folder");
+  if (!name) return;
+  const made = await gateway(`/plugins/${SLUG}/actions/${ACTION}`, { method: "POST", body: { params: { name } } });
+  await loadFolders();
+  await openFolder(made.rooms[0].roomId);
+});
+$("close").onclick = () => { $("shown").replaceChildren(); $("viewer").close(); };
+$("viewer").addEventListener("close", () => $("shown").replaceChildren());
+document.addEventListener("dragover", (event) => { event.preventDefault(); $("main").classList.add("drop"); });
+document.addEventListener("dragleave", () => $("main").classList.remove("drop"));
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  $("main").classList.remove("drop");
+  if (state.item && event.dataTransfer.files.length) guard(() => upload([...event.dataTransfer.files]));
+});
+
+guard(async () => {
+  await loadFolders();
+  render();
+  if (state.folders.length) await openFolder(state.folders[0].roomId);
+});
+</script>
+</body>
+</html>

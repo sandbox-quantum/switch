@@ -97,6 +97,7 @@ from switch_core.gateway.dependencies import (
     get_room_yaml_service,
     get_session,
 )
+from switch_core.gateway.room_items import get_item_files
 from switch_core.gateway.rooms import refused_run, run_as_person
 from switch_core.plugins.actions import action_params
 from switch_core.plugins.bundle import PluginManifest, setup_missing
@@ -882,6 +883,7 @@ async def rotate_plugin_secret(
 @router.delete("/{slug}", status_code=204)
 async def remove_plugin(
     slug: str,
+    request: Request,
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
@@ -897,6 +899,7 @@ async def remove_plugin(
         await plugins.remove(session, slug)
     await session.commit()
     plugins.written()
+    await get_item_files(request).delete_queued_objects(require_tenant_id())
     return Response(status_code=204)
 
 

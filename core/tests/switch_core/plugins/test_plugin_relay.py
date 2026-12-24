@@ -27,7 +27,9 @@ PLUGIN = KnownPlugin(
     name="Design playground",
     base_url="https://designs.tailnet.example",
     secret=SECRET,
-    item_types=[ItemType(name="design", instructions="", accesses=("read", "write"))],
+    item_types=[
+        ItemType(name="design", instructions="", accesses=("read", "write"), kind=None)
+    ],
     relay_url="http://store.ns.svc.cluster.local:8300",
     open_paths=("/publish.py",),
     self_checked_paths=("/v/",),

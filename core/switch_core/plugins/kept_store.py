@@ -148,11 +148,79 @@ def _bearer(request: Request) -> str | None:
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
 
 
-class _Refused(Exception):
+class Refused(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def store_headers(request: Request, apps_url: str | None) -> dict[str, str]:
+    """What every answer of a kept store carries: a page runs on the apps
+    address alone, and is inert anywhere else."""
+    on_apps_host = is_apps_host(request.headers.get("host"), apps_url)
+    return {
+        "Content-Security-Policy": (RUNNING_SANDBOX if on_apps_host else INERT_SANDBOX),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, max-age=300",
+    }
+
+
+def store_refusal(
+    request: Request, apps_url: str | None, status: int, message: str
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={"detail": message},
+        headers={**store_headers(request, apps_url), "Cache-Control": "no-store"},
+    )
+
+
+async def kept_plugin_of(
+    room_items: RoomItems, apps_url: str | None, request: Request, plugin_id: str
+) -> KnownPlugin:
+    """The plug-in `plugin_id`, when Switch keeps its items and the request
+    is one a kept store takes."""
+    if COOKIE in request.cookies and not is_apps_host(
+        request.headers.get("host"), apps_url
+    ):
+        raise Refused(
+            400,
+            "This address is for agents; it takes no signed-in browser. "
+            "Open the item from Switch instead.",
+        )
+    plugin = await room_items.plugin_by_id(plugin_id)
+    if plugin is None or not plugin.kept:
+        raise Refused(
+            404, f"There is no plug-in {plugin_id!r} whose items Switch keeps."
+        )
+    return plugin
+
+
+def pass_claims_of(plugin: KnownPlugin, token: str) -> PassClaims:
+    try:
+        claims = verify_pass(plugin.secret, token, int(time.time()))
+    except PassInvalid as error:
+        raise Refused(401, str(error)) from error
+    if claims.plugin != plugin.id or claims.tenant != plugin.tenant_id:
+        raise Refused(401, "The pass is not one Switch signed for this plug-in.")
+    return claims
+
+
+def bearer_claims_of(plugin: KnownPlugin, request: Request, ref: str) -> PassClaims:
+    """The claims of the pass the request carries as its bearer token, which
+    must be for the item `ref`."""
+    token = _bearer(request)
+    if token is None:
+        raise Refused(
+            401,
+            "Send the pass from get_item_pass as `Authorization: Bearer <pass>`.",
+        )
+    claims = pass_claims_of(plugin, token)
+    if claims.ref != ref:
+        raise Refused(403, f"The pass is for item {claims.ref!r}, not {ref!r}.")
+    return claims
 
 
 def create_kept_store_router(
@@ -171,59 +239,36 @@ def create_kept_store_router(
     prefix = KEPT_PREFIX + "{plugin_id}"
 
     def headers(request: Request) -> dict[str, str]:
-        on_apps_host = is_apps_host(request.headers.get("host"), apps_url)
-        return {
-            "Content-Security-Policy": (
-                RUNNING_SANDBOX if on_apps_host else INERT_SANDBOX
-            ),
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "private, max-age=300",
-        }
+        return store_headers(request, apps_url)
 
     def refusal(request: Request, status: int, message: str) -> JSONResponse:
-        return JSONResponse(
-            status_code=status,
-            content={"detail": message},
-            headers={**headers(request), "Cache-Control": "no-store"},
-        )
+        return store_refusal(request, apps_url, status, message)
 
     async def kept_plugin(request: Request, plugin_id: str) -> KnownPlugin:
-        if COOKIE in request.cookies and not is_apps_host(
-            request.headers.get("host"), apps_url
-        ):
-            raise _Refused(
-                400,
-                "This address is for agents; it takes no signed-in browser. "
-                "Open the item from Switch instead.",
-            )
-        plugin = await room_items.plugin_by_id(plugin_id)
-        if plugin is None or not plugin.kept:
-            raise _Refused(
-                404, f"There is no plug-in {plugin_id!r} whose items Switch keeps."
-            )
-        return plugin
+        return await kept_plugin_of(room_items, apps_url, request, plugin_id)
 
     def claims_of(plugin: KnownPlugin, token: str) -> PassClaims:
-        try:
-            claims = verify_pass(plugin.secret, token, int(time.time()))
-        except PassInvalid as error:
-            raise _Refused(401, str(error)) from error
-        if claims.plugin != plugin.id or claims.tenant != plugin.tenant_id:
-            raise _Refused(401, "The pass is not one Switch signed for this plug-in.")
+        claims = pass_claims_of(plugin, token)
+        item_type = plugin.item_type(claims.type)
+        if item_type is not None and item_type.holds_files:
+            raise Refused(
+                409,
+                f"A {claims.type} item holds files, not a page: list them at "
+                "`items/<ref>/files` (see item_files.py).",
+            )
         return claims
 
     def view_claims_of(plugin: KnownPlugin, token: str) -> ViewClaims:
         try:
             return verify_view_token(plugin.secret, token, int(time.time()))
         except ViewTokenInvalid as error:
-            raise _Refused(401, str(error)) from error
+            raise Refused(401, str(error)) from error
 
     @router.get(prefix + "/publish.py", include_in_schema=False)
     async def publish_script(plugin_id: str, request: Request) -> Response:
         try:
             await kept_plugin(request, plugin_id)
-        except _Refused as refused:
+        except Refused as refused:
             return refusal(request, refused.status, refused.message)
         return Response(
             content=PUBLISH_SCRIPT.read_bytes(),
@@ -237,21 +282,19 @@ def create_kept_store_router(
             plugin = await kept_plugin(request, plugin_id)
             token = _bearer(request)
             if token is None:
-                raise _Refused(
+                raise Refused(
                     401,
                     "Send the write pass from get_item_pass as "
                     "`Authorization: Bearer <pass>`.",
                 )
             claims = claims_of(plugin, token)
             if claims.access != "write":
-                raise _Refused(
+                raise Refused(
                     403,
                     'That pass is for reading: ask get_item_pass with access "write".',
                 )
             if claims.ref != ref:
-                raise _Refused(
-                    403, f"The pass is for item {claims.ref!r}, not {ref!r}."
-                )
+                raise Refused(403, f"The pass is for item {claims.ref!r}, not {ref!r}.")
             body = await request.body()
             try:
                 packed = without_top_folder(
@@ -268,7 +311,7 @@ def create_kept_store_router(
                     await files.lock(session)
                     found = await items.get(session, claims.item)
                     if found is None or found[1].id != plugin.id or found[0].ref != ref:
-                        raise _Refused(404, "This plug-in keeps no such item.")
+                        raise Refused(404, "This plug-in keeps no such item.")
                     version = found[0].revision + 1
                     await files.put_version(
                         session,
@@ -296,8 +339,8 @@ def create_kept_store_router(
                     await session.commit()
                 routed.committed()
             except PluginError as error:
-                raise _Refused(error.status, error.message) from error
-        except _Refused as refused:
+                raise Refused(error.status, error.message) from error
+        except Refused as refused:
             return refusal(request, refused.status, refused.message)
         return JSONResponse(
             status_code=201,
@@ -309,7 +352,7 @@ def create_kept_store_router(
         try:
             plugin = await kept_plugin(request, plugin_id)
             claims = claims_of(plugin, token)
-        except _Refused as refused:
+        except Refused as refused:
             return refusal(request, refused.status, refused.message)
         async with tenant_session(session_factory, plugin.tenant_id) as session:
             latest = await files.latest_version(session, item_owner(claims.item))
@@ -364,7 +407,7 @@ def create_kept_store_router(
         try:
             plugin = await kept_plugin(request, plugin_id)
             claims = view_claims_of(plugin, token)
-        except _Refused as refused:
+        except Refused as refused:
             return refusal(request, refused.status, refused.message)
         if path == "" or path.endswith("/"):
             path += INDEX
@@ -385,7 +428,7 @@ def create_kept_store_router(
         try:
             plugin = await kept_plugin(request, plugin_id)
             claims = claims_of(plugin, token)
-        except _Refused as refused:
+        except Refused as refused:
             return refusal(request, refused.status, refused.message)
         owner = item_owner(claims.item)
         async with tenant_session(session_factory, plugin.tenant_id) as session:
