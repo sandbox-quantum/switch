@@ -104,6 +104,7 @@ class _FakeRoomStore:
         instructions: str | None = None,
         admin_mode: bool | None = None,
         agent_activity: str | None = None,
+        agent_greetings: bool | None = None,
     ) -> None:
         self.update_calls.append(
             {
@@ -113,6 +114,7 @@ class _FakeRoomStore:
                 "instructions": instructions,
                 "admin_mode": admin_mode,
                 "agent_activity": agent_activity,
+                "agent_greetings": agent_greetings,
             }
         )
         room = self._rooms[room_id]
@@ -121,6 +123,8 @@ class _FakeRoomStore:
                 **(room.metadata_ or {}),
                 "agent_activity": agent_activity,
             }
+        if agent_greetings is False:
+            room.metadata_ = {**(room.metadata_ or {}), "agent_greetings": False}
         if name is not None:
             room.name = name
         if description is not None:
@@ -453,6 +457,7 @@ class TestUpdateRoom:
                 "instructions": None,
                 "admin_mode": None,
                 "agent_activity": None,
+                "agent_greetings": None,
             }
         ]
         # Returns the refreshed full detail reflecting the change.
@@ -462,6 +467,22 @@ class TestUpdateRoom:
         assert detail.instructions == "Be excellent"
         assert detail.admin_mode is False
         assert detail.agent_activity == "all"
+        assert detail.agent_greetings is True
+
+    async def test_the_rooms_owner_turns_its_agents_greetings_off(self) -> None:
+        room = _room(owner_id="u-alice")
+        svc = _build_service(
+            room=room,
+            agent_ids=["agent-1"],
+            agents={
+                "agent-1": SimpleNamespace(name="claude-code.alice", owner_id="u-alice")
+            },
+        )
+
+        detail = await svc.update_room("agent-1", "room-1", agent_greetings=False)
+
+        assert detail.agent_greetings is False
+        assert room.metadata_ == {"agent_greetings": False}
 
     async def test_the_rooms_owner_sets_how_much_activity_it_shows(self) -> None:
         room = _room(owner_id="u-alice")

@@ -266,6 +266,9 @@ class RoomDetailDescriptor(BaseModel):
     # What people who don't manage the room see of its agents' work: "all"
     # or "status" (`session_activity.visibility`).
     agent_activity: AgentActivity
+    # Whether the room's agents post a greeting as they join
+    # (`AGENT_GREETINGS_KEY`).
+    agent_greetings: bool
     # The items plugins keep in the room (`plugins/`), and for each plugin and
     # type among them its instructions and accesses, as `list_room_items`.
     items: list[dict[str, Any]]
