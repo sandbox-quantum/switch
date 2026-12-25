@@ -20,6 +20,7 @@ const API_CODES: Record<string, ChatFailure['kind']> = {
   MESSAGE_REFUSED: 'refused',
   NOT_A_MANAGER: 'not-a-manager',
   AGENT_OWNER: 'agent-owner',
+  CARD_PRESSER_NOT_ALLOWED: 'not-a-presser',
 };
 
 /**

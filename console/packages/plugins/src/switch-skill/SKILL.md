@@ -2085,7 +2085,7 @@ still required and **must carry the card's key facts**.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
 - Zulip: the card as Markdown in place of `body`, images and link buttons as links; its buttons as a poll under it, where a vote is the press. Buttons a poll would show changed (two the same, or one starting with `-` or `*`) are listed as text and can't be pressed.
-- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
+- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was pressed.
 - Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:
@@ -2110,7 +2110,7 @@ Components and props (`?` optional):
 - `Chart` — `title`, `chart`: `{"type": "pie", "segments": [{"label", "value"}]}` or
   `{"type": "bar" | "line" | "area", "categories", "series": [{"name", "values"}], "xLabel?", "yLabel?"}`.
 - `Divider`; `Image` — `url`, `alt`.
-- `Actions` → `Button` (`id`, `label`, `style?` `primary` | `danger` | `default`, `value?`) and `LinkButton` (`label`, `url`) children.
+- `Actions` (`pressers?`) → `Button` (`id`, `label`, `style?` `primary` | `danger` | `default`, `value?`, `pressers?`) and `LinkButton` (`label`, `url`) children.
 
 Limits: the root must be a `Card`; at most 1 `Table`, 2 `Chart`s and 50 Slack
 blocks (49 when the card has a `Button`: one is kept for who answered); title ≤ 150 characters, text ≤ 3000, button label ≤ 75, button value
@@ -2121,8 +2121,28 @@ sent (`trust.card == "dropped"` in the result).
 
 A button press comes back to you as an addressed message from whoever clicked,
 in the card's thread: `@<you> Clicked “Promote” (action: promote, value: …)`
-(`value` only when the button has one). The card then shows who chose what and
-cannot be pressed again.
+(`value` only when the button has one). The card then shows "✅ <person>
+pressed <label>" and cannot be pressed again. That line records a press, not
+your decision: if the press changes nothing (say, the wrong person approved),
+say so in the thread.
+
+To say who may answer, give `pressers`: a list of room members' names (up to
+20), on an `Actions` for all its Buttons or on one `Button`, whose own list
+replaces its `Actions`'. Switch enforces it on every surface: anyone else who
+presses is told privately that only those people can answer, the card stays
+open, and you receive nothing. Without `pressers`, the first press from anyone
+allowed to address you answers the card, as above. A name matches a person by
+their Switch name, or by the name of a chat account in the room's channel
+that a Switch user has linked to their account. Name only people with a
+Switch account: a chat account nobody has linked matches nobody and can't
+press. The send's result lists under `pressers_unmatched` every name that
+matched nobody; the card is still posted, and a button whose names all
+matched nobody can't be pressed by anyone, so post a corrected card or tell
+the room.
+
+```json
+"a": {"type": "Actions", "props": {"pressers": ["Elena"]}, "children": ["ok", "no"]}
+```
 
 ## Session controls
 

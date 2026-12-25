@@ -190,12 +190,15 @@ class TrustFeedback(BaseModel):
 class SentMessage(BaseModel):
     event_id: str
     trust: TrustFeedback | None
+    # The names a card's `pressers` gave that matched nobody in the room.
+    pressers_unmatched: list[str] = []
 
 
 class SendTargetedResult(BaseModel):
     event_id: str
     target_statuses: dict[str, AgentStatus | RoomWideMentionStatus]
     trust: TrustFeedback | None
+    pressers_unmatched: list[str] = []
 
 
 class ParticipantDescriptor(BaseModel):

@@ -2101,11 +2101,11 @@ class WhatsAppAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Reply to the card with what was chosen. WhatsApp can't take its
+        """Reply to the card with what was pressed. WhatsApp can't take its
         buttons off, so the reply is what says the card was answered."""
         bold = self.rich_markup().bold(self._rich_escape(label))
         await self._reply_quietly(
-            interaction.channel_id, f"✅ You chose {bold}", interaction.message_ref
+            interaction.channel_id, f"✅ You pressed {bold}", interaction.message_ref
         )
 
     def draws_admin_cards(self) -> bool:

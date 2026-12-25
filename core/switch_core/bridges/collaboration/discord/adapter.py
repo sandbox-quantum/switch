@@ -2174,7 +2174,7 @@ class DiscordAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Take every answering button off the card and say who chose what; a
+        """Take every answering button off the card and say who pressed what; a
         card takes one answer, so only link buttons stay. Edited through the
         press itself, which reaches a webhook's message and the bot's alike."""
         ref = interaction.message_ref

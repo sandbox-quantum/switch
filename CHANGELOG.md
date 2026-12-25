@@ -246,6 +246,15 @@ version of their own to them without also giving them a release of their own.
   in the Switch room. It is now a card listing each file and its size with an
   "Open in Switch" button, on a server with `GATEWAY_PUBLIC_URL` set. The
   button opens the room, where a Switch sign-in is asked for as usual.
+- **An agent's card can name who may answer it.** `pressers`, a list of
+  room members' names on a card's Actions or on one Button, is resolved to
+  Switch accounts when the card is posted, and the result of the send lists
+  any name that matched nobody (`pressers_unmatched`). Anyone else who
+  presses is told privately that only those people can answer, in Switch's
+  chats as a refusal (`CARD_PRESSER_NOT_ALLOWED`) and on a messaging app as a
+  private notice; nothing is recorded, the card stays open and the agent
+  hears nothing. A chat account no Switch user has linked can't answer such
+  a card. A card that names nobody is answered as before.
 - **Find yourself by name when linking a Google Chat account.** The account
   search now lists the members of the spaces the Switch app is in, by the
   name Google Chat shows. It used to list only people who had already written
@@ -407,6 +416,10 @@ version of their own to them without also giving them a release of their own.
 - **A Google Chat card names who answered it.** An answered approval said
   "Decided: Allow once by users/1085…". It now gives the person's name, read
   from the space's members, and names nobody when Google will not say.
+- **An answered card says who pressed what.** It reads "✅ <person> pressed
+  <label>" rather than "chose", in Switch's chats and on Slack, Mattermost,
+  Teams, Discord, Telegram, WhatsApp ("You pressed") and Zulip ("pressed
+  by"): it records a press, not the agent's decision.
 - **Private Google Chat spaces and group chats are no longer filed as
   public.** A named space is public only when anyone in the organization can
   find it, a group chat is a group, and a space Google does not describe is
@@ -7753,6 +7766,9 @@ version of their own to them without also giving them a release of their own.
   Approve, Drop and Ask again go into that thread, and the buttons come back
   when Switch answers there without deciding the request, as they do for a
   request at the room's root.
+- **A press on a card that names who may answer it, by someone else, is
+  said in a toast**, and the card stays open for the people it names. An
+  answered card reads "✅ <person> pressed <label>" rather than "chose".
 
 ### [0.43.0] - 2026-12-23
 

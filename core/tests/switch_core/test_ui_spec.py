@@ -12,13 +12,19 @@ from switch_core.ui_spec import (
     BUTTON_VALUE_MAX,
     HEADER_TEXT_MAX,
     MAX_BLOCKS,
+    PRESSERS_MAX,
+    UI_PRESSERS_KEY,
     ButtonProps,
     ChartProps,
     SeriesChart,
     TableProps,
     UISpecError,
+    allowed_pressers,
+    button_pressers,
+    card_buttons,
     estimated_block_count,
     parse_ui_spec,
+    presser_names,
     to_text,
     trust_text,
 )
@@ -517,6 +523,72 @@ def test_button_ids_are_unique() -> None:
             children=["a"],
         )
     ) == ["spec: Button ids must be unique, repeated 'go'"]
+
+
+def _pressers(actions: dict[str, Any], **buttons: dict[str, Any]) -> dict[str, Any]:
+    return _minimal(
+        ("a", _el("Actions", actions, "go", "stop", "docs")),
+        ("go", _el("Button", {"id": "go", "label": "Go", **buttons.get("go", {})})),
+        (
+            "stop",
+            _el("Button", {"id": "stop", "label": "Stop", **buttons.get("stop", {})}),
+        ),
+        ("docs", _el("LinkButton", {"label": "Docs", "url": "https://x.example"})),
+        children=["a"],
+    )
+
+
+def test_pressers_on_actions_and_buttons_parse_and_round_trip() -> None:
+    raw = _pressers({"pressers": ["Elena", "Marcus"]}, stop={"pressers": ["Ada"]})
+    spec = parse_ui_spec(raw)
+
+    assert button_pressers(spec) == {"go": ["Elena", "Marcus"], "stop": ["Ada"]}
+    assert parse_ui_spec(spec.model_dump(mode="json", exclude_none=True)) == spec
+    # The names are not drawn, but Switch Trust reads them as it reads any prop.
+    assert "Elena" not in to_text(spec, with_buttons=True)
+    assert "Elena" in trust_text(spec)
+
+
+def test_a_card_naming_nobody_has_no_pressers() -> None:
+    spec = parse_ui_spec(_pressers({}, go={"pressers": ["Ada"]}))
+
+    assert button_pressers(spec) == {"go": ["Ada"]}
+    [go, stop] = card_buttons(spec)
+    assert allowed_pressers(spec, {}, stop) is None
+    assert presser_names(spec, go) == ["Ada"]
+
+
+def test_pressers_must_be_a_short_non_empty_list_of_names() -> None:
+    assert _issues(_pressers({"pressers": []})) == [
+        "elements.a.props.pressers: List should have at least 1 item after "
+        "validation, not 0"
+    ]
+    assert _issues(_pressers({}, go={"pressers": [""]})) == [
+        "elements.go.props.pressers[0]: String should have at least 1 character"
+    ]
+    too_many = [f"p{i}" for i in range(PRESSERS_MAX + 1)]
+    assert _issues(_pressers({"pressers": too_many})) == [
+        f"elements.a.props.pressers: List should have at most {PRESSERS_MAX} "
+        f"items after validation, not {PRESSERS_MAX + 1}"
+    ]
+    assert _issues(
+        _minimal(
+            ("t", _el("Text", {"content": "x", "pressers": ["A"]})), children=["t"]
+        )
+    )[0].startswith("elements.t.props.pressers: Extra inputs are not permitted")
+
+
+def test_a_press_is_checked_against_the_ids_stored_with_the_card() -> None:
+    spec = parse_ui_spec(_pressers({"pressers": ["Elena"]}))
+    [go, stop] = card_buttons(spec)
+    content: dict[str, object] = {UI_PRESSERS_KEY: {"go": ["u-elena"], "stop": []}}
+
+    assert allowed_pressers(spec, content, go) == {"u-elena"}
+    assert allowed_pressers(spec, content, stop) == set()
+    # Stored ids missing or malformed: nobody may press.
+    assert allowed_pressers(spec, {}, go) == set()
+    assert allowed_pressers(spec, {UI_PRESSERS_KEY: ["u-elena"]}, go) == set()
+    assert allowed_pressers(spec, {UI_PRESSERS_KEY: {"go": "u-elena"}}, go) == set()
 
 
 def test_not_an_object() -> None:

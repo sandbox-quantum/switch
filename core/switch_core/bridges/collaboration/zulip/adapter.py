@@ -4512,7 +4512,7 @@ class ZulipAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Retitle the card's poll with who chose what. A card takes one
+        """Retitle the card's poll with who pressed what. A card takes one
         answer: a later vote is told it was already answered. The press has
         reached the agent by now, so a retitle that fails is logged and the
         poll counted settled all the same: raising would hand the vote over
@@ -4536,7 +4536,7 @@ class ZulipAdapter(PlatformAdapter):
         poll_ref, poll = found
         question = polls.settled_question(
             poll["question"],
-            f"{label} · chosen by {interaction.sender_display_name}",
+            f"{label} · pressed by {interaction.sender_display_name}",
         )
         try:
             await self._call_as(

@@ -1041,6 +1041,12 @@ async def post_message(
         `trust.card` is "dropped" when Switch Trust redacted the text of your
         `ui` card: the card was not sent, only `body` (as `delivered`).
 
+        `pressers_unmatched` lists the names your card's `pressers` gave that
+        matched nobody in the room who can press (a person with a Switch
+        account, in the room or linked to an account in its channel). The card
+        was posted; a button whose names all matched nobody cannot be pressed
+        by anyone.
+
         In a frozen or archived room the call fails and nothing is posted:
         the room is read-only. Do not retry (see the skill's "Frozen and
         archived rooms").
@@ -1069,8 +1075,9 @@ async def post_message(
         client_txn_id=client_txn_id(),
         ui=spec,
     )
-    return _with_trust(
-        {"event_id": sent.event_id, "room_id": target.room_id}, sent.trust
+    return _with_pressers(
+        _with_trust({"event_id": sent.event_id, "room_id": target.room_id}, sent.trust),
+        sent.pressers_unmatched,
     )
 
 
@@ -1155,7 +1162,8 @@ async def send_targeted_message(
         platform confirmed.
 
         `trust` is present, as for post_message, when Switch Trust changed or
-        flagged the message.
+        flagged the message, and `pressers_unmatched` when the card's
+        `pressers` gave names that matched nobody in the room.
     """
     agent_id = get_agent_id()
     target = await posting_room(room_id)
@@ -1176,14 +1184,27 @@ async def send_targeted_message(
         client_txn_id=client_txn_id(),
         ui=spec,
     )
-    return _with_trust(
-        {
-            "event_id": result.event_id,
-            "room_id": target.room_id,
-            "target_statuses": {n: s.value for n, s in result.target_statuses.items()},
-        },
-        result.trust,
+    return _with_pressers(
+        _with_trust(
+            {
+                "event_id": result.event_id,
+                "room_id": target.room_id,
+                "target_statuses": {
+                    n: s.value for n, s in result.target_statuses.items()
+                },
+            },
+            result.trust,
+        ),
+        result.pressers_unmatched,
     )
+
+
+def _with_pressers(result: dict[str, Any], unmatched: list[str]) -> dict[str, Any]:
+    """A send's result, with `pressers_unmatched` only when its card named
+    pressers that matched nobody in the room."""
+    if unmatched:
+        result["pressers_unmatched"] = unmatched
+    return result
 
 
 def _with_trust(result: dict[str, Any], trust: TrustFeedback | None) -> dict[str, Any]:

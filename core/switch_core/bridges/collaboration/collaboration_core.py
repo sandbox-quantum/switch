@@ -110,6 +110,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
+from switch_core.card_pressers import only_they_can_answer
 from switch_core.chat_account_links import (
     ACCOUNT_COMMANDS,
     CODE_REFUSED,
@@ -268,9 +269,11 @@ from switch_core.ui_spec import (
     ButtonProps,
     UISpec,
     UISpecError,
+    allowed_pressers,
     answerer_name,
     parse_ui_spec,
     pressed_button,
+    presser_names,
 )
 
 if TYPE_CHECKING:
@@ -5787,7 +5790,10 @@ class CollaborationCore:
         presser's message to the agent, in the card's thread, through the path
         a typed message takes, so it gets the same identity and Switch Trust
         checks, once the presser is shown to be someone who may address the
-        author (the check a stop press takes). It addresses the card's author and no one else: what the
+        author (the check a stop press takes), and, where the card names who
+        may press the button, to be one of them through a linked Switch
+        account (`card_pressers`); anyone else is told privately and nothing
+        is recorded. It addresses the card's author and no one else: what the
         button says is made inert, and goes structured under `UI_PRESS_KEY`
         unless Switch Trust changed or flagged it.
         A card takes one answer, recorded on the bridge's mapping of the
@@ -5901,6 +5907,22 @@ class CollaborationCore:
                 "answer was not sent."
             )
             return
+        allowed = allowed_pressers(spec, card.content, button)
+        if allowed is not None:
+            claimants = await self._member_claimants(interaction.sender_id)
+            if not allowed.intersection(claimants):
+                logger.warning(
+                    "Refused a card press on %s from %s: the card names who may "
+                    "press %s",
+                    card_event_id,
+                    interaction.sender_id,
+                    button.id,
+                )
+                await tell(
+                    only_they_can_answer(presser_names(spec, button))
+                    + ("" if claimants else f" {LINK_YOUR_ACCOUNT}")
+                )
+                return
         agent_name = _inert(author.display_name or author.name)
         try:
             await self._session_activity_service.authorize_room_control(

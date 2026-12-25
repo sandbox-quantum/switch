@@ -3,7 +3,7 @@
 Every rich-card adapter supporting `settle_card_press` and `update_admin_card`
 must satisfy the same contract:
 1. `settle_card_press` removes all interactive action buttons, preserves link
-   buttons, and appends the escaped `"✅ <who> chose <label>"` attribution.
+   buttons, and appends the escaped `"✅ <who> pressed <label>"` attribution.
 2. `update_admin_card(..., spec=None)` removes all buttons and updates the text.
 3. `update_admin_card(..., spec=...)` redraws the new state's buttons and expiry.
 4. A refused `update_admin_card` logs `"so it stays as it was"` at WARNING and
@@ -331,11 +331,11 @@ async def _mattermost_settle() -> SettledResult:
 
 
 SETTLE_HARNESSES = (
-    SettleHarness("slack", _slack_settle, "✅ a&lt;b&gt;&amp;c chose Go"),
-    SettleHarness("discord", _discord_settle, "✅ Kim Lee chose Stop"),
-    SettleHarness("telegram", _telegram_settle, "✅ a&lt;b&gt;&amp;c chose Go"),
+    SettleHarness("slack", _slack_settle, "✅ a&lt;b&gt;&amp;c pressed Go"),
+    SettleHarness("discord", _discord_settle, "✅ Kim Lee pressed Stop"),
+    SettleHarness("telegram", _telegram_settle, "✅ a&lt;b&gt;&amp;c pressed Go"),
     SettleHarness(
-        "mattermost", _mattermost_settle, f"✅ @{ZERO_WIDTH_SPACE}alice chose Go"
+        "mattermost", _mattermost_settle, f"✅ @{ZERO_WIDTH_SPACE}alice pressed Go"
     ),
 )
 
