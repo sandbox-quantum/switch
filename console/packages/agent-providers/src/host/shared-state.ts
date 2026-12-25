@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { sessionSchema, snapshotSchema } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import { Journal } from './journal';
+import { ownerJudge } from './owner-judge';
 import { releaseOwner, replaceOwner, type TicketJudge, withOwnershipLock } from './ownership-lock';
 import { fenceDeadOwner, ownProcessGroup, ownStartTime } from './process-fence';
 import type { SharedHostOptions } from './shared-host';
@@ -104,8 +105,11 @@ export class SharedState {
               started: z.number().int().positive().optional(),
             })
             .parse(JSON.parse(await readFile(lock, 'utf8')));
-          if (options.box)
-            await options.box.fenceDeadOwner(owner.pid, owner.group, owner.started ?? null, lock);
+          // A box's judged fence, or outside a box the same one on Linux
+          // (`ownerJudge`): a record naming nothing of ours fences nothing.
+          const judged = options.box ?? (await ownerJudge());
+          if (judged)
+            await judged.fenceDeadOwner(owner.pid, owner.group, owner.started ?? null, lock);
           else await fenceDeadOwner(owner.pid, owner.group, owner.started ?? null);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

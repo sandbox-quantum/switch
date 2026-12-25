@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isProcessAlive } from '../process-alive';
 import { ensurePrivateDirectory } from './host-permissions';
+import { ownerJudge } from './owner-judge';
 import { replaceOwner, withOwnershipLock } from './ownership-lock';
 import { commandLineNames, killProcessTree, processCommandLine } from './process-fence';
 import type { SessionLinks } from './session-channel';
@@ -348,10 +349,11 @@ export async function liveSupervisor(
   }
   if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0)
     throw new Error('Invalid shared host supervisor owner.');
-  if (box) {
-    // Judged first, so a record from before this box is seen (and logged) as
-    // such even when it names this process's own id.
-    if ((await box.judge(ownerPath, owner.pid)).kind === 'stale') return null;
+  const judge = box ?? (await ownerJudge());
+  if (judge) {
+    // Judged first, so a record from before this box (or machine) is seen
+    // (and logged) as such even when it names this process's own id.
+    if ((await judge.judge(ownerPath, owner.pid)).kind === 'stale') return null;
     // A record this process never wrote, naming its own id, was left by an
     // earlier process with the same id (a restarted container): no supervisor.
     if (leftByEarlierSupervisor(ownerPath, owner)) return null;
@@ -373,35 +375,48 @@ async function stopOwnedProcess(
   }
   if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid SDK process owner.');
   if (!isProcessAlive(pid, 'recorded')) return;
-  if (box) {
+  // A box's judge, or outside a box the same one on Linux; null on macOS and
+  // Windows, which stop on a live id whose command line names the root.
+  const plain = box ? null : await ownerJudge();
+  const judge = box ?? plain;
+  if (judge) {
     // Only an owner judged alive may be stopped (and then only if its command
     // line names this root, below). A stale record names nothing of ours: it
     // goes, or the session would read as still running, and nothing is killed.
     // An unknown one is neither stopped nor waited on: nothing is killed on a
     // guess, and the caller is not held up by it.
-    const verdict = await box.judge(ownerPath, pid);
+    const verdict = await judge.judge(ownerPath, pid);
     if (verdict.kind === 'stale') {
       console.warn(
-        `The owner recorded in ${box.recordFolder(ownerPath)} (pid ${pid}) is not running (${verdict.reason}); leaving whatever holds that id alone and clearing the stale record.`
+        `The owner recorded in ${judge.recordFolder(ownerPath)} (pid ${pid}) is not running (${verdict.reason}); leaving whatever holds that id alone and clearing the stale record.`
       );
-      await unlink(ownerPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
+      await removeRecord(ownerPath);
       return;
     }
     if (verdict.kind === 'unknown') {
       console.warn(
-        `Could not tell whether the owner recorded in ${box.recordFolder(ownerPath)} (pid ${pid}) is still running; stopping nothing.`
+        `Could not tell whether the owner recorded in ${judge.recordFolder(ownerPath)} (pid ${pid}) is still running; stopping nothing.`
       );
       return;
     }
   }
-  const commandLine = await (box ? box.commandLine(pid) : processCommandLine(pid));
+  const commandLine = await (judge ? judge.commandLine(pid) : processCommandLine(pid));
   if (commandLine === null) return;
-  if (!commandLineNames(commandLine, root))
+  if (!commandLineNames(commandLine, root)) {
+    // Outside a box on Linux the id now belongs to some other program: the
+    // record names nothing of ours, so it goes and nothing is stopped. A box
+    // and macOS keep refusing, as they always have.
+    if (plain) {
+      console.warn(
+        `The owner recorded in ${plain.recordFolder(ownerPath)} (pid ${pid}) is another program now; leaving it alone and clearing the record.`
+      );
+      await removeRecord(ownerPath);
+      return;
+    }
     throw new Error(
       'The saved PID no longer identifies this SDK host. Refusing to stop another process.'
     );
+  }
   await requestStop(root, pid);
   if (await exitsWithin(pid, STOP_GRACE_MS)) return;
   // Asked, and still here: most likely waiting on a child that will never
@@ -414,6 +429,12 @@ async function stopOwnedProcess(
   await killProcessTree(pid);
   if (await exitsWithin(pid, 5000)) return;
   throw new Error('The SDK host has not stopped. Recovery cannot start a competing owner.');
+}
+
+async function removeRecord(path: string): Promise<void> {
+  await unlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
 }
 
 /** How long a host asked to stop is given before it and what it started are killed. */

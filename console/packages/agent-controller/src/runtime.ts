@@ -17,6 +17,7 @@ import {
   isProcessAlive,
   killProcessTree,
   materializeHostedProvider,
+  ownerJudge,
   type OpenAgentStream,
   parseUntrustedJson,
   type ProviderReadiness,
@@ -650,11 +651,17 @@ export async function observeOnDisk(
   const root = layout.watcherRoot(agentId);
   const lock = join(root, 'shared-owner.lock');
   const pid = await recordedPid(lock);
-  // In a box, not whatever holds that id after a restart: a lock older than
-  // the process holding its id now was left by an earlier one.
+  // In a box, or outside one on Linux, not whatever holds that id after a
+  // restart: a lock older than the process holding its id now was left by an
+  // earlier one.
+  const judge = box ? null : await ownerJudge();
   const running =
     pid !== null &&
-    (box ? await box.recordedOwnerAlive(lock, pid) : isProcessAlive(pid, 'recorded'));
+    (box
+      ? await box.recordedOwnerAlive(lock, pid)
+      : judge
+        ? (await judge.judge(lock, pid)).kind !== 'stale'
+        : isProcessAlive(pid, 'recorded'));
   const record = await readHealth(root);
   const health = record === null ? null : { ...record, current: running };
   return { ...(await readRoot(root)), alive: running, health, outdated: false };
@@ -1138,10 +1145,16 @@ export class InProcessRuntime implements AgentRuntime {
       const path = join(root, record);
       const pid = await recordedPid(path);
       if (pid === null || pid === process.pid) continue;
-      // In a box, a stop needs positive proof the record still names its owner:
-      // judged alive (a process, older than the record), not just a live id.
-      if (this.deps.box && (await this.deps.box.judgeOwnerRecord(path, pid)).kind !== 'alive')
-        continue;
+      // In a box, or outside one on Linux, a stop needs positive proof the
+      // record still names its owner: judged alive (a process, older than the
+      // record), not just a live id.
+      const plain = this.deps.box ? null : await ownerJudge();
+      const verdict = this.deps.box
+        ? await this.deps.box.judgeOwnerRecord(path, pid)
+        : plain
+          ? await plain.judge(path, pid)
+          : null;
+      if (verdict && verdict.kind !== 'alive') continue;
       if (!(await ownsRoot(pid, root))) continue;
       this.deps.log.warn('Stopping an agent host left running by an earlier controller', {
         root,
