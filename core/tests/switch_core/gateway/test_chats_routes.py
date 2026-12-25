@@ -28,6 +28,7 @@ from sqlalchemy import delete, func, select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.agent_runs import TRACE_OPENING
+from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
@@ -2893,6 +2894,53 @@ async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:
         "set-alias",
         "@helper @h",
         "alice",
+    )
+
+
+async def test_a_press_on_an_agent_change_notice_reads_as_what_it_did(
+    chats: _Harness,
+) -> None:
+    """The notice's Approve, Drop and Ask again send `!agent-change <agent>
+    <action> <nonce>`, which Switch runs as the typed command. The chat shows
+    the press as the person's, saying what it did, without the nonce. Typed
+    without one, the command reads as it was typed."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    shown = {}
+    for txn, text in (
+        ("s1", "!agent-change builder confirm 3f9c2a"),
+        ("s2", "!agent-change builder drop 3f9c2a"),
+        ("s3", "!agent-change builder again 3f9c2a"),
+        ("s4", "!agent-change builder confirm"),
+    ):
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        [shown[txn]] = sent.json()["messages"]
+
+    assert {txn: message["body"] for txn, message in shown.items()} == {
+        "s1": "Approved the change to builder",
+        "s2": "Dropped the change to builder",
+        "s3": "Asked again for the change to builder",
+        "s4": "!agent-change builder confirm",
+    }
+    assert all(message["sender"]["kind"] == "human" for message in shown.values())
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    assert "3f9c2a" not in page.text
+    async with chats.factory() as session:
+        row = (
+            await session.execute(
+                select(Message).where(
+                    Message.transport_event_id == shown["s1"]["messageId"]
+                )
+            )
+        ).scalar_one()
+    # Still the command Switch checks, nonce and all.
+    assert (row.event_type, row.content["command"], row.content["args"]) == (
+        "com.switch.command",
+        CONFIRM_COMMAND,
+        "builder confirm 3f9c2a",
     )
 
 

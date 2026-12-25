@@ -453,6 +453,34 @@ _COMMAND_LINES = {
 }
 
 
+# The command an agent-change notice's buttons send, `!agent-change <agent>
+# <action> <nonce>` (`agent_change_requests.CONFIRM_COMMAND`, which imports this
+# module), and how a press of each reads: the nonce is the notice's own, for
+# Switch to check, not for a person to read. Typed without one, it reads as typed.
+_AGENT_CHANGE_COMMAND = "agent-change"
+_AGENT_CHANGE_PRESSES = {
+    "confirm": "Approved the change to {agent}",
+    "drop": "Dropped the change to {agent}",
+    "again": "Asked again for the change to {agent}",
+}
+
+
+def _agent_change_press(message: Message) -> str | None:
+    """How a person's press of a button under an agent-change notice reads, or
+    None for any other row. It stays theirs, as the command they typed would."""
+    content = message.content or {}
+    args = content.get("args")
+    parts = args.split() if isinstance(args, str) else []
+    if (
+        message.event_type != COMMAND_EVENT_TYPE
+        or content.get("command") != _AGENT_CHANGE_COMMAND
+        or len(parts) != 3
+    ):
+        return None
+    line = _AGENT_CHANGE_PRESSES.get(parts[1].lower())
+    return None if line is None else line.format(agent=parts[0].lstrip("@"))
+
+
 def _command_text(message: Message) -> str:
     if message.event_type != COMMAND_EVENT_TYPE:
         return ""
@@ -565,6 +593,8 @@ async def chat_messages(
         body = message.body or _command_text(message)
         if kind == "system":
             body = _approver_named(body, message)
+        elif kind == "human":
+            body = _agent_change_press(message) or body
         kickoff = kickoffs.get(message.id) if kind == "system" else None
         if kickoff is not None and kickoff.agent_note is not None:
             body = body.split(TRACE_OPENING, 1)[0].rstrip()
