@@ -95,6 +95,44 @@ async def test_an_offline_agents_quiet_turn_is_ended(service, session_factory) -
     assert (await _status(service, "done"))[0] == "completed"
 
 
+async def test_background_work_left_by_a_session_that_went_away_is_cleared(
+    service, session_factory
+) -> None:
+    """A finished turn still showing background work keeps its status up; once
+    its session is gone, nothing will report that work ending."""
+    task = {"task_id": "b1", "description": "Watch the build", "kind": "shell"}
+    for session_id in ("gone", "moving"):
+        await service.report_item(
+            AGENT,
+            session_id,
+            turn_id="turn-1",
+            item_id="turn",
+            kind="turn",
+            revision=3,
+            status="completed",
+            title="Working",
+            text="",
+            command_id=None,
+            room_id=None,
+            thread_id=None,
+            message_id=None,
+            occurred_at=datetime.now(UTC),
+            usage=[],
+            background=[task],
+        )
+    await _quiet(session_factory, "gone")
+
+    await end_orphaned_turns_once(session_factory)
+    [gone] = await service.turn_items(AGENT, "gone", "turn-1")
+    assert (gone.status, gone.revision, gone.background) == ("completed", 4, [])
+    [moving] = await service.turn_items(AGENT, "moving", "turn-1")
+    assert moving.background == [task]
+
+    await end_orphaned_turns_once(session_factory)
+    [again] = await service.turn_items(AGENT, "gone", "turn-1")
+    assert again.revision == 4
+
+
 async def test_a_turn_waiting_on_an_answer_is_not_ended(
     service, session_factory
 ) -> None:

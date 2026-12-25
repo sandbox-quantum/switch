@@ -12,15 +12,18 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import (
     ColumnElement,
     and_,
+    case,
+    cast,
     delete,
     exists,
     func,
     literal,
     or_,
     select,
+    tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from switch_core.db.models import (
     Agent,
@@ -261,9 +264,10 @@ class AgentSessionActivityStore:
         subagent_text: str,
     ) -> list[tuple[str, str, str]]:
         """End, as interrupted, the turns still queued or running that their
-        session can no longer finish, and settle, as failed with
-        `subagent_text`, the subagents still running in that session (a
-        subagent can outlive its turn, so its turn may long have ended). Keyed
+        session can no longer finish, settle, as failed with `subagent_text`,
+        the subagents still running in that session (a subagent can outlive
+        its turn, so its turn may long have ended), and clear the background
+        work an ended turn still shows, which went with its session. Keyed
         on the session rather than the agent:
 
         - its session is live when it is placed (`AgentSessionPlacement`) over
@@ -340,6 +344,19 @@ class AgentSessionActivityStore:
                 quiet(session_quiet),
             ),
         )
+        # Picked before anything below moves, since a move makes the turn
+        # look active again.
+        lingering = (
+            await session.execute(
+                select(turn.agent_id, turn.session_id, turn.turn_id).where(
+                    turn.item_id == TURN_ITEM_ID,
+                    turn.status.not_in(("queued", "running")),
+                    turn.background.is_not(None),
+                    turn.background != cast(literal("[]"), JSONB),
+                    gone,
+                )
+            )
+        ).all()
         turns = await session.execute(
             update(turn)
             .where(
@@ -350,6 +367,9 @@ class AgentSessionActivityStore:
             .values(
                 status="interrupted",
                 text=text,
+                background=case(
+                    (turn.background.is_(None), None), else_=cast(literal("[]"), JSONB)
+                ),
                 revision=turn.revision + 1,
                 updated_at=func.now(),
             )
@@ -379,6 +399,22 @@ class AgentSessionActivityStore:
             (agent_id, session_id, turn_id)
             for agent_id, session_id, turn_id in subagents.all()
         )
+        if lingering:
+            await session.execute(
+                update(turn)
+                .where(
+                    turn.item_id == TURN_ITEM_ID,
+                    tuple_(turn.agent_id, turn.session_id, turn.turn_id).in_(
+                        [tuple(row) for row in lingering]
+                    ),
+                )
+                .values(
+                    background=cast(literal("[]"), JSONB),
+                    revision=turn.revision + 1,
+                    updated_at=func.now(),
+                )
+            )
+            ended.update(tuple(row) for row in lingering)
         return sorted(ended)
 
     async def upsert(

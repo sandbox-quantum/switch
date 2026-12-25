@@ -516,6 +516,56 @@ async def test_throttled_removal_of_previous_post_is_retried(
     assert ("C:10.1", None) in platform.statuses
 
 
+async def test_a_status_moving_off_its_own_post_is_cleared_after_a_restart(
+    service, publisher, platform, bridged, session_factory, listener, online
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.alone))
+    [(alone, _)] = platform.alone
+
+    platform.status_errors[alone] = RichContentThrottled(
+        retry_after=60, text="rate limited"
+    )
+    await _agent_posts(session_factory, bridged, publisher, "C:11.1")
+    await platform.wait_until(lambda: (alone, None) in platform.status_attempts)
+    await publisher.stop()
+    del platform.status_errors[alone]
+
+    tenant = current_tenant_id()
+    assert tenant is not None
+    restarted = AgentSessionActivityPublisher(
+        adapter=platform,  # type: ignore[arg-type]
+        bridge_id=bridged.bridge_id,
+        bridge_type="slack",
+        bridge_name="Test workspace",
+        tenant_id=tenant,
+        listener=listener,
+        session_factory=session_factory,
+        agent_online=online,
+        channel_gone=_never_gone,
+    )
+    restarted.start()
+    try:
+        await _turn(service, bridged.room_id, "completed", 2)
+        await platform.wait_until(lambda: (alone, None) in platform.statuses)
+    finally:
+        await restarted.stop()
+
+
+async def test_a_refused_clear_of_the_previous_post_is_tried_again(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.alone))
+    [(alone, _)] = platform.alone
+
+    platform.status_errors_once[alone] = RuntimeError("internal_error")
+    await _agent_posts(session_factory, bridged, publisher, "C:12.1")
+    await platform.wait_until(lambda: (alone, None) in platform.status_attempts)
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: (alone, None) in platform.statuses)
+
+
 async def test_publish_on_posts_preserves_backoff_set_by_marks(
     service, publisher, platform, bridged, monkeypatch
 ):

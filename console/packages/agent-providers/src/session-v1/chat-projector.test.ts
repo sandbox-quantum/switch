@@ -531,6 +531,30 @@ describe('status line fields', () => {
     expect(projector.flush(9000, false)).toEqual([]);
   });
 
+  it.each(['session.exited', 'session.started'] as const)(
+    'drops background work when the provider process goes (%s)',
+    (type) => {
+      const projector = new ChatProjector(session('claude'), null);
+      projector.bindTurn('turn', context);
+      const task = { taskId: 'task-1', description: 'Watch the build', kind: 'shell' as const };
+      projector.ingest({ ...base, type: 'turn.started' }, 0);
+      projector.ingest({ ...base, type: 'turn.completed', outcome: 'completed', usage: [] }, 10);
+      projector.ingest({ ...base, type: 'session.background', tasks: [task] }, 20);
+      const ended =
+        type === 'session.exited'
+          ? projector.ingest({ ...base, type, reason: 'exited' }, 30)
+          : projector.ingest({ ...base, type, nativeSessionId: 'native-2' }, 30);
+      expect(ended).toContainEqual({
+        type: 'turn.upsert',
+        turnId: 'turn',
+        status: 'completed',
+        commandId: 'command',
+        background: [],
+      });
+      expect(projector.ingest({ ...base, type: 'session.background', tasks: [] }, 40)).toEqual([]);
+    }
+  );
+
   it('shows background work on the latest turn, past its end, until a new turn takes it', () => {
     const projector = new ChatProjector(session('claude'), null);
     projector.bindTurn('turn', context);
