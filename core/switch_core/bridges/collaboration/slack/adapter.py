@@ -1809,7 +1809,7 @@ class SlackAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Take every answering button off the card and say under it who chose
+        """Take every answering button off the card and say under it who pressed
         what; a card takes one answer, so only link buttons stay. Edits the
         message as the press saw it (`_pressed_cards`), leaving the rest of the
         card as it was."""
@@ -1828,7 +1828,7 @@ class SlackAdapter(PlatformAdapter):
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"✅ {escape_mrkdwn(interaction.sender_display_name)} chose "
+                    "text": f"✅ {escape_mrkdwn(interaction.sender_display_name)} pressed "
                     f"{escape_mrkdwn(label)}",
                 }
             ],

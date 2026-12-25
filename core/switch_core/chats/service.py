@@ -63,6 +63,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
     ChannelInUse,
 )
+from switch_core.card_pressers import CARD_PRESSER_NOT_ALLOWED, only_they_can_answer
 from switch_core.channel_links import channel_web_url
 from switch_core.chats import (
     MEMBER_CLIENT_TYPE,
@@ -166,8 +167,10 @@ from switch_core.ui_spec import (
     UI_PRESS_KEY,
     ButtonProps,
     UISpecError,
+    allowed_pressers,
     card_buttons,
     parse_ui_spec,
+    presser_names,
 )
 
 if TYPE_CHECKING:
@@ -2934,7 +2937,9 @@ class ChatService:
         card and the button come from the card's message, never the caller.
         It is a send (`send`), so it gets the same membership, pace and Switch
         Trust checks, once the presser is shown to be someone who may address
-        the author. A card takes one answer: a press on one already answered,
+        the author. A card whose button names who may press it refuses
+        anyone else with ChatError CARD_PRESSER_NOT_ALLOWED, recording and
+        delivering nothing. A card takes one answer: a press on one already answered,
         here or on a messaging app the room is bridged to, raises ChatError
         CARD_ANSWERED; a retry of the press that answered it answers again
         with what it posted.
@@ -2976,6 +2981,13 @@ class ChatService:
             if button is None:
                 raise ChatError(
                     422, "BUTTON_NOT_ON_CARD", "That button is not on this card."
+                )
+            allowed = allowed_pressers(spec, card.content, button)
+            if allowed is not None and user.id not in allowed:
+                raise ChatError(
+                    403,
+                    CARD_PRESSER_NOT_ALLOWED,
+                    only_they_can_answer(presser_names(spec, button)),
                 )
             decision = await self._addressing.permitted(
                 session, agent=author, room_id=room.id, sender=client.transport_user_id

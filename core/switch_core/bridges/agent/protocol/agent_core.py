@@ -93,6 +93,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
+from switch_core.card_pressers import resolve_pressers
 from switch_core.channel_links import channel_web_url
 from switch_core.chats import is_console_chat, people_are_members, room_kind_of
 from switch_core.chats.service import ChatError
@@ -2365,6 +2366,7 @@ class AgentCore:
                 client, room.transport_room_id, thread_id
             )
         ui_dropped = False
+        pressers_unmatched: list[str] = []
         if ui is None:
             delivered, pending_alert, verdict = await self._enforce_trust(
                 room, content, thread_root_id, client
@@ -2375,9 +2377,13 @@ class AgentCore:
             )
             ui_dropped = sent_ui is None
             if sent_ui is not None:
+                async with self._bound_session() as session:
+                    pressers = await resolve_pressers(session, room.id, sent_ui)
+                pressers_unmatched = pressers.unmatched
                 extra_content = {
                     **(extra_content or {}),
                     UI_CONTENT_KEY: sent_ui.model_dump(mode="json", exclude_none=True),
+                    **pressers.content,
                 }
         event_id = await client.send_message(
             room.transport_room_id,
@@ -2425,6 +2431,7 @@ class AgentCore:
             trust=_trust_feedback(
                 verdict, delivered, pending_alert, notice_error, ui_dropped
             ),
+            pressers_unmatched=pressers_unmatched,
         )
 
     async def send_media(
@@ -2918,7 +2925,10 @@ class AgentCore:
                 room_id, room_row.bridge_id if room_row is not None else None
             )
         return SendTargetedResult(
-            event_id=sent.event_id, target_statuses=target_statuses, trust=sent.trust
+            event_id=sent.event_id,
+            target_statuses=target_statuses,
+            trust=sent.trust,
+            pressers_unmatched=sent.pressers_unmatched,
         )
 
     async def _refuse_room_wide_mention_collisions(

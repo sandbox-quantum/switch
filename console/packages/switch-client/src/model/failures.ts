@@ -20,7 +20,8 @@ export type FailureDescription = {
  * (the request may have been applied), in which case only a retry with the
  * same request id is safe. `not-found` is a chat that is gone, or one the
  * person may not see at all: the server answers both alike, so neither
- * confirms a private chat exists.
+ * confirms a private chat exists. `not-a-presser` is a press on a card button
+ * that names who may press it, by someone else.
  */
 export type ChatFailure = {
   kind:
@@ -30,6 +31,7 @@ export type ChatFailure = {
     | 'refused'
     | 'not-a-manager'
     | 'agent-owner'
+    | 'not-a-presser'
     | 'other';
   message: string;
   /** The server may have applied the request; retrying with the same id is safe. */

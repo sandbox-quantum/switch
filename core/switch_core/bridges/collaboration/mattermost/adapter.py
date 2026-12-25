@@ -1605,7 +1605,7 @@ class MattermostAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Take every button off the card and say under it who chose what: a
+        """Take every button off the card and say under it who pressed what: a
         card takes one answer, and its links are text, not buttons."""
         driver, loop = self._admin_driver, self._main_loop
         ref = interaction.message_ref
@@ -1616,7 +1616,7 @@ class MattermostAdapter(PlatformAdapter):
                 interaction.channel_id,
             )
             return
-        chosen = _defuse_at(f"✅ {interaction.sender_display_name} chose {label}")
+        chosen = _defuse_at(f"✅ {interaction.sender_display_name} pressed {label}")
         try:
             post = await loop.run_in_executor(None, driver.posts.get_post, ref)
             props = dict(post.get("props") or {})
