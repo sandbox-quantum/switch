@@ -25,12 +25,15 @@ import {
 } from "@switch-console/chat-ui/components/openai-key-panel";
 import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machine-login";
 import {
+  BedrockModelDefault,
+  bedrockModelPlaceholder,
   ModelKeyDetails,
   type ModelKeyDraft,
   modelKeyDraft,
   modelKeyDraftReady,
   ModelKeyProvider,
 } from "@switch-console/chat-ui/components/model-key-fields";
+import { bedrockLoginCredential } from "@switch-console/chat-ui/model/bedrock-login";
 import { type ModelKeySupport, modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key-login";
 import { isOpenCodeKey, OpenCodeKeySteps } from "@switch-console/chat-ui/components/opencode-key-steps";
 import {
@@ -1373,11 +1376,15 @@ function LoginForm({
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
   const modelKeyed = shown.value === "model-key" && modelKey !== null;
+  const bedrocked = shown.value === "bedrock";
+  const [bedrock, setBedrock] = useState({ region: "", model: "" });
   const [draft, setDraft] = useState<ModelKeyDraft | null>(() => (modelKey ? modelKeyDraft(modelKey) : null));
   const ready = browser
     ? true
     : modelKeyed
     ? credential.trim() !== "" && draft !== null && modelKeyDraftReady(modelKey, draft)
+    : bedrocked
+    ? credential.trim() !== "" && bedrock.region.trim() !== ""
     : vertex
     ? credential.trim() !== "" && project.trim() !== "" && region.trim() !== ""
     : signInFile
@@ -1398,7 +1405,9 @@ function LoginForm({
             ? { kind: "auth-json", credential: signInFileCredential(file?.text ?? "") }
             : modelKeyed && draft
               ? { kind: "model-key", credential: modelKeyLoginCredential({ ...draft, key: credential }) }
-              : typedLogin(typed, credential),
+              : bedrocked
+                ? { kind: "bedrock", credential: bedrockLoginCredential({ ...bedrock, key: credential }) }
+                : typedLogin(typed, credential),
       );
     } catch (caught) {
       onUnusable(shown.value);
@@ -1545,7 +1554,7 @@ function LoginForm({
           )}
         <input
           type="password"
-          aria-label={modelKeyed ? "API key" : shown.label}
+          aria-label={modelKeyed ? "API key" : bedrocked ? "Bedrock API key" : shown.label}
           autoFocus
           placeholder={isOpenCodeKey(provider, shown.value) ? "oc_sk_…" : shown.label}
           autoComplete="off"
@@ -1555,6 +1564,35 @@ function LoginForm({
         />
           {modelKeyed && draft && (
             <ModelKeyDetails cli={provider} support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+          )}
+          {bedrocked && (
+            <div className="flex flex-wrap gap-2">
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Model (optional)</span>
+                <input
+                  aria-label="Model"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={bedrockModelPlaceholder(bedrock.region)}
+                  className={INPUT_CLASS}
+                  value={bedrock.model}
+                  onChange={(event) => setBedrock({ ...bedrock, model: event.target.value })}
+                />
+                <BedrockModelDefault model={bedrock.model} region={bedrock.region} />
+              </label>
+              <label className="w-36 space-y-1 text-xs text-foreground-muted">
+                <span>AWS region</span>
+                <input
+                  aria-label="AWS region"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="eu-central-1"
+                  className={INPUT_CLASS}
+                  value={bedrock.region}
+                  onChange={(event) => setBedrock({ ...bedrock, region: event.target.value })}
+                />
+              </label>
+            </div>
           )}
         </>
       )}
