@@ -3900,6 +3900,10 @@ class TestAnAgentAsksForSettingsOfItsOwnEverywhere:
         reply = await desk.send(sender, "builder confirm")
 
         assert reply.startswith("Changed `builder`, as builder asked"), reply
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        for said in (reply, settled["text"]):
+            assert f"- instructions: 1 line added, 0 removed\n- added `{rule}`" in said
+            assert "Rule 0" not in said
         assert (await _definition(harness, builder_id))["instructions"] == (
             f"{long}\n{rule}"
         )

@@ -790,12 +790,18 @@ class TestTheInstructionsDiff:
             waiting_text(req, "Ada")
         )
 
-    def test_ended_and_expired_show_the_request_not_the_diff(self) -> None:
-        req = _instructions_change("Be terse.", "Be terse.\nAnswer in French.")
+    def test_ended_and_expired_show_the_diff_too(self) -> None:
+        """Once approved, dropped or expired, the notice still shows what the
+        change added, not the start of the whole new instructions cut short."""
+        req = _instructions_change(
+            LONG_INSTRUCTIONS, f"{LONG_INSTRUCTIONS}\nAnswer in French."
+        )
 
         for text in (ended_text(req, "✅ done"), expired_text(req)):
-            assert "- instructions `Be terse. Answer in French.`" in text
-            assert "added" not in text
+            assert (
+                "- instructions: 1 line added, 0 removed\n- added `Answer in French.`\n"
+            ) in text
+            assert "Rule 0" not in text
 
     def test_the_instructions_now_are_captured_and_must_still_hold(self) -> None:
         changes = _changes(instructions="New.")
@@ -901,10 +907,16 @@ class TestTheRoomInstructionsDiff:
             req, "Ada"
         )
 
-    def test_ended_shows_the_request_not_the_diff(self) -> None:
-        req = _room_settings_change({"instructions": "Be terse."}, None)
-
-        assert "added `" not in ended_text(req, "✅ done")
-        assert "- instructions added for this room `Be terse.`\n" in ended_text(
-            req, "✅ done"
+    def test_ended_and_expired_show_the_diff_too(self) -> None:
+        rule = "Tag the release manager before any deploy."
+        req = _room_settings_change(
+            {"instructions": f"{LONG_INSTRUCTIONS}\n{rule}"},
+            {"instructions": LONG_INSTRUCTIONS},
         )
+
+        for text in (ended_text(req, "✅ done"), expired_text(req)):
+            assert (
+                "- instructions for this room: 1 line added, 0 removed\n"
+                f"- added `{rule}`\n"
+            ) in text
+            assert "Rule 0" not in text

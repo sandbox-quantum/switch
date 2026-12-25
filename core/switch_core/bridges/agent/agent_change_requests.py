@@ -882,6 +882,17 @@ def _room_settings_waiting_lines(
 
 def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
     """The request's lines with what each change replaces, where it says."""
+    return _change_lines(request, was=True)
+
+
+def settled_lines(request: ChangeRequest) -> tuple[str, ...]:
+    """The request's lines once it is answered or expired: new instructions
+    still read as the lines they add and remove, not as the start of the
+    whole text cut short, but no other change says what it replaced."""
+    return _change_lines(request, was=False)
+
+
+def _change_lines(request: ChangeRequest, *, was: bool) -> tuple[str, ...]:
     action = request.action
     if action is not None and action.get("kind") == "room_settings":
         return _room_settings_waiting_lines(request, action)
@@ -908,8 +919,10 @@ def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
                     request.before[field] or "", changes.instructions, "instructions"
                 )
             )
-        else:
+        elif was:
             lines.append(f"{line} (was: {_was(field, request.before[field])})")
+        else:
+            lines.append(line)
     return tuple(lines)
 
 
@@ -956,13 +969,16 @@ def typed_text(request: ChangeRequest, owner: str) -> str:
 
 def ended_text(request: ChangeRequest, result: str) -> str:
     """The notice once it is decided: what was asked, and `result`."""
-    return f"{_heading(request, past=False)}\n\n{_bullets(request.summary)}\n{result}"
+    return (
+        f"{_heading(request, past=False)}\n\n{_bullets(settled_lines(request))}\n"
+        f"{result}"
+    )
 
 
 def expired_text(request: ChangeRequest) -> str:
     """The notice once nobody answered it in time, above its Ask again."""
     return (
-        f"{_heading(request, past=True)}\n\n{_bullets(request.summary)}\n"
+        f"{_heading(request, past=True)}\n\n{_bullets(settled_lines(request))}\n"
         "⌛ **Expired** · nothing changed\n\n"
         f"Ask again reopens this request for {_CHANGE_MINUTES} minutes. Only "
         f"{request.owner_name} can press it."
