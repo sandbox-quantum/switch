@@ -22,12 +22,43 @@ export type TemplateRunAgent = {
   connections: string[];
 };
 
+/** A room a template run made. */
 export type ProvisionedRoom = {
   id: string;
   name: string;
-  description: string | null;
-  created: string;
 };
+
+/** What the room half of a run made: one room, or a group with the rooms made
+ * in it. A group's room that failed is in `errors`, and so is a link between
+ * two of its rooms that could not be made; the rest of the group stands. */
+export type ProvisionedRooms = {
+  group: { id: string; name: string } | null;
+  rooms: ProvisionedRoom[];
+  errors: { room: string | null; error: string }[];
+};
+
+/** The server's answer for one room (`ProvisionResult`). */
+type RoomJson = { room_id: string; room_name: string };
+
+/** The server's answer for a group (`GroupProvisionResult`). */
+type GroupJson = {
+  group_id: string;
+  group_name: string;
+  rooms: RoomJson[];
+  errors: { room_name?: string; from?: string; error: string }[];
+};
+
+function provisionedRooms(json: RoomJson | GroupJson): ProvisionedRooms {
+  const room = (r: RoomJson): ProvisionedRoom => ({ id: r.room_id, name: r.room_name });
+  if ('group_id' in json) {
+    return {
+      group: { id: json.group_id, name: json.group_name },
+      rooms: json.rooms.map(room),
+      errors: json.errors.map((e) => ({ room: e.room_name ?? e.from ?? null, error: e.error })),
+    };
+  }
+  return { group: null, rooms: [room(json)], errors: [] };
+}
 
 export type TemplateRunResult =
   | {
@@ -39,7 +70,8 @@ export type TemplateRunResult =
         machine: { id: string; name: string };
         listening: boolean;
       }[];
-      room: ProvisionedRoom | null;
+      /** Null for a template with no room half. */
+      rooms: ProvisionedRooms | null;
     }
   | {
       kind: 'refused';
@@ -140,7 +172,7 @@ async function postTemplateRun(
       machine: { id: string; name: string };
       listening: boolean;
     }[];
-    room: { id: string; name: string; description: string | null; created: string } | null;
+    room: RoomJson | GroupJson | null;
   };
   return {
     kind: 'created',
@@ -151,6 +183,6 @@ async function postTemplateRun(
       machine: a.machine,
       listening: a.listening,
     })),
-    room: json.room,
+    rooms: json.room === null ? null : provisionedRooms(json.room),
   };
 }

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes, useParams } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TemplateRunDialog from "./TemplateRunDialog";
 import { templateLibrary, messagingClient } from "../../data/clients";
@@ -331,5 +331,72 @@ resources:
 
     const app = await screen.findByRole("combobox", { name: "Messaging app" });
     expect(app.textContent).toBe("Mattermost");
+  });
+  function RoomPage() {
+    const { roomId } = useParams();
+    return <p>Room page {roomId}</p>;
+  }
+
+  /** The dialog on a page of its own, beside the pages a run can lead to. */
+  function renderLeadingSomewhere() {
+    render(
+      <MemoryRouter initialEntries={["/templates"]}>
+        <Routes>
+          <Route
+            path="/templates"
+            element={<TemplateRunDialog templateId="t1" templateName="Test" onClose={vi.fn()} />}
+          />
+          <Route path="/chats/rooms/:roomId" element={<RoomPage />} />
+          <Route path="/settings/room-groups" element={<p>Room groups page</p>} />
+        </Routes>
+      </MemoryRouter>
+    );
+  }
+
+  const answering = (room: unknown) =>
+    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
+      new Response(JSON.stringify({ created_agents: [], room }), { status: 201 })
+    );
+
+  it("opens the room a run made", async () => {
+    answering({ room_id: "r9", room_name: "standup", failed_attachments: [] });
+    renderLeadingSomewhere();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run template" }));
+
+    expect(await screen.findByText("Room page r9")).toBeTruthy();
+  });
+
+  it("opens the first room of a group a run made", async () => {
+    answering({
+      group_id: "g1",
+      group_name: "Acme deal",
+      rooms: [
+        { room_id: "r1", room_name: "Acme buyer room" },
+        { room_id: "r2", room_name: "Acme internal room" },
+      ],
+      errors: [],
+    });
+    renderLeadingSomewhere();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run template" }));
+
+    expect(await screen.findByText("Room page r1")).toBeTruthy();
+  });
+
+  it("says what part of a group failed before leading to what was made", async () => {
+    answering({
+      group_id: "g1",
+      group_name: "Acme deal",
+      rooms: [],
+      errors: [{ room_index: 0, room_name: "Acme buyer room", error: "no such bridge" }],
+    });
+    renderLeadingSomewhere();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run template" }));
+
+    expect(await screen.findByText("Acme buyer room: no such bridge")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "See what was made" }));
+    expect(await screen.findByText("Room groups page")).toBeTruthy();
   });
 });
