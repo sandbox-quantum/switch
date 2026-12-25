@@ -815,20 +815,20 @@ export class AgentHub {
   /**
    * Where a starting agent host is handed events from. Its own cursor when
    * it has one. One with none (it never took an addressed event, so it saves
-   * none) starts, in box mode, where the last agent host got to; otherwise,
-   * and with no last agent host known, for a new agent's
-   * first run where Switch first attached it; only with neither known (the
-   * controller restarted since) at the newest event. Starting at the newest
-   * event when the hub knows better would skip what arrived while no agent
-   * host ran: after a crash, a restart, or a rest, the message it was started
-   * for. An agent coming back from a suspension starts no earlier than where
-   * the hub took events for it meanwhile.
+   * none) starts where the last agent host got to, in every mode; with no
+   * last agent host known, for a new agent's first run where Switch first
+   * attached it; only with neither known (the controller restarted since) at
+   * the newest event. Starting at the newest event when the hub knows better
+   * would skip what arrived while no agent host ran: after a crash, a failed
+   * start, a restart, or a rest, the message it was started for. An agent
+   * coming back from a suspension starts no earlier than where the hub took
+   * events for it meanwhile.
    */
   private startCursor(agent: AgentState, own: number | undefined): number | null {
     const idle = agent.idleCursor;
     if (own !== undefined) return idle === null ? own : Math.max(own, idle);
     if (idle !== null) return idle;
-    if (this.deps.box && agent.lastHostCursor !== null) return agent.lastHostCursor;
+    if (agent.lastHostCursor !== null) return agent.lastHostCursor;
     return !agent.hostStarted && agent.attachedFrom !== null ? agent.attachedFrom : agent.head;
   }
 
