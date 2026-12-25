@@ -20,9 +20,12 @@ agents, write the message, and pick when it is sent:
   with `Asia/Tokyo` goes at nine in Tokyo, wherever it was entered.
 
 The timezone defaults to your computer's. Each schedule shows when it runs next.
-The message can be up to 4000 characters. Nothing stops a rule from running
-every minute (`* * * * *`); each run is a mention the agents answer, so pick the
-interval with that in mind.
+The message can be up to 4000 characters. By default, a schedule can run at
+most once every 5 minutes (`room_schedule_min_interval_seconds=300`, floor 60s),
+so `* * * * *` is refused. Each run is a mention the agents answer, so pick the
+interval with that in mind. A schedule may address at most 20 agents by default
+(`room_schedule_max_agents=20`), and a run that comes due when the room's
+scheduled-post allowance is spent is skipped rather than sent late.
 
 ## Who it speaks for
 
