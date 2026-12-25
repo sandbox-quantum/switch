@@ -20,7 +20,7 @@ import {
   type UrlTransform,
 } from 'streamdown';
 import type { PluggableList } from 'unified';
-import { MENTION_BADGE } from '../components/mention-mark';
+import { NOTICE_MENTION_BADGE } from '../components/mention-mark';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
 import { CONSOLE_LINK_PREFIX, CONSOLE_LINK_SCHEME } from '../model/console-links';
@@ -306,9 +306,9 @@ const COMPONENTS: Components = {
   ),
   hr: (_props: ExtraProps) => <hr className="my-4 border-border" />,
   strong: ({ children }: WithChildren) => <strong className="font-semibold">{children}</strong>,
-  // People are never tinted: their badge stays grey, as in a person's message.
+  // People are never tinted: their badge stays neutral, as in a person's message.
   mark: ({ children }: WithChildren) => (
-    <mark data-mention="person" className={cn(MENTION_BADGE, 'text-foreground')}>
+    <mark data-mention="person" className={NOTICE_MENTION_BADGE}>
       {children}
     </mark>
   ),
