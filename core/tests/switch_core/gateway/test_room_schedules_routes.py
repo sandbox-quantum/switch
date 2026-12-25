@@ -323,13 +323,22 @@ def test_a_schedule_says_at_most_one_message() -> None:
         RoomScheduleWrite.model_validate({**body, "text": "x" * (TEXT_LIMIT + 1)})
 
 
-async def test_a_person_who_edits_an_agents_schedule_takes_it_over(
+@pytest.mark.parametrize(
+    "change",
+    [{"text": "Post the release notes."}, {"agent_ids": "both"}],
+    ids=["text", "agents"],
+)
+async def test_a_person_who_changes_what_an_agents_schedule_says_takes_it_over(
     session_factory: async_sessionmaker[AsyncSession],
+    change: dict[str, object],
 ) -> None:
     async with session_factory() as session:
         owner = await _user(session, "owner")
+        admin = await _user(session, "admin")
+        admin.role = "admin"
         room = await _room(session, owner, write="private")
         agent = await _agent_in(session, room, owner)
+        other = await _agent_in(session, room, owner)
         created = await create_room_schedule(
             room.id, _weekdays(agent), session, ROOMS, owner, False, CONFIG
         )
@@ -337,12 +346,77 @@ async def test_a_person_who_edits_an_agents_schedule_takes_it_over(
         assert stored is not None
         stored.author_agent_id = agent.id
         await session.commit()
+        if change.get("agent_ids") == "both":
+            change = {"agent_ids": [agent.id, other.id]}
 
         edited = await update_room_schedule(
-            room.id, created.id, _weekdays(agent), session, ROOMS, owner, False, CONFIG
+            room.id,
+            created.id,
+            _weekdays(agent, **change),
+            session,
+            ROOMS,
+            admin,
+            True,
+            CONFIG,
         )
 
-    assert (edited.author_id, edited.author_agent_id) == (owner.id, None)
+    assert (edited.author_id, edited.author_agent_id) == (admin.id, None)
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        {"cron": "1 9 * * 1"},
+        {"timezone": "Asia/Tokyo"},
+        {"cron": None, "run_at": datetime(2099, 1, 5, 9, 1, tzinfo=UTC)},
+        {"agent_ids": "reordered"},
+    ],
+    ids=["rule", "timezone", "one-off", "same-agents"],
+)
+async def test_moving_when_an_agents_schedule_runs_keeps_its_author(
+    session_factory: async_sessionmaker[AsyncSession],
+    move: dict[str, object],
+) -> None:
+    async with session_factory() as session:
+        owner = await _user(session, "owner")
+        admin = await _user(session, "admin")
+        admin.role = "admin"
+        room = await _room(session, owner, write="private")
+        agent = await _agent_in(session, room, owner)
+        other = await _agent_in(session, room, owner)
+        created = await create_room_schedule(
+            room.id,
+            _weekdays(agent, agent_ids=[agent.id, other.id]),
+            session,
+            ROOMS,
+            owner,
+            False,
+            CONFIG,
+        )
+        stored = await RoomScheduleStore().get(session, created.id)
+        assert stored is not None
+        stored.author_agent_id = agent.id
+        await session.commit()
+        agent_ids = (
+            [other.id, agent.id]
+            if move.get("agent_ids") == "reordered"
+            else [agent.id, other.id]
+        )
+        timing = {key: value for key, value in move.items() if key != "agent_ids"}
+
+        moved = await update_room_schedule(
+            room.id,
+            created.id,
+            _weekdays(agent, agent_ids=agent_ids, **timing),
+            session,
+            ROOMS,
+            admin,
+            True,
+            CONFIG,
+        )
+
+    assert (moved.author_id, moved.author_agent_id) == (owner.id, agent.id)
+    assert moved.next_run_at is not None
 
 
 # ── Limits ───────────────────────────────────────────────────────────────────
