@@ -7,23 +7,30 @@ stream (`/chats/activity/events`) and the turns drawn on messaging apps
 the stream cannot disagree about a row, and a reader never gets on one path
 what the other withholds.
 
-Two rules, in order:
+The rules:
 
-1. A row recording a post in another room (`target_room_id` set and not the
-   row's own room) reaches only a viewer who is a member of that other room.
-   A failed cross-room call to a room the agent is not in (`target_room_id`
-   empty) names no room anyone is in, so it reaches nobody. A messaging app's
-   channel is read by everyone in it at once, so no one there counts as a
-   member of another room: such rows are never drawn on a platform. The
-   agent's own text in a turn that posted where the viewer cannot see is
-   withheld from them too, since it routinely says what was posted and
-   where; the turn and its other steps stay.
-2. A room set to `agent_activity: status` shows people who do not manage it
+1. A row naming another room (`target_room_id`, the room a Switch tool call
+   was given, set and not the row's own room) shows only to a viewer who is
+   a member of that room. For anyone else a post there is left out, and any
+   other call there (a `read_context`, a `get_room_detail`) is blanked: what
+   it returned is that room's. A failed cross-room call to a room the agent
+   is not in (`target_room_id` empty) names no room anyone is in, so it is
+   withheld from everyone. A messaging app's channel is read by everyone in
+   it at once, so no one there counts as a member of another room.
+2. Only the room's managers (its owner, its room admins and the operator)
+   are sent the agent's own text: it is never drawn in web chat, routinely
+   says what the agent read or posted elsewhere, and may be written before
+   the post it speaks of, when nothing yet says which turn will cross rooms.
+   A manager still loses it in a turn that reached a room they are not in.
+3. A Switch tool call that names no room the server could record (a host
+   that predates recording it, a room the agent is not in, or a call such as
+   `list_rooms` that reads across rooms) is blanked for everyone but the
+   managers: nothing says which room its output came from.
+4. A room set to `agent_activity: status` shows people who do not manage it
    only that its agents are working: each tool call becomes a blank
-   "Working…" step, the agent's own text and the host's notices are left out,
-   and the turn keeps its state with its words blanked. People's own messages
-   in the turn are theirs and the room's, and stay. Its owner, its room
-   admins and the operator see every row as before.
+   "Working…" step, the host's notices are left out, and the turn keeps its
+   state with its words blanked. People's own messages in the turn are
+   theirs and the room's, and stay.
 
 The setting lives in the room's metadata under `AGENT_ACTIVITY_KEY`, so it
 needs no migration; anything but "status" there reads as "all".
@@ -31,6 +38,7 @@ needs no migration; anything but "status" there reads as "all".
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol
@@ -50,9 +58,18 @@ WORKING_TITLE = "Working…"
 _TURN_KIND = "turn"
 _KEPT_AS_IS = frozenset({"user-message"})
 _BLANKED = frozenset({"tool-activity"})
-# The agent's own words in a turn, withheld with the turn's post in a room
-# the viewer is not in (rule 1).
+# The agent's own words in a turn, for managers alone (rule 2).
 _AGENT_TEXT = frozenset({"assistant-message"})
+# A Switch tool as each provider titles it, as `switchTool` in the
+# switch-client reads it: `mcp__switch__read_context`, `mcp_switch_…`,
+# `mcp__editor_switch_<tag>__…`, `switch.…` and `switch_…`.
+_SWITCH_TOOL = re.compile(
+    r"^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])"
+    r"(\w+)(?:[\s:]|$)"
+)
+# The Switch tools that post: one naming a room the viewer is not in is left
+# out rather than blanked, as its line would say where it posted.
+_POST_TOOLS = frozenset({"post_message", "send_targeted_message", "send_attachment"})
 
 
 def agent_activity_in(metadata: Mapping[str, Any] | None) -> AgentActivity:
@@ -91,15 +108,33 @@ class ActivityRow(Protocol):
     def kind(self) -> str: ...
 
     @property
+    def title(self) -> str: ...
+
+    @property
+    def tool(self) -> str | None: ...
+
+    @property
     def room_id(self) -> str | None: ...
 
     @property
     def target_room_id(self) -> str | None: ...
 
 
+def switch_tool(row: ActivityRow) -> str | None:
+    """The Switch tool a tool row called (`read_context`), or None for any
+    other row."""
+    if row.kind != "tool-activity":
+        return None
+    for name in (row.tool, row.title):
+        if name and (match := _SWITCH_TOOL.match(name)):
+            return match.group(1)
+    return None
+
+
 def other_room_target(row: ActivityRow) -> str | None:
-    """The other room a row records a post in, or None for any other row. An
-    empty string is a failed call to a room the agent is not in."""
+    """The other room a row's call names, or None for a row naming its own
+    room or none. An empty string is a failed call to a room the agent is
+    not in."""
     target = row.target_room_id
     if target is None or target == row.room_id:
         return None
@@ -107,13 +142,13 @@ def other_room_target(row: ActivityRow) -> str | None:
 
 
 def other_room_targets(rows: Iterable[ActivityRow]) -> set[str]:
-    """The other rooms `rows` record posts in, to ask which a viewer is in."""
+    """The other rooms `rows` name, to ask which of them a viewer is in."""
     return {target for row in rows if (target := other_room_target(row)) is not None}
 
 
 def shown_by_its_turn(row: ActivityRow) -> bool:
     """Whether a viewer may see `row` only once its whole turn is known: the
-    agent's text, which a post elsewhere in the same turn withholds."""
+    agent's text, which a call elsewhere in the same turn withholds."""
     return row.kind in _AGENT_TEXT
 
 
@@ -125,11 +160,14 @@ def _turn_of(row: ActivityRow) -> tuple[str, str, str]:
 class ActivityViewer:
     """Who is reading one room's activity, as far as the filter cares.
 
-    `full_detail`: the room shows every row (set to "all", or the viewer
-    manages it). `member_of`: the other rooms the viewer is a member of,
-    among those the rows name; empty for a messaging app's channel.
+    `manager`: the viewer manages the room (its owner, a room admin or the
+    operator); never a messaging app's channel. `full_detail`: the room
+    shows every step (set to "all", or the viewer manages it). `member_of`:
+    the other rooms the viewer is a member of, among those the rows name;
+    empty for a messaging app's channel.
     """
 
+    manager: bool
     full_detail: bool
     member_of: frozenset[str]
 
@@ -138,6 +176,7 @@ def platform_viewer(metadata: Mapping[str, Any] | None) -> ActivityViewer:
     """A messaging app's channel, read by everyone in it alike: nobody's
     other rooms count, and a `status` room is status for all of them."""
     return ActivityViewer(
+        manager=False,
         full_detail=agent_activity_in(metadata) == AGENT_ACTIVITY_ALL,
         member_of=frozenset(),
     )
@@ -173,14 +212,22 @@ def shown_rows[R: ActivityRow](
     shown: list[ShownRow[R]] = []
     for row in rows:
         target = other_room_target(row)
-        if target is not None and target not in viewer.member_of:
+        unseen_room = target is not None and target not in viewer.member_of
+        tool = switch_tool(row)
+        if unseen_room and (tool in _POST_TOOLS or tool is None):
             continue
-        if row.kind in _AGENT_TEXT and _turn_of(row) in withheld:
+        if row.kind in _AGENT_TEXT and (
+            not viewer.manager or _turn_of(row) in withheld
+        ):
             continue
-        if viewer.full_detail:
-            shown.append(ShownRow(row, blanked=False))
-        elif row.kind == _TURN_KIND or row.kind in _BLANKED:
-            shown.append(ShownRow(row, blanked=True))
-        elif row.kind in _KEPT_AS_IS:
-            shown.append(ShownRow(row, blanked=False))
+        if not viewer.full_detail:
+            if row.kind == _TURN_KIND or row.kind in _BLANKED:
+                shown.append(ShownRow(row, blanked=True))
+            elif row.kind in _KEPT_AS_IS:
+                shown.append(ShownRow(row, blanked=False))
+            continue
+        unrecorded = (
+            tool is not None and row.target_room_id is None and not viewer.manager
+        )
+        shown.append(ShownRow(row, blanked=unseen_room or unrecorded))
     return shown

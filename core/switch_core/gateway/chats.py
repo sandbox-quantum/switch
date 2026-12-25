@@ -292,12 +292,13 @@ class ActivityItemView(CamelModel):
     message_id: str | None
     # On a user message sent while another turn ran: "steered" or "queued".
     delivery: str | None
-    # On a Switch posting tool call: the target room_id passed by the agent
-    # (empty string: a failed cross-room call to a room the agent isn't in).
+    # On a Switch tool call: the room_id passed by the agent (empty string: a
+    # failed cross-room call to a room the agent isn't in).
     target_room_id: str | None = None
-    # The room shows this viewer only that the step happened (its
-    # `agent_activity` is "status" and they do not manage it): title and text
-    # are blank, a tool call is titled "Working…" and names no other room.
+    # This viewer may see only that the step happened (`shown_rows`: the
+    # room is set to "status", or the call reached a room they are not in):
+    # title and text are blank, a tool call is titled "Working…" and names
+    # no other room.
     blanked: bool = False
     occurred_at: datetime
     created_at: datetime

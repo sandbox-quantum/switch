@@ -1065,15 +1065,15 @@ class ChatService:
         room: Room,
         rows: Collection[AgentSessionActivityItem],
     ) -> ActivityViewer:
-        """How `user` may see `rows` of `room`'s activity (`shown_rows`): in
-        full unless the room is set to `status` and they do not manage it (its
-        owner, a room admin or the operator), and the other rooms the rows post
-        in that they are a member of."""
-        full = agent_activity_in(room.metadata_) == AGENT_ACTIVITY_ALL
-        if not full:
-            full = self.can_manage(user, room) or bool(
-                await self._room_store.admin_room_ids(session, user.id, [room.id])
-            )
+        """How `user` may see `rows` of `room`'s activity (`shown_rows`):
+        whether they manage the room (its owner, a room admin or the
+        operator), whether it shows them every step (it is not set to
+        `status`, or they manage it), and the other rooms the rows name that
+        they are a member of."""
+        manager = self.can_manage(user, room) or bool(
+            await self._room_store.admin_room_ids(session, user.id, [room.id])
+        )
+        full = manager or agent_activity_in(room.metadata_) == AGENT_ACTIVITY_ALL
         targets = other_room_targets(rows)
         member_of: set[str] = set()
         if targets:
@@ -1089,7 +1089,9 @@ class ChatService:
                         )
                     ).all()
                 )
-        return ActivityViewer(full_detail=full, member_of=frozenset(member_of))
+        return ActivityViewer(
+            manager=manager, full_detail=full, member_of=frozenset(member_of)
+        )
 
     async def turn_items(
         self, session: AsyncSession, agent_id: str, session_id: str, turn_id: str
