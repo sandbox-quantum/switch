@@ -278,6 +278,18 @@ describe('ChatTimelineView owner-approval notices', () => {
     expect(html).toContain('<strong');
   });
 
+  it('draws the badge so it stands out from the notice it sits in', () => {
+    const html = render(waiting([ada.userId]));
+    const fill = (classes: string) => classes.split(' ').filter((c) => c.startsWith('bg-'));
+    const notice = /data-testid="structured-system-notice" class="([^"]*)"/.exec(html)?.[1] ?? '';
+    const badge = /<mark data-mention="person" class="([^"]*)"/.exec(html)?.[1] ?? '';
+
+    expect(fill(notice)).toEqual(['bg-background-1']);
+    expect(fill(badge)).toEqual(['bg-background']);
+    // A border too, so it also shows on a one-line notice, which sits on the chat's own fill.
+    expect(badge.split(' ')).toEqual(expect.arrayContaining(['ring-1', 'ring-border']));
+  });
+
   it('leaves a name an agent quoted in code as written', () => {
     expect(render(waiting([ada.userId]))).toMatch(/<code[^>]*>ask @Ada Lovelace first<\/code>/);
   });
