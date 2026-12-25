@@ -12,7 +12,7 @@ aligned with §8 of `internal/q1-kr3-roi-auto-mode-design.md`.
 - `grade_archetype_b.py` — Ground-truth deterministic graders and reference Code Mode scripts for `B1`, `B2`, and `B3`.
 - `worktree_env.py` — Detached `git worktree` isolation and `M3` (`pytest` + `ruff`, `vitest`, report graders) verification.
 - `validate_tasks.py` — Zero-LLM validator proving `base_sha` fails and `solution_sha` passes for all git tasks, reference Code Mode scripts pass `B1`/`B2`, and `B3` blocks 6/6 adversarial payloads.
-- `run_benchmark.py` — Live ablation runner (`vanilla`, `fondue`, `fast_fondue`) supporting `claude` (primary) and `opencode` (secondary).
+- `run_benchmark.py` — Live ablation runner (`vanilla`, `fondue_mcp`, `fast_fondue`, `fondue_cli`) supporting `claude`, `agy`, and `opencode` harnesses.
 - `test_benchmark_harness.py` — Unit and real stdio MCP integration tests.
 
 ## Quick Verification (Zero LLM Spend)
@@ -30,9 +30,12 @@ python3 benchmarks/roi/run_benchmark.py --tasks all --arms vanilla,fondue,fast_f
 
 ## Live Ablation Run (Spends Model Calls)
 
-Recorded Day-0 baseline: [baselines/day0-smoke-v1.md](baselines/day0-smoke-v1.md) ([JSON](baselines/day0-smoke-v1.json)).
+Recorded Day-0 baselines:
+- Claude (`opus` / `sonnet` via `claude`): [baselines/day0-smoke-v1.md](baselines/day0-smoke-v1.md) ([JSON](baselines/day0-smoke-v1.json))
+- Gemini (`gemini-4-neon-high` / `gemini-helium-high` via `agy`): [baselines/day0-smoke-agy-gemini-v1.md](baselines/day0-smoke-agy-gemini-v1.md) ([JSON](baselines/day0-smoke-agy-gemini-v1.json))
 
 ```bash
+# Claude Code (Vertex)
 python3 benchmarks/roi/run_benchmark.py \
   --tasks all \
   --arms vanilla,fondue_mcp,fast_fondue \
@@ -43,6 +46,28 @@ python3 benchmarks/roi/run_benchmark.py \
   --max-budget-usd 2.00 \
   --timeout-s 300 \
   --out-dir benchmarks/roi/results/day0-smoke-v1
+
+# Antigravity CLI (Gemini Neon / Helium)
+python3 benchmarks/roi/run_benchmark.py \
+  --tasks all \
+  --arms vanilla,fondue_mcp,fast_fondue \
+  --harness agy \
+  --frontier-model gemini-4-neon-high \
+  --fast-model gemini-helium-high \
+  --trials 1 \
+  --timeout-s 300 \
+  --out-dir benchmarks/roi/results/day0-smoke-agy-gemini-v1
+
+# OpenCode CLI (Google API)
+python3 benchmarks/roi/run_benchmark.py \
+  --tasks all \
+  --arms vanilla,fondue_mcp,fast_fondue \
+  --harness opencode \
+  --frontier-model google/gemini-4-neon \
+  --fast-model google/gemini-helium \
+  --trials 1 \
+  --timeout-s 300 \
+  --out-dir benchmarks/roi/results/day0-smoke-opencode-gemini-v1
 ```
 
 Pass `--resume` to reuse already-saved per-trial records under `<out-dir>/trials/`.

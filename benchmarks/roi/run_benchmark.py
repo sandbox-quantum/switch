@@ -52,13 +52,15 @@ FALLBACK_PRICING_USD_PER_M: dict[str, dict[str, float]] = {
     "opus": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0},
     "sonnet": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5},
     "haiku": {"input": 0.8, "output": 4.0, "cache_read": 0.08, "cache_write": 1.0},
+    "neon": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.0},
+    "helium": {"input": 1.5, "output": 7.5, "cache_read": 0.15, "cache_write": 1.5},
 }
 
 FONDUE_MCP_GUIDANCE = (
-    "You have direct access to `mcp__fondue__*` tools for fast structural navigation:\n"
-    "- Start with `mcp__fondue__repo_symbols` and `mcp__fondue__repo_neighbors` to find "
+    "You have direct access to the `fondue` MCP tools for fast structural navigation:\n"
+    "- Start with `repo_symbols` and `repo_neighbors` to find "
     "relevant files, definitions, and callers instead of broad `grep`/`sed` exploration.\n"
-    "- When `mcp__fondue__code_mode_exec` is available for multi-item GitHub/repo queries, "
+    "- When `code_mode_exec` is available for multi-item GitHub/repo queries, "
     "write one short Python script calling `github`, `repo_graph`, and `write_json` "
     "instead of issuing dozens of individual MCP calls.\n"
 )
@@ -284,7 +286,7 @@ def estimate_cost_usd(
 ) -> float:
     key = "sonnet"
     lower = model.lower()
-    for candidate in ("opus", "sonnet", "haiku"):
+    for candidate in ("opus", "sonnet", "haiku", "neon", "helium"):
         if candidate in lower:
             key = candidate
             break
@@ -463,17 +465,27 @@ def parse_opencode_json(
     ndjson_text: str,
     worktree_path: Path,
     *,
-    model: str = "sonnet",
+    model: str = "google/gemini-helium",
 ) -> dict[str, Any]:
-    """Best-effort parser for `opencode run --format json` events."""
+    """Parse `opencode run --format json` NDJSON events with parity to Claude stream-json."""
     input_tokens = 0
     output_tokens = 0
     cache_read_tokens = 0
     cache_write_tokens = 0
     total_cost_usd = 0.0
     has_cost = False
+    num_turns = 0
     tool_calls = 0
+    tool_name_counts: dict[str, int] = {}
+    mcp_calls = 0
+    fondue_mcp_calls = 0
+    fondue_cli_calls = 0
+    code_mode_calls = 0
+    guard_blocks = 0
     files_read: set[str] = set()
+    graph_files_queried: set[str] = set()
+    first_ts: int | None = None
+    last_ts: int | None = None
 
     for line in ndjson_text.splitlines():
         raw = line.strip()
@@ -483,27 +495,82 @@ def parse_opencode_json(
             evt = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        ts = evt.get("timestamp")
+        if isinstance(ts, (int, float)):
+            ti = int(ts)
+            first_ts = ti if first_ts is None else min(first_ts, ti)
+            last_ts = ti if last_ts is None else max(last_ts, ti)
+        etype = evt.get("type")
         part = evt.get("part") or evt
-        tokens = part.get("tokens") or {}
-        if isinstance(tokens, dict):
-            input_tokens += int(tokens.get("input") or 0)
-            output_tokens += int(tokens.get("output") or 0)
-            cache = tokens.get("cache") or {}
-            if isinstance(cache, dict):
-                cache_read_tokens += int(cache.get("read") or 0)
-                cache_write_tokens += int(cache.get("write") or 0)
-        if part.get("cost") is not None:
-            has_cost = True
-            total_cost_usd += float(part["cost"])
-        if part.get("type") == "tool" or evt.get("type") == "tool_use":
+        ptype = part.get("type") if isinstance(part, dict) else None
+
+        if etype == "step_finish" or ptype == "step-finish":
+            num_turns += 1
+            tokens = part.get("tokens") or {}
+            if isinstance(tokens, dict):
+                input_tokens += int(tokens.get("input") or 0)
+                output_tokens += int(tokens.get("output") or 0) + int(
+                    tokens.get("reasoning") or 0
+                )
+                cache = tokens.get("cache") or {}
+                if isinstance(cache, dict):
+                    cache_read_tokens += int(cache.get("read") or 0)
+                    cache_write_tokens += int(cache.get("write") or 0)
+            if part.get("cost") is not None:
+                has_cost = True
+                total_cost_usd += float(part["cost"])
+        elif ptype == "tool" or etype == "tool_use":
             tool_calls += 1
-            inp = (part.get("state") or {}).get("input") or part.get("input") or {}
+            name = str(part.get("tool") or evt.get("name") or "")
+            if name:
+                tool_name_counts[name] = tool_name_counts.get(name, 0) + 1
+            if name.startswith(("fondue_", "github_", "mcp__")):
+                mcp_calls += 1
+            if name.startswith(("fondue_", "mcp__fondue__")):
+                fondue_mcp_calls += 1
+            if name.endswith("code_mode_exec"):
+                code_mode_calls += 1
+            state = part.get("state") or {}
+            inp = (
+                (state.get("input") if isinstance(state, dict) else None)
+                or part.get("input")
+                or {}
+            )
+            output_val = state.get("output") if isinstance(state, dict) else ""
+            output_text = (
+                output_val
+                if isinstance(output_val, str)
+                else json.dumps(output_val or "")
+            )
+            if '"blocked": true' in output_text or '"blocked":true' in output_text:
+                guard_blocks += 1
             if isinstance(inp, dict):
-                fp = inp.get("filePath") or inp.get("file_path") or inp.get("path")
-                if isinstance(fp, str):
-                    rel = _normalize_repo_path(fp, worktree_path)
+                if name in (
+                    "fondue_repo_neighbors",
+                    "fondue_repo_symbols",
+                    "mcp__fondue__repo_neighbors",
+                    "mcp__fondue__repo_symbols",
+                ) and isinstance(inp.get("file"), str):
+                    rel = _normalize_repo_path(inp["file"], worktree_path)
                     if rel:
-                        files_read.add(rel)
+                        graph_files_queried.add(rel)
+                lname = name.lower()
+                if lname in ("read", "view", "grep"):
+                    fp = inp.get("filePath") or inp.get("file_path") or inp.get("path")
+                    if isinstance(fp, str):
+                        rel = _normalize_repo_path(fp, worktree_path)
+                        if rel and (
+                            not worktree_path.exists()
+                            or (worktree_path / rel).is_file()
+                        ):
+                            files_read.add(rel)
+                elif lname == "bash" and isinstance(inp.get("command"), str):
+                    b_reads, b_fondue, b_graph = _extract_bash_reads_and_fondue(
+                        inp["command"], worktree_path
+                    )
+                    files_read.update(b_reads)
+                    fondue_cli_calls += b_fondue
+                    graph_files_queried.update(b_graph)
 
     if not has_cost:
         total_cost_usd = estimate_cost_usd(
@@ -514,18 +581,181 @@ def parse_opencode_json(
             cache_write_tokens=cache_write_tokens,
         )
 
+    duration_ms = (
+        max(0, last_ts - first_ts)
+        if first_ts is not None and last_ts is not None
+        else 0
+    )
+
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cache_read_tokens": cache_read_tokens,
         "cache_write_tokens": cache_write_tokens,
         "total_cost_usd": round(total_cost_usd, 6),
-        "num_turns": 0,
-        "duration_ms": 0,
+        "num_turns": num_turns,
+        "duration_ms": duration_ms,
         "tool_call_count": tool_calls,
-        "mcp_call_count": 0,
-        "code_mode_call_count": 0,
-        "guard_block_count": 0,
+        "tool_name_counts": tool_name_counts,
+        "mcp_call_count": mcp_calls,
+        "fondue_mcp_call_count": fondue_mcp_calls,
+        "fondue_cli_call_count": fondue_cli_calls,
+        "graph_call_count": fondue_mcp_calls + fondue_cli_calls,
+        "graph_files_queried": sorted(graph_files_queried),
+        "code_mode_call_count": code_mode_calls,
+        "guard_block_count": guard_blocks,
+        "files_read": sorted(files_read),
+    }
+
+
+def parse_agy_stream_json(
+    ndjson_text: str,
+    worktree_path: Path,
+    *,
+    model: str = "gemini-helium-high",
+) -> dict[str, Any]:
+    """Parse `agy --output-format stream-json` NDJSON events with parity to Claude/OpenCode."""
+    input_tokens = 0
+    output_tokens = 0
+    cache_read_tokens = 0
+    cache_write_tokens = 0
+    result_usage: dict[str, Any] | None = None
+    num_turns = 0
+    duration_ms = 0
+    tool_calls = 0
+    tool_name_counts: dict[str, int] = {}
+    mcp_calls = 0
+    fondue_mcp_calls = 0
+    fondue_cli_calls = 0
+    code_mode_calls = 0
+    guard_blocks = 0
+    files_read: set[str] = set()
+    graph_files_queried: set[str] = set()
+
+    for line in ndjson_text.splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            evt = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        etype = evt.get("event")
+        if etype == "step_update":
+            su = evt.get("step_update") or {}
+            if su.get("state") != "DONE":
+                continue
+            stype = su.get("step_type")
+            if stype == "agent_response":
+                num_turns += 1
+                usage = su.get("usage") or {}
+                if isinstance(usage, dict):
+                    input_tokens += int(usage.get("input_tokens") or 0)
+                    # Note: agy `output_tokens` already includes `thinking_tokens`.
+                    output_tokens += int(usage.get("output_tokens") or 0)
+                    cache_read_tokens += int(usage.get("cache_read_tokens") or 0)
+                    cache_write_tokens += int(usage.get("cache_write_tokens") or 0)
+            elif stype == "tool":
+                tool_calls += 1
+                tool_info = su.get("tool_info") or {}
+                tname = str(su.get("tool_name") or tool_info.get("name") or "")
+                params = tool_info.get("parameters") or {}
+                output_val = tool_info.get("output")
+                output_text = (
+                    output_val
+                    if isinstance(output_val, str)
+                    else json.dumps(output_val or "")
+                )
+                if tname == "call_mcp_tool" and isinstance(params, dict):
+                    srv = str(params.get("ServerName") or "")
+                    mtool = str(params.get("ToolName") or "")
+                    margs = params.get("Arguments") or {}
+                    eff_name = f"mcp__{srv}__{mtool}" if srv or mtool else tname
+                    tool_name_counts[eff_name] = tool_name_counts.get(eff_name, 0) + 1
+                    mcp_calls += 1
+                    if srv == "fondue":
+                        fondue_mcp_calls += 1
+                        if isinstance(margs, dict) and isinstance(
+                            margs.get("file"), str
+                        ):
+                            rel = _normalize_repo_path(margs["file"], worktree_path)
+                            if rel:
+                                graph_files_queried.add(rel)
+                    if mtool == "code_mode_exec":
+                        code_mode_calls += 1
+                    if (
+                        '"blocked": true' in output_text
+                        or '"blocked":true' in output_text
+                    ):
+                        guard_blocks += 1
+                else:
+                    if tname:
+                        tool_name_counts[tname] = tool_name_counts.get(tname, 0) + 1
+                    if tname in (
+                        "read_file",
+                        "view_file",
+                        "grep_search",
+                    ) and isinstance(params, dict):
+                        fp = (
+                            params.get("Path")
+                            or params.get("AbsolutePath")
+                            or params.get("SearchPath")
+                        )
+                        if isinstance(fp, str):
+                            rel = _normalize_repo_path(fp, worktree_path)
+                            if rel and (
+                                not worktree_path.exists()
+                                or (worktree_path / rel).is_file()
+                            ):
+                                files_read.add(rel)
+                    elif tname == "run_command" and isinstance(params, dict):
+                        cmd_str = params.get("CommandLine")
+                        if isinstance(cmd_str, str):
+                            b_reads, b_fondue, b_graph = _extract_bash_reads_and_fondue(
+                                cmd_str, worktree_path
+                            )
+                            files_read.update(b_reads)
+                            fondue_cli_calls += b_fondue
+                            graph_files_queried.update(b_graph)
+        elif etype == "result":
+            res = evt.get("result") or {}
+            if isinstance(res.get("duration_seconds"), (int, float)):
+                duration_ms = int(float(res["duration_seconds"]) * 1000)
+            usage = res.get("usage")
+            if isinstance(usage, dict) and usage:
+                result_usage = usage
+
+    if result_usage is not None:
+        input_tokens = int(result_usage.get("input_tokens") or 0)
+        output_tokens = int(result_usage.get("output_tokens") or 0)
+        cache_read_tokens = int(result_usage.get("cache_read_tokens") or 0)
+        cache_write_tokens = int(result_usage.get("cache_write_tokens") or 0)
+
+    total_cost_usd = estimate_cost_usd(
+        model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+    )
+
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "cache_write_tokens": cache_write_tokens,
+        "total_cost_usd": round(total_cost_usd, 6),
+        "num_turns": num_turns,
+        "duration_ms": duration_ms,
+        "tool_call_count": tool_calls,
+        "tool_name_counts": tool_name_counts,
+        "mcp_call_count": mcp_calls,
+        "fondue_mcp_call_count": fondue_mcp_calls,
+        "fondue_cli_call_count": fondue_cli_calls,
+        "graph_call_count": fondue_mcp_calls + fondue_cli_calls,
+        "graph_files_queried": sorted(graph_files_queried),
+        "code_mode_call_count": code_mode_calls,
+        "guard_block_count": guard_blocks,
         "files_read": sorted(files_read),
     }
 
@@ -621,6 +851,18 @@ def build_mcp_config(
     return {"mcpServers": servers}
 
 
+def build_opencode_config_json(mcp_config: dict[str, Any]) -> str:
+    """Translate Claude-style `mcpServers` config into `OPENCODE_CONFIG_CONTENT` JSON."""
+    mcp: dict[str, Any] = {}
+    for name, cfg in (mcp_config.get("mcpServers") or {}).items():
+        mcp[name] = {
+            "type": "local",
+            "command": [cfg["command"], *cfg.get("args", [])],
+            "enabled": True,
+        }
+    return json.dumps({"$schema": "https://opencode.ai/config.json", "mcp": mcp})
+
+
 def build_harness_command(
     harness: str,
     prompt: str,
@@ -630,6 +872,7 @@ def build_harness_command(
     subsystem_map_text: str | None,
     *,
     guidance: str = FONDUE_MCP_GUIDANCE,
+    timeout_s: int = 300,
 ) -> list[str]:
     if harness == "claude":
         claude_bin = shutil.which("claude") or str(
@@ -675,10 +918,34 @@ def build_harness_command(
             "run",
             "--format",
             "json",
+            "--pure",
             "--auto",
             "--model",
             model,
             full_prompt,
+        ]
+    if harness == "agy":
+        agy_bin = shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
+        full_prompt = prompt
+        if subsystem_map_text:
+            full_prompt = (
+                guidance
+                + "\n## Repo Subsystem Map\n"
+                + subsystem_map_text
+                + "\n\n## Task\n"
+                + prompt
+            )
+        return [
+            agy_bin,
+            "--no-server",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model,
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+            f"--print-timeout={max(30, timeout_s - 15)}s",
+            f"-p={full_prompt}",
         ]
     raise ValueError(f"unsupported harness: {harness}")
 
@@ -909,11 +1176,16 @@ def _run_trial(
                 args.max_budget_usd,
                 subsystem_map_text,
                 guidance=guidance,
+                timeout_s=args.timeout_s,
             )
 
             agent_env = dict(os.environ)
+            if args.harness == "opencode":
+                agent_env["OPENCODE_CONFIG_CONTENT"] = build_opencode_config_json(
+                    mcp_config
+                )
             if uses_fondue_mcp:
-                # Surface mcp__fondue__* directly without ToolSearch deferral.
+                # Surface mcp__fondue__* directly without ToolSearch deferral (Claude).
                 agent_env["ENABLE_TOOL_SEARCH"] = "false"
             if uses_fondue_cli:
                 fondue_dir = str(Path(args.fondue_bin).resolve().parent)
@@ -956,6 +1228,19 @@ def _run_trial(
                 f"  -> starting {task['id']} | {arm} | t{trial} (model={model}, budget=${args.max_budget_usd:.2f}, timeout={args.timeout_s}s)",
                 flush=True,
             )
+            agy_agents_dir = wt / ".agents"
+            agy_mcp_cfg_path = agy_agents_dir / "mcp_config.json"
+            created_agy_agents_dir = False
+            wrote_agy_mcp_cfg = False
+            if args.harness == "agy" and mcp_config.get("mcpServers"):
+                if not agy_agents_dir.exists():
+                    agy_agents_dir.mkdir(parents=True, exist_ok=True)
+                    created_agy_agents_dir = True
+                agy_mcp_cfg_path.write_text(
+                    json.dumps(mcp_config, indent=2), encoding="utf-8"
+                )
+                wrote_agy_mcp_cfg = True
+
             t0 = time.monotonic()
             timed_out = False
             proc = subprocess.Popen(
@@ -992,6 +1277,19 @@ def _run_trial(
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                if wrote_agy_mcp_cfg:
+                    try:
+                        agy_mcp_cfg_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                if created_agy_agents_dir:
+                    try:
+                        if agy_agents_dir.exists() and not any(
+                            agy_agents_dir.iterdir()
+                        ):
+                            agy_agents_dir.rmdir()
+                    except OSError:
+                        pass
             stdout_text = stdout_text or ""
             stderr_text = stderr_text or ""
             wall_s = round(time.monotonic() - t0, 2)
@@ -1008,6 +1306,8 @@ def _run_trial(
 
             if args.harness == "claude":
                 parsed = parse_claude_stream_json(stdout_text, wt, model=model)
+            elif args.harness == "agy":
+                parsed = parse_agy_stream_json(stdout_text, wt, model=model)
             else:
                 parsed = parse_opencode_json(stdout_text, wt, model=model)
 
@@ -1082,7 +1382,9 @@ def main() -> int:
     parser.add_argument(
         "--arms", type=str, default="vanilla,fondue", help="Comma-separated arms."
     )
-    parser.add_argument("--harness", choices=["claude", "opencode"], default="claude")
+    parser.add_argument(
+        "--harness", choices=["claude", "opencode", "agy"], default="claude"
+    )
     parser.add_argument("--frontier-model", type=str, default="opus")
     parser.add_argument("--fast-model", type=str, default="sonnet")
     parser.add_argument("--trials", type=int, default=1)

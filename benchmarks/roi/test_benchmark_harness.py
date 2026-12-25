@@ -21,9 +21,12 @@ from fondue_client import DEFAULT_FONDUE_BIN, FondueClient  # noqa: E402
 from grade_archetype_b import expected_b1_triage  # noqa: E402
 from run_benchmark import (  # noqa: E402
     aggregate_arms,
+    build_opencode_config_json,
     compute_navigation_waste,
     estimate_cost_usd,
+    parse_agy_stream_json,
     parse_claude_stream_json,
+    parse_opencode_json,
     render_markdown_report,
     render_subsystem_map_markdown,
 )
@@ -596,6 +599,247 @@ class RunnerMetricsTests(unittest.TestCase):
             "core/switch_core/session_activity/publisher.py",
             parsed["graph_files_queried"],
         )
+
+    def test_opencode_config_and_event_parser(self) -> None:
+        cfg_raw = build_opencode_config_json(
+            {
+                "mcpServers": {
+                    "fondue": {
+                        "command": "python3",
+                        "args": ["fondue_mcp_server.py", "--enable-code-mode"],
+                    }
+                }
+            }
+        )
+        cfg = json.loads(cfg_raw)
+        self.assertEqual(cfg["mcp"]["fondue"]["type"], "local")
+        self.assertEqual(
+            cfg["mcp"]["fondue"]["command"],
+            ["python3", "fondue_mcp_server.py", "--enable-code-mode"],
+        )
+        self.assertTrue(cfg["mcp"]["fondue"]["enabled"])
+
+        ndjson = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "step_start",
+                        "timestamp": 1000,
+                        "part": {"type": "step-start"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_use",
+                        "timestamp": 1050,
+                        "part": {
+                            "type": "tool",
+                            "tool": "fondue_guard_check",
+                            "state": {
+                                "input": {"code": "x = 1", "language": "python"},
+                                "output": '{"decision": "allow"}',
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_use",
+                        "timestamp": 1100,
+                        "part": {
+                            "type": "tool",
+                            "tool": "fondue_code_mode_exec",
+                            "state": {
+                                "input": {"code": "import os; os.system('id')"},
+                                "output": '{"blocked": true}',
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_use",
+                        "timestamp": 1150,
+                        "part": {
+                            "type": "tool",
+                            "tool": "read",
+                            "state": {
+                                "input": {"filePath": "/tmp/nonexistent-wt/core/a.py"},
+                                "output": "",
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_use",
+                        "timestamp": 1200,
+                        "part": {
+                            "type": "tool",
+                            "tool": "bash",
+                            "state": {
+                                "input": {"command": "cat core/b.py"},
+                                "output": "",
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "step_finish",
+                        "timestamp": 1500,
+                        "part": {
+                            "type": "step-finish",
+                            "tokens": {
+                                "input": 1000,
+                                "output": 50,
+                                "reasoning": 25,
+                                "cache": {"read": 2000, "write": 300},
+                            },
+                            "cost": 0.0125,
+                        },
+                    }
+                ),
+            ]
+        )
+        parsed = parse_opencode_json(
+            ndjson, Path("/tmp/nonexistent-wt"), model="google/gemini-helium"
+        )
+        self.assertEqual(parsed["num_turns"], 1)
+        self.assertEqual(parsed["duration_ms"], 500)
+        self.assertEqual(parsed["input_tokens"], 1000)
+        self.assertEqual(parsed["output_tokens"], 75)
+        self.assertEqual(parsed["cache_read_tokens"], 2000)
+        self.assertEqual(parsed["cache_write_tokens"], 300)
+        self.assertAlmostEqual(parsed["total_cost_usd"], 0.0125)
+        self.assertEqual(parsed["tool_call_count"], 4)
+        self.assertEqual(parsed["mcp_call_count"], 2)
+        self.assertEqual(parsed["fondue_mcp_call_count"], 2)
+        self.assertEqual(parsed["code_mode_call_count"], 1)
+        self.assertEqual(parsed["guard_block_count"], 1)
+        self.assertEqual(parsed["files_read"], ["core/a.py", "core/b.py"])
+
+    def test_agy_stream_json_parser(self) -> None:
+        ndjson = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "state": "DONE",
+                            "step_type": "agent_response",
+                            "usage": {
+                                "input_tokens": 1000,
+                                "output_tokens": 50,
+                                "thinking_tokens": 20,
+                                "cache_read_tokens": 0,
+                                "total_tokens": 1050,
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "state": "DONE",
+                            "step_type": "tool",
+                            "tool_name": "call_mcp_tool",
+                            "tool_info": {
+                                "name": "call_mcp_tool",
+                                "parameters": {
+                                    "ServerName": "fondue",
+                                    "ToolName": "repo_neighbors",
+                                    "Arguments": {"file": "core/a.py"},
+                                },
+                                "output": '{"neighbors": []}',
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "state": "DONE",
+                            "step_type": "tool",
+                            "tool_name": "call_mcp_tool",
+                            "tool_info": {
+                                "name": "call_mcp_tool",
+                                "parameters": {
+                                    "ServerName": "fondue",
+                                    "ToolName": "code_mode_exec",
+                                    "Arguments": {"code": "import os; os.system('id')"},
+                                },
+                                "output": '{"blocked": true}',
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "state": "DONE",
+                            "step_type": "tool",
+                            "tool_name": "read_file",
+                            "tool_info": {
+                                "name": "read_file",
+                                "parameters": {"Path": "/tmp/nonexistent-wt/core/a.py"},
+                                "output": "ok",
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "state": "DONE",
+                            "step_type": "tool",
+                            "tool_name": "run_command",
+                            "tool_info": {
+                                "name": "run_command",
+                                "parameters": {"CommandLine": "cat core/b.py"},
+                                "output": "ok",
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "result",
+                        "result": {
+                            "status": "SUCCESS",
+                            "duration_seconds": 4.5,
+                            "usage": {
+                                "input_tokens": 2000,
+                                "output_tokens": 100,
+                                "thinking_tokens": 40,
+                                "cache_read_tokens": 1000,
+                                "total_tokens": 2100,
+                            },
+                        },
+                    }
+                ),
+            ]
+        )
+        parsed = parse_agy_stream_json(
+            ndjson, Path("/tmp/nonexistent-wt"), model="gemini-4-neon-high"
+        )
+        self.assertEqual(parsed["num_turns"], 1)
+        self.assertEqual(parsed["duration_ms"], 4500)
+        self.assertEqual(parsed["input_tokens"], 2000)
+        self.assertEqual(parsed["output_tokens"], 100)
+        self.assertEqual(parsed["cache_read_tokens"], 1000)
+        self.assertAlmostEqual(parsed["total_cost_usd"], 0.0078)
+        self.assertEqual(parsed["tool_call_count"], 4)
+        self.assertEqual(parsed["mcp_call_count"], 2)
+        self.assertEqual(parsed["fondue_mcp_call_count"], 2)
+        self.assertEqual(parsed["code_mode_call_count"], 1)
+        self.assertEqual(parsed["guard_block_count"], 1)
+        self.assertEqual(parsed["graph_files_queried"], ["core/a.py"])
+        self.assertEqual(parsed["files_read"], ["core/a.py", "core/b.py"])
 
 
 if __name__ == "__main__":
