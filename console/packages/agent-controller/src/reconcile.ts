@@ -78,7 +78,14 @@ export type Action =
   /** `write` is false when nothing is running and the agent host is already off: only the record moves. */
   | { kind: 'stop'; agentId: string; revision: number; write: boolean }
   | { kind: 'remove'; agentId: string }
-  | { kind: 'invalid'; agentId: string; revision: number; detail: string; stop: boolean }
+  | {
+      kind: 'invalid';
+      agentId: string;
+      revision: number;
+      reason: 'definition_invalid' | 'not_allowed_on_device';
+      detail: string;
+      stop: boolean;
+    }
   /** Its saved config is a newer controller's (`configProblem: 'newer'`): left as it is, and said. */
   | { kind: 'unreadable'; agentId: string; revision: number; detail: string }
   /** Its saved config reads again: the failure that said it couldn't goes. */
@@ -148,6 +155,29 @@ export function definitionProblem(
   entry: AgentAssignment,
   context: DefinitionContext
 ): string | null {
+  return definitionRefusal(entry, context)?.detail ?? null;
+}
+
+/**
+ * `definitionProblem` with the reason a status report gives for it:
+ * `not_allowed_on_device` for a folder the device has not allowed the agent
+ * yet, which its owner can allow, and `definition_invalid` for the rest.
+ */
+export function definitionRefusal(
+  entry: AgentAssignment,
+  context: DefinitionContext
+): { reason: 'definition_invalid' | 'not_allowed_on_device'; detail: string } | null {
+  const detail = invalidDefinition(entry, context);
+  if (detail !== null) return { reason: 'definition_invalid', detail };
+  const unallowed = unallowedDirectory(entry, context);
+  if (unallowed === null) return null;
+  return {
+    reason: 'not_allowed_on_device',
+    detail: `Switch asks for this agent to work in ${unallowed}, outside ${context.workspaces}, and this device has not allowed that. ${howToAllow(entry.agent_id, { directory: unallowed }, context.dataDir)}`,
+  };
+}
+
+function invalidDefinition(entry: AgentAssignment, context: DefinitionContext): string | null {
   if (!isSafeId(entry.agent_id))
     return `The agent id '${entry.agent_id}' cannot be used as a directory name.`;
   if (
@@ -178,9 +208,6 @@ export function definitionProblem(
     if (insideDataDir(context.dataDir, directory))
       return `The working directory ${directory} is inside this controller's data directory ${context.dataDir}, which holds its credentials. Choose another directory.`;
   }
-  const unallowed = unallowedDirectory(entry, context);
-  if (unallowed !== null)
-    return `Switch asks for this agent to work in ${unallowed}, outside ${context.workspaces}, and this device has not allowed that. ${howToAllow(entry.agent_id, { directory: unallowed }, context.dataDir)}`;
   return null;
 }
 
@@ -277,14 +304,19 @@ export function planReconcile(input: {
     const observation = input.observations.get(agentId);
     if (!observation) throw new Error(`No observation of agent ${agentId} to reconcile against.`);
     const applied = row?.appliedRevision ?? null;
-    const problem = definitionProblem(entry, input.context);
+    const problem = definitionRefusal(entry, input.context);
     if (problem) {
-      if (row?.failure?.revision !== entry.revision || observation.alive)
+      if (
+        row?.failure?.revision !== entry.revision ||
+        row.failure.reason !== problem.reason ||
+        observation.alive
+      )
         actions.push({
           kind: 'invalid',
           agentId,
           revision: entry.revision,
-          detail: problem,
+          reason: problem.reason,
+          detail: problem.detail,
           stop: observation.alive,
         });
       continue;
@@ -1014,7 +1046,7 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
       if (action.stop) await deps.runtime.stop(action.agentId, { wait: false });
       deps.store.recordFailure(
         action.agentId,
-        { revision: action.revision, reason: 'definition_invalid', detail: action.detail },
+        { revision: action.revision, reason: action.reason, detail: action.detail },
         now
       );
       deps.log.error('Agent definition cannot be applied', {
