@@ -491,6 +491,19 @@ def test_form_is_a_known_top_level_key():
     assert "unknown_top_level_key" not in {w.code for w in result.warnings}
 
 
+def test_a_rooms_agent_activity_lints_clean():
+    result = lint_template(
+        "room:\n  name: buyer\n  description: d\n  agent_activity: status\n"
+    )
+    assert result.ok and result.errors == [] and result.warnings == []
+    grouped = lint_template(
+        "group:\n  name: deal\nrooms:\n"
+        "  - name: buyer\n    description: d\n    agent_activity: status\n"
+        "  - name: internal\n    description: d\n    agent_activity: all\n"
+    )
+    assert grouped.errors == [] and grouped.warnings == []
+
+
 def test_the_policy_fields_are_known_param_fields():
     text = (
         "params:\n  name:\n    type: string\n    label: Agent name\n"

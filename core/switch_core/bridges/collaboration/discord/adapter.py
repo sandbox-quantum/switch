@@ -3021,7 +3021,7 @@ class DiscordAdapter(PlatformAdapter):
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
-                    tool_detail=True,
+                    tool_detail=not content.detail_hidden,
                 )
             else:
                 ended = content.turn.status in TURN_ENDED
@@ -3312,7 +3312,7 @@ class DiscordAdapter(PlatformAdapter):
         remember what the message last carried.
         """
         view = discord.ui.View(timeout=None)
-        if self._resolve_activity is not None:
+        if self._resolve_activity is not None and not content.detail_hidden:
             view.add_item(
                 discord.ui.Button(
                     label=_ACTIVITY_LABEL,

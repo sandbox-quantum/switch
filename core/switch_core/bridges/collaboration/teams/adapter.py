@@ -3414,7 +3414,7 @@ class TeamsAdapter(PlatformAdapter):
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
-                    tool_detail=True,
+                    tool_detail=not content.detail_hidden,
                 )
                 + tail
             )

@@ -39,6 +39,7 @@ from switch_core.db.models import (
     UsageMetric,
 )
 from switch_core.names import Name, OneLineName, no_hidden_characters
+from switch_core.session_activity.visibility import AgentActivity
 from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
 from switch_core.text_limits import (
     AgentName,
@@ -326,6 +327,9 @@ class RoomDetail(RoomSummary):
     # Deprecated for `routing`, and derived from it.
     auto_route: RoomAutoRoute
     routing: RoomRoutingDetail
+    # What people who don't manage the room see of its agents' work: "all"
+    # (every step) or "status" (only that an agent is working).
+    agent_activity: AgentActivity
 
 
 class RoomCreateRequest(BaseModel):
@@ -364,6 +368,7 @@ class RoomUpdateRequest(BaseModel):
     read_visibility: str | None = None
     # Accepted from older clients and ignored, as on create.
     write_visibility: str | None = None
+    agent_activity: AgentActivity | None = None
 
 
 class RoomSetGroupRequest(BaseModel):

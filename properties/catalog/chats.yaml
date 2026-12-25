@@ -18,6 +18,36 @@ properties:
       `src/fast/chat-membership.ts` (`chatMembershipReadAuthority`) drives
       chat list/message reads through the gateway routes across join, removal,
       re-add, and workspace removal.
+  - id: chats.activity-visibility
+    title: Agent activity shows only what its viewer may see
+    statement: >
+      A viewer is sent an agent's post in another room only when they are a
+      member of that room, and in a room set to `agent_activity: status` a
+      viewer who does not manage the room is sent no tool names, tool text or
+      agent text, only blank steps; the activity snapshot, the live stream and
+      the messaging apps apply the same rule.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: >
+        No fast-lane scenario drives a buyer and an account owner through
+        linked rooms and a `status` room yet; the journey is walked by hand on
+        a local stack with the PR.
+    notes: >
+      `session_activity/visibility.py` (`shown_rows`) is the one filter;
+      `gateway/chats.py` uses it for `GET /chats/{room}/activity` and
+      `_activity_frames`, and `session_activity/publisher.py` through
+      `bridge_turns.shown_turn_view`, where a channel counts as nobody's member
+      of another room. The pure property generates rows and viewers and checks
+      that no other-room row reaches a non-member, that a non-full viewer gets
+      only blanked steps and people's messages, and that nothing else is
+      dropped. `gateway/test_chats_activity_delivery.py` pins the snapshot and
+      the stream giving the same rows on Postgres. Planted: the stream sending
+      unfiltered rows (both delivery tests fail); `shown_rows` keeping
+      other-room rows, and blanking people's messages (the property fails).
   - id: chats.owned-sync-reversible
     title: Owned-room sync takes back only what it gave
     statement: >

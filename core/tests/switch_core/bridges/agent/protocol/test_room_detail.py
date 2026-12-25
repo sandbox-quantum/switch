@@ -103,6 +103,7 @@ class _FakeRoomStore:
         description: str | None = None,
         instructions: str | None = None,
         admin_mode: bool | None = None,
+        agent_activity: str | None = None,
     ) -> None:
         self.update_calls.append(
             {
@@ -111,9 +112,15 @@ class _FakeRoomStore:
                 "description": description,
                 "instructions": instructions,
                 "admin_mode": admin_mode,
+                "agent_activity": agent_activity,
             }
         )
         room = self._rooms[room_id]
+        if agent_activity is not None:
+            room.metadata_ = {
+                **(room.metadata_ or {}),
+                "agent_activity": agent_activity,
+            }
         if name is not None:
             room.name = name
         if description is not None:
@@ -445,6 +452,7 @@ class TestUpdateRoom:
                 "description": "New description",
                 "instructions": None,
                 "admin_mode": None,
+                "agent_activity": None,
             }
         ]
         # Returns the refreshed full detail reflecting the change.
@@ -453,6 +461,36 @@ class TestUpdateRoom:
         # Untouched fields are preserved.
         assert detail.instructions == "Be excellent"
         assert detail.admin_mode is False
+        assert detail.agent_activity == "all"
+
+    async def test_the_rooms_owner_sets_how_much_activity_it_shows(self) -> None:
+        room = _room(owner_id="u-alice")
+        svc = _build_service(
+            room=room,
+            agent_ids=["agent-1"],
+            agents={
+                "agent-1": SimpleNamespace(name="claude-code.alice", owner_id="u-alice")
+            },
+        )
+
+        detail = await svc.update_room("agent-1", "room-1", agent_activity="status")
+
+        assert detail.agent_activity == "status"
+        assert room.metadata_ == {"agent_activity": "status"}
+
+    async def test_an_unknown_activity_setting_is_refused(self) -> None:
+        room = _room(owner_id="u-alice")
+        svc = _build_service(
+            room=room,
+            agent_ids=["agent-1"],
+            agents={
+                "agent-1": SimpleNamespace(name="claude-code.alice", owner_id="u-alice")
+            },
+        )
+
+        with pytest.raises(ValueError, match="agent_activity must be"):
+            await svc.update_room("agent-1", "room-1", agent_activity="none")  # type: ignore[arg-type]
+        assert room.metadata_ is None
 
     async def test_raises_permission_error_for_non_member(self) -> None:
         room = _room()
@@ -528,7 +566,12 @@ class TestUpdateRoom:
 
     @pytest.mark.parametrize(
         "change",
-        [{"channel_type": "channel_private"}, {"external_channel_id": "C999"}, {}],
+        [
+            {"channel_type": "channel_private"},
+            {"external_channel_id": "C999"},
+            {"agent_activity": "status"},
+            {},
+        ],
     )
     async def test_any_other_change_needs_the_rooms_owner(
         self, change: dict[str, str]

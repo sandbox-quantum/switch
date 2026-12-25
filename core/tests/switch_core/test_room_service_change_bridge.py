@@ -103,6 +103,7 @@ class _FakeRoomStore:
         instructions: str | None = None,
         admin_mode: bool | None = None,
         read_visibility: str | None = None,
+        agent_activity: str | None = None,
     ) -> None:
         if read_visibility is not None:
             self.visibility_changes.append((room_id, read_visibility))

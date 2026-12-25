@@ -4914,7 +4914,7 @@ class ZulipAdapter(PlatformAdapter):
                         else None
                     ),
                     error_summary=content.error_summary,
-                    tool_detail=True,
+                    tool_detail=not content.detail_hidden,
                 )
                 + tail
             )

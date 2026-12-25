@@ -5,13 +5,25 @@ announcement from before steps were named still delivers."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import delete
 
-from switch_core.db.models import Agent, ClientRoom, TenantMember
+from switch_core.db.models import (
+    Agent,
+    AgentSessionActivityItem,
+    ClientRoom,
+    Room,
+    RoomAdmin,
+    TenantMember,
+    User,
+)
 from switch_core.gateway.chats import _activity_frames
 from switch_core.session_activity.listener import Change
+from switch_core.session_activity.visibility import AGENT_ACTIVITY_KEY
 from tests.switch_core.gateway.conftest import _Harness
 from tests.switch_core.gateway.test_chats_routes import _step, _turn_change
 from tests.switch_core.statement_counts import StatementCounts
@@ -52,8 +64,9 @@ async def test_one_update_reads_one_room_and_one_step(
             sent,
         )
     assert frames is not None and len(frames) == 1
-    # The tenant binding, the access check for this room, and the one step.
-    assert (step.count, step.rows) == (3, 3)
+    # The tenant binding, the access check for this room, the one step, and
+    # the room, for what it lets the viewer see of it.
+    assert (step.count, step.rows) == (4, 4)
 
     # The same revision again, as a burst of announcements delivers it: no read.
     with statement_counts.scope("again") as again:
@@ -78,7 +91,7 @@ async def test_one_update_reads_one_room_and_one_step(
             sent,
         )
     assert frames is not None and len(frames) == 50
-    assert turn.count == 3
+    assert turn.count == 4
 
 
 async def test_a_viewer_taken_out_of_the_room_gets_nothing_more(
@@ -137,3 +150,187 @@ async def test_a_viewer_taken_out_of_the_room_gets_nothing_more(
         )
         is None
     )
+
+
+# ── Who sees which rows ──────────────────────────────────────────────────────
+
+
+async def _row(
+    chats: _Harness,
+    agent: Agent,
+    room_id: str,
+    item_id: str,
+    *,
+    kind: str,
+    title: str,
+    text: str = "",
+    target_room_id: str | None = None,
+    subagent: bool = False,
+) -> None:
+    async with chats.factory() as session:
+        await session.merge(
+            AgentSessionActivityItem(
+                tenant_id=TENANT,
+                agent_id=agent.id,
+                session_id="s1",
+                turn_id="t1",
+                item_id=item_id,
+                kind=kind,
+                subagent=subagent,
+                revision=1,
+                status="running" if kind == "turn" else "in-progress",
+                title=title,
+                text=text,
+                room_id=room_id,
+                target_room_id=target_room_id,
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+
+
+_SHOWN = ("itemId", "kind", "title", "text", "subagent", "targetRoomId", "blanked")
+
+
+def _shown(items: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return sorted(tuple(item[key] for key in _SHOWN) for item in items)
+
+
+async def _both_paths(
+    chats: _Harness, user: User, agent: Agent, room_id: str
+) -> list[tuple[Any, ...]]:
+    """What `user` gets of the room's turn from the snapshot, asserted to be
+    exactly what the live stream sends them for the same turn."""
+    response = await chats.client.get(
+        f"/chats/{room_id}/activity", headers=chats.as_user(user)
+    )
+    assert response.status_code == 200, response.text
+    snapshot = _shown(response.json()["items"])
+    frames = await _activity_frames(
+        chats.service, TENANT, user, None, _turn_change(agent, room_id, "t1"), {}
+    )
+    assert frames is not None
+    streamed = []
+    for frame in frames:
+        event, data = frame.decode().strip().split("\n", 1)
+        assert event == "event: activity"
+        streamed.append(json.loads(data.removeprefix("data: ")))
+    assert _shown(streamed) == snapshot
+    return snapshot
+
+
+async def _buyer_and_internal_rooms(chats: _Harness) -> tuple[Agent, str, str]:
+    """Alice (the AE) in a buyer room with Bob (the buyer) and in an internal
+    room of her own; her agent answers in the buyer room and posts into the
+    internal one on the way."""
+    agent = await chats.agent("plan", owner=chats.alice)
+    buyer = await chats.new_chat(chats.alice, agent, "buyer")
+    internal = await chats.new_chat(chats.alice, agent, "internal")
+    assert (await chats.invite(chats.alice, buyer, chats.bob)).status_code == 200
+    await _row(chats, agent, buyer, "turn", kind="turn", title="")
+    await _row(chats, agent, buyer, "asked", kind="user-message", title="Bob")
+    await _row(chats, agent, buyer, "crm", kind="tool-activity", title="salesforce: sf")
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "here",
+        kind="tool-activity",
+        title="mcp__switch__post_message",
+        target_room_id=buyer,
+    )
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "there",
+        kind="tool-activity",
+        title="mcp__switch__post_message",
+        text="Deal desk: discount approved",
+        target_room_id=internal,
+    )
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "nowhere",
+        kind="tool-activity",
+        title="mcp__switch__post_message",
+        target_room_id="",
+    )
+    await _row(
+        chats, agent, buyer, "said", kind="assistant-message", title="", text="Hi"
+    )
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "child",
+        kind="tool-activity",
+        title="Research pricing",
+        subagent=True,
+    )
+    return agent, buyer, internal
+
+
+async def test_a_post_in_another_room_reaches_only_that_rooms_members(
+    chats: _Harness,
+) -> None:
+    agent, buyer, internal = await _buyer_and_internal_rooms(chats)
+
+    seen_by_buyer = {
+        row[0] for row in await _both_paths(chats, chats.bob, agent, buyer)
+    }
+    assert seen_by_buyer == {"turn", "asked", "crm", "here", "said", "child"}
+
+    seen_by_ae = await _both_paths(chats, chats.alice, agent, buyer)
+    assert {row[0] for row in seen_by_ae} == seen_by_buyer | {"there"}
+    there = next(row for row in seen_by_ae if row[0] == "there")
+    assert there[5] == internal and there[6] is False
+
+
+async def test_a_status_room_shows_people_who_do_not_manage_it_only_working(
+    chats: _Harness,
+) -> None:
+    agent, buyer, _internal = await _buyer_and_internal_rooms(chats)
+    async with chats.factory() as session:
+        room = await session.get(Room, buyer)
+        assert room is not None
+        room.metadata_ = {**(room.metadata_ or {}), AGENT_ACTIVITY_KEY: "status"}
+        await session.commit()
+
+    assert await _both_paths(chats, chats.bob, agent, buyer) == sorted(
+        [
+            ("asked", "user-message", "Bob", "", False, None, False),
+            ("child", "tool-activity", "Working…", "", False, None, True),
+            ("crm", "tool-activity", "Working…", "", False, None, True),
+            ("here", "tool-activity", "Working…", "", False, None, True),
+            ("turn", "turn", "", "", False, None, True),
+        ]
+    )
+
+    # The room's owner sees every row, as in any room.
+    owner_sees = await _both_paths(chats, chats.alice, agent, buyer)
+    assert {row[0] for row in owner_sees} == {
+        "turn",
+        "asked",
+        "crm",
+        "here",
+        "there",
+        "said",
+        "child",
+    }
+    assert not any(row[6] for row in owner_sees)
+    assert ("crm", "tool-activity", "salesforce: sf", "", False, None, False) in (
+        owner_sees
+    )
+
+    # So does a room admin.
+    async with chats.factory() as session:
+        session.add(RoomAdmin(tenant_id=TENANT, room_id=buyer, user_id=chats.bob.id))
+        await session.commit()
+    admin_sees = await _both_paths(chats, chats.bob, agent, buyer)
+    assert not any(row[6] for row in admin_sees)
+    assert "crm" in {row[0] for row in admin_sees}
+    # An admin of the buyer room is still not in the internal one.
+    assert "there" not in {row[0] for row in admin_sees}

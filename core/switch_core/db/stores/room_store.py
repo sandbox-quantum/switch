@@ -50,6 +50,11 @@ from switch_core.db.models import (
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.decision.routing import RoomRouting, room_routing_in, routing_metadata
 from switch_core.room_policy import PRIVATE_CHANNELS
+from switch_core.session_activity.visibility import (
+    AGENT_ACTIVITY_KEY,
+    AgentActivity,
+    check_agent_activity,
+)
 from switch_core.skill_delivery import restart_agents_on_commit
 
 # Where a room's name came from, in its `metadata`. Both "channel" and
@@ -1937,10 +1942,16 @@ class RoomStore:
         instructions: str | None = None,
         admin_mode: bool | None = None,
         read_visibility: str | None = None,
+        agent_activity: AgentActivity | None = None,
     ) -> None:
         room = await session.get(Room, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
+        if agent_activity is not None:
+            room.metadata_ = {
+                **(room.metadata_ or {}),
+                AGENT_ACTIVITY_KEY: check_agent_activity(agent_activity),
+            }
         if name is not None and name != room.name:
             room.name = name
             # Named by someone: a platform's channel name no longer replaces it.

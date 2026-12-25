@@ -141,6 +141,12 @@ from switch_core.room_read_only import read_only_state, refusal_text
 from switch_core.room_service import RoomCreateConfig, RoomService
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.maintenance import ACTIVITY_RETENTION
+from switch_core.session_activity.visibility import (
+    AGENT_ACTIVITY_ALL,
+    ActivityViewer,
+    agent_activity_in,
+    other_room_targets,
+)
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days
@@ -1048,6 +1054,39 @@ class ChatService:
             await self._activity_store.for_room(session, room_id, since),
             await self._approval_store.for_room(session, room_id, since),
         )
+
+    async def activity_viewer(
+        self,
+        session: AsyncSession,
+        user: User,
+        room: Room,
+        rows: Collection[AgentSessionActivityItem],
+    ) -> ActivityViewer:
+        """How `user` may see `rows` of `room`'s activity (`shown_rows`): in
+        full unless the room is set to `status` and they do not manage it (its
+        owner, a room admin or the operator), and the other rooms the rows post
+        in that they are a member of."""
+        full = agent_activity_in(room.metadata_) == AGENT_ACTIVITY_ALL
+        if not full:
+            full = self.can_manage(user, room) or bool(
+                await self._room_store.admin_room_ids(session, user.id, [room.id])
+            )
+        targets = other_room_targets(rows)
+        member_of: set[str] = set()
+        if targets:
+            client = await self.member_client(session, user.id)
+            if client is not None:
+                member_of = set(
+                    (
+                        await session.scalars(
+                            select(ClientRoom.room_id).where(
+                                ClientRoom.client_id == client.id,
+                                any_of(ClientRoom.room_id, targets),
+                            )
+                        )
+                    ).all()
+                )
+        return ActivityViewer(full_detail=full, member_of=frozenset(member_of))
 
     async def turn_items(
         self, session: AsyncSession, agent_id: str, session_id: str, turn_id: str

@@ -146,6 +146,8 @@ existing agent may stand in for it.
                                  # as the deployer (empty for none)
   routing: {mode: one_agent | mentions_only | follow_ups | auto,
             agent: <agent key or name>}   # agent only for one_agent
+  agent_activity: all (the default) | status   # status: people who don't
+                                 # manage the room see only "Working…"
   kind: <room kind>              # app actions only
   items: [{plugin, type, title}] # app actions only
 
@@ -184,6 +186,13 @@ only without it. Choose it from a param with if: in its value:
     routing:
       - {if: "{route_to_designer}", value: {mode: one_agent, agent: "{designer}"}}
       - {value: {mode: mentions_only}}
+agent_activity says how much of its agents' work the room shows people who
+don't manage it (its owner and room admins see every step either way). all
+shows each tool call and what it returned; status shows only "Working…",
+with no tool names, tool text or activity buttons, in web chat and on the
+messaging app. Use status for a room shared with outside people, such as a
+customer. Either way, a post an agent makes in another room shows only to
+people in that room.
 people, let_people_in and brief go in a Switch Console room. brief is
 posted as the person running the template once the room is set up (when you
 run it, as your kickoff); a room has a kickoff or a brief, not both. A room

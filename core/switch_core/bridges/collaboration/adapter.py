@@ -215,6 +215,10 @@ class TurnActivity:
     turn: TurnUpsert
     elapsed_seconds: float | None = None
     status_only: bool = False
+    # The room is set to `agent_activity: status`: its items are already
+    # blanked (`bridge_turns.shown_turn_view`), and the platform draws no tool
+    # detail (`tool_detail=False`) and offers no way into the activity log.
+    detail_hidden: bool = False
     # Stable recovery marker for a reserved platform post, not an answer token.
     publication_token: str | None = None
     notify_external_id: str | None = None

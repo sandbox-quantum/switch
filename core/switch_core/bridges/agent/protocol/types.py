@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from switch_core.session_activity.visibility import AgentActivity
+
 # The most subagents one bulk registration may name: each is registered on its
 # own, with a call to every messaging app of its workspace.
 SUBAGENTS_MAX = 50
@@ -258,6 +260,9 @@ class RoomDetailDescriptor(BaseModel):
     # with presence), and `assumable_by_me`.
     roles: list[dict[str, Any]] = []
     archived: bool = False
+    # What people who don't manage the room see of its agents' work: "all"
+    # or "status" (`session_activity.visibility`).
+    agent_activity: AgentActivity
     # The items plugins keep in the room (`plugins/`), and for each plugin and
     # type among them its instructions and accesses, as `list_room_items`.
     items: list[dict[str, Any]]

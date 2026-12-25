@@ -33,6 +33,7 @@ from switch_core.db.models import (
     ClientRoom,
     ExternalUser,
     ExternalUserClaim,
+    Room,
     TurnStatusPost,
 )
 from switch_core.db.stores.room_store import RoomStore
@@ -780,6 +781,45 @@ async def test_a_turn_is_drawn_step_by_step_in_one_message(
     assert last.content.elapsed_seconds is not None
     post = await _turn_post(session_factory)
     assert post.external_post_id == first.ref
+
+
+async def test_a_status_room_draws_its_turn_with_no_tool_and_no_log_to_open(
+    service, publisher, platform, bridged, session_factory
+):
+    async with session_factory() as db:
+        room = await db.get(Room, bridged.room_id)
+        room.metadata_ = {**(room.metadata_ or {}), "agent_activity": "status"}
+        await db.commit()
+
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="salesforce: sf",
+        text="3 open opportunities",
+    )
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="said-1",
+        kind="assistant-message",
+        status="in-progress",
+        revision=1,
+        text="Checking the CRM",
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) == 2)
+    drawn = _turns(platform)[-1].content
+    assert drawn.detail_hidden is True
+    assert [(i.item_id, i.title, i.text, i.tool) for i in drawn.items] == [
+        ("tool-1", "", "", None)
+    ]
+
+    assert await publisher.activity_shown_at(bridged.channel_id, first.ref) is None
 
 
 STEERED = "sw_correction"
