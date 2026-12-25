@@ -28,6 +28,7 @@ import type { AgentStreamDeps } from './agent-host';
 import type { Handoff } from './handoff';
 import { ensureSharedProcess, type Supervision } from './launch';
 import { replaceFile } from './replace-file';
+import { roomInboxHolds } from './room-inbox';
 import { RoomWaitList } from './room-wait';
 import { type SessionRequest, SessionLinks } from './session-channel';
 import {
@@ -2082,6 +2083,85 @@ it('gives a room a new session where its agent works now, once the agent’s dir
   expect(launched[0]!.cwd).toBe(config.start.input.cwd);
   expect(hosts.to(stale.sessionRoot)).toEqual([]);
   expect(published.at(-1)).toEqual({ [launched[0]!.sessionId]: 'room' });
+});
+
+it('hands its new session what the session it replaced was handed and never ran, ahead of the next message, once', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-moved-held-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const before = structuredClone(config);
+  before.start.input.cwd = join(root, 'where-it-was');
+  const stale = await existing(root, before);
+  await assignTo(root, before, 1, 'room', stale.sessionId);
+  // The kickoff reached the old session while it was starting, and never ran;
+  // an earlier message it did take as a command, and stopped before acknowledging.
+  const kickoff = addressed(3, 'room');
+  const taken = addressed(4, 'room');
+  const handoff = (event: AgentBridgeEvent) => ({
+    type: 'handoff',
+    sequence: event.sequence,
+    roomId: 'room',
+    messageId: (event.payload as { message_id: string }).message_id,
+    event: { type: event.type, payload: event.payload, missed: null, room_context: null },
+  });
+  await writeFile(
+    join(stale.sessionRoot, 'room-inbox.jsonl'),
+    [handoff(taken), handoff(kickoff)].map((record) => JSON.stringify(record) + '\n').join('')
+  );
+  await writeFile(
+    join(stale.sessionRoot, 'inbox.jsonl'),
+    JSON.stringify({
+      type: 'accepted',
+      command: { commandId: 'taken', origin: { roomId: 'room', messageId: 'message-4' } },
+    }) + '\n'
+  );
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const launched: string[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(
+    async ({ root: sessionRoot, config: started }) => {
+      launched.push(started.session.sessionId);
+      return hosts.start(sessionRoot);
+    }
+  );
+
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await streams[0]!.onEvent!(addressed(5, 'room'));
+    await eventually(() => settled(root));
+    await eventually(
+      () => launched.length === 1 && hosts.to(join(root, launched[0]!)).length === 2
+    );
+  } finally {
+    abort.abort();
+    await run;
+  }
+  expect(launched).toHaveLength(1);
+  expect(
+    hosts
+      .to(join(root, launched[0]!))
+      .map((request) => (request as { handoff?: { messageId: string } }).handoff?.messageId)
+  ).toEqual(['message-3', 'message-5']);
+  expect(hosts.to(stale.sessionRoot)).toEqual([]);
+  // Given back by the old session, so it would not run it too if started again;
+  // the one it had taken stays with it.
+  expect(await roomInboxHolds(stale.sessionRoot, { roomId: 'room', messageId: 'message-3' })).toBe(
+    false
+  );
+  expect(await roomInboxHolds(stale.sessionRoot, { roomId: 'room', messageId: 'message-4' })).toBe(
+    true
+  );
 });
 
 it('stops its live sessions once the agent’s directory moves, each once its turn has ended', async () => {
