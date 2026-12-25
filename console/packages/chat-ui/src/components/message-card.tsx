@@ -244,11 +244,8 @@ export function MessageCard({
     if (press?.state !== 'failed' || press.failure !== 'not-a-presser' || toasted.has(press))
       return;
     toasted.add(press);
-    toast({
-      title: 'You can’t answer this card',
-      description: press.error ?? undefined,
-      variant: 'destructive',
-    });
+    // One sentence as the title: a host may draw the title and description on one line.
+    toast({ title: press.error ?? 'You can’t answer this card.', variant: 'destructive' });
   }, [press, toast]);
   return (
     <div

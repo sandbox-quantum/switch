@@ -171,14 +171,39 @@ describe('MessageCard', () => {
     const { rerender } = render(card());
     rerender(card());
     expect(toast).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        description: 'Only Elena can answer this card.',
-        variant: 'destructive',
-      })
-    );
+    // The server's sentence alone, so no host runs a title and a description together.
+    expect(toast).toHaveBeenCalledWith({
+      title: 'Only Elena can answer this card.',
+      variant: 'destructive',
+    });
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('button', { name: 'Ship it' })).toBeEnabled();
+  });
+
+  it('says a refusal with no reason as one finished sentence', () => {
+    const toast = vi.fn();
+    render(
+      withChatHost(
+        <MessageCard
+          spec={SPEC}
+          answer={null}
+          press={{
+            requestId: 'r',
+            buttonId: 'ship',
+            state: 'failed',
+            error: null,
+            failure: 'not-a-presser',
+          }}
+          disabled={false}
+          onPress={vi.fn()}
+        />,
+        { toast }
+      )
+    );
+    expect(toast).toHaveBeenCalledWith({
+      title: 'You can’t answer this card.',
+      variant: 'destructive',
+    });
   });
 });
 
