@@ -31,6 +31,7 @@ from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
+from switch_core.clients.room_meta import AGENT_GREETINGS_KEY
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -82,6 +83,7 @@ from switch_core.rooms_yaml import (
     interpolate,
     resolve_params,
 )
+from switch_core.template_v2 import compile_v2
 from tests.switch_core.test_template_yaml import alias_bomb
 from tests.telemetry_records import recording_telemetry
 
@@ -157,6 +159,9 @@ class FakeRoomService:
                 or visibility_for_channel(config.channel_type or "channel_public"),
                 write_visibility="private",
                 group_id=config.group_id,
+                metadata_=(
+                    None if config.agent_greetings else {AGENT_GREETINGS_KEY: False}
+                ),
             )
             session.add(room)
             await session.flush()
@@ -273,6 +278,7 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         console_rooms=console.wiring(),
         room_items=None,
         decisions=None,
+        bridge_connected=None,
     )
 
     async with session_factory() as session:
@@ -1220,6 +1226,50 @@ async def test_export_round_trips_within_import_surface(env):
     assert len(reparsed.docs) == 1
     assert reparsed.docs[0].name == "Doc1"
     assert reparsed.docs[0].content == "line1\nline2"
+
+
+async def test_a_template_room_can_turn_its_agents_greetings_off(env):
+    """`agent_greetings: false` reaches the room as it is made, and a room
+    that has it exports it; left out, greetings stay on."""
+    svc = _svc(env)
+    usual, _ = svc.parse("room:\n  name: usual\n  description: d\n")
+    assert usual.agent_greetings is True
+    spec, _ = svc.parse(
+        "room:\n  name: quiet\n  description: d\n  agent_greetings: false\n"
+        '  agents: ["claude-code.alice"]\n'
+    )
+    result = await svc.provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+    assert env["rooms"].configs[-1].agent_greetings is False
+
+    reparsed, _ = svc.parse(await svc.export(result.room_id))
+    assert reparsed.agent_greetings is False
+    unset = await svc.provision(
+        usual, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+    assert "agent_greetings" not in await svc.export(unset.room_id)
+
+
+def test_a_version_2_room_and_a_group_room_take_the_greetings_setting(env):
+    svc = _svc(env)
+    compiled = compile_v2(
+        "version: 2\nresources:\n  room:\n    type: room\n    name: quiet\n"
+        "    description: d\n    agent_greetings: false\n",
+        {},
+        {"$creator": "alice"},
+    )
+    v2 = svc.parse_template(compiled.document, inputs=compiled.inputs)
+    assert isinstance(v2.spec, RoomSpec) and v2.spec.agent_greetings is False
+    group = _group(
+        env,
+        GROUP_TEMPLATE.replace(
+            '    agents: ["claude-code.bob"]\n',
+            '    agents: ["claude-code.bob"]\n    agent_greetings: false\n',
+        ),
+        {"newcomer": "dana"},
+    )
+    assert [r.agent_greetings for r in group.rooms] == [True, False]
 
 
 @pytest.mark.asyncio
@@ -2271,6 +2321,65 @@ async def test_resolve_defaults_walks_each_chain_in_order(env):
     ] == "Mattermost"
 
 
+async def _dead_mattermost_and_live_discord(env) -> tuple[str, str]:
+    """Mattermost is the default app and enabled, Discord too; the ids of
+    each, Mattermost's first."""
+    ids = []
+    for name, is_default in (("Mattermost", True), ("Discord", False)):
+        ids.append(
+            await _seed_bridge_with_claim(
+                env["session_factory"],
+                display_name=name,
+                is_default=is_default,
+                claimed_by=env["user_id"],
+                external_username=f"abel.{name.lower()}",
+            )
+        )
+    return ids[0], ids[1]
+
+
+FIRST_BRIDGE_TEXT = (
+    "params:\n  bridge:\n    type: bridge\n    default: [$first]\n"
+    'room:\n  name: n\n  description: d\n  bridge: "{bridge}"\n'
+)
+
+
+async def test_first_skips_an_enabled_bridge_that_is_not_connected(env):
+    """The default app's connection is down and Discord's is up here: `$first`
+    is Discord, and a run that names Mattermost is refused as not running."""
+    mattermost, discord = await _dead_mattermost_and_live_discord(env)
+    svc = _svc(env)
+    svc._bridge_connected = lambda bridge_id: bridge_id == discord
+
+    filled = await svc.resolve_defaults(FIRST_BRIDGE_TEXT, None, reader=_reader(env))
+    assert filled == {"bridge": "Discord"}
+    named = FIRST_BRIDGE_TEXT.replace("[$first]", "[Mattermost, $first]")
+    assert await svc.resolve_defaults(named, None, reader=_reader(env)) == {
+        "bridge": "Discord"
+    }
+
+    dead = svc.parse_template(FIRST_BRIDGE_TEXT, inputs={"bridge": "Mattermost"})
+    with pytest.raises(
+        ValueError, match=r"param 'bridge': messaging app 'Mattermost' is not running"
+    ):
+        await svc.check_entity_params(dead, reader=_reader(env))
+    live = svc.parse_template(FIRST_BRIDGE_TEXT, inputs={"bridge": "Discord"})
+    await svc.check_entity_params(live, reader=_reader(env))
+
+
+async def test_first_keeps_the_default_app_when_no_bridge_is_connected_here(env):
+    """No connection is up in this process, so the bridges run in another one
+    and this one cannot tell: `$first` is the default app, as before."""
+    await _dead_mattermost_and_live_discord(env)
+    svc = _svc(env)
+    svc._bridge_connected = lambda bridge_id: False
+
+    filled = await svc.resolve_defaults(FIRST_BRIDGE_TEXT, None, reader=_reader(env))
+    assert filled == {"bridge": "Mattermost"}
+    parsed = svc.parse_template(FIRST_BRIDGE_TEXT, inputs=filled)
+    await svc.check_entity_params(parsed, reader=_reader(env))
+
+
 async def test_a_chain_with_no_hit_is_reported_as_missing(env):
     text = (
         "params:\n  bridge:\n    type: bridge\n    default: [Teams, $first]\n"
@@ -2801,6 +2910,64 @@ async def test_a_template_group_is_reported(env):
     )
 
     assert sink.events("room_group_created") == [{"has_parent": False}]
+
+
+PARTNER_GROUP = """\
+params:
+  partner:
+    type: string
+    label: Partner name
+group:
+  name: "{partner} deal"
+rooms:
+  - name: "{partner} buyer room"
+    description: d
+"""
+
+
+async def test_a_group_name_in_use_is_refused_before_anything_is_made(env):
+    """A second run for the same partner is refused by the check every run
+    entry point makes before creating agents, naming the group and the input
+    to change; the store still refuses it for a run that gets past."""
+    svc = _svc(env)
+    first = svc.parse_template(PARTNER_GROUP, inputs={"partner": "Acme"})
+    await svc.check_group_name(first)
+    assert isinstance(first.spec, GroupSpec)
+    await svc.provision_group(
+        first.spec, user_id=env["user_id"], is_admin=True, is_operator=False
+    )
+
+    again = svc.parse_template(PARTNER_GROUP, inputs={"partner": "acme"})
+    with pytest.raises(ValueError) as refused:
+        await svc.check_group_name(again)
+    assert str(refused.value) == (
+        "A room group named 'Acme deal' already exists, so nothing was created. "
+        "Change 'Partner name' to make a new group, or rename or delete the "
+        "existing group first."
+    )
+    other = svc.parse_template(PARTNER_GROUP, inputs={"partner": "Globex"})
+    await svc.check_group_name(other)
+    # A single-room document makes no group.
+    spec = svc.parse_template("room:\n  name: Acme deal\n  description: d\n")
+    await svc.check_group_name(spec)
+
+    assert isinstance(again.spec, GroupSpec)
+    with pytest.raises(ValueError, match="already exists"):
+        await svc.provision_group(
+            again.spec, user_id=env["user_id"], is_admin=True, is_operator=False
+        )
+
+
+async def test_a_fixed_group_name_in_use_says_to_change_the_template(env):
+    svc = _svc(env)
+    spec = _group(env, GROUP_TEMPLATE, {"newcomer": "dana"})
+    await svc.provision_group(
+        spec, user_id=env["user_id"], is_admin=True, is_operator=False
+    )
+
+    again = svc.parse_template(GROUP_TEMPLATE, inputs={"newcomer": "erin"})
+    with pytest.raises(ValueError, match="Give the group another name"):
+        await svc.check_group_name(again)
 
 
 @pytest.mark.asyncio

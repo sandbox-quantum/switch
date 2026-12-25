@@ -1018,6 +1018,10 @@ class BridgeDetail(BaseModel):
     bridge_type: str
     display_name: str
     status: str
+    # Whether the bridge's connection to its platform is up in the process
+    # that answered, which may not be the one running it: false for every
+    # bridge when the bridges run elsewhere.
+    connected: bool
     agent_greetings_enabled: bool
     is_default: bool
     # Registered by the deployment's own setup step rather than by a person.

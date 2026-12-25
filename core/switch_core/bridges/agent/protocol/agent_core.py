@@ -4049,6 +4049,7 @@ class AgentCore:
             decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
+            bridge_connected=self.collab_lifecycle.is_connected,
         )
 
     async def _resolve_acting_identity(

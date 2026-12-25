@@ -806,6 +806,7 @@ async def create_room_from_yaml(
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
         await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+        await rooms_yaml.check_group_name(parsed)
         check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=None)
         await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         if isinstance(parsed.spec, GroupSpec):
@@ -1154,6 +1155,7 @@ async def run_as_person(
             )
             await rooms_yaml.check_entity_params(parsed, reader=reader)
             await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+            await rooms_yaml.check_group_name(parsed)
             check_room_setup(
                 room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
             )

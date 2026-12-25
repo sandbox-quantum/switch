@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from switch_core import template_runs
@@ -38,8 +39,10 @@ from switch_core.bridges.agent.protocol.agent_management import (
     CheckedPlacement,
     NewManagedAgent,
 )
-from switch_core.db.models import Agent, Room, Template, require_tenant_id
+from switch_core.db.models import Agent, Room, Template, User, require_tenant_id
+from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
+from switch_core.gateway.rooms import run_as_person
 from switch_core.official_templates import document_in
 from switch_core.providers.registry import provider_ids
 from switch_core.template_installs import fingerprint
@@ -988,6 +991,63 @@ async def test_an_unknown_messaging_app_is_refused_before_any_agent(managed):
             inputs={"team": "red"},
         )
     assert managed["management"].created == []
+
+
+TEAM_GROUP = """\
+version: 1
+params:
+  team: { type: string, label: Team name }
+  where: { type: machine, default: [$first] }
+agents:
+  - name: "{team}-lead"
+    description: Leads
+    instructions: Lead the team.
+    provider: claude
+    directory: "{$agents_dir}/{agent}"
+group:
+  name: "{team} team"
+rooms:
+  - name: "{team}-room"
+    description: Where the team works
+    agents: ["{team}-lead"]
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_group_name_in_use_refuses_a_persons_run_before_any_agent(managed):
+    """Run again for the same team, the run is refused at once, naming the
+    group and how to get past it, and no agent is created."""
+    async with managed["session_factory"]() as session:
+        await RoomGroupStore().create(
+            session, name="Red team", description=None, color=None, parent_group_id=None
+        )
+        await session.commit()
+        person = await session.get(User, managed["user_id"])
+    assert person is not None
+    plan = _plan(TEAM_GROUP, inputs={"team": "red"})
+
+    with pytest.raises(HTTPException) as refused:
+        await run_as_person(
+            managed["protocol"].room_yaml_service(),
+            managed["protocol"],
+            person,
+            True,
+            plans=plan.new_agents,
+            document=plan.document,
+            inputs=plan.inputs or None,
+            template_name="team",
+            room_addressing=plan.room_addressing,
+            plugin_run=None,
+        )
+
+    assert refused.value.status_code == 400
+    assert refused.value.detail == (
+        "A room group named 'Red team' already exists, so nothing was created. "
+        "Give the group another name, through the inputs its name is made of "
+        "or in the template, or rename or delete the existing group first."
+    )
+    assert managed["management"].created == []
+    assert "red-lead" not in await _agent_names(managed)
 
 
 @pytest.mark.asyncio

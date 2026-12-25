@@ -1376,6 +1376,7 @@ async def test_an_agents_room_from_a_template_leaves_its_owner_out_too(
         decisions=None,
         telemetry=None,
         console_rooms=None,
+        bridge_connected=None,
     )
     # The fixture's bridge is named "Teams"; this adapter has Slack's flags.
     spec, _ = yaml.parse(
