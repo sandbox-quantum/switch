@@ -17,14 +17,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import csv
 import datetime as dt
+import fnmatch
 import gzip
 import json
 import re
 import sqlite3
 import subprocess
 import sys
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,8 +43,14 @@ FULL_SUITE_TRIGGERS: frozenset[str] = frozenset(
     }
 )
 
+# Core directory prefixes whose changes affect schema/runtime across all tests.
+FULL_SUITE_PREFIXES: tuple[str, ...] = ("core/switch_core/migrations/versions/",)
+
 # Non-core paths that trigger the `backend` filter in `.github/workflows/pr-ci.yml`
-# (or change the selector itself). Any touch here falls back to the full suite.
+# (or change the selector itself). Checked AFTER `TARGETED_PATH_TESTS`, so any
+# non-core backend path without an explicit targeted mapping (including unlisted
+# files under `properties/`, such as `properties/divergences.yaml`) falls back
+# to the full suite.
 NON_CORE_BACKEND_PATHS: tuple[str, ...] = (
     ".github/workflows/pr-ci.yml",
     "ruff.toml",
@@ -51,12 +59,81 @@ NON_CORE_BACKEND_PATHS: tuple[str, ...] = (
     "scripts/check_migration_heads_for_open_prs.py",
     "scripts/pin_chart_images.py",
     "scripts/prune_dev_packages.py",
-    "scripts/e2e_surface.py",
     "scripts/test_suite/select_tests.py",
-    "console/tooling-e2e/surface/",
-    "deploy/hosted/controller/",
-    "deploy/hosted/contract/rbac.json",
+    "decision/tests/fixtures/",
     "properties/",
+)
+
+# Paths (non-core or non-Python data under `core/`) whose owning tests in
+# `core/tests/` are known statically. Entries ending with `/` match as directory
+# prefixes; test targets ending with `/` select every test file under that
+# directory, and targets containing `*` match with `fnmatch`.
+TARGETED_PATH_TESTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "console/tooling-e2e/surface/",
+        (
+            "tests/test_e2e_surface.py",
+            "tests/switch_core/gateway/role_matrix/",
+        ),
+    ),
+    (
+        "scripts/e2e_surface.py",
+        (
+            "tests/test_e2e_surface.py",
+            "tests/switch_core/gateway/role_matrix/",
+        ),
+    ),
+    (
+        "properties/contracts/",
+        (
+            "tests/switch_core/properties/test_contracts.py",
+            "tests/switch_core/properties/test_phase4_harness.py",
+        ),
+    ),
+    (
+        "properties/catalog/",
+        ("tests/switch_core/test_properties_gate.py",),
+    ),
+    (
+        "properties/http/",
+        ("tests/switch_core/properties/test_http_surface.py",),
+    ),
+    (
+        "properties/diff/",
+        ("tests/switch_core/properties/test_phase4_harness.py",),
+    ),
+    (
+        "properties/specs/",
+        (
+            "tests/switch_core/test_properties_gate.py",
+            "tests/switch_core/properties/test_delivery_machine.py",
+            "tests/switch_core/properties/test_ownership_machine.py",
+            "tests/switch_core/properties/test_phase4_harness.py",
+        ),
+    ),
+    (
+        "deploy/hosted/controller/",
+        (
+            "tests/switch_core/properties/test_hosted_cluster_machine.py",
+            "tests/switch_core/properties/test_hosted_rollout_machine.py",
+            "tests/switch_core/providers/test_provider_support.py",
+            "tests/switch_core/test_migration_hosted_machines.py",
+        ),
+    ),
+    (
+        "deploy/hosted/contract/rbac.json",
+        (
+            "tests/switch_core/properties/test_hosted_cluster_machine.py",
+            "tests/switch_core/properties/test_hosted_rollout_machine.py",
+            "tests/switch_core/providers/test_provider_support.py",
+        ),
+    ),
+)
+
+# Fast contract/surface checks run alongside `tests/switch_core/properties/` when
+# `include_properties=True`.
+ALWAYS_SURFACE_TESTS: tuple[str, ...] = (
+    "tests/switch_core/bridges/agent/test_mcp_tool_surface.py",
 )
 
 # Non-code docs under `core/` that cannot affect test outcomes.
@@ -260,12 +337,16 @@ def parse_changed_lines(diff_text: str) -> dict[str, set[int]]:
 
 
 def expand_to_enclosing_blocks(source: str, lines: set[int]) -> tuple[set[int], bool]:
-    """Expand changed `base` lines to their enclosing `def`/`async def`/`class`.
+    """Expand changed `base` lines to their innermost enclosing `def`/`class`.
 
-    Returns `(expanded_lines, has_module_level_change)`. Any changed line that
-    falls outside all function/class bodies (module-level constants, imports,
-    defaults, or decorators) sets `has_module_level_change = True` so the
-    caller includes the file-level fallback set.
+    Returns `(expanded_lines, has_module_level_change)`. When a changed line
+    lies inside a method body, only that method is expanded rather than the
+    entire enclosing class — avoiding both over-selection across unrelated
+    methods and spurious `setup_only` full-suite fallbacks from other methods
+    on the same class. Any changed line outside all function/class bodies
+    (module-level constants, imports, defaults, or decorators) sets
+    `has_module_level_change = True` so the caller includes the file-level
+    fallback set.
     """
     if not lines:
         return set(), False
@@ -292,8 +373,8 @@ def expand_to_enclosing_blocks(source: str, lines: set[int]) -> tuple[set[int], 
         if not containing:
             has_module_level = True
         else:
-            for start, end in containing:
-                expanded.update(range(start, end + 1))
+            start, end = min(containing, key=lambda span: span[1] - span[0])
+            expanded.update(range(start, end + 1))
     return expanded, has_module_level
 
 
@@ -381,6 +462,44 @@ def _matches_non_core_backend(path: str) -> bool:
     return False
 
 
+def _targeted_tests_for(
+    path: str, all_tests: list[str], all_tests_set: set[str]
+) -> tuple[list[str], list[str]] | None:
+    """Return `(hits, missing_specs)` if `path` matches `TARGETED_PATH_TESTS`, else None.
+
+    A non-empty `missing_specs` (or empty `hits`) signals a stale entry in
+    `TARGETED_PATH_TESTS`, which the caller treats as a fail-loud full-suite fallback.
+    """
+    matched_specs: list[str] = []
+    for prefix, specs in TARGETED_PATH_TESTS:
+        if prefix.endswith("/") and path.startswith(prefix):
+            matched_specs.extend(specs)
+        elif path == prefix:
+            matched_specs.extend(specs)
+    if not matched_specs:
+        return None
+    hits: set[str] = set()
+    missing: list[str] = []
+    for spec in matched_specs:
+        if spec.endswith("/"):
+            dir_hits = [tf for tf in all_tests if tf.startswith(spec)]
+            if dir_hits:
+                hits.update(dir_hits)
+            else:
+                missing.append(spec)
+        elif "*" in spec:
+            glob_hits = [tf for tf in all_tests if fnmatch.fnmatch(tf, spec)]
+            if glob_hits:
+                hits.update(glob_hits)
+            else:
+                missing.append(spec)
+        elif spec in all_tests_set:
+            hits.add(spec)
+        else:
+            missing.append(spec)
+    return sorted(hits), missing
+
+
 def select_tests(
     *,
     repo_root: Path,
@@ -408,11 +527,28 @@ def select_tests(
             selected=all_tests,
         )
 
-    non_core_backend = [
-        f
-        for f in all_changed
-        if not f.startswith("core/") and _matches_non_core_backend(f)
-    ]
+    non_core_targeted: list[tuple[str, list[str]]] = []
+    non_core_backend: list[str] = []
+    for f in all_changed:
+        if f.startswith("core/"):
+            continue
+        targeted_res = _targeted_tests_for(f, all_tests, all_tests_set)
+        if targeted_res is not None:
+            hits, missing = targeted_res
+            if missing or not hits:
+                return SelectionResult(
+                    mode="full_suite",
+                    fallback_reason=(
+                        f"stale targeted test spec(s) for {f}: {', '.join(missing or ['empty'])}"
+                    ),
+                    changed_files=all_changed,
+                    all_test_count=len(all_tests),
+                    selected=all_tests,
+                )
+            non_core_targeted.append((f, hits))
+        elif _matches_non_core_backend(f):
+            non_core_backend.append(f)
+
     if non_core_backend:
         return SelectionResult(
             mode="full_suite",
@@ -424,7 +560,7 @@ def select_tests(
             selected=all_tests,
         )
 
-    if not core_changed:
+    if not core_changed and not non_core_targeted:
         return SelectionResult(
             mode="full_suite",
             fallback_reason="no core/ files in diff; triggered by non-core changes",
@@ -452,7 +588,12 @@ def select_tests(
             selected=all_tests,
         )
 
-    hit_triggers = [f for f in core_changed if f in FULL_SUITE_TRIGGERS]
+    hit_triggers = [
+        f
+        for f in core_changed
+        if f in FULL_SUITE_TRIGGERS
+        or any(f.startswith(prefix) for prefix in FULL_SUITE_PREFIXES)
+    ]
     if hit_triggers:
         return SelectionResult(
             mode="full_suite",
@@ -471,9 +612,33 @@ def select_tests(
         if tf in all_tests_set:
             reasons[tf].add(reason)
 
+    for rel, targets in non_core_targeted:
+        for tf in targets:
+            add(tf, f"targeted_path:{rel}")
+
     for rel in core_changed:
         if rel in IGNORED_CORE_DOCS:
             continue
+
+        targeted_res = _targeted_tests_for(rel, all_tests, all_tests_set)
+        if targeted_res is not None:
+            hits, missing = targeted_res
+            if missing or not hits:
+                return SelectionResult(
+                    mode="full_suite",
+                    fallback_reason=(
+                        f"stale targeted test spec(s) for {rel}: {', '.join(missing or ['empty'])}"
+                    ),
+                    changed_files=all_changed,
+                    all_test_count=len(all_tests),
+                    selected=all_tests,
+                )
+            for tf in hits:
+                add(tf, f"targeted_path:{rel}")
+            # Non-Python data files (YAML/Markdown) are fully covered by the
+            # static mapping; `.py` modules also fall through to coverage lookup.
+            if not rel.endswith(".py"):
+                continue
 
         if rel.startswith("core/tests/"):
             sub = rel.removeprefix("core/")
@@ -582,6 +747,8 @@ def select_tests(
         for tf in all_tests:
             if tf.startswith("tests/switch_core/properties/"):
                 add(tf, "always_properties")
+        for tf in ALWAYS_SURFACE_TESTS:
+            add(tf, "always_surface")
 
     selected = sorted(reasons)
     return SelectionResult(
@@ -704,6 +871,252 @@ def _cmd_build_map(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_pytest_targets(result: SelectionResult, output_path: Path) -> None:
+    """Write pytest target paths (one per line), falling back to `core/tests/`."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if result.mode == "selected" and result.selected:
+        body = "\n".join(f"core/{tf}" for tf in result.selected) + "\n"
+    else:
+        body = "core/tests/\n"
+    output_path.write_text(body, encoding="utf-8")
+
+
+def audit_reports(report_paths: list[Path]) -> dict[str, Any]:
+    """Aggregate dry-run JSON selection reports downloaded from CI artifacts."""
+    total = 0
+    selected_count = 0
+    skipped_pcts: list[float] = []
+    fallbacks: Counter[str] = Counter()
+    for p in sorted(report_paths):
+        data = json.loads(p.read_text(encoding="utf-8"))
+        total += 1
+        if data.get("mode") == "selected":
+            selected_count += 1
+            skipped_pcts.append(float(data.get("skipped_pct", 0.0)))
+        else:
+            reason = str(data.get("fallback_reason") or "unknown").split(":", 1)[0]
+            fallbacks[reason] += 1
+    return {
+        "source": "reports",
+        "total_prs": total,
+        "selected_prs": selected_count,
+        "full_suite_prs": total - selected_count,
+        "selected_pct": round(100.0 * selected_count / total, 1) if total else 0.0,
+        "avg_skipped_pct": (
+            round(sum(skipped_pcts) / len(skipped_pcts), 1) if skipped_pcts else 0.0
+        ),
+        "fallback_reasons": dict(fallbacks.most_common()),
+    }
+
+
+def audit_git_history(
+    *,
+    repo_root: Path,
+    coverage_map: CoverageMap,
+    count: int,
+    max_age_days: float,
+    include_properties: bool,
+    inventory_csv: Path | None,
+) -> dict[str, Any]:
+    """Backtest `select_tests` against the last `count` first-parent commits."""
+    secs: dict[str, float] = {}
+    if inventory_csv is not None and inventory_csv.is_file():
+        with inventory_csv.open(encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                if row.get("project") == "core":
+                    secs[row["file"]] = float(row.get("seconds") or 0.0)
+    total_secs = sum(secs.values())
+    all_in_map = {tf for tfs in coverage_map.files.values() for tf in tfs}
+
+    heads = [
+        line.strip()
+        for line in _git_output(
+            repo_root, ["log", "--first-parent", "-n", str(count), "--format=%H"]
+        ).splitlines()
+        if line.strip()
+    ]
+
+    backend_prs = 0
+    selected_prs = 0
+    skipped_pcts: list[float] = []
+    time_saved_pcts: list[float] = []
+    fallbacks: Counter[str] = Counter()
+    recall_hits = 0
+    recall_misses: list[dict[str, str]] = []
+    now = dt.datetime.now(dt.UTC)
+
+    for head in heads:
+        parents = _git_output(
+            repo_root, ["rev-list", "--parents", "-n", "1", head]
+        ).split()
+        if len(parents) < 2:
+            continue
+        base = parents[1]
+        diff_range = f"{base}...{head}"
+        changed_files = [
+            line.strip()
+            for line in _git_output(
+                repo_root, ["diff", "--name-only", diff_range]
+            ).splitlines()
+            if line.strip()
+        ]
+        if not any(f.startswith("core/") for f in changed_files):
+            continue
+        backend_prs += 1
+
+        diff_text = _git_output(
+            repo_root, ["diff", "--unified=0", diff_range, "--", "core/"]
+        )
+        changed_lines = parse_changed_lines(diff_text)
+        base_sources = {
+            rel: src
+            for rel in changed_files
+            if rel.startswith("core/switch_core/")
+            and rel.endswith(".py")
+            and (src := _git_show_file(repo_root, base, rel)) is not None
+        }
+
+        res = select_tests(
+            repo_root=repo_root,
+            changed_files=changed_files,
+            changed_lines=changed_lines,
+            coverage_map=coverage_map,
+            max_age_days=max_age_days,
+            include_properties=include_properties,
+            now=now,
+            drifted_files=set(),
+            base_sources=base_sources,
+        )
+        if res.mode == "selected":
+            selected_prs += 1
+            skipped_pcts.append(res.skipped_pct)
+            if total_secs > 0:
+                sel_secs = sum(secs.get(tf, 0.0) for tf in res.selected)
+                time_saved_pcts.append(
+                    100.0 * max(0.0, total_secs - sel_secs) / total_secs
+                )
+        else:
+            reason = (res.fallback_reason or "unknown").split(":", 1)[0]
+            fallbacks[reason] += 1
+
+        prod_only = [
+            f
+            for f in changed_files
+            if f.startswith("core/switch_core/") and f.endswith(".py")
+        ]
+        mapped_mod_tests = [
+            tf
+            for f in changed_files
+            if f.startswith("core/tests/")
+            and Path(f).name.startswith("test_")
+            and (repo_root / f).is_file()
+            and (tf := f.removeprefix("core/")) in all_in_map
+            and _git_show_file(repo_root, base, f) is not None
+        ]
+        if prod_only and mapped_mod_tests:
+            res_prod = select_tests(
+                repo_root=repo_root,
+                changed_files=prod_only,
+                changed_lines={
+                    k: v for k, v in changed_lines.items() if k in prod_only
+                },
+                coverage_map=coverage_map,
+                max_age_days=max_age_days,
+                include_properties=include_properties,
+                now=now,
+                drifted_files=set(),
+                base_sources=base_sources,
+            )
+            sel_set = set(res_prod.selected)
+            for tf in mapped_mod_tests:
+                if res_prod.mode == "full_suite" or tf in sel_set:
+                    recall_hits += 1
+                else:
+                    recall_misses.append({"commit": head[:10], "test": tf})
+
+    recall_total = recall_hits + len(recall_misses)
+    return {
+        "source": f"git_last:{count}",
+        "total_prs": backend_prs,
+        "selected_prs": selected_prs,
+        "full_suite_prs": backend_prs - selected_prs,
+        "selected_pct": (
+            round(100.0 * selected_prs / backend_prs, 1) if backend_prs else 0.0
+        ),
+        "avg_skipped_pct": (
+            round(sum(skipped_pcts) / len(skipped_pcts), 1) if skipped_pcts else 0.0
+        ),
+        "avg_time_saved_pct": (
+            round(sum(time_saved_pcts) / len(time_saved_pcts), 1)
+            if time_saved_pcts
+            else None
+        ),
+        "fallback_reasons": dict(fallbacks.most_common()),
+        "recall_hits": recall_hits,
+        "recall_total": recall_total,
+        "recall_pct": (
+            round(100.0 * recall_hits / recall_total, 1) if recall_total else None
+        ),
+        "recall_misses": recall_misses,
+    }
+
+
+def format_audit_markdown(audit: dict[str, Any]) -> str:
+    """Render an audit summary as Markdown."""
+    lines = [
+        "## Core PR Test Selection Audit",
+        "",
+        f"- **Source:** `{audit['source']}`",
+        f"- **Backend PRs:** `{audit['total_prs']}`",
+        f"- **Selected:** `{audit['selected_prs']}` ({audit['selected_pct']:.1f}%)",
+        f"- **Full-suite fallback:** `{audit['full_suite_prs']}`",
+        f"- **Avg files skipped when selected:** `{audit['avg_skipped_pct']:.1f}%`",
+    ]
+    if audit.get("avg_time_saved_pct") is not None:
+        lines.append(
+            f"- **Est. test-time saved when selected:** `{audit['avg_time_saved_pct']:.1f}%`"
+        )
+    if audit.get("recall_pct") is not None:
+        lines.append(
+            f"- **Prod-only recall on mapped tests:** "
+            f"`{audit['recall_hits']}/{audit['recall_total']}` ({audit['recall_pct']:.1f}%)"
+        )
+    fallbacks = audit.get("fallback_reasons") or {}
+    if fallbacks:
+        lines.extend(["", "| Fallback reason | PRs |", "|---|---:|"])
+        for reason, cnt in fallbacks.items():
+            lines.append(f"| `{reason}` | {cnt} |")
+    return "\n".join(lines) + "\n"
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    if args.reports:
+        report_dir = Path(args.reports)
+        files = sorted(report_dir.rglob("*.json"))
+        if not files:
+            raise FileNotFoundError(f"No JSON selection reports found in {report_dir}")
+        audit = audit_reports(files)
+    else:
+        repo_root = Path(args.repo_root).resolve()
+        coverage_map = load_coverage_map(Path(args.map))
+        inv = Path(args.inventory_csv) if args.inventory_csv else None
+        audit = audit_git_history(
+            repo_root=repo_root,
+            coverage_map=coverage_map,
+            count=args.git_last,
+            max_age_days=args.max_age_days,
+            include_properties=not args.no_properties,
+            inventory_csv=inv,
+        )
+
+    print(format_audit_markdown(audit))
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(audit, indent=2), encoding="utf-8")
+    return 0
+
+
 def _cmd_select(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     map_path = Path(args.map)
@@ -752,6 +1165,8 @@ def _cmd_select(args: argparse.Namespace) -> int:
     if args.summary:
         with Path(args.summary).open("a", encoding="utf-8") as handle:
             handle.write(summary)
+    if args.paths_out:
+        write_pytest_targets(result, Path(args.paths_out))
     if args.json_out:
         out_path = Path(args.json_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -807,9 +1222,52 @@ def main(argv: list[str] | None = None) -> int:
         "--summary", default="", help="Append Markdown summary to this file"
     )
     sel.add_argument(
+        "--paths-out",
+        default="",
+        help="Write pytest target paths (one per line; `core/tests/` on full suite)",
+    )
+    sel.add_argument(
         "--json-out", default="", help="Write JSON selection report to this path"
     )
     sel.set_defaults(func=_cmd_select)
+
+    aud = sub.add_parser(
+        "audit",
+        help="Audit dry-run selection reports or backtest recent git history",
+    )
+    aud_src = aud.add_mutually_exclusive_group(required=True)
+    aud_src.add_argument(
+        "--reports",
+        default="",
+        help="Directory containing downloaded selection-dry-run.json artifacts",
+    )
+    aud_src.add_argument(
+        "--git-last",
+        type=int,
+        default=0,
+        help="Backtest against the last N first-parent commits on HEAD",
+    )
+    aud.add_argument(
+        "--map", default="", help="Path to coverage-map.json.gz (for --git-last)"
+    )
+    aud.add_argument(
+        "--inventory-csv",
+        default="",
+        help="Optional build/test-suite/inventory/files.csv for time estimates",
+    )
+    aud.add_argument("--repo-root", default=".", help="Repository root path")
+    aud.add_argument(
+        "--max-age-days", type=float, default=14.0, help="Max map age in days"
+    )
+    aud.add_argument(
+        "--no-properties",
+        action="store_true",
+        help="Do not automatically include core/tests/switch_core/properties/",
+    )
+    aud.add_argument(
+        "--json-out", default="", help="Write JSON audit summary to this path"
+    )
+    aud.set_defaults(func=_cmd_audit)
 
     parsed = parser.parse_args(argv)
     return int(parsed.func(parsed))

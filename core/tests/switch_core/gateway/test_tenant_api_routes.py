@@ -100,6 +100,7 @@ from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring, Purpose
 from switch_core.organization_directory import LocalDirectory
 from tests.ownership import NeverOwned
+from tests.route_cache import cached_routes
 from tests.switch_core.quota_defaults import QUOTA_DEFAULTS
 from tests.switch_core.statement_counts import StatementCounts
 
@@ -183,7 +184,8 @@ def _app(
             yield session
 
     app = FastAPI()
-    app.include_router(tenants_router)
+    with cached_routes():
+        app.include_router(tenants_router)
     app.dependency_overrides[gw_deps.get_session] = _session_dep
     app.dependency_overrides[gw_deps.get_system_session] = _session_dep
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory

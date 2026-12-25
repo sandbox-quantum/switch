@@ -75,6 +75,7 @@ from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import LocalDirectory
+from tests.route_cache import cached_routes
 from tests.telemetry_records import recording_telemetry
 
 # Where the organization admins' e-mails link to.
@@ -118,9 +119,10 @@ def _app(
             yield session
 
     app = FastAPI()
-    app.include_router(organizations_router)
-    app.include_router(organization_workspaces_router)
-    app.include_router(tenants_router)
+    with cached_routes():
+        app.include_router(organizations_router)
+        app.include_router(organization_workspaces_router)
+        app.include_router(tenants_router)
     app.dependency_overrides[gw_deps.get_session] = _session_dep
     app.dependency_overrides[gw_deps.get_system_session] = _session_dep
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory

@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -33,7 +32,6 @@ from switch_core.connections.broker import (
     ServiceBroker,
     ServiceError,
 )
-from switch_core.connections.loader import CATALOG_ROOT, load_catalog
 from switch_core.connections.organization_apps import OrganizationApp
 from switch_core.db.models import Agent, ServiceConnection, User
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
@@ -47,7 +45,10 @@ from tests.switch_core.connections.test_broker import (
     _refused,
     _user,
 )
-from tests.switch_core.connections.test_loader import _write_example
+from tests.switch_core.connections.test_loader import (
+    _write_example,
+    catalog_with_extras,
+)
 from tests.switch_core.connections.test_loader_paste import PASTE_ENTRY
 from tests.switch_core.gateway.agent_route_harness import add_agent
 
@@ -112,9 +113,8 @@ def _pasting(
     allow_non_expiring_keys: bool = False,
     entry: str = PASTE_ENTRY,
 ) -> Pasting:
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, entry)
-    catalog = load_catalog(root)
+    catalog = catalog_with_extras(root)
     sites = FakeSites("example.test", SITE)
     sites[SITE].account = {"id": "acct-eu", "email": "ada@eu.example.test"}
     broker = _broker(
