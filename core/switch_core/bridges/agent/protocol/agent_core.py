@@ -4062,6 +4062,9 @@ class AgentCore:
             and self._member_poster is not None
             else None
         )
+        # A protocol wired without a bridge lifecycle sees no connections, so
+        # the template engine filters no bridge on being connected.
+        bridges = getattr(self, "collab_lifecycle", None)
         return RoomYamlService(
             room_service=self.room_service,
             resource_service=self.resource_service,
@@ -4077,7 +4080,7 @@ class AgentCore:
             decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
-            bridge_connected=self.collab_lifecycle.is_connected,
+            bridge_connected=bridges.is_connected if bridges is not None else None,
         )
 
     async def _resolve_acting_identity(
