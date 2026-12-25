@@ -5115,7 +5115,8 @@ export async function createRoomSchedule(
   return mapRoomSchedule((await res.json()) as RoomScheduleJson);
 }
 
-/** Replace what a schedule says, to whom and when; the signed-in user becomes its author. */
+/** Replace what a schedule says, to whom and when; the signed-in user becomes its author
+ * when what it says or to whom changes, while a change of time keeps its author. */
 export async function updateRoomSchedule(
   server: SwitchServer,
   roomId: string,

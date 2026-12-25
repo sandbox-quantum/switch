@@ -22,7 +22,8 @@ import {
 
 /**
  * A group chat's settings. Description and instructions are the room's, shown
- * only to someone who may manage the chat and so may read and write them.
+ * only to someone who may manage the chat and so may read and write them, as
+ * are its roles and schedules.
  */
 export function ChatConfiguration({
   room,
@@ -57,6 +58,8 @@ export function ChatConfiguration({
     canManageAdmins: false,
     canUnlink: canManage,
   };
+  // A schedule set up by an agent that has since left shows its stored id.
+  const agentNames = new Map(roomAgents.map((agent) => [agent.id, agent.name]));
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-8 px-10 py-8">
@@ -81,6 +84,12 @@ export function ChatConfiguration({
               />
             )}
             <RolesSection room={room} permissions={permissions} host={host} />
+            <SchedulesSection
+              room={room}
+              permissions={permissions}
+              agentNames={agentNames}
+              host={host}
+            />
             <RoomInfoSection room={room} />
           </>
         )}
