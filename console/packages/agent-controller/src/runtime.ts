@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
+  allowedDirectories,
   bundleIdentity,
   clearHostedProvider,
   clearTakenOver,
@@ -48,6 +49,7 @@ import {
   withSkillIndexFile,
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
+import { type DevicePolicySource, outsideRoots } from './device-policy';
 import { ReasonedError } from './errors';
 import { localAppMcpSignature } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
@@ -254,8 +256,9 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
   deleteCredentials(agentId: string): Promise<void>;
   /**
    * `directory` from the definition, or a workspace of the agent's own when it
-   * names none. A directory inside the workspaces folder is made when
-   * missing; any other must already exist.
+   * names none. A directory inside the workspaces folder, or inside a folder
+   * the device policy allows the agent, is made when missing; any other must
+   * already exist.
    */
   workingDirectory(agentId: string, name: string, directory: string | null): Promise<string>;
   /**
@@ -836,6 +839,11 @@ export class InProcessRuntime implements AgentRuntime {
       crashBackoffMs: number;
       /** What only a box's agent hosts do (`InProcessBox`); null off a box. */
       box: InProcessBox | null;
+      /**
+       * What this device allows its agents, as it stands now; null where no
+       * device policy applies (a box).
+       */
+      devicePolicy: Pick<DevicePolicySource, 'current'> | null;
     }
   ) {}
 
@@ -891,11 +899,7 @@ export class InProcessRuntime implements AgentRuntime {
       });
   }
 
-  async workingDirectory(
-    _agentId: string,
-    name: string,
-    directory: string | null
-  ): Promise<string> {
+  async workingDirectory(agentId: string, name: string, directory: string | null): Promise<string> {
     if (directory === null) {
       const path = agentWorkspace(this.deps.workspaces, name);
       await this.refuseDataDir(path, path);
@@ -921,15 +925,47 @@ export class InProcessRuntime implements AgentRuntime {
       isDirectory = (await stat(expanded)).isDirectory();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      throw new ReasonedError(
-        'definition_invalid',
-        `The working directory ${expanded} does not exist on this machine.`
-      );
+      return this.makeMissing(agentId, resolve(expanded));
     }
     if (!isDirectory)
       throw new ReasonedError('definition_invalid', `${expanded} is not a directory.`);
     await this.refuseDataDir(expanded, await realpath(expanded));
     return expanded;
+  }
+
+  /**
+   * Makes a working directory outside the workspaces folder that is not there
+   * yet, readable by this user only, where the device allows it: inside a
+   * folder its policy allows the agent, as named and with links followed.
+   * Where no policy applies, only a folder whose parent is already there is
+   * made. Anywhere else the agent is not started, and says why.
+   */
+  private async makeMissing(agentId: string, directory: string): Promise<string> {
+    const missing = () =>
+      new ReasonedError(
+        'definition_invalid',
+        `The working directory ${directory} does not exist on this machine.`
+      );
+    const policy = this.deps.devicePolicy?.current() ?? null;
+    if (policy) {
+      const roots = [this.deps.workspaces, ...allowedDirectories(policy, agentId)];
+      if (outsideRoots(directory, roots) !== null) throw missing();
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+    } else {
+      try {
+        await mkdir(directory, { mode: 0o700 });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') throw missing();
+        if (code !== 'EEXIST') throw error;
+      }
+    }
+    await this.refuseDataDir(directory, await realpath(directory));
+    this.deps.log.info('Made the working directory an agent names, which was missing', {
+      agentId,
+      directory,
+    });
+    return directory;
   }
 
   /**
