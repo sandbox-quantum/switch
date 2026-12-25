@@ -4,6 +4,7 @@ import { providerReadinessSchema } from '@switch-console/agent-providers';
 import type { LaunchProfileModel } from '@switch-console/core/agents/plugins';
 import { resolveCommandPath } from '@switch-console/core/deps/runtime';
 import { isTransportFailure } from '@switch-console/core/exec';
+import { hostPlatform } from '@main/core/agent-runtime/impl/remote-node-platform';
 import {
   resolveAgentExecutable,
   resolveAgentExecutableWithReason,
@@ -167,7 +168,8 @@ export async function getProviderReadiness(
       hostDependencyStore,
       connectionId: host.connectionId,
     });
-    installed = Boolean(await resolveCommandPath(cli, ctx));
+    const platform = await hostPlatform(host.connectionId, ctx);
+    installed = Boolean(await resolveCommandPath(cli, ctx, platform));
     if (!installed)
       return {
         installed: false,
