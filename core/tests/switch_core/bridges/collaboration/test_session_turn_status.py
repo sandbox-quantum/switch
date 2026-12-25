@@ -245,6 +245,13 @@ def test_a_channel_sees_nothing_the_agent_read_in_another_room() -> None:
             target_room_id="buyer-room",
         ),
         _row("rooms", "tool-activity", "mcp__switch__list_rooms"),
+        # From a host that predates recording the room: read as in-room.
+        _row(
+            "old",
+            "tool-activity",
+            "mcp__switch__read_context",
+            description="Catch up on the thread",
+        ),
     ]
     view = shown_turn_view(rows, platform_viewer(None))  # type: ignore[arg-type]
 
@@ -253,6 +260,7 @@ def test_a_channel_sees_nothing_the_agent_read_in_another_room() -> None:
         ("read", "", "", None),
         ("here", "mcp__switch__read_context", "", "Read the buyer's question"),
         ("rooms", "", "", None),
+        ("old", "mcp__switch__read_context", "", "Catch up on the thread"),
     ]
 
 

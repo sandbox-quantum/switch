@@ -747,7 +747,68 @@ it('projects and reports target_room_id on cross-room Switch posting tools, and 
       40
     )
   );
-  expect(inRoom[0]).not.toHaveProperty('target_room_id');
+  // A post with no room_id goes to the session's own room, and says so.
+  expect(inRoom[0]).toMatchObject({ target_room_id: 'room-1' });
+
+  // In-room calls with no room_id name the session's room; one whose input
+  // the provider does not report names none, and a tool that reads across
+  // rooms (`list_rooms`) names none either.
+  const inRoomRead = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-read-here',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__read_context',
+          tool: 'mcp__switch__read_context',
+          payload: { since: '10m' },
+        },
+      },
+      41
+    )
+  );
+  expect(inRoomRead).toMatchObject([{ target_room_id: 'room-1' }]);
+  const unreported = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-read-unreported',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__read_context',
+          tool: 'mcp__switch__read_context',
+        },
+      },
+      42
+    )
+  );
+  expect(unreported[0]).not.toHaveProperty('target_room_id');
+  const listRooms = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-list-rooms',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__list_rooms',
+          tool: 'mcp__switch__list_rooms',
+          payload: {},
+        },
+      },
+      43
+    )
+  );
+  expect(listRooms[0]).not.toHaveProperty('target_room_id');
 
   // A Switch call that reads a room records it too, so another room's
   // content shows only to that room's members.
