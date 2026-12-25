@@ -59,7 +59,7 @@ import {
 import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
-import { MentionMark } from './mention-mark';
+import { MentionMark, NOTICE_MENTION_BADGE } from './mention-mark';
 import { MessageCard } from './message-card';
 import { SecretRequestCard, type SecretRequestAnswer } from './secret-request-card';
 import { TypedMessage } from './typed-message';
@@ -212,7 +212,8 @@ function MentionText({
             : null
         }
         serverId={serverId}
-        className="text-foreground"
+        // A person's grey fill is the bubble's own, so theirs is drawn as in a notice.
+        className={segment.token.kind === 'person' ? NOTICE_MENTION_BADGE : 'text-foreground'}
       >
         {segment.text}
       </MentionMark>

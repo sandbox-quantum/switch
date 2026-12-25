@@ -28,6 +28,7 @@ from sqlalchemy import delete, func, select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.agent_runs import TRACE_OPENING
+from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
@@ -2586,6 +2587,72 @@ async def test_a_kickoff_reads_back_as_the_agent_that_ran_the_template(
     }
 
 
+async def test_a_scheduled_post_reads_back_naming_whom_it_speaks_for(
+    chats: _Harness,
+) -> None:
+    """A room schedule's post is the platform's message on behalf of the agent
+    or person who set the schedule up. The chat names them, as the bridges do
+    ("On behalf of …"), and the mention spans still point at the mentions.
+    A thread reply, and a text that already names them, get no byline."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    posts = {
+        "by-agent": "@helper Daily check-in: anything blocked?",
+        "by-person": "@helper Standup notes, please.",
+        "names-them": "@helper alice let this run continue.",
+        "reply": "@helper In the thread.",
+    }
+    sent_ids = {}
+    for txn, text in posts.items():
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        sent_ids[txn] = sent.json()["messages"][0]["messageId"]
+    by_agent = {"user_id": chats.alice.id, "name": "helper", "agent_id": agent.id}
+    by_person = {"user_id": chats.alice.id, "name": "alice"}
+    spoken_for = {
+        "by-agent": by_agent,
+        "by-person": by_person,
+        "names-them": by_person,
+        "reply": by_person,
+    }
+    async with chats.factory() as session:
+        for txn, message_id in sent_ids.items():
+            row = (
+                await session.execute(
+                    select(Message).where(Message.transport_event_id == message_id)
+                )
+            ).scalar_one()
+            row.sender_client_id = None
+            row.content = {
+                "com.switch.platform": {"on_behalf_of": spoken_for[txn]},
+                "com.switch.mentions": {
+                    "spans": [
+                        {"kind": "agent", "id": agent.id, "offset": 0, "length": 7}
+                    ]
+                },
+            }
+            if txn == "reply":
+                row.thread_root_event_id = sent_ids["by-person"]
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    by_id = {m["messageId"]: m for m in page.json()["messages"]}
+    got = {txn: by_id[message_id] for txn, message_id in sent_ids.items()}
+    assert got["by-agent"]["sender"]["kind"] == "system"
+    assert got["by-agent"]["body"] == f"On behalf of helper:\n\n{posts['by-agent']}"
+    assert got["by-person"]["body"] == f"On behalf of alice:\n\n{posts['by-person']}"
+    shift = len("On behalf of helper:\n\n")
+    assert got["by-agent"]["mentions"] == [
+        {"kind": "agent", "id": agent.id, "offset": shift, "length": 7}
+    ]
+    assert got["by-agent"]["body"][shift : shift + 7] == "@helper"
+    assert got["names-them"]["body"] == posts["names-them"]
+    assert got["reply"]["body"] == posts["reply"]
+    assert got["reply"]["mentions"][0]["offset"] == 0
+
+
 async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
     chats: _Harness,
 ) -> None:
@@ -2827,6 +2894,53 @@ async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:
         "set-alias",
         "@helper @h",
         "alice",
+    )
+
+
+async def test_a_press_on_an_agent_change_notice_reads_as_what_it_did(
+    chats: _Harness,
+) -> None:
+    """The notice's Approve, Drop and Ask again send `!agent-change <agent>
+    <action> <nonce>`, which Switch runs as the typed command. The chat shows
+    the press as the person's, saying what it did, without the nonce. Typed
+    without one, the command reads as it was typed."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    shown = {}
+    for txn, text in (
+        ("s1", "!agent-change builder confirm 3f9c2a"),
+        ("s2", "!agent-change builder drop 3f9c2a"),
+        ("s3", "!agent-change builder again 3f9c2a"),
+        ("s4", "!agent-change builder confirm"),
+    ):
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        [shown[txn]] = sent.json()["messages"]
+
+    assert {txn: message["body"] for txn, message in shown.items()} == {
+        "s1": "Approved the change to builder",
+        "s2": "Dropped the change to builder",
+        "s3": "Asked again for the change to builder",
+        "s4": "!agent-change builder confirm",
+    }
+    assert all(message["sender"]["kind"] == "human" for message in shown.values())
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    assert "3f9c2a" not in page.text
+    async with chats.factory() as session:
+        row = (
+            await session.execute(
+                select(Message).where(
+                    Message.transport_event_id == shown["s1"]["messageId"]
+                )
+            )
+        ).scalar_one()
+    # Still the command Switch checks, nonce and all.
+    assert (row.event_type, row.content["command"], row.content["args"]) == (
+        "com.switch.command",
+        CONFIRM_COMMAND,
+        "builder confirm 3f9c2a",
     )
 
 

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.presence import agents_present_in
 from switch_core.bridges.agent.protocol.types import AgentStatus, OverallStatus
-from switch_core.db.models import Agent
+from switch_core.db.models import Agent, AgentController
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 
 
@@ -55,8 +57,8 @@ async def compute_agent_statuses(
     ``!status`` command so both report presence identically.
 
     A controller-backed agent is answered from its controller alone
-    (`controller_statuses`), and none of the three sources above is asked
-    about it.
+    (`controller_statuses`, then `hosts_failed`), and none of the three
+    sources above is asked about it.
     """
     return (
         await agent_statuses_by_room(
@@ -83,6 +85,9 @@ async def agent_statuses_by_room(
     controllers = connections.controllers
     backed = [agent for agent in agents if controllers.is_bound(agent.id)]
     backed_statuses = controller_statuses(backed, connections)
+    live_backed = [aid for aid, st in backed_statuses.items() if st is AgentStatus.LIVE]
+    for agent_id in await hosts_failed(session, live_backed, connections):
+        backed_statuses[agent_id] = AgentStatus.DISCONNECTED
     agents = [agent for agent in agents if not controllers.is_bound(agent.id)]
 
     always_on_ids: list[str] = []
@@ -219,6 +224,65 @@ def controller_statuses(
         else:
             statuses[agent.id] = AgentStatus.DISCONNECTED
     return statuses
+
+
+# The process state a controller reports for an agent host it gave up on: down,
+# with the failure recorded, until a restart. Not "crashed", which is a host
+# found not running with no failure recorded, that the controller starts again
+# by itself (agent-controller status.ts). Core does not import management
+# (test_import_boundary.py), so this is not management's FAILED_PROCESS_STATES.
+_HOST_DOWN_STATES = frozenset({"failed"})
+
+
+def host_failure_reason(entry: Mapping[str, Any] | None) -> str | None:
+    """The `reason` of an agent's status entry when it reports its agent host
+    failed; None for any other process state (crashed included), or no entry."""
+    if entry is None or entry.get("process") not in _HOST_DOWN_STATES:
+        return None
+    return str(entry.get("reason") or "internal")
+
+
+def agent_status_entry(
+    report: Mapping[str, Any] | None, agent_id: str
+) -> dict[str, Any] | None:
+    """The agent's entry in a controller's status report (`AgentController.status`)."""
+    agents = (report or {}).get("agents")
+    for entry in agents if isinstance(agents, list) else []:
+        if isinstance(entry, dict) and entry.get("agent_id") == agent_id:
+            return entry
+    return None
+
+
+async def hosts_failed(
+    session: AsyncSession, agent_ids: list[str], connections: AgentConnectionRegistry
+) -> set[str]:
+    """Which of these controller-backed agents their controller last reported
+    as having given up on the agent's host (`host_failure_reason`).
+
+    Its controller is connected and its owner has it running, but nothing runs
+    for it: a host refused at start (a working folder outside the allowed
+    roots, a refused credential) or one that kept failing. It is not live, as
+    a stopped agent is not, though a message to it is still kept (the room is
+    told why, `AgentRecipient._controller_host_failed_reply`). One read of
+    their controllers' reports, however many agents."""
+    by_controller: dict[str, list[str]] = {}
+    for agent_id in agent_ids:
+        binding = connections.controllers.binding(agent_id)
+        if binding is not None:
+            by_controller.setdefault(binding.controller_id, []).append(agent_id)
+    if not by_controller:
+        return set()
+    rows = await session.execute(
+        select(AgentController.id, AgentController.status).where(
+            AgentController.id.in_(list(by_controller))
+        )
+    )
+    return {
+        agent_id
+        for controller_id, report in rows.all()
+        for agent_id in by_controller.get(controller_id, [])
+        if host_failure_reason(agent_status_entry(report, agent_id)) is not None
+    }
 
 
 async def overall_statuses(
