@@ -404,6 +404,34 @@ describe('the tool catalog', () => {
       expect(result.content[0]!.text).toContain('Sent 2 files (a.ts, media-id-a.png)');
       expect(uploads).toBe(1);
     });
+
+    it.each([
+      ['demo.mp4', 'video/mp4'],
+      ['clip.MOV', 'video/quicktime'],
+      ['clip.webm', 'video/webm'],
+      ['call.mp3', 'audio/mpeg'],
+      ['memo.m4a', 'audio/mp4'],
+      ['take.wav', 'audio/wav'],
+      ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['model.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+      ['deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+      ['legacy.doc', 'application/msword'],
+      ['digest.md', 'text/markdown'],
+      ['data.unknownext', 'application/octet-stream'],
+    ])('uploads %s as %s', async (name, mimetype) => {
+      const ctx = context();
+      writeFileSync(join(ctx.cwd, name), 'bytes');
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+        Response.json({ event_id: 'event' })
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const result = await catalog.call(ctx, 'send_attachment', { path: name });
+      expect(result.isError).toBeUndefined();
+      const body = fetchMock.mock.calls[0]![1]!.body as FormData;
+      const file = body.get('files') as File;
+      expect(file.name).toBe(name);
+      expect(file.type).toBe(mimetype);
+    });
   });
 
   it('writes a download into the media directory, replacing a link planted at its name', async () => {

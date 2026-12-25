@@ -22,7 +22,7 @@ class ContractRange(NamedTuple):
 ARTIFACT_VERSIONS: Final[dict[str, str]] = {
     "switch-core": "0.33.4",
     "switch-console": "0.43.0",
-    "agent-runtime": "0.8.8",
+    "agent-runtime": "0.8.9",
     "switch-client": "0.2.0",
     "sidecar": "1.9.12",
     "gateway": "0.33.4",

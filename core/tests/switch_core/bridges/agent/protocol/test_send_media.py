@@ -203,6 +203,56 @@ async def test_a_send_that_reaches_its_platform_reports_nothing_undelivered(
     assert "not_delivered" not in result
 
 
+@pytest.mark.parametrize(
+    ("data", "filename", "declared", "stored", "msgtype"),
+    [
+        (
+            b"\x00\x00\x00\x18ftypmp42",
+            "demo.mp4",
+            "application/octet-stream",
+            "video/mp4",
+            "m.file",
+        ),
+        (b"\x00\x00\x00\x18ftypisom", "clip", "", "video/mp4", "m.file"),
+        (
+            b"\x89PNG\r\n\x1a\nrest",
+            "chart.png",
+            "application/octet-stream",
+            "image/png",
+            "m.image",
+        ),
+        (b"# digest", "digest.md", "", "text/markdown", "m.file"),
+        (
+            b"<html><script>x</script>",
+            "page.html",
+            "application/octet-stream",
+            "application/octet-stream",
+            "m.file",
+        ),
+        (b"<svg onload=x>", "logo.svg", "", "application/octet-stream", "m.file"),
+        (
+            b"mystery",
+            "blob.zzz",
+            "application/octet-stream",
+            "application/octet-stream",
+            "m.file",
+        ),
+        (b"declared", "notes.txt", "text/html; charset=utf-8", "text/html", "m.file"),
+    ],
+)
+async def test_send_media_stores_a_generic_typed_file_under_its_real_type(
+    data: bytes, filename: str, declared: str, stored: str, msgtype: str
+) -> None:
+    client = _FakeClient()
+    svc = _build_service(client)
+
+    await svc.send_media("agent-1", "room-1", [(data, filename, declared)])
+
+    assert client.uploads == [(data, stored, filename)]
+    assert client.sends[0]["mimetype"] == stored
+    assert client.sends[0]["msgtype"] == msgtype
+
+
 async def test_send_media_empty_raises() -> None:
     client = _FakeClient()
     svc = _build_service(client)
