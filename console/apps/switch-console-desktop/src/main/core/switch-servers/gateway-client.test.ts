@@ -584,6 +584,7 @@ describe('room creation', () => {
           display_name: 'Mattermost',
           status: 'active',
           is_default: true,
+          connected: true,
           preconfigured: true,
           home_url: 'mattermost://chat.example.com/switch',
           channel_creation_supported: true,
@@ -601,6 +602,7 @@ describe('room creation', () => {
         displayName: 'Mattermost',
         status: 'active',
         isDefault: true,
+        connected: true,
         preconfigured: true,
         homeUrl: 'mattermost://chat.example.com/switch',
         channelCreationSupported: true,
@@ -625,6 +627,8 @@ describe('room creation', () => {
         displayName: 'Slack',
         status: 'stopped',
         isDefault: false,
+        // Absent on a server predating the field: nothing said either way.
+        connected: null,
         // Absent on a server predating the flag: unknown, not "a person connected it".
         preconfigured: null,
         homeUrl: null,

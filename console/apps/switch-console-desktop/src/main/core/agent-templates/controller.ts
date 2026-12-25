@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { type FormOptions, formOptions } from '@switch-console/switch-client/model/template-params';
 import { SshExecutionContext } from '@main/core/execution-context/ssh-execution-context';
 import type { IExecutionContext } from '@main/core/execution-context/types';
 import { sshConnectionIdForHost } from '@main/core/locations/location-transport';
@@ -18,8 +19,6 @@ import {
 } from './agent-template-format';
 import {
   composeTemplateDocument,
-  type FormOptions,
-  formOptions,
   parseAgentTemplate,
   serverDocument,
   parseTemplateAgents,

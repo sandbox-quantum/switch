@@ -769,6 +769,12 @@ export type RemoteBridge = {
   /** The bridge used when a room is created without naming one. */
   isDefault: boolean;
   /**
+   * Whether the bridge's connection to its platform is up in the server
+   * process that answered, which is false for every bridge when they run in
+   * another one. Null on a server predating the field.
+   */
+  connected: boolean | null;
+  /**
    * Whether the deployment registered this bridge itself rather than a person
    * connecting it. Null on a server predating the field, where nothing says
    * either way.

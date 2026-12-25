@@ -590,6 +590,9 @@ importers:
 
   packages/switch-client:
     dependencies:
+      js-yaml:
+        specifier: 5.3.0
+        version: 5.3.0
       mobx:
         specifier: ^7.1.8
         version: 7.1.8
