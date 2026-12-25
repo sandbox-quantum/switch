@@ -167,6 +167,9 @@ class _NoBridges:
     def bridges_for_tenant(self, tenant_id: str) -> list[object]:
         return []
 
+    def is_connected(self, bridge_id: str) -> bool:
+        return False
+
 
 def protocol_service(
     session_factory: async_sessionmaker[AsyncSession], cache: ApiKeyCache
