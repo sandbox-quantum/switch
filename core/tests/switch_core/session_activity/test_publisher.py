@@ -776,8 +776,9 @@ async def test_a_turn_is_drawn_step_by_step_in_one_message(
     last = _turns(platform)[-1]
     assert last.ref == first.ref
     assert last.content.interrupt_turn_id is None
-    assert [i.item_id for i in last.content.items] == ["tool-1", "said-1"]
-    assert last.content.items[1].text == "Looking at the failures"
+    # The agent's own text is for the room's managers, and a channel is read
+    # by everyone in it (`visibility`, rule 2).
+    assert [i.item_id for i in last.content.items] == ["tool-1"]
     assert last.content.elapsed_seconds is not None
     post = await _turn_post(session_factory)
     assert post.external_post_id == first.ref

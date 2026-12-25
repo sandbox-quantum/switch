@@ -749,6 +749,28 @@ it('projects and reports target_room_id on cross-room Switch posting tools, and 
   );
   expect(inRoom[0]).not.toHaveProperty('target_room_id');
 
+  // A Switch call that reads a room records it too, so another room's
+  // content shows only to that room's members.
+  const read = rows(
+    project(
+      {
+        type: 'item.completed',
+        sessionId: 'sess',
+        turnId: 'turn',
+        item: {
+          id: 'call-read',
+          type: 'mcp_tool_call',
+          status: 'completed',
+          title: 'mcp__switch__read_context',
+          tool: 'mcp__switch__read_context',
+          payload: { room_id: 'room-e', since: '10m' },
+        },
+      },
+      45
+    )
+  );
+  expect(read).toMatchObject([{ item_id: '["turn","call-read"]', target_room_id: 'room-e' }]);
+
   const nonSwitch = rows(
     project(
       {

@@ -221,8 +221,39 @@ def test_a_channel_is_never_shown_a_post_in_another_room() -> None:
     view = shown_turn_view(_buyer_turn(), platform_viewer(None))  # type: ignore[arg-type]
 
     assert view is not None
-    assert [item.item_id for item in view.items] == ["crm", "child", "said"]
+    # The agent's text in that turn would say what it posted, and where.
+    assert [item.item_id for item in view.items] == ["crm", "child"]
     assert view.items[0].title == "salesforce: sf"
+
+
+def test_a_channel_sees_nothing_the_agent_read_in_another_room() -> None:
+    rows = [
+        _row("turn", "turn", "", status="running"),
+        _row(
+            "read",
+            "tool-activity",
+            "mcp__switch__read_context",
+            description="Check the deal desk's notes",
+            text="Security review lands in Q3",
+            target_room_id="internal-room",
+        ),
+        _row(
+            "here",
+            "tool-activity",
+            "mcp__switch__read_context",
+            description="Read the buyer's question",
+            target_room_id="buyer-room",
+        ),
+        _row("rooms", "tool-activity", "mcp__switch__list_rooms"),
+    ]
+    view = shown_turn_view(rows, platform_viewer(None))  # type: ignore[arg-type]
+
+    assert view is not None
+    assert [(i.item_id, i.title, i.text, i.description) for i in view.items] == [
+        ("read", "", "", None),
+        ("here", "mcp__switch__read_context", "", "Read the buyer's question"),
+        ("rooms", "", "", None),
+    ]
 
 
 def test_a_status_room_names_no_tool_on_any_platform() -> None:

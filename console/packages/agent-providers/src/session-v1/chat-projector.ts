@@ -62,8 +62,13 @@ function newTurnState(): TurnState {
 }
 
 /** Projects chat and tool summaries only. The host owns sequencing and durable publication. */
-const SWITCH_POST_TOOL =
-  /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
+/**
+ * A Switch tool, whichever: the room it names is recorded on its row
+ * (`target_room_id`), so Switch shows what it read or posted in another room
+ * only to that room's members.
+ */
+const SWITCH_TOOL =
+  /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])\w+(?:[\s:]|$)/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -73,11 +78,11 @@ function targetRoomIdFromItem(
   item: { title: string; tool?: string; toolName?: string; payload?: Record<string, unknown> },
   previous?: string
 ): string | undefined {
-  const isSwitchPost =
-    SWITCH_POST_TOOL.test(item.tool ?? '') ||
-    SWITCH_POST_TOOL.test(item.toolName ?? '') ||
-    SWITCH_POST_TOOL.test(item.title);
-  if (!isSwitchPost) return undefined;
+  const isSwitchTool =
+    SWITCH_TOOL.test(item.tool ?? '') ||
+    SWITCH_TOOL.test(item.toolName ?? '') ||
+    SWITCH_TOOL.test(item.title);
+  if (!isSwitchTool) return undefined;
   const payload = item.payload;
   if (isRecord(payload)) {
     const candidates = [

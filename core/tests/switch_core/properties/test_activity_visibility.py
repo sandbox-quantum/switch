@@ -19,19 +19,31 @@ from switch_core.session_activity.visibility import (
     ActivityViewer,
     other_room_target,
     shown_rows,
+    switch_tool,
 )
 
 ROOM = "room-own"
 ROOMS = [ROOM, "room-a", "room-b", ""]
 KINDS = ["turn", "user-message", "assistant-message", "tool-activity", "notice"]
+TITLES = [
+    "Bash ls",
+    "mcp__switch__post_message",
+    "mcp__switch__read_context",
+    "switch.list_rooms",
+]
 
 
 @dataclass(frozen=True)
 class _Row:
     index: int
+    turn_id: str
     kind: str
+    title: str
     room_id: str | None
     target_room_id: str | None
+    tool: str | None = None
+    agent_id: str = "agent"
+    session_id: str = "session"
 
 
 def _many() -> settings:
@@ -40,23 +52,34 @@ def _many() -> settings:
 
 
 _rows = st.lists(
-    st.tuples(st.sampled_from(KINDS), st.none() | st.sampled_from(ROOMS)),
+    st.tuples(
+        st.sampled_from(["t1", "t2", "t3"]),
+        st.sampled_from(KINDS),
+        st.sampled_from(TITLES),
+        st.none() | st.sampled_from(ROOMS),
+    ),
     max_size=12,
 ).map(
     lambda specs: [
-        _Row(index, kind, ROOM, target) for index, (kind, target) in enumerate(specs)
+        _Row(index, turn, kind, title, ROOM, target)
+        for index, (turn, kind, title, target) in enumerate(specs)
     ]
 )
-_viewers = st.builds(
-    ActivityViewer,
-    full_detail=st.booleans(),
-    member_of=st.frozensets(st.sampled_from(ROOMS[1:])),
-)
+
+
+@st.composite
+def _viewers(draw: st.DrawFn) -> ActivityViewer:
+    manager = draw(st.booleans())
+    return ActivityViewer(
+        manager=manager,
+        full_detail=manager or draw(st.booleans()),
+        member_of=draw(st.frozensets(st.sampled_from(ROOMS[1:]))),
+    )
 
 
 @pytest.mark.property("chats.activity-visibility")
 @_many()
-@given(rows=_rows, viewer=_viewers)
+@given(rows=_rows, viewer=_viewers())
 def test_a_viewer_sees_another_room_only_as_its_member_and_detail_only_as_allowed(
     rows: list[_Row], viewer: ActivityViewer
 ) -> None:
@@ -64,23 +87,30 @@ def test_a_viewer_sees_another_room_only_as_its_member_and_detail_only_as_allowe
     indices = [each.row.index for each in shown]
     assert indices == sorted(indices), "the rows keep their order"
 
-    for each in shown:
-        target = other_room_target(each.row)
-        assert target is None or target in viewer.member_of
-        if viewer.full_detail:
-            assert not each.blanked
-        else:
-            assert each.row.kind in ("turn", "user-message", "tool-activity")
-            assert each.blanked == (each.row.kind != "user-message")
+    def unseen(row: _Row) -> bool:
+        target = other_room_target(row)
+        return target is not None and target not in viewer.member_of
 
-    allowed = [
-        row
-        for row in rows
-        if (
-            other_room_target(row) is None or other_room_target(row) in viewer.member_of
-        )
-        and (
-            viewer.full_detail or row.kind in ("turn", "user-message", "tool-activity")
-        )
-    ]
-    assert [each.row for each in shown] == allowed, "nothing else is dropped"
+    crossed = {row.turn_id for row in rows if unseen(row)}
+    for each in shown:
+        row, tool = each.row, switch_tool(each.row)
+        if unseen(row):
+            assert tool is not None and tool != "post_message", "no post elsewhere"
+            assert each.blanked, "nothing read in a room the viewer is not in"
+        if row.kind == "assistant-message":
+            assert viewer.manager and row.turn_id not in crossed
+        if not viewer.manager and tool is not None and row.target_room_id is None:
+            assert each.blanked, "a Switch call naming no room is blank"
+        if not viewer.full_detail:
+            assert row.kind in ("turn", "user-message", "tool-activity")
+            assert each.blanked == (row.kind != "user-message")
+
+    if viewer.manager:
+        kept = [
+            row
+            for row in rows
+            if not (unseen(row) and switch_tool(row) in (None, "post_message"))
+            and not (row.kind == "assistant-message" and row.turn_id in crossed)
+        ]
+        assert [each.row for each in shown] == kept, "a manager loses nothing else"
+        assert all(each.blanked == unseen(each.row) for each in shown)

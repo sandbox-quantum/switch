@@ -416,8 +416,9 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
   const label = reasoningLabel(reasoning, running && reasoning !== null);
   const work = turnTools(turn);
   // A room that shows this viewer only that its agents work: one line for the
-  // latest step, and no count of the calls behind it.
-  const blanked = work.some((item) => item.blanked);
+  // latest step, and no count of the calls behind it. A blank step among
+  // others (a call into a room the viewer is not in) folds in as usual.
+  const blanked = work.length > 0 && work.every((item) => item.blanked);
   const thinking = isThinking(turn) && !(label && !reasoning?.completedAt);
   const children = turnSubagents(turn);
   const ended = turn.status === 'interrupted' || turn.status === 'error';

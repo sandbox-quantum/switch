@@ -238,6 +238,18 @@ describe('a room that shows only that its agents work', () => {
     expect(has(latest, 'running-icon')).toBe(true);
   });
 
+  it('folds a blank step among others into the count as usual', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'completed', { from: 0 }),
+        row('tool1', 'completed', { title: 'Bash ls', from: 1, to: 2 }),
+        blanked(row('tool2', 'completed', { from: 2, to: 3 })),
+        row('tool3', 'completed', { title: 'Bash pwd', from: 3, to: 4 }),
+      ])
+    );
+    expect(rowWith(container, 'tool calls').textContent).toContain('2 tool calls');
+  });
+
   it('carries a check once the latest step is done, and opens to nothing', () => {
     const { container } = show(
       turnOf([
