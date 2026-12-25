@@ -1,5 +1,5 @@
 import type { Result } from '@switch-console/shared';
-import { makeObservable, observable, runInAction } from 'mobx';
+import { makeObservable, observable, observableRef, runInAction } from 'mobx';
 import { events, rpc } from '@renderer/lib/ipc';
 import type { ProviderUsageState } from '@shared/core/provider-usage/provider-usage';
 import { providerUsageUpdatedChannel } from '@shared/events/providerUsageEvents';
@@ -24,7 +24,7 @@ export class ProviderUsageStore {
   private generation = 0;
 
   constructor(private readonly bridge: UsageBridge) {
-    makeObservable(this, { state: observable.ref, error: observable });
+    makeObservable(this, { state: observableRef, error: observable });
   }
 
   mount(): () => void {

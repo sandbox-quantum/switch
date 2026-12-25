@@ -1,3 +1,4 @@
+import { noProviderSupport } from '@switch-console/chat-ui/model/provider-catalogue';
 import { ok } from '@switch-console/shared';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -17,9 +18,13 @@ const fixture = vi.hoisted(() => {
     docUrl: 'https://example.test',
     cliLabel: id,
     loginCommand: `${id} login`,
+    consoleSignIn: true,
     knownAgentType: id,
     supportsAutoMode: false,
     newAgentAutoMode: false,
+    newAgentAutoApprove: false,
+    newAgentAutoApproveOnCloud: false,
+    support: noProviderSupport(id),
     supportsSubscriptionUsage: true,
   }));
   const state: ProviderUsageState = {
