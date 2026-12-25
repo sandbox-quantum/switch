@@ -15,6 +15,7 @@ import { RoomRoutingSection } from './room-routing-section';
 import { SchedulesSection } from './room-schedules-section';
 import {
   AccessAndGroupFields,
+  AgentActivityField,
   ArchiveRoomSection,
   RolesSection,
   RoomInfoSection,
@@ -72,6 +73,9 @@ export function ChatConfiguration({
         {readError !== null && <p className="text-xs text-foreground-muted">{readError}</p>}
         {room && (
           <>
+            {room.agentActivity !== undefined && (
+              <AgentActivityField current={room.agentActivity} canWrite={canManage} host={host} />
+            )}
             {room.agentRoomSettings && (
               <RoomAgentSettingsSection
                 settings={room.agentRoomSettings}
@@ -169,6 +173,14 @@ export function RoomConfiguration({
             administersWorkspace={administersWorkspace}
             host={host}
           />
+          {/* Absent from a server that predates the setting. */}
+          {room.agentActivity !== undefined && (
+            <AgentActivityField
+              current={room.agentActivity}
+              canWrite={permissions.canWrite}
+              host={host}
+            />
+          )}
           {/* Absent from a server that predates one routing mode per room. */}
           {room.routing && (
             <RoomRoutingSection

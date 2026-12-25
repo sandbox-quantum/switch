@@ -415,6 +415,9 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
   const reasoning = withReasoning ? (activity.reasoning.get(turn.turnId) ?? null) : null;
   const label = reasoningLabel(reasoning, running && reasoning !== null);
   const work = turnTools(turn);
+  // A room that shows this viewer only that its agents work: one line for the
+  // latest step, and no count of the calls behind it.
+  const blanked = work.some((item) => item.blanked);
   const thinking = isThinking(turn) && !(label && !reasoning?.completedAt);
   const children = turnSubagents(turn);
   const ended = turn.status === 'interrupted' || turn.status === 'error';
@@ -437,7 +440,7 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
         />
       )}
       {/* Only the latest call gets a full line; the ones before it fold into one. */}
-      {work.length > 1 && (
+      {work.length > 1 && !blanked && (
         <ToolGroup items={work.slice(0, -1)} turn={turn} activity={activity} serverId={serverId} />
       )}
       <ToolRows items={work.slice(-1)} turn={turn} activity={activity} serverId={serverId} />

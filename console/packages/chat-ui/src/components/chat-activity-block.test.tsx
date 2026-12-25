@@ -216,6 +216,43 @@ describe('the folded tool calls', () => {
   });
 });
 
+describe('a room that shows only that its agents work', () => {
+  const blanked = (item: ChatActivityItem): ChatActivityItem => ({
+    ...item,
+    title: 'Working…',
+    blanked: true,
+  });
+
+  it('shows one Working… line, with no count of the calls behind it', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'running', { from: 0 }),
+        blanked(row('tool1', 'completed', { from: 1, to: 2 })),
+        blanked(row('tool2', 'completed', { from: 2, to: 3 })),
+        blanked(row('tool3', 'in-progress', { from: 4 })),
+      ])
+    );
+    expect(container.textContent).not.toContain('tool call');
+    expect(rows(container)).toHaveLength(1);
+    const latest = rowWith(container, 'Working…');
+    expect(has(latest, 'running-icon')).toBe(true);
+  });
+
+  it('carries a check once the latest step is done, and opens to nothing', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'completed', { from: 0 }),
+        blanked(row('tool1', 'completed', { from: 1, to: 2 })),
+        blanked(row('tool2', 'completed', { from: 2, to: 3 })),
+      ])
+    );
+    const latest = rowWith(container, 'Working…');
+    expect(has(latest, 'done-mark')).toBe(true);
+    expect(latest.querySelector('button')).toBeNull();
+    expect(container.textContent).not.toContain('tool call');
+  });
+});
+
 describe('a failed turn’s reason', () => {
   it('splits the headline from the details, and the details into words, quotes and code', () => {
     const reason =

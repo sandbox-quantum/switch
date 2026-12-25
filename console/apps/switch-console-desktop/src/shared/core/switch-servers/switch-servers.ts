@@ -23,6 +23,7 @@ import type {
   RoomRoutingChange,
 } from '@switch-console/switch-client/contracts/room-settings';
 import type {
+  RoomAgentActivity,
   RoomAgentSettings,
   RoomSettingField,
 } from '@switch-console/switch-client/contracts/room-settings';
@@ -615,6 +616,9 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   /** What happens to a message here that tags no agent, and where that
    * comes from. Undefined from a server that predates one routing mode per room. */
   routing?: RoomRouting;
+  /** What people who don't manage the room see of its agents' work.
+   * Undefined from a server that predates the setting. */
+  agentActivity?: RoomAgentActivity;
 };
 
 /**
@@ -722,6 +726,8 @@ export type UpdateRoomParams = {
   instructions?: string;
   /** Changing it is for the room's owner (or the platform operator); the server refuses anyone else. */
   readVisibility?: RoomVisibility;
+  /** The room's owner's or a room admin's to change. */
+  agentActivity?: RoomAgentActivity;
 };
 
 /** A role's own fields, as a room defines it. The name is fixed once made. */

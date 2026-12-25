@@ -19,6 +19,7 @@ import type {
   RoomSchedule,
   RoomScheduleDraft,
   RoomSettingsDetail,
+  RoomAgentActivity,
   RoomAgentSettings,
   RoomSettingField,
 } from '../contracts/room-settings';
@@ -80,6 +81,7 @@ type RoomJson = {
   roles?: RoleJson[];
   auto_route?: RoomAutoRouteJson | null;
   routing?: RoomRoutingJson | null;
+  agent_activity?: RoomAgentActivity;
   can_write: boolean;
   can_change_members: boolean;
   can_invite_agents: boolean;
@@ -217,6 +219,9 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     channelOnDelete: json.channel_on_delete,
     roles: (json.roles ?? []).map(role),
     ...(json.routing ? { routing: roomRouting(json.routing, json.auto_route) } : {}),
+    ...(json.agent_activity !== undefined
+      ? { agentActivity: json.agent_activity === 'status' ? 'status' : 'all' }
+      : {}),
     // The server's own answers, by the rules its routes enforce.
     permissions: {
       canWrite: json.can_write,
@@ -302,11 +307,12 @@ export function createRoomSettingsClient({ call }: RoomSettingsClientDeps) {
   return {
     getRoom: (roomId: string) => room(roomPath(roomId)),
     updateRoom: (roomId: string, changes: RoomChanges) => {
-      const { readVisibility, ...fields } = changes;
+      const { readVisibility, agentActivity, ...fields } = changes;
       return room(roomPath(roomId), {
         method: 'PATCH',
         body: {
           ...fields,
+          ...(agentActivity !== undefined ? { agent_activity: agentActivity } : {}),
           ...(readVisibility === 'private'
             ? { read_visibility: 'private', write_visibility: 'private' }
             : readVisibility === 'public'
