@@ -256,7 +256,7 @@ describe("TemplateDetailPage", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: "Use template" }));
     const dialog = await screen.findByRole("dialog", { name: "Use Switch expert" });
-    expect(within(dialog).getByText(/Template running from the web is in early development/)).toBeTruthy();
+    expect(await within(dialog).findByLabelText("Template")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Run template" })).toBeTruthy();
   });
 
