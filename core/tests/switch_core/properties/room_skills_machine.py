@@ -40,6 +40,8 @@ from hypothesis.stateful import (
     RuleBasedStateMachine,
     initialize,
     invariant,
+    multiple,
+    precondition,
     rule,
 )
 from sqlalchemy import insert
@@ -190,6 +192,7 @@ class RoomSkillsMachine(RuleBasedStateMachine):
         self.notifier = RecordingNotifier()
         set_skills_change_notifier(self.notifier)  # type: ignore[arg-type]
         self.names = itertools.count(1)
+        self._moved: set[str] = set()
         self.counting = True
         self.reached: Counter[str] = Counter()
 
@@ -357,9 +360,20 @@ class RoomSkillsMachine(RuleBasedStateMachine):
         }
         return result
 
-    @initialize()
     def nothing_yet(self) -> None:
-        self._moved: set[str] = set()
+        self._moved = set()
+
+    @initialize(target=made)
+    def some_skills_to_start_with(self) -> Any:
+        """Ada's private `beta` on her room, and Grace's shared `alpha` beside
+        it. Coverage measures what the search reaches, not this."""
+        self.counting = False
+        ada_beta = self.make_skill("ada", "beta")
+        grace_alpha = self.make_skill("grace", "alpha")
+        self.share_or_unshare(grace_alpha, True)
+        self.owner_puts_on_their_room(ada_beta, "ada-room")
+        self.counting = True
+        return multiple(ada_beta, grace_alpha)
 
     @rule(target=made, person=st.sampled_from(PEOPLE), name=st.sampled_from(NAMES))
     def make_skill(self, person: str, name: str) -> Any:
@@ -402,6 +416,67 @@ class RoomSkillsMachine(RuleBasedStateMachine):
     def owner_puts_on_their_room(self, skill_id: str, room: str) -> None:
         """The room's owner puts a skill on it: the call that mostly lands."""
         self.put_on_room(ROOMS[room], room, skill_id)
+
+    def _same_name_while_sharing_off(self) -> list[tuple[str, str]]:
+        if self.model.sharing_on:
+            return []
+        choices: list[tuple[str, str]] = []
+        for room, on_room in self.model.on_room.items():
+            owner = ROOMS[room]
+            other_names = {
+                self.model.skills[other].name
+                for other in on_room
+                if self.model.skills[other].owner != owner
+            }
+            if not other_names:
+                continue
+            for skill_id, held in self.model.skills.items():
+                if (
+                    held.owner == owner
+                    and held.name in other_names
+                    and skill_id not in on_room
+                ):
+                    choices.append((room, skill_id))
+        return choices
+
+    @precondition(lambda self: bool(self._same_name_while_sharing_off()))
+    @rule(pick=st.integers(0, 100))
+    def owner_puts_same_name_while_sharing_off(self, pick: int) -> None:
+        """With sharing off, a room's owner puts their own skill of a name
+        another owner's skill on that room already carries."""
+        choices = self._same_name_while_sharing_off()
+        room, skill_id = choices[pick % len(choices)]
+        self.put_on_room(ROOMS[room], room, skill_id)
+
+    def _rename_to_collide_on_room(self) -> list[tuple[str, str]]:
+        choices: list[tuple[str, str]] = []
+        for on_room in self.model.on_room.values():
+            for skill_id in on_room:
+                held = self.model.skills[skill_id]
+                if held.shared:
+                    continue
+                for other in on_room:
+                    if other == skill_id:
+                        continue
+                    target = self.model.skills[other].name
+                    if target == held.name:
+                        continue
+                    if any(
+                        h.owner == held.owner and h.name == target
+                        for h in self.model.skills.values()
+                    ):
+                        continue
+                    choices.append((skill_id, target))
+        return choices
+
+    @precondition(lambda self: bool(self._rename_to_collide_on_room()))
+    @rule(pick=st.integers(0, 100))
+    def rename_private_room_skill_to_collide(self, pick: int) -> None:
+        """Rename a private skill on a room to match another skill's name on
+        that same room."""
+        choices = self._rename_to_collide_on_room()
+        skill_id, target = choices[pick % len(choices)]
+        self.rename(skill_id, target)
 
     @rule(
         person=st.sampled_from(PEOPLE), room=st.sampled_from(list(ROOMS)), skill_id=made
