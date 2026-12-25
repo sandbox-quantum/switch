@@ -22,10 +22,13 @@ The rules:
    says what the agent read or posted elsewhere, and may be written before
    the post it speaks of, when nothing yet says which turn will cross rooms.
    A manager still loses it in a turn that reached a room they are not in.
-3. A Switch tool call that names no room the server could record (a host
-   that predates recording it, a room the agent is not in, or a call such as
-   `list_rooms` that reads across rooms) is blanked for everyone but the
-   managers: nothing says which room its output came from.
+3. A Switch tool call that names no room is blanked for everyone but the
+   managers when nothing says which room its output came from: a tool that
+   reads across rooms (`list_rooms`, `list_agents`), a Switch tool not known
+   here, or a room the agent is not in. A tool that acts on the session's own
+   room when given none (`OWN_ROOM_SWITCH_TOOLS`) is that room's: a host
+   records the room for it, and one that predates recording it is read as
+   having called it in its own room.
 4. A room set to `agent_activity: status` shows people who do not manage it
    only that its agents are working: each tool call becomes a blank
    "Working…" step, the host's notices are left out, and the turn keeps its
@@ -66,6 +69,36 @@ _AGENT_TEXT = frozenset({"assistant-message"})
 _SWITCH_TOOL = re.compile(
     r"^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])"
     r"(\w+)(?:[\s:]|$)"
+)
+# The Switch tools that act on the session's own room when the agent passes
+# no `room_id`. Mirrored in the session host's
+# `agent-providers/src/session-v1/switch-room-tools.ts`, which records that
+# room on the row; `properties/test_activity_visibility.py` fails if the two
+# lists differ.
+OWN_ROOM_SWITCH_TOOLS = frozenset(
+    {
+        "add_room_item",
+        "assume_role",
+        "create_room_document",
+        "define_role",
+        "delete_role",
+        "delete_room_document",
+        "download_attachment",
+        "edit_role",
+        "list_participants",
+        "list_references",
+        "list_roles",
+        "list_room_items",
+        "load_internal_documents",
+        "post_message",
+        "read_context",
+        "release_role",
+        "request_secret",
+        "send_attachment",
+        "send_targeted_message",
+        "set_agent_room_settings",
+        "update_room_document",
+    }
 )
 # The Switch tools that post: one naming a room the viewer is not in is left
 # out rather than blanked, as its line would say where it posted.
@@ -227,7 +260,10 @@ def shown_rows[R: ActivityRow](
                 shown.append(ShownRow(row, blanked=False))
             continue
         unrecorded = (
-            tool is not None and row.target_room_id is None and not viewer.manager
+            tool is not None
+            and tool not in OWN_ROOM_SWITCH_TOOLS
+            and row.target_room_id is None
+            and not viewer.manager
         )
         shown.append(ShownRow(row, blanked=unseen_room or unrecorded))
     return shown

@@ -425,9 +425,9 @@ async def test_what_the_agent_read_in_another_room_shows_only_to_its_members(
     chats: _Harness,
 ) -> None:
     """A `read_context` of the internal room: blank for the buyer, in full for
-    the AE, the same by the snapshot and the stream. A Switch call that names
-    no room the server recorded (here `list_rooms`) is blank for the buyer
-    too, and one in the buyer room itself is not."""
+    the AE, the same by the snapshot and the stream. A tool that reads across
+    rooms (`list_rooms`) is blank for the buyer too; a call in the buyer room
+    itself is not, whether the host recorded the room or predates doing so."""
     agent = await chats.agent("plan", owner=chats.alice)
     buyer = await chats.new_chat(chats.alice, agent, "walk-buyer")
     internal = await chats.new_chat(chats.alice, agent, "walk-internal")
@@ -462,6 +462,24 @@ async def test_what_the_agent_read_in_another_room_shows_only_to_its_members(
         text="Rui: when is the security review?",
         target_room_id=buyer,
     )
+    # A host that predates recording the room: an in-room read and its reply.
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "old-read",
+        kind="tool-activity",
+        title="mcp__switch__read_context",
+        text="Rui: and the pricing?",
+    )
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "old-reply",
+        kind="tool-activity",
+        title="mcp__switch__post_message",
+    )
 
     assert await _both_paths(chats, chats.bob, agent, buyer) == sorted(
         [
@@ -475,6 +493,24 @@ async def test_what_the_agent_read_in_another_room_shows_only_to_its_members(
                 "Rui: when is the security review?",
                 False,
                 buyer,
+                False,
+            ),
+            (
+                "old-read",
+                "tool-activity",
+                "mcp__switch__read_context",
+                "Rui: and the pricing?",
+                False,
+                None,
+                False,
+            ),
+            (
+                "old-reply",
+                "tool-activity",
+                "mcp__switch__post_message",
+                "",
+                False,
+                None,
                 False,
             ),
         ]
