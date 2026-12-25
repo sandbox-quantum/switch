@@ -3678,6 +3678,56 @@ class TestAnAgentAsksForSettingsOfItsOwnInARoom:
         assert row is not None
         assert row.definition["model"] is None
 
+    async def test_new_instructions_for_the_room_show_what_they_change(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """Compared with the instructions the agent has in this room now: a
+        rule appended to long ones is the one line shown, and a reset shows
+        the lines it takes away."""
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        long = "\n".join(
+            f"Room rule {n}: answer in the thread you were asked in, briefly."
+            for n in range(35)
+        )
+        async with harness.session_factory() as session:
+            await RoomStore().set_agent_settings(
+                session, desk.room_id, builder_id, {"instructions": long}
+            )
+            await session.commit()
+        rule = "Tag the release manager before any deploy."
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_room_settings",
+            as_builder,
+            {"instructions": f"{long}\n{rule}"},
+        )
+
+        assert held.status_code == 200, held.text
+        assert (
+            "- instructions for this room: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            "- only in this room; its settings everywhere else stay as they are\n"
+        ) in desk.posted[-1]
+        assert "Room rule 0" not in desk.posted[-1]
+
+        await desk.send(await desk.in_person(owner), "builder drop")
+        reset = await _call(
+            client, builder_id, "request_room_settings", as_builder, {"reset": True}
+        )
+
+        assert reset.status_code == 200, reset.text
+        assert (
+            "- no settings of its own in this room: it runs as it does everywhere\n"
+            "- instructions for this room: 0 lines added, 35 removed\n"
+            "- removed `Room rule 0: answer in the thread you were asked in, briefly.`\n"
+        ) in desk.posted[-1]
+        assert "- and 30 more\n" in desk.posted[-1]
+
     async def test_nobody_but_the_owner_can_approve_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:

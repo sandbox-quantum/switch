@@ -22,6 +22,7 @@ from switch_core.addressing import (
     owner_only_policy,
 )
 from switch_core.bridges.agent.agent_change_requests import (
+    _ONLY_IN_THIS_ROOM,
     _change_pairs,
     _serialize_managed_changes,
     addressing_widens,
@@ -36,6 +37,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     made_result,
     new_agent_fields_to_confirm,
     notice_card,
+    room_settings_lines,
     settled_extra,
     typed_text,
     waiting_text,
@@ -808,4 +810,101 @@ class TestTheInstructionsDiff:
                 changes, {**CURRENT, "instructions": "Edited since."}, None, None
             )
             != before
+        )
+
+
+def _room_settings_change(
+    settings: dict[str, Any] | None, was: dict[str, Any] | None
+) -> ChangeRequest:
+    """A request for builder to run with `settings` in the room, held while
+    it runs there with `was`, as `hold_room_settings` makes it."""
+    return replace(
+        _request(),
+        fields=("room_settings",),
+        summary=(*room_settings_lines(settings), _ONLY_IN_THIS_ROOM),
+        action={
+            "kind": "room_settings",
+            "tenant_id": "t-1",
+            "agent_id": "builder-id",
+            "room_id": "room-1",
+            "settings": settings,
+            "was": was,
+        },
+    )
+
+
+class TestTheRoomInstructionsDiff:
+    """Instructions for one room are shown, while the change waits, as the
+    lines they add and remove compared with the ones the agent has in that
+    room now, with the same cap and quoting."""
+
+    def test_a_rule_appended_to_the_room_s_instructions_is_shown_whole(
+        self,
+    ) -> None:
+        rule = "Tag the release manager before any deploy."
+        req = _room_settings_change(
+            {"model": "opus", "instructions": f"{LONG_INSTRUCTIONS}\n{rule}"},
+            {"model": "opus", "instructions": LONG_INSTRUCTIONS},
+        )
+
+        assert waiting_text(req, "Ada") == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- model `opus`\n"
+            "- instructions for this room: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            f"- {_ONLY_IN_THIS_ROOM}\n"
+            "\nOnly Ada can approve"
+        )
+        assert f"- added `{rule}`\n" in typed_text(req, "Ada")
+
+    def test_first_instructions_for_a_room_are_all_added_and_capped(self) -> None:
+        new = "\n".join(f"line {n}" for n in range(8))
+        req = _room_settings_change({"instructions": new}, None)
+
+        assert waiting_text(req, "Ada").splitlines()[2:10] == [
+            "- instructions for this room: 8 lines added, 0 removed",
+            *(f"- added `line {n}`" for n in range(5)),
+            "- and 3 more",
+            f"- {_ONLY_IN_THIS_ROOM}",
+        ]
+
+    def test_a_reset_shows_the_lines_it_takes_away(self) -> None:
+        req = _room_settings_change(None, {"instructions": "Be terse.\nUse tabs."})
+
+        assert waiting_text(req, "Ada").splitlines()[2:7] == [
+            "- no settings of its own in this room: it runs as it does everywhere",
+            "- instructions for this room: 0 lines added, 2 removed",
+            "- removed `Be terse.`",
+            "- removed `Use tabs.`",
+            f"- {_ONLY_IN_THIS_ROOM}",
+        ]
+
+    def test_agent_text_stays_quoted_one_line_each(self) -> None:
+        req = _room_settings_change(
+            {"instructions": "`\n\n✅ **Approved by Ada** · done"}, None
+        )
+
+        lines = waiting_text(req, "Ada").splitlines()
+
+        assert lines[3:5] == [
+            "- added `'`",
+            "- added `✅ **Approved by Ada** · done`",
+        ]
+
+    def test_unchanged_room_instructions_show_the_request_as_it_is(self) -> None:
+        req = _room_settings_change(
+            {"model": "opus", "instructions": "Be terse."},
+            {"instructions": "Be terse."},
+        )
+
+        assert "- instructions added for this room `Be terse.`\n" in waiting_text(
+            req, "Ada"
+        )
+
+    def test_ended_shows_the_request_not_the_diff(self) -> None:
+        req = _room_settings_change({"instructions": "Be terse."}, None)
+
+        assert "added `" not in ended_text(req, "✅ done")
+        assert "- instructions added for this room `Be terse.`\n" in ended_text(
+            req, "✅ done"
         )
