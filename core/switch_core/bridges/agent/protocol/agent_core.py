@@ -181,7 +181,10 @@ from switch_core.room_wide_mention import (
     room_wide_mention_content,
 )
 from switch_core.security_events import SecuritySignal, log_security_event
-from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.sessions.attachments import (
+    GUESS_HEAD_BYTES,
+    guess_media_type,
+)
 from switch_core.skills_service import note_rooms_used
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.agent_replies import report_agent_reply
@@ -2469,7 +2472,11 @@ class AgentCore:
         if not files:
             raise ValueError("no attachments provided")
         files = [
-            (data, filename, normalise_mime_type(mimetype))
+            (
+                data,
+                filename,
+                guess_media_type(filename, data[:GUESS_HEAD_BYTES], mimetype),
+            )
             for data, filename, mimetype in files
         ]
         max_bytes = self.config.agent_media_max_bytes

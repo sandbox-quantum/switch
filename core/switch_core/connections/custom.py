@@ -103,6 +103,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.tenant_lookup import tenants_with_custom_connectors
 from switch_core.outbound import OutboundHostUnresolved, OutboundURLRefused
+from switch_core.sessions.attachments import sniffed_image
 from switch_core.tenant_context import current_tenant_id
 
 if TYPE_CHECKING:
@@ -184,21 +185,6 @@ def checked_address(url: str) -> str:
     if problem is not None:
         raise CustomConnectorError(problem)
     return url
-
-
-def sniffed_image(data: bytes) -> str | None:
-    """The raster image type `data` is, by its first bytes, or None."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    if data.startswith(b"\x00\x00\x01\x00"):
-        return "image/x-icon"
-    return None
 
 
 def icon_type(claimed: str) -> str:
