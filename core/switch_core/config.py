@@ -1245,7 +1245,9 @@ class SwitchConfig(BaseSettings):
     # Unset or empty, it serves no dashboard: a development run uses the Vite
     # dev server instead. Set to a directory with no build in it is a startup
     # error. With it set, links to the dashboard default to GATEWAY_PUBLIC_URL
-    # when FRONTEND_BASE_URL is unset (`dashboard_base_url`).
+    # when FRONTEND_BASE_URL is unset (`dashboard_base_url`), and the Origin
+    # check accepts the server's loopback addresses on `server_port`
+    # (`origin_check.allowed_origins`).
     gateway_ui_dir: Path | None = None
 
     @field_validator("gateway_ui_dir", mode="before")

@@ -20,7 +20,8 @@ which installs or changes a plug-in for the whole workspace and is held
 under the plug-in's name (`plugin_target`), not an agent's. It is posted in the room the
 asking agent is connected to, in the thread its turn there answers
 (`turn_thread`), tagging the owner by their account on the room's platform
-where they have one (`approver_in`), and kept in Postgres (`AgentRequests`) until the
+where they have one, or by name in a room on none that they are in
+(`approver_in`), and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
 answers in time is announced as expired by the lapse sweep
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import difflib
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -85,6 +87,7 @@ from switch_core.clients.agent_admin import (
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
 from switch_core.platform_access import administers_on_record
@@ -131,6 +134,10 @@ PLUGIN_VERSION_LIVE = "plugin_version_live"
 
 # How much of an agent's text the owner is shown in a request.
 _SHOWN_CHARS = 200
+
+# How many lines new instructions add or remove the owner is shown while
+# the change waits, before "and N more".
+_SHOWN_DIFF_LINES = 5
 
 _CHANGE_MINUTES = int(CHANGE_CONFIRM_SECONDS // 60)
 
@@ -671,9 +678,17 @@ _ADDRESSING_SHOWN = {
     "anyone": "anyone",
 }
 
-# The fields whose value before the change the owner is shown ("was: …"),
-# and that must still hold it for a lapsed request to be reopened.
-_BEFORE_FIELDS = ("auto_approve", "auto_mode", "directory", "machine", "provider")
+# The fields whose value before the change the owner is shown ("was: …", or
+# for instructions the lines the change adds and removes), and that must
+# still hold it for a lapsed request to be reopened.
+_BEFORE_FIELDS = (
+    "auto_approve",
+    "auto_mode",
+    "directory",
+    "machine",
+    "provider",
+    "instructions",
+)
 
 
 def _change_pairs(
@@ -784,6 +799,57 @@ def _was(field: str, value: Any) -> str:
     raise ValueError(f"No earlier value is shown for {field!r}")
 
 
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _instructions_diff(was: str, new: str) -> tuple[str, ...]:
+    """What instructions `new` change in `was`, as the owner is shown it while
+    the change waits: how many lines are added and removed, then the first
+    `_SHOWN_DIFF_LINES` of them, each quoted as `_shown` quotes all agent
+    text, and how many more there are. Blank lines and spacing are not
+    counted as changes: a quoted line shows neither."""
+    before = [" ".join(line.split()) for line in was.splitlines() if line.strip()]
+    after = [" ".join(line.split()) for line in new.splitlines() if line.strip()]
+    changed: list[str] = []
+    added = removed = 0
+    matcher = difflib.SequenceMatcher(a=before, b=after, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("replace", "delete"):
+            removed += i2 - i1
+            changed.extend(f"removed {_shown(line)}" for line in before[i1:i2])
+        if tag in ("replace", "insert"):
+            added += j2 - j1
+            changed.extend(f"added {_shown(line)}" for line in after[j1:j2])
+    if not changed:
+        return ("instructions: no line changes, only blank lines or spacing",)
+    more = len(changed) - _SHOWN_DIFF_LINES
+    return (
+        f"instructions: {_plural(added, 'line')} added, {removed} removed",
+        *changed[:_SHOWN_DIFF_LINES],
+        *((f"and {more} more",) if more > 0 else ()),
+    )
+
+
+async def with_instructions_now(
+    protocol: AgentCore,
+    agent_id: str,
+    changes: ManagedAgentChanges | None,
+    managed: Mapping[str, Any] | None,
+) -> Mapping[str, Any] | None:
+    """`managed` (the agent as `AgentManagementPort.managed_agent` shows it)
+    with its instructions now, where `changes` replaces them, for
+    `capture_before`: the agent as agents are shown it leaves them out."""
+    if managed is None or changes is None or changes.instructions is None:
+        return managed
+    async with protocol.session_factory() as session:
+        row = await AgentDefinitionStore().get_for_agent(
+            session, require_tenant_id(), agent_id
+        )
+    now = row.definition.get("instructions") if row is not None else None
+    return {**managed, "instructions": now or ""}
+
+
 def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
     """The request's lines with what each change replaces, where it says."""
     if not request.before:
@@ -799,12 +865,18 @@ def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
         if action.get("changes") is not None
         else None
     )
-    return tuple(
-        f"{line} (was: {_was(field, request.before[field])})"
-        if field in request.before
-        else line
-        for field, line in _change_pairs(changes, action.get("addressing"))
-    )
+    lines: list[str] = []
+    for field, line in _change_pairs(changes, action.get("addressing")):
+        if field not in request.before:
+            lines.append(line)
+        elif field == "instructions":
+            assert changes is not None and changes.instructions is not None
+            lines.extend(
+                _instructions_diff(request.before[field] or "", changes.instructions)
+            )
+        else:
+            lines.append(f"{line} (was: {_was(field, request.before[field])})")
+    return tuple(lines)
 
 
 def _heading(request: ChangeRequest, *, past: bool) -> str:
@@ -1093,7 +1165,12 @@ async def hold_change(
             ),
             fields=fields,
             summary=tuple(line for _field, line in _change_pairs(changes, addressing)),
-            before=capture_before(changes, managed_now, addressing, policy_now),
+            before=capture_before(
+                changes,
+                await with_instructions_now(protocol, agent_id, changes, managed_now),
+                addressing,
+                policy_now,
+            ),
             apply=apply,
             action={
                 "kind": "agent_change",
@@ -1743,7 +1820,11 @@ async def _hold(
     waiting = _requests(protocol)
     async with protocol.session_factory() as session:
         approver = await approver_in(
-            session, request.owner_id, request.owner_name, asked.bridge_id
+            session,
+            request.owner_id,
+            request.owner_name,
+            asked.bridge_id,
+            room_id=room_id,
         )
     request = replace(
         request,
@@ -1751,6 +1832,7 @@ async def _hold(
         thread_root_id=asked.thread_root_id,
     )
     held = await waiting.hold_change_async(room_id, request)
+    body = typed_text(request, approver.tagged)
     extra: dict[str, object] = {
         UI_CONTENT_KEY: notice_card(request.nonce),
         AGENT_CHANGE_KEY: {
@@ -1761,7 +1843,7 @@ async def _hold(
             "text": waiting_text(request, approver.tagged),
             "expires_at": int(held.expires_at.timestamp()),
         },
-        **approver.content(),
+        **approver.content(body),
     }
     if held.replaced is not None:
         extra |= (
@@ -1783,7 +1865,7 @@ async def _hold(
         posted = (
             await admin.send_admin(
                 asked.transport_room_id,
-                typed_text(request, approver.tagged),
+                body,
                 message_type=AdminMessageType.AGENT_LIFECYCLE,
                 thread_root_id=asked.thread_root_id,
                 extra_content=extra,
@@ -1961,7 +2043,10 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
         if managed is None:
             return f"{_code(request.agent_name)} is no longer a managed agent"
     now = capture_before(
-        changes, managed, action.get("addressing"), target.addressing_policy
+        changes,
+        await with_instructions_now(protocol, target.id, changes, managed),
+        action.get("addressing"),
+        target.addressing_policy,
     )
     if now != request.before:
         return (

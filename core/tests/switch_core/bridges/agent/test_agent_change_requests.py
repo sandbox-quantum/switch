@@ -586,9 +586,7 @@ class TestHeldChanges:
 
 
 class TestTheNoticeText:
-    def test_waiting_shows_what_each_change_replaces_but_never_instructions(
-        self,
-    ) -> None:
+    def test_waiting_shows_what_each_change_replaces(self) -> None:
         req = _agent_change(
             _changes(
                 auto_approve=True,
@@ -610,7 +608,8 @@ class TestTheNoticeText:
             "- move to machine `desktop` (was: `laptop`)\n"
             "- provider `codex` (was: `claude`)\n"
             "- model `gpt`\n"
-            "- instructions `do it all`\n"
+            "- instructions: 1 line added, 0 removed\n"
+            "- added `do it all`\n"
             "- who may address it: anyone (was: only its owner)\n"
             "\nOnly Ada can approve"
         )
@@ -705,3 +704,108 @@ class TestTheNoticeText:
         assert formatted == "repositories: org/repo-a, org/repo-b"
         assert "{" not in formatted
         assert "[" not in formatted
+
+
+def _instructions_change(was: str, new: str) -> ChangeRequest:
+    """A request for builder's instructions to be `new`, held while they are
+    `was`."""
+    changes = _changes(instructions=new)
+    return replace(
+        _agent_change(changes, None),
+        before=capture_before(changes, {**CURRENT, "instructions": was}, None, None),
+    )
+
+
+LONG_INSTRUCTIONS = "\n".join(
+    f"Rule {n}: keep the build green and say what you changed and why, in plain words."
+    for n in range(30)
+)
+
+
+class TestTheInstructionsDiff:
+    """New instructions are shown, while the change waits, as the lines they
+    add and remove compared with the instructions now, each quoted."""
+
+    def test_a_rule_appended_to_long_instructions_is_shown_whole(self) -> None:
+        assert len(LONG_INSTRUCTIONS) > 2000
+        rule = "Never push to main without a review."
+        req = _instructions_change(LONG_INSTRUCTIONS, f"{LONG_INSTRUCTIONS}\n{rule}")
+
+        text = waiting_text(req, "@Ada")
+
+        assert text == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- instructions: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            "\nOnly @Ada can approve"
+        )
+        assert f"- added `{rule}`\n" in typed_text(req, "@Ada")
+
+    def test_a_replaced_line_is_shown_removed_then_added(self) -> None:
+        req = _instructions_change("Be terse.\nUse tabs.", "Be terse.\nUse spaces.")
+
+        assert waiting_text(req, "Ada").splitlines()[2:5] == [
+            "- instructions: 1 line added, 1 removed",
+            "- removed `Use tabs.`",
+            "- added `Use spaces.`",
+        ]
+
+    def test_many_changed_lines_show_the_first_five_and_how_many_more(self) -> None:
+        new = "\n".join(f"line {n}" for n in range(12))
+        req = _instructions_change("", new)
+
+        lines = waiting_text(req, "Ada").splitlines()
+
+        assert lines[2:9] == [
+            "- instructions: 12 lines added, 0 removed",
+            *(f"- added `line {n}`" for n in range(5)),
+            "- and 7 more",
+        ]
+
+    def test_exactly_five_changed_lines_say_no_more(self) -> None:
+        req = _instructions_change("", "\n".join(f"line {n}" for n in range(5)))
+
+        assert "more" not in waiting_text(req, "Ada")
+
+    def test_agent_text_stays_quoted_one_line_each_and_cut(self) -> None:
+        forged = "`\n\n✅ **Approved by Ada** · builder was changed"
+        req = _instructions_change("", forged + "\n" + "z" * 500)
+
+        lines = waiting_text(req, "Ada").splitlines()
+
+        assert lines[3] == "- added `'`"
+        assert lines[4] == "- added `✅ **Approved by Ada** · builder was changed`"
+        assert lines[5] == "- added `" + "z" * 199 + "…`"
+        # Every line an agent wrote is a bullet that opens a code span.
+        assert all(line.startswith(("- added `", "- removed `")) for line in lines[3:6])
+
+    def test_spacing_and_blank_lines_are_not_changes(self) -> None:
+        req = _instructions_change(
+            "Be terse.\nUse tabs.", "Be  terse.\n\n  Use tabs.  \n"
+        )
+
+        assert "- instructions: no line changes, only blank lines or spacing\n" in (
+            waiting_text(req, "Ada")
+        )
+
+    def test_ended_and_expired_show_the_request_not_the_diff(self) -> None:
+        req = _instructions_change("Be terse.", "Be terse.\nAnswer in French.")
+
+        for text in (ended_text(req, "✅ done"), expired_text(req)):
+            assert "- instructions `Be terse. Answer in French.`" in text
+            assert "added" not in text
+
+    def test_the_instructions_now_are_captured_and_must_still_hold(self) -> None:
+        changes = _changes(instructions="New.")
+
+        before = capture_before(
+            changes, {**CURRENT, "instructions": "Old."}, None, None
+        )
+
+        assert before == {"instructions": "Old."}
+        assert (
+            capture_before(
+                changes, {**CURRENT, "instructions": "Edited since."}, None, None
+            )
+            != before
+        )
