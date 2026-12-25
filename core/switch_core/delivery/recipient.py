@@ -25,7 +25,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 from urllib.parse import quote
 
 from sqlalchemy import select
@@ -50,6 +50,10 @@ from switch_core.bridges.agent.protocol.message_events import (
 from switch_core.bridges.agent.protocol.presence import (
     agents_present_in,
     rooms_occupied,
+)
+from switch_core.bridges.agent.protocol.statuses import (
+    agent_status_entry,
+    host_failure_reason,
 )
 from switch_core.bridges.agent.protocol.types import (
     AgentEvent,
@@ -431,33 +435,6 @@ def _stopped_owner_message(owner_handle: str | None, asker_handle: str) -> str:
 
 def _owner_ref(owner_handle: str | None) -> str:
     return f"my owner (@{owner_handle})" if owner_handle else "my owner"
-
-
-# The process state a controller reports for an agent host it gave up on: down,
-# with the failure recorded, until a restart. Not "crashed", which is a host
-# found not running with no failure recorded, that the controller starts again
-# by itself (agent-controller status.ts). Core does not import management
-# (test_import_boundary.py), so this is not management's FAILED_PROCESS_STATES.
-_HOST_DOWN_STATES = frozenset({"failed"})
-
-
-def _host_failure_reason(entry: dict[str, Any] | None) -> str | None:
-    """The `reason` of an agent's status entry when it reports its agent host
-    failed; None for any other process state (crashed included), or no entry."""
-    if entry is None or entry.get("process") not in _HOST_DOWN_STATES:
-        return None
-    return str(entry.get("reason") or "internal")
-
-
-def _agent_entry(
-    controller: AgentController | None, agent_id: str
-) -> dict[str, Any] | None:
-    """The agent's entry in its controller's last stored status report."""
-    agents = (controller.status or {}).get("agents") if controller is not None else None
-    for entry in agents if isinstance(agents, list) else []:
-        if isinstance(entry, dict) and entry.get("agent_id") == agent_id:
-            return entry
-    return None
 
 
 def _agent_page_link(agent_id: str) -> str:
@@ -1948,7 +1925,10 @@ class AgentRecipient:
                 tenant_session(self.session_factory, self.tenant_id) as session,
             ):
                 controller = await session.get(AgentController, controller_id)
-                entry = _agent_entry(controller, self.agent.id)
+                entry = agent_status_entry(
+                    controller.status if controller is not None else None,
+                    self.agent.id,
+                )
         except Exception:
             logger.warning(
                 "Could not read the status of agent %s from controller %s",
@@ -1957,7 +1937,7 @@ class AgentRecipient:
                 exc_info=True,
             )
             return None
-        return _host_failure_reason(entry)
+        return host_failure_reason(entry)
 
     async def _wake_cloud_machine(self, controller_id: str) -> CloudMachineState | None:
         """Starts the Switch Cloud machine running `controller_id` if it is
