@@ -465,10 +465,16 @@ def room_settings_lines(settings: Mapping[str, Any] | None) -> tuple[str, ...]:
     if settings.get("advanced_config"):
         lines.append(_advanced_line(settings["advanced_config"]))
     if settings.get("instructions"):
-        lines.append(
-            f"instructions added for this room {_shown(settings['instructions'])}"
-        )
+        lines.append(_room_instructions_line(settings["instructions"]))
     return tuple(lines)
+
+
+def _room_instructions_line(instructions: str) -> str:
+    return f"instructions added for this room {_shown(instructions)}"
+
+
+# The last line of a request for an agent's settings in one room.
+_ONLY_IN_THIS_ROOM = "only in this room; its settings everywhere else stay as they are"
 
 
 async def add_addressing_rule(
@@ -803,12 +809,13 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def _instructions_diff(was: str, new: str) -> tuple[str, ...]:
+def _instructions_diff(was: str, new: str, what: str) -> tuple[str, ...]:
     """What instructions `new` change in `was`, as the owner is shown it while
     the change waits: how many lines are added and removed, then the first
     `_SHOWN_DIFF_LINES` of them, each quoted as `_shown` quotes all agent
-    text, and how many more there are. Blank lines and spacing are not
-    counted as changes: a quoted line shows neither."""
+    text, and how many more there are. `what` names the instructions
+    ("instructions", or the ones for one room). Blank lines and spacing are
+    not counted as changes: a quoted line shows neither."""
     before = [" ".join(line.split()) for line in was.splitlines() if line.strip()]
     after = [" ".join(line.split()) for line in new.splitlines() if line.strip()]
     changed: list[str] = []
@@ -822,10 +829,10 @@ def _instructions_diff(was: str, new: str) -> tuple[str, ...]:
             added += j2 - j1
             changed.extend(f"added {_shown(line)}" for line in after[j1:j2])
     if not changed:
-        return ("instructions: no line changes, only blank lines or spacing",)
+        return (f"{what}: no line changes, only blank lines or spacing",)
     more = len(changed) - _SHOWN_DIFF_LINES
     return (
-        f"instructions: {_plural(added, 'line')} added, {removed} removed",
+        f"{what}: {_plural(added, 'line')} added, {removed} removed",
         *changed[:_SHOWN_DIFF_LINES],
         *((f"and {more} more",) if more > 0 else ()),
     )
@@ -850,11 +857,36 @@ async def with_instructions_now(
     return {**managed, "instructions": now or ""}
 
 
+def _room_settings_waiting_lines(
+    request: ChangeRequest, action: Mapping[str, Any]
+) -> tuple[str, ...]:
+    """A request for an agent's settings in one room, with its instructions
+    there shown as the lines they add and remove compared with the ones the
+    agent has in that room now (`was`), where they change."""
+    settings, was = action.get("settings"), action.get("was")
+    new = (settings or {}).get("instructions") or ""
+    old = (was or {}).get("instructions") or ""
+    if new == old:
+        return request.summary
+    kept = [
+        line
+        for line in room_settings_lines(settings)
+        if not new or line != _room_instructions_line(new)
+    ]
+    return (
+        *kept,
+        *_instructions_diff(old, new, "instructions for this room"),
+        _ONLY_IN_THIS_ROOM,
+    )
+
+
 def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
     """The request's lines with what each change replaces, where it says."""
+    action = request.action
+    if action is not None and action.get("kind") == "room_settings":
+        return _room_settings_waiting_lines(request, action)
     if not request.before:
         return request.summary
-    action = request.action
     if action is None or action.get("kind") != "agent_change":
         raise RuntimeError(
             f"The change to {request.agent_name} records earlier values but "
@@ -872,7 +904,9 @@ def _waiting_lines(request: ChangeRequest) -> tuple[str, ...]:
         elif field == "instructions":
             assert changes is not None and changes.instructions is not None
             lines.extend(
-                _instructions_diff(request.before[field] or "", changes.instructions)
+                _instructions_diff(
+                    request.before[field] or "", changes.instructions, "instructions"
+                )
             )
         else:
             lines.append(f"{line} (was: {_was(field, request.before[field])})")
@@ -1565,7 +1599,7 @@ async def hold_room_settings(
             fields=("room_settings",),
             summary=(
                 *room_settings_lines(settings),
-                "only in this room; its settings everywhere else stay as they are",
+                _ONLY_IN_THIS_ROOM,
             ),
             before={},
             apply=None,
