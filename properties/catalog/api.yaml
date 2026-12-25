@@ -19,7 +19,9 @@ properties:
       `switch_auth` cookie (including across repeated `Cookie` headers), and
       every sign-in request even without a cookie, is refused with 403 or close
       code 4403 unless its `Origin` or `Referer` normalises to a configured
-      server origin or it carries no `Origin`, `Referer`, or `Sec-Fetch-Site`.
+      server origin (which, when the server serves the dashboard itself,
+      includes its loopback addresses on its own port, and never the `Host`
+      header) or it carries no `Origin`, `Referer`, or `Sec-Fetch-Site`.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -30,4 +32,5 @@ properties:
       `check_extra_origin`). Checked by `test_origin_check.py` over generated
       methods, repeated `Cookie` headers, `Authorization` headers, `Origin` /
       `Referer` spoofs (subdomain, port, scheme, `null`), `Sec-Fetch-Site`, and
-      sign-in paths with or without a mount prefix.
+      sign-in paths with or without a mount prefix, and over generated ports
+      and loopback spellings with and without `gateway_ui_dir`.
