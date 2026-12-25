@@ -148,6 +148,18 @@ describe('ChatTimelineView mentions', () => {
   it('shows the agent when the message names no person', () => {
     expect(render([], ['a3'])).toContain('data-mention="agent"');
   });
+
+  it('draws a person so they stand out from the message bubble they sit in', () => {
+    const html = render(['u2'], []);
+    const fill = (classes: string) => classes.split(' ').filter((c) => c.startsWith('bg-'));
+    const badge = /<mark data-mention="person" class="([^"]*)"/.exec(html)?.[1] ?? '';
+    const bubble =
+      /class="([^"]*rounded-2xl[^"]*)"><mark data-mention="person"/.exec(html)?.[1] ?? '';
+
+    expect(fill(bubble)).toEqual(['bg-background-1']);
+    expect(fill(badge)).toEqual(['bg-background']);
+    expect(badge.split(' ')).toEqual(expect.arrayContaining(['ring-1', 'ring-border']));
+  });
 });
 
 describe('ChatTimelineView mentions of people no longer in the chat', () => {
