@@ -268,6 +268,87 @@ describe('CodexAdapter', () => {
     }
   });
 
+  async function startOn(config: string, model?: { id: string; options: Record<string, never> }) {
+    const home = await mkdtemp(join(tmpdir(), 'codex-home-'));
+    await writeFile(join(home, 'config.toml'), config);
+    const adapter = createCodexAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    try {
+      await adapter.startSession({
+        sessionId: 'custom',
+        cwd: '/work',
+        runtimeMode: 'full-access',
+        env: { PATH: '/usr/bin', CODEX_HOME: home },
+        mcpServers: {},
+        connectorMcpServers: [],
+        ...(model ? { model } : {}),
+      });
+      const server = servers.at(-1)!;
+      return {
+        opened: server.received.find((message) => message.method === 'thread/start'),
+        listed: server.received.some((message) => message.method === 'model/list'),
+        warnings: eventsOf(events, 'runtime.warning').map((event) => event.message),
+      };
+    } finally {
+      await adapter.stopAll();
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+
+  // A Codex agent behind LiteLLM was told on every session that its sign-in
+  // could not use its model, and was run on OpenAI's default instead.
+  it.each([
+    [
+      'a custom model provider',
+      'model_provider = "litellm"\nmodel = "gemini-2.5-pro"\n\n' +
+        '[model_providers.litellm]\nname = "LiteLLM"\nbase_url = "http://127.0.0.1:4000/v1"\n',
+    ],
+    [
+      'a custom provider its profile selects',
+      'model = "gpt-6-astra"\nprofile = "local"\n\n' +
+        '[profiles.local]\nmodel_provider = "ollama"\nmodel = "gemini-2.5-pro"\n',
+    ],
+    [
+      'OpenAI with its base URL overridden',
+      'model = "gemini-2.5-pro"\nopenai_base_url = "https://llm.example.test/v1"\n',
+    ],
+  ])('runs the configured model on %s, without checking it or saying so', async (_, config) => {
+    offered = [{ model: 'gpt-6-astra', isDefault: true }];
+    const { opened, listed, warnings } = await startOn(config);
+    expect(opened?.params).not.toHaveProperty('model');
+    expect(listed).toBe(false);
+    expect(warnings).toEqual([]);
+  });
+
+  it('runs the model chosen for an agent on a custom provider, without checking it', async () => {
+    offered = [{ model: 'gpt-6-astra', isDefault: true }];
+    const { opened, listed, warnings } = await startOn(
+      'model_provider = "litellm"\nmodel = "gemini-2.5-pro"\n',
+      { id: 'claude-sonnet-5', options: {} }
+    );
+    expect(opened?.params).toMatchObject({ model: 'claude-sonnet-5' });
+    expect(listed).toBe(false);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    ['names OpenAI as its provider', 'model_provider = "openai"\nmodel = "gemini-2.5-pro"\n'],
+    [
+      'selects a profile on OpenAI over a custom provider',
+      'model_provider = "litellm"\nprofile = "plain"\nmodel = "gemini-2.5-pro"\n\n' +
+        '[profiles.plain]\nmodel_provider = "openai"\n',
+    ],
+  ])(
+    'still replaces a model the sign-in cannot use when the configuration %s',
+    async (_, config) => {
+      offered = [{ model: 'gpt-6-astra', isDefault: true }];
+      const { opened, warnings } = await startOn(config);
+      expect(opened?.params).toMatchObject({ model: 'gpt-6-astra' });
+      expect(warnings).toEqual([expect.stringContaining('cannot use gemini-2.5-pro')]);
+    }
+  );
+
   // A model chosen for the agent that its ChatGPT plan doesn't cover failed
   // every turn, while sign-in said all was well.
   it('runs the sign-in’s default in place of a chosen model it cannot use, saying so, on every turn', async () => {
