@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { expect, it, vi } from 'vitest';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { ownerJudge } from './owner-judge';
 import { fenceDeadOwner, killProcessTree } from './process-fence';
 
 function terminateGroup(pid: number): void {
@@ -187,5 +191,91 @@ it.skipIf(process.platform === 'win32')(
       terminateGroup(parentPid);
       if (childPid > 1) terminateGroup(childPid);
     }
+  }
+);
+
+describe.skipIf(process.platform === 'win32')(
+  'the judged fence a Linux host uses outside a box',
+  () => {
+    async function lockFor(pid: number, written?: Date): Promise<{ dir: string; lock: string }> {
+      const dir = await mkdtemp(join(tmpdir(), 'judged-fence-'));
+      const lock = join(dir, 'shared-owner.lock');
+      await writeFile(lock, JSON.stringify({ pid, group: pid, token: 't' }));
+      if (written) await utimes(lock, written, written);
+      return { dir, lock };
+    }
+
+    it('is not used on macOS or Windows, which keep the plain fence', async () => {
+      await expect(ownerJudge('darwin')).resolves.toBeNull();
+      await expect(ownerJudge('win32')).resolves.toBeNull();
+    });
+
+    it('fences nothing for a lock whose id another process holds now: that process and its group live on', async () => {
+      // After a restart the lock's id is the parent's (or anyone's): the plain
+      // fence would refuse for ever, or kill the group of whoever has it now.
+      const judge = (await ownerJudge('linux'))!;
+      const kill = vi.spyOn(process, 'kill');
+      const { dir, lock } = await lockFor(
+        process.ppid,
+        new Date(Date.now() - 4 * 24 * 3600 * 1000)
+      );
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        await expect(fenceDeadOwner(process.ppid, process.ppid, null)).rejects.toThrow(
+          'still alive'
+        );
+        kill.mockClear();
+        await expect(
+          judge.fenceDeadOwner(process.ppid, process.ppid, null, lock)
+        ).resolves.toBeUndefined();
+        expect(kill.mock.calls.filter(([, signal]) => signal === 'SIGKILL')).toEqual([]);
+        expect(() => process.kill(process.ppid, 0)).not.toThrow();
+      } finally {
+        kill.mockRestore();
+        info.mockRestore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('still refuses for a current lock whose owner is alive', async () => {
+      const judge = (await ownerJudge('linux'))!;
+      const { dir, lock } = await lockFor(process.ppid);
+      try {
+        await expect(judge.fenceDeadOwner(process.ppid, process.ppid, null, lock)).rejects.toThrow(
+          'FENCING_REQUIRED: the shared host owner is still alive.'
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('still fences the group of an owner that died in this machine’s life', async () => {
+      const owner = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+         console.log(child.pid);
+         setInterval(() => {}, 1000);`,
+        ],
+        { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      const pid = owner.pid!;
+      const { dir, lock } = await lockFor(pid);
+      let fenced = false;
+      try {
+        await once(owner.stdout!, 'data');
+        const judge = (await ownerJudge('linux'))!;
+        const exited = once(owner, 'exit');
+        owner.kill('SIGKILL');
+        await exited;
+        await judge.fenceDeadOwner(pid, pid, null, lock);
+        fenced = true;
+        expect(() => process.kill(-pid, 0)).toThrow();
+      } finally {
+        if (!fenced) terminateGroup(pid);
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
   }
 );

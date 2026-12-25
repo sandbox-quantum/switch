@@ -101,16 +101,27 @@ async def test_a_connected_agent_whose_host_is_running_gets_no_notice() -> None:
 
 @pytest.mark.usefixtures("box_cluster_off")
 @pytest.mark.asyncio
-async def test_without_a_box_cluster_a_host_failure_is_not_read_and_nothing_is_said() -> (
-    None
-):
-    """A server with no box cluster, as production is today: the message goes
-    to the connected agent as before, whatever its controller reports."""
+async def test_without_a_box_cluster_a_host_failure_still_tells_the_room() -> None:
+    """A server with no box cluster, whose agents run on controllers people
+    installed themselves: a host that gave up is told to the room all the
+    same, or the message reaches nobody and nobody hears why."""
     send_message = _Recorder()
     fake, reads = _connected_managed_agent(send_message)
     await _deliver(fake, _event(thread_id=None))
 
-    assert reads == []
+    assert reads == ["controller-1"]
+    assert len(send_message.calls) == 1
+    assert send_message.calls[0]["body"] == f"@louisa {GAVE_UP}"
+
+
+@pytest.mark.usefixtures("box_cluster_off")
+@pytest.mark.asyncio
+async def test_without_a_box_cluster_a_running_host_gets_no_notice() -> None:
+    send_message = _Recorder()
+    fake, reads = _connected_managed_agent(send_message, failure=None)
+    await _deliver(fake, _event(thread_id=None))
+
+    assert reads == ["controller-1"]
     assert send_message.calls == []
 
 

@@ -2,7 +2,17 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as runtime from '@sandboxaq/switch-agent-runtime';
@@ -27,6 +37,7 @@ import {
 import type { AgentStreamDeps } from './agent-host';
 import type { Handoff } from './handoff';
 import { ensureSharedProcess, type Supervision } from './launch';
+import type * as ownerJudgeModule from './owner-judge';
 import { replaceFile } from './replace-file';
 import { roomInboxHolds } from './room-inbox';
 import { RoomWaitList } from './room-wait';
@@ -68,6 +79,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return (actual.readFile as (...args: unknown[]) => unknown)(path, ...rest);
     }) as typeof actual.readFile,
   };
+});
+/**
+ * Whether saved ids are judged as on Linux outside a box (`ownerJudge`). Off,
+ * they are not, as on macOS, whatever this runs on.
+ */
+const judging = vi.hoisted(() => ({ on: false }));
+vi.mock('./owner-judge', async (importOriginal) => {
+  const actual = await importOriginal<typeof ownerJudgeModule>();
+  return { ...actual, ownerJudge: () => actual.ownerJudge(judging.on ? 'linux' : 'darwin') };
 });
 vi.mock('./launch', () => ({
   sharedSessionRoot: (id: string) => join(paths.root, id),
@@ -3985,4 +4005,132 @@ it('restarts a session displaced from its room and placed in another with that r
     abort.abort();
     await run;
   }
+});
+
+describe.skipIf(process.platform === 'win32')('the owner lock on Linux outside a box', () => {
+  afterEach(() => {
+    judging.on = false;
+  });
+
+  /** Runs a watcher on `root` until its lock no longer holds `left`, then stops it. */
+  async function takesOver(root: string, config: ReturnType<typeof watchable>, left: string) {
+    const lock = join(root, 'shared-owner.lock');
+    const { supervision } = sessionHosts();
+    const stop = new AbortController();
+    const running = runAgentHost(
+      root,
+      config,
+      stop.signal,
+      supervision,
+      new WatcherControl(),
+      openSwitchStream
+    );
+    try {
+      await eventually(async () => {
+        const text = await readFile(lock, 'utf8').catch(() => '');
+        return text !== '' && !text.includes(left);
+      });
+    } finally {
+      stop.abort();
+      await running;
+    }
+  }
+
+  async function refused(root: string, config: ReturnType<typeof watchable>) {
+    const { supervision } = sessionHosts();
+    await expect(
+      runAgentHost(
+        root,
+        config,
+        new AbortController().signal,
+        supervision,
+        new WatcherControl(),
+        openSwitchStream
+      )
+    ).rejects.toThrow('The shared SDK watcher is already running.');
+  }
+
+  it('takes a lock naming this process with a token it never wrote', async () => {
+    // A container restart gives the controller the same low id again, so the
+    // earlier one's lock names this very process.
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-own-id-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    await writeFile(
+      join(root, 'shared-owner.lock'),
+      JSON.stringify({ pid: process.pid, token: 'an-earlier-process' })
+    );
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await takesOver(root, config, 'an-earlier-process');
+  });
+
+  it('takes a lock older than the process now holding its id, and leaves that process alone', async () => {
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-reused-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const lock = join(root, 'shared-owner.lock');
+    await writeFile(lock, JSON.stringify({ pid: process.ppid, token: 'left-four-days-ago' }));
+    const fourDaysAgo = new Date(Date.now() - 4 * 24 * 3600 * 1000);
+    await utimes(lock, fourDaysAgo, fourDaysAgo);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    await takesOver(root, config, 'left-four-days-ago');
+    expect(() => process.kill(process.ppid, 0)).not.toThrow();
+  });
+
+  it('still refuses a current lock held by another live process', async () => {
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-live-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    await writeFile(
+      join(root, 'shared-owner.lock'),
+      JSON.stringify({ pid: process.ppid, token: 'the-parent-holds-it' })
+    );
+    await refused(root, config);
+  });
+
+  it('still refuses a second watcher in this process while the first runs', async () => {
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-same-process-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const lock = join(root, 'shared-owner.lock');
+    const { supervision } = sessionHosts();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = new AbortController();
+    const running = runAgentHost(
+      root,
+      config,
+      first.signal,
+      supervision,
+      new WatcherControl(),
+      openSwitchStream
+    );
+    try {
+      await eventually(async () => (await readFile(lock, 'utf8').catch(() => '')) !== '');
+      await refused(root, config);
+    } finally {
+      first.abort();
+      await running;
+    }
+  });
+
+  it('without the judge, as on macOS, an old lock naming a live process still refuses', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-unjudged-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const lock = join(root, 'shared-owner.lock');
+    await writeFile(lock, JSON.stringify({ pid: process.ppid, token: 'left-four-days-ago' }));
+    const fourDaysAgo = new Date(Date.now() - 4 * 24 * 3600 * 1000);
+    await utimes(lock, fourDaysAgo, fourDaysAgo);
+    await refused(root, config);
+  });
 });

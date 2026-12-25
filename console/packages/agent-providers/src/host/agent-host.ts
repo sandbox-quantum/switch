@@ -35,6 +35,7 @@ import {
   sharedSessionsBase,
   type Supervision,
 } from './launch';
+import { ownerJudge } from './owner-judge';
 import { releaseOwner, replaceOwner, withOwnershipLockOutlasting } from './ownership-lock';
 import { SessionPlacements } from './placements';
 import { tokenForms } from './redaction';
@@ -1167,12 +1168,20 @@ export async function runAgentHost(
   };
   const ownerPath = join(root, 'shared-owner.lock');
   const owner = { pid: process.pid, token: randomUUID() };
+  // A box's judge, or outside a box the same one on Linux (`ownerJudge`):
+  // null on macOS and Windows, which keep the plain liveness check.
+  const plainJudge = bx ? null : await ownerJudge();
+  const recordedOwnerAlive = bx
+    ? bx.recordedOwnerAlive
+    : plainJudge
+      ? async (path: string, pid: number) => (await plainJudge.judge(path, pid)).kind !== 'stale'
+      : null;
   // Outlasting: a Console restarting starts this while the one it replaces
   // may still be shutting down, holding the lock.
   const owned = await withOwnershipLockOutlasting(
     root,
     async () => {
-      if (!bx) {
+      if (!recordedOwnerAlive) {
         let text: string | null = null;
         try {
           text = await readFile(ownerPath, 'utf8');
@@ -1195,7 +1204,7 @@ export async function runAgentHost(
         const leftByEarlierProcess = pid === process.pid && (held === undefined || held !== token);
         // Judged first, so a stale lock is seen (and logged) as such, then the
         // same-id check. Either way an earlier owner's lock is taken over.
-        const mayBeAlive = await bx!.recordedOwnerAlive(ownerPath, pid);
+        const mayBeAlive = await recordedOwnerAlive(ownerPath, pid);
         if (mayBeAlive && !leftByEarlierProcess)
           throw new Error('The shared SDK watcher is already running.');
       } catch (error) {
