@@ -791,7 +791,7 @@ def box_files(box: BoxEgress) -> dict[str, str]:
     ai = set(PARTS["ai-providers"])
     shared = f'"{SQUID_BOXES_DIR}/{AI_PROVIDERS_LIST}"'
     if ghe:
-        conf.append(f"acl l_{i}_ghe dstdom_regex -n -i {GHE_COPILOT_HOST_RE}")
+        conf.append(f"acl l_{i}_ghe dstdom_regex -i {GHE_COPILOT_HOST_RE}")
     if box.open_web and box.fixed_hosts is None:
         if box.split:
             # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).

@@ -319,6 +319,7 @@ async def add_organization_member_to_workspace(
     through an invitation; for someone already in the workspace; for an
     archived workspace; and for making the registration service account an
     admin. Recorded in the workspace's audit log and the organization's."""
+    role = validated_member_role(req.role)
     acting = await acting_org_admin(session, user_store, organization_store, user)
     refuse_if_linked(organization_directory, acting.organization)
     organization_id = acting.access.organization_id
@@ -340,20 +341,20 @@ async def add_organization_member_to_workspace(
         person = await user_store.get(bound, req.user_id)
         assert person is not None
         refusal = admin_refusal(person)
-        if req.role == "admin" and refusal is not None:
+        if role == "admin" and refusal is not None:
             raise HTTPException(status_code=409, detail=refusal)
         await user_store.add_membership(
             bound,
             tenant_id=workspace_id,
             user_id=req.user_id,
-            role=req.role,
+            role=role,
             organization_role="member",
         )
         report_workspace_join(
             bound,
             current_telemetry(),
             via="admin_added",
-            role=req.role,
+            role=role,
             person=req.user_id,
         )
         await record_audit_event(
@@ -363,7 +364,7 @@ async def add_organization_member_to_workspace(
             action=AuditAction.MEMBER_ADDED_BY_ORGANIZATION,
             target_type="user",
             target_id=req.user_id,
-            details={"role": req.role},
+            details={"role": role},
         )
         await record_organization_audit_event(
             bound,
@@ -375,14 +376,14 @@ async def add_organization_member_to_workspace(
             details={
                 "workspace": workspace_id,
                 "workspace_name": tenant.name,
-                "role": req.role,
+                "role": role,
                 **acting.made_from,
             },
         )
         added = OrganizationMemberWorkspace(
             id=tenant.id,
             name=tenant.name,
-            role=req.role,
+            role=role,
             archived=False,
             remove_blocked_reason=removal_refusal(person, tenant.id),
         )

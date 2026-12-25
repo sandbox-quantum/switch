@@ -639,18 +639,20 @@ class SkillsMachine(RuleBasedStateMachine):
 
     @initialize(target=made, files_kept_in=st.sampled_from(FILES_KEPT_IN))
     def some_skills_to_start_with(self, files_kept_in: str) -> Any:
-        """Alice's `notes` in the first workspace, worn by her first agent;
-        Bob's `notes` beside it; and Alice's `plans` in the second. Coverage
-        measures what the search reaches, not this, apart from where the run
-        keeps its files."""
+        """Alice's `notes` in the first workspace, worn by her first agent,
+        with her `plans` and `rules` unattached beside it; Bob's `notes`; and
+        Alice's `plans` in the second. Coverage measures what the search
+        reaches, not this, apart from where the run keeps its files."""
         self.keep_files_in(files_kept_in)
         self.counting = False
         alices = self.create(ALICE, NAMES[0])
         self.attach(ALICE, alices, "alice-one")
+        alices_plans = self.create(ALICE, NAMES[1])
+        alices_rules = self.create(ALICE, NAMES[2])
         bobs = self.create(BOB, NAMES[0])
         far = self.create(ALICE_IN_TWO, NAMES[1])
         self.counting = True
-        return multiple(alices, bobs, far)
+        return multiple(alices, alices_plans, alices_rules, bobs, far)
 
     # ── People, through the gateway ──────────────────────────────────────────
 
@@ -901,6 +903,40 @@ class SkillsMachine(RuleBasedStateMachine):
             return
         self._answered(what, response, 201)
         self.worn.add((agent, skill))
+
+    def _unworn_own_skills(self, agent: str) -> list[str]:
+        if agent in self.gone:
+            return []
+        spec = AGENTS[agent]
+        return [
+            skill_id
+            for skill_id, held in self.skills.items()
+            if held.workspace == spec.workspace
+            and held.owner == spec.owner
+            and (agent, skill_id) not in self.worn
+        ]
+
+    def _fullest_unworn(self) -> list[tuple[str, str]]:
+        pairs = [
+            (agent, skill_id)
+            for agent in sorted(AGENTS)
+            for skill_id in self._unworn_own_skills(agent)
+        ]
+        if not pairs:
+            return []
+        most = max(len(self._wears(agent)) for agent, _ in pairs)
+        return [pair for pair in pairs if len(self._wears(pair[0])) == most]
+
+    @precondition(lambda self: bool(self._fullest_unworn()))
+    @rule(pick=st.integers(0, 100))
+    def attach_own_unworn(self, pick: int) -> None:
+        """An owner attaches one of their unworn skills in that workspace to
+        the fullest live agent of theirs that can take it, so runs reach the
+        per-agent attach limit."""
+        choices = self._fullest_unworn()
+        agent, skill_id = choices[pick % len(choices)]
+        spec = AGENTS[agent]
+        self.attach(Caller(spec.owner, spec.workspace), skill_id, agent)
 
     @rule(
         who=st.sampled_from(CALLERS),

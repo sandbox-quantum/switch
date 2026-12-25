@@ -26,7 +26,8 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import uvicorn
@@ -53,6 +54,13 @@ from tests.switch_core.gateway.role_matrix.harness import (
     config,
     seed_people,
 )
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
+try:
+    from properties.http import hooks as _http_hooks  # noqa: E402
+except ModuleNotFoundError:
+    _http_hooks = None  # type: ignore[assignment]
 
 OTHER_TENANT = "other-workspace"
 BASELINE = REPO_ROOT / "properties" / "http" / "baseline.json"
@@ -261,13 +269,16 @@ def _fuzz(
 
 
 def _failures_in(said: str) -> str:
-    """What Schemathesis printed about each failure, which comes before its
-    warnings and summary, so that a new one is not cut off behind the accepted
-    ones' neighbours."""
-    start = said.find(" FAILURES ")
-    end = said.find(" WARNINGS ", start)
-    if start < 0:
+    """What Schemathesis printed about each failure or error, which comes
+    before its warnings and summary, so that a new one is not cut off behind
+    the accepted ones' neighbours."""
+    starts = [
+        pos for marker in (" FAILURES ", " ERRORS ") if (pos := said.find(marker)) >= 0
+    ]
+    if not starts:
         return said[-6000:]
+    start = min(starts)
+    end = said.find(" WARNINGS ", start)
     return said[start : end if end > start else None][:60000]
 
 
@@ -382,3 +393,50 @@ async def test_the_gateway_survives_fuzzing_and_keeps_workspaces_apart(
             f"its session, so most of the surface went untested\n" + report
         )
     assert filled_code == 0 and asked_code == 0, report
+
+
+@pytest.mark.skipif(_http_hooks is None, reason="schemathesis not installed")
+def test_no_foreign_ids_handles_binary_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _http_hooks is not None
+    foreign = "00000000-0000-4000-8000-00000000cafe"
+    monkeypatch.setattr(_http_hooks, "FOREIGN_IDS", [foreign])
+    case = SimpleNamespace(
+        method="GET",
+        path_parameters={},
+        query={},
+        body=None,
+        headers={},
+        formatted_path="/plugins/demo/cover",
+    )
+    png_response = SimpleNamespace(
+        status_code=200,
+        content=b"\x89PNG\r\n\x1a\n\x00\xff\xfe",
+    )
+    _http_hooks.no_foreign_ids(
+        cast(Any, None), cast(Any, png_response), cast(Any, case)
+    )
+
+    leaking_response = SimpleNamespace(
+        status_code=200,
+        content=b"\x89PNG\r\n" + foreign.encode("utf-8"),
+    )
+    with pytest.raises(AssertionError, match=foreign):
+        _http_hooks.no_foreign_ids(
+            cast(Any, None), cast(Any, leaking_response), cast(Any, case)
+        )
+
+
+def test_failures_in_includes_errors_section_without_failures() -> None:
+    output = (
+        "=== header ===\n"
+        "=== ERRORS ===\n"
+        "Runtime Error on GET /plugins/{slug}/cover\n"
+        "=== WARNINGS ===\n"
+        "some warning\n"
+    )
+    extracted = _failures_in(output)
+    assert "ERRORS" in extracted
+    assert "Runtime Error on GET /plugins/{slug}/cover" in extracted
+    assert "some warning" not in extracted

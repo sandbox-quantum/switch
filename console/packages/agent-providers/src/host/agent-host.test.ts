@@ -1718,11 +1718,14 @@ it("runs a session in a room where its agent has settings of its own under that 
 
   const inRoom = withDefinitionOf(saved, template, 'room-opus');
   const elsewhere = withDefinitionOf(saved, template, 'room-other');
+  const protoRoom = withDefinitionOf(saved, template, 'toString');
 
   expect(inRoom.start.input.model).toEqual({ id: 'opus', options: { effort: 'high' } });
   expect(inRoom.execution!.instructions).toBe('Be brief.\n\nIn this room: review carefully.');
   expect(elsewhere.start.input.model).toEqual({ id: 'fable' });
   expect(elsewhere.execution!.instructions).toBe('Be brief.');
+  expect(protoRoom.start.input.model).toEqual({ id: 'fable' });
+  expect(protoRoom.execution!.instructions).toBe('Be brief.');
   // A session never carries the rooms map, and is in step once refreshed.
   expect(inRoom).not.toHaveProperty('rooms');
   expect(definitionChanged(inRoom, template, 'room-opus')).toBe(false);

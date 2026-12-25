@@ -208,7 +208,11 @@ from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
 from switch_core.room_invites import chat_invite_refusal, unnamed_inviter_may_invite
 from switch_core.room_read_only import ReadOnlyState, RoomReadOnly, read_only_state
-from switch_core.room_service import RoomAgentsFull, RoomCreateConfig, TakenOver
+from switch_core.room_service import (
+    RoomAgentsFull,
+    RoomCreateConfig,
+    TakenOver,
+)
 from switch_core.room_wide_mention import is_room_wide_mention
 from switch_core.session_activity.bridge_answers import ApprovalAnswers
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -5048,7 +5052,7 @@ class CollaborationCore:
         )
 
         try:
-            result = await self._room_service.create_room(config)
+            result = await self._room_service.adopt_platform_channel(config)
         except (IntegrityError, ChannelInUse):
             # Backstop: the (bridge_id, external_channel_id) unique index
             # rejected a concurrent duplicate (room creation reports that as

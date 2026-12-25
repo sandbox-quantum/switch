@@ -555,12 +555,10 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         if actor not in self.org_members[org]:
             assert res.status_code in (403, 404), res.text
             return
-        if (
-            self.org_members[org][actor] == "org_admin"
-            and len(self._org_admins(org)) <= 1
-        ):
+        if self.org_members[org][actor] == "org_admin":
             assert res.status_code == 409, res.text
-            COVERAGE["refused last org_admin leaving"] += 1
+            if len(self._org_admins(org)) <= 1:
+                COVERAGE["refused last org_admin leaving"] += 1
             return
         if self._in_any_org_workspace(actor, org):
             assert res.status_code == 409, res.text
