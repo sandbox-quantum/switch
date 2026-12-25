@@ -182,6 +182,19 @@
           "display_name": "74234e98afe7498fb5daf1f36ac2d78a"
         }
       }
+    },
+    {
+      "revision": 16,
+      "document": "c5030eaf43f0fecfc9201ef045c63184",
+      "agents": {
+        "buddy": {
+          "instructions": "42ed98281db30bc8863dd250144495ac",
+          "skills": "0ac16e8381f67f1e820d0ab84f2b438a",
+          "description": "7edad24274ce05e3932b5e712718e10a",
+          "icon_url": "05ca6f0fb75b6abfd1d8b0bc7bcd9da4",
+          "display_name": "74234e98afe7498fb5daf1f36ac2d78a"
+        }
+      }
     }
   ]
 }

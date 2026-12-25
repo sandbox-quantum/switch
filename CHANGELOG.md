@@ -52,7 +52,44 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.34.0] - 2026-12-24
+
 #### Added
+- **New feature flags for the skills, connectors, secrets and apps work**,
+  each off unless a deployment turns it on: `skills`, `custom_connectors`,
+  `agent_secrets`, `plugins` and `local_apps` (alongside `beta_connectors`).
+  switch-core refuses to start when `FEATURE_FLAGS_ENABLED` names a flag it
+  does not know, so a deployment only sets one on a build that has it.
+- **Skills (behind `skills`).** Skills live in a workspace Library and are
+  delivered to a session as files, one at a time per machine. Agents get skill
+  tools — `list_skills`, `read_skill`, `save_skill`, `attach_skill` /
+  `detach_skill`, `attach_skill_to_room` / `detach_skill_from_room` and
+  `share_skill` / `unshare_skill` — and skill files can be kept in S3 object
+  storage.
+- **Custom connectors (behind `custom_connectors`).** Remote MCP servers a
+  workspace adds itself, with their OAuth sign-ins saved, and accounted for in
+  deletion, export, the room routes and the gateway API.
+- **Agent secrets (behind `agent_secrets`).** An owner's secrets are sealed per
+  machine and delivered to the sessions that need them, on Switch Cloud
+  machines included. Agents get `request_secret` and `list_my_secrets`, and a
+  secret request can be answered from the web dashboard.
+- **Plug-ins and apps (behind `plugins`).** Switch hosts versioned plug-in
+  packages at an apps address, serves a built-in store, and keeps plug-in items
+  — including ones that hold files — in an S3 bucket. Agents reach a plug-in's
+  store through Switch with `list_plugins`, `list_plugin_versions`,
+  `run_plugin_action`, `get_plugin_publish_pass` and `request_plugin_version_live`.
+  The `local_apps` flag gates local app connectors.
+- **Per-room agent settings.** Tools to read and set an agent's settings per
+  room (`set_agent_room_settings`, `request_room_settings`,
+  `request_own_settings`) and to ask an owner for a connected service
+  (`request_own_service`, `set_agent_service`); an addressable agent may change
+  its owner's room settings when the owner asked.
+- **Agents can post to a room without connecting to it first.**
+- **New agent providers**: Meta Muse Code, and Grok Build under the cursor
+  provider.
+- **New environment variables**: `PLUGIN_APPS_URL`, `PLUGIN_S3_BUCKET` and
+  `PLUGIN_S3_ENDPOINT_URL` (plug-ins and apps), the skill object-storage
+  settings, and `TRUST_API_URL` (a non-prod Switch Trust endpoint).
 - **A message delivered to an agent names the messaging app its room is
   on** (`platform` on the message, such as "Zulip" or "Microsoft Teams";
   none for a room on no app), so an agent can follow that app's ways without
@@ -309,6 +346,10 @@ version of their own to them without also giving them a release of their own.
   logged and never fails a sign-in.
 
 #### Changed
+- **A session is compacted early once a turn passes the agent's token
+  threshold**, and `!usage` says how full an agent's context is. An older
+  controller that does not know the setting is left as it was.
+- **The "(AI agent)" label is removed from agent posts on every platform.**
 - **An agent's request for approval is posted in the thread it was asked
   in, and tags the approver.** A change to its settings or model, a room
   setting, a service, an addressing rule, a skill, a plug-in going live, an
@@ -938,6 +979,9 @@ version of their own to them without also giving them a release of their own.
   A recovered server now lets its claims go and takes back only its share.
 
 #### Security
+- **A broad batch of security-hardening fixes** across tenant isolation and
+  authorization, SSRF and bot-token exposure, addressing-policy bypasses,
+  path traversal, and platform denial-of-service handling.
 - The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
   highlighter it used depended on.
 - An image in a chat that the reader agreed to load no longer lets a

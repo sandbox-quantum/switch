@@ -3045,7 +3045,7 @@ wheels = [
 
 [[package]]
 name = "switch-core"
-version = "0.33.4"
+version = "0.34.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
