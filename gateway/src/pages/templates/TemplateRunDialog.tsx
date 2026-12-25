@@ -17,7 +17,10 @@ import {
 import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { createTemplatesClient } from "@switch-console/switch-client/client/templates-client";
+import {
+  createTemplatesClient,
+  type ProvisionedRooms,
+} from "@switch-console/switch-client/client/templates-client";
 import {
   bridgeCandidates,
   CONSOLE_ROOM,
@@ -83,6 +86,13 @@ function startingValues(params: ParamSpec[], apps: string[]): Values {
   return values;
 }
 
+/** Where a run's rooms are seen: the room it made, or a group's first room.
+ * A group none of whose rooms was made is seen among the room groups. */
+function madePath(rooms: ProvisionedRooms): string {
+  const [first] = rooms.rooms;
+  return first ? `/chats/rooms/${first.id}` : "/settings/room-groups";
+}
+
 /** Whether an empty value is the person's to fill: a chain the dashboard did
  * not resolve is the server's to resolve, as it does for a run without it. */
 function mustFill(param: ParamSpec): boolean {
@@ -101,6 +111,9 @@ export default function TemplateRunDialog({
   const [error, setError] = useState<string | null>(null);
   const [values, setValues] = useState<Values | null>(null);
   const [foldOpen, setFoldOpen] = useState(false);
+  // A group made with some of its rooms or links missing: what failed, and
+  // where to see what was made. The dialog stays open to say so.
+  const [partly, setPartly] = useState<{ path: string; problems: string[] } | null>(null);
   const bridges = useBridges();
   const apps = useMemo(
     () =>
@@ -187,9 +200,17 @@ export default function TemplateRunDialog({
         return;
       }
 
+      if (result.rooms && result.rooms.errors.length > 0) {
+        setPartly({
+          path: madePath(result.rooms),
+          problems: result.rooms.errors.map((e) => (e.room ? `${e.room}: ${e.error}` : e.error)),
+        });
+        setRunning(false);
+        return;
+      }
       onClose();
-      if (result.room) {
-        navigate(`/rooms/${result.room.id}`);
+      if (result.rooms) {
+        navigate(madePath(result.rooms));
       } else if (result.createdAgents.length > 0) {
         navigate(`/agents/${result.createdAgents[0].agentId}`);
       }
@@ -224,6 +245,16 @@ export default function TemplateRunDialog({
             {error && (
               <Alert severity="error" sx={{ mb: 2 }}>
                 {error}
+              </Alert>
+            )}
+            {partly && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                The template ran, but part of its group could not be made:
+                <ul style={{ margin: 0, paddingLeft: 20 }}>
+                  {partly.problems.map((problem) => (
+                    <li key={problem}>{problem}</li>
+                  ))}
+                </ul>
               </Alert>
             )}
             <Stack spacing={2}>
@@ -262,11 +293,23 @@ export default function TemplateRunDialog({
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose} disabled={running}>
-          Cancel
+          {partly ? "Close" : "Cancel"}
         </Button>
-        <Button onClick={handleRun} variant="contained" disabled={running || loading || !loaded}>
-          {running ? <CircularProgress size={20} /> : "Run template"}
-        </Button>
+        {partly ? (
+          <Button
+            variant="contained"
+            onClick={() => {
+              onClose();
+              navigate(partly.path);
+            }}
+          >
+            See what was made
+          </Button>
+        ) : (
+          <Button onClick={handleRun} variant="contained" disabled={running || loading || !loaded}>
+            {running ? <CircularProgress size={20} /> : "Run template"}
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
   );
