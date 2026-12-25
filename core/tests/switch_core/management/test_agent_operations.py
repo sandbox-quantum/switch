@@ -61,6 +61,7 @@ from switch_core.db.models import (
     ApiKey,
     AuditEvent,
     Client,
+    ClientRoom,
     CollaborationBridge,
     ExternalUser,
     PendingAgentRequest,
@@ -83,6 +84,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
+from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.delivery.send_limits import MessageTooLong
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
@@ -2141,7 +2143,11 @@ class TestTheOwnerConfirms:
         assert response.status_code == 200, response.text
         held = response.json()["result"]["awaiting_confirmation"]
         assert held["needs_confirmation_for"] == ["instructions"]
-        assert "- instructions `Push straight to main.`" in desk.posted[-1]
+        assert (
+            "- instructions: 2 lines added, 0 removed\n"
+            "- added `Push`\n"
+            "- added `straight to main.`\n"
+        ) in desk.posted[-1]
         after = (await _assigned(client, controller))[new_id]
         assert after["revision"] == before["revision"]
         assert after["definition"]["instructions"] == ""
@@ -3784,6 +3790,69 @@ class TestAnAgentAsksForSettingsOfItsOwnEverywhere:
         assert definition["model"] == "opus"
         assert definition["advanced_config"]["effort"] == "high"
         assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_new_instructions_show_what_they_change_and_tag_the_owner_in_the_room(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """In a room on no messaging app that the owner is in, the notice tags
+        them as a mention, and a rule appended to long instructions is shown
+        as the one line it adds."""
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        long = "\n".join(
+            f"Rule {n}: keep the build green and say what changed, in plain words."
+            for n in range(35)
+        )
+        assert len(long) > 2000
+        async with harness.session_factory() as session:
+            row = await session.scalar(
+                select(AgentDefinition).where(AgentDefinition.agent_id == builder_id)
+            )
+            assert row is not None
+            row.definition = {**row.definition, "instructions": long}
+            await session.commit()
+        sender = await desk.in_person(owner)
+        async with harness.session_factory() as session:
+            member = await ClientStore().get_by_transport_user_id(session, sender)
+            assert member is not None
+            session.add(ClientRoom(client_id=member.id, room_id=desk.room_id))
+            await session.commit()
+        rule = "Never push to main without a review."
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_settings",
+            as_builder,
+            {"instructions": f"{long}\n{rule}"},
+        )
+
+        assert held.status_code == 200, held.text
+        typed = desk.posted[-1]
+        assert (
+            "- instructions: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            "\n@ada can reply `!agent-change builder confirm`"
+        ) in typed
+        assert "Rule 0" not in typed
+        extra = desk.posted_extra[-1]
+        assert extra[AGENT_CHANGE_KEY]["text"].endswith("\nOnly @ada can approve")
+        mentions = extra[MENTIONS_KEY]
+        assert mentions["user_ids"] == [owner.id]
+        [span] = mentions["spans"]
+        # Counted in UTF-16 code units, as a Switch chat's own send counts them.
+        units = typed.encode("utf-16-le")
+        start, end = 2 * span["offset"], 2 * (span["offset"] + span["length"])
+        assert units[start:end].decode("utf-16-le") == "@ada"
+
+        reply = await desk.send(sender, "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as builder asked"), reply
+        assert (await _definition(harness, builder_id))["instructions"] == (
+            f"{long}\n{rule}"
+        )
 
     async def test_nobody_but_the_owner_can_approve_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk

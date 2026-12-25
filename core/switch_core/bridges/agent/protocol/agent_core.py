@@ -1601,7 +1601,9 @@ class AgentCore:
                 else None
             )
             approver = (
-                await approver_in(session, owner.id, owner.name, room.bridge_id)
+                await approver_in(
+                    session, owner.id, owner.name, room.bridge_id, room_id=room.id
+                )
                 if owner is not None
                 else None
             )
@@ -1622,15 +1624,18 @@ class AgentCore:
             if approver is not None
             else "The agent's owner"
         )
-        await admin.send_admin(
-            transport_room_id,
+        body = (
             f"🗑️ **{caller_label}** asks to delete **{target_label}**. Nothing has "
             f"been deleted. {who} or a workspace admin can confirm with "
             f"`!delete-agent {target_name} confirm` within 2 minutes; otherwise "
-            "the request lapses.",
+            "the request lapses."
+        )
+        await admin.send_admin(
+            transport_room_id,
+            body,
             message_type=AdminMessageType.AGENT_LIFECYCLE,
             thread_root_id=thread_root_id,
-            extra_content=approver.content() if approver is not None else None,
+            extra_content=approver.content(body) if approver is not None else None,
         )
         logger.info(
             "Agent %s asked to delete agent %s in room %s",

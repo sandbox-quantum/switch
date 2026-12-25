@@ -4,8 +4,9 @@ Both adapters post an admin notice with interactive buttons, fall back to plain
 typed text when the notice exceeds the single-post budget or the platform
 refuses the buttons, avoid retrying on ambiguous timeouts, route every press on
 an agent-change notice back to its button via `pressed_button`, redraw buttons
-on state updates, strip buttons when settled (`spec=None`), and log without
-raising when an update is refused.
+on state updates, strip buttons when settled (`spec=None`), log without
+raising when an update is refused, and keep the buttons on a notice showing
+the longest instructions diff a request shows.
 """
 
 from __future__ import annotations
@@ -19,8 +20,18 @@ import pytest
 from mattermostdriver.exceptions import InvalidOrMissingParameters
 from telegram.error import BadRequest, ChatMigrated, Forbidden, TimedOut
 
-from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
+from switch_core.bridges.agent.agent_change_requests import (
+    _change_pairs,
+    _serialize_managed_changes,
+    again_card,
+    capture_before,
+    notice_card,
+    typed_text,
+    waiting_text,
+)
+from switch_core.bridges.agent.protocol.agent_management import ManagedAgentChanges
 from switch_core.bridges.collaboration.telegram.chunking import MAX_MESSAGE
+from switch_core.clients.agent_admin import ChangeRequest
 from switch_core.ui_spec import parse_ui_spec, pressed_button
 
 from . import (
@@ -397,3 +408,77 @@ async def test_refused_update_logs_and_does_not_raise(
         edits = await harness.update_with_refusal(caplog)
 
     assert edits == 0
+
+
+def _instructions_rewritten() -> ChangeRequest:
+    """A waiting request that rewrites every line of long instructions, each
+    line far over what a request shows of it: the longest diff a notice
+    shows (`_instructions_diff`)."""
+    changes = ManagedAgentChanges(
+        provider=None,
+        model=None,
+        advanced_config=None,
+        instructions="\n".join(f"new rule {n}: " + "y" * 400 for n in range(300)),
+        auto_mode=None,
+        auto_approve=None,
+        directory=None,
+        isolation=None,
+        machine=None,
+        desired_state=None,
+    )
+    was = "\n".join(f"old rule {n}: " + "x" * 400 for n in range(300))
+    return ChangeRequest(
+        requested_by_id="helper-id",
+        requested_by="helper",
+        requested_by_label="helper",
+        owner_id="ada-id",
+        owner_name="ada",
+        agent_name="builder",
+        agent_id="builder-id",
+        asks_to="change **builder**",
+        fields=("instructions",),
+        summary=tuple(line for _f, line in _change_pairs(changes, None)),
+        before=capture_before(changes, {"instructions": was}, None, None),
+        apply=None,
+        action={
+            "kind": "agent_change",
+            "tenant_id": "t-1",
+            "agent_id": "builder-id",
+            "changes": _serialize_managed_changes(changes),
+            "addressing": None,
+        },
+    )
+
+
+@_PLATFORMS
+async def test_a_notice_showing_an_instructions_diff_keeps_its_buttons(
+    platform: str,
+) -> None:
+    """The capped diff keeps the waiting notice within each platform's single
+    post, so it is drawn with its Approve and Drop buttons, not as text."""
+    request = _instructions_rewritten()
+    text = waiting_text(request, "@ada")
+    typed = typed_text(request, "@ada")
+    assert "and 595 more" in text
+    if platform == "mattermost":
+        adapter = mm_ac._adapter()
+        _mm_record(adapter)
+        mm_ac._channel(adapter)
+        # The smallest post Mattermost allows.
+        adapter._max_post_size = 4000
+        ref = await adapter.admin_card(
+            MM_CHANNEL, text, mm_ac.NOTICE, None, fallback=typed, expires_at=None
+        )
+        [post] = _mm_posts(adapter).created
+        assert ref is not None
+        assert post["message"] == adapter.translate_outbound(text)
+        assert mm_ac._actions(post)
+    else:
+        adapter = tg_ac._adapter()
+        tg_ac._handled(adapter)
+        ref = await adapter.admin_card(
+            tg_ac.CHANNEL, text, tg_ac.NOTICE, None, fallback=typed, expires_at=None
+        )
+        [sent] = _tg_bot(adapter).messages
+        assert ref is not None
+        assert tg_ac._keyboard(sent)
