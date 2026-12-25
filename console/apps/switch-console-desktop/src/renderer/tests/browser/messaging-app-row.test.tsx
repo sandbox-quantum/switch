@@ -76,6 +76,7 @@ function bridge(patch: Partial<RemoteBridge> = {}): RemoteBridge {
     displayName: 'Slack Test',
     status: 'active',
     isDefault: false,
+    connected: null,
     preconfigured: null,
     homeUrl: null,
     channelCreationSupported: true,

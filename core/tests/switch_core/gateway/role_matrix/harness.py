@@ -295,6 +295,9 @@ class _Bridges:
     def unoffered_platform(self, bridge_type: str) -> str | None:
         return None
 
+    def is_connected(self, bridge_id: str) -> bool:
+        return False
+
     def shared_claim_attention(self, bridge_id: str) -> str | None:
         return None
 

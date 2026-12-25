@@ -247,6 +247,21 @@ class RoomGroupStore:
         )
         return list(result.scalars().all())
 
+    async def top_level_named(
+        self, session: AsyncSession, name: str
+    ) -> RoomGroup | None:
+        """The top-level group whose name `create` would refuse `name` for,
+        or None. Takes no lock: it tells a caller early, and `create` stays
+        the check that holds when two runs race."""
+        return next(
+            (
+                group
+                for group in await self._siblings(session, None)
+                if _same_name(group.name, name)
+            ),
+            None,
+        )
+
     async def resolve(self, session: AsyncSession, reference: str) -> str:
         """Resolve a group id, bare name or path to a group id (see
         `resolve_group_reference`). Raises ValueError when unknown or

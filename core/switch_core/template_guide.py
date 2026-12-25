@@ -135,6 +135,8 @@ existing agent may stand in for it.
                value: {urls: [...]}}]
   docs: [{name, description, instructions, content}]
   aliases: {agent key or name: alias}   # @alias addresses it in this room
+  agent_greetings: true | false  # false: its agents join without their
+                                 # greeting, so the kickoff comes first
   packages: [{id: package id} or {name: package name}]   # packages that
                                  # exist, attached as they are
   kickoff: text                  # posted once the room exists

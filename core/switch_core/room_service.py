@@ -46,6 +46,7 @@ from switch_core.chats import ROOM_KIND_KEY, is_console_chat
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.clients.room_meta import AGENT_GREETINGS_KEY
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Client,
@@ -291,6 +292,9 @@ class RoomCreateConfig(BaseModel):
     # `{agent_id, body}`: what that agent says as it joins, in place of its
     # usual line. Stamped with the room, so it is there before the agent is.
     agent_greeting: dict[str, str] | None = None
+    # False: the room's agents post no greeting as they join
+    # (`AGENT_GREETINGS_KEY`). Stamped with the room, before any agent is in it.
+    agent_greetings: bool = True
     # The linked channel's name when the room is named after it (a bridge's
     # own room), so it follows the channel's renames (`NAME_SOURCE_KEY`).
     named_after_channel: str | None = None
@@ -1761,6 +1765,11 @@ class RoomService:
                     **(
                         {"agent_greeting": config.agent_greeting}
                         if config.agent_greeting is not None
+                        else {}
+                    ),
+                    **(
+                        {AGENT_GREETINGS_KEY: False}
+                        if not config.agent_greetings
                         else {}
                     ),
                     **(

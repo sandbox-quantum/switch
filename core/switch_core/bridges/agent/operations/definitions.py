@@ -2373,6 +2373,7 @@ async def _provision_as_agent(
         require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+    await rooms_yaml.check_group_name(parsed)
     check_room_setup(
         room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
     )

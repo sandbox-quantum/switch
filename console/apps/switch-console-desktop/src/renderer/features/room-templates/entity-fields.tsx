@@ -1,3 +1,4 @@
+import { CONSOLE_ROOM } from '@switch-console/switch-client/model/template-params';
 import { useQuery } from '@tanstack/react-query';
 import { MessagesSquare, User as UserIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -14,7 +15,6 @@ import { PickerCombobox } from '@renderer/lib/components/picker-combobox';
 import { ChosenRoomTile, type RoomPick, RoomPickerRow } from '@renderer/lib/components/room-picker';
 import { useDebounce } from '@renderer/lib/hooks/useDebounce';
 import { rpc } from '@renderer/lib/ipc';
-import { CONSOLE_ROOM } from '@shared/core/switch-servers/room-template-params';
 import type {
   LinkedIdentity,
   RemoteBridge,

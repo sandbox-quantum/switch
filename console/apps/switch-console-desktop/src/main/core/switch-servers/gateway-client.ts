@@ -2684,6 +2684,8 @@ type BridgeJson = {
   display_name: string;
   status: string;
   is_default?: boolean;
+  // Absent on a server predating it.
+  connected?: boolean;
   // Absent on a server predating the flag.
   preconfigured?: boolean;
   home_url?: string | null;
@@ -2729,6 +2731,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     displayName: b.display_name,
     status: b.status,
     isDefault: b.is_default ?? false,
+    connected: b.connected ?? null,
     preconfigured: b.preconfigured ?? null,
     homeUrl: b.home_url ?? null,
     channelCreationSupported,

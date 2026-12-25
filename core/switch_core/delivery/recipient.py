@@ -1496,14 +1496,15 @@ class AgentRecipient:
 
         The per-agent greeting can be switched off per bridge: on Mattermost,
         for one, whose native "X joined the channel" notice makes it
-        redundant.
+        redundant. A room can switch it off too, so a template's kickoff is
+        the first thing in it (`AGENT_GREETINGS_KEY`).
         """
         meta = self._meta
         name = self.agent.name
         if not meta.agent_greetings_enabled:
             logger.info(
                 "Suppressing self-join greeting for %s in %s "
-                "(agent greetings disabled on the room's bridge)",
+                "(agent greetings turned off for the room or its bridge)",
                 name,
                 self._room.room_id,
             )
