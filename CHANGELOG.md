@@ -7753,6 +7753,10 @@ version of their own to them without also giving them a release of their own.
   Approve, Drop and Ask again go into that thread, and the buttons come back
   when Switch answers there without deciding the request, as they do for a
   request at the room's root.
+- **A message sent to an agent while its session starts is answered, not lost.**
+  It waits and runs once the session is ready, once only, rather than being
+  dropped without a word; a message the session refuses for good is answered
+  in its thread with why.
 
 ### [0.43.0] - 2026-12-23
 
@@ -11378,6 +11382,15 @@ tags; see RELEASING.md.
   `provider-memory` under the agent's state root (`watchers/<agent id>`),
   removed with the agent. Qwen's settings, provider setup and sessions stay
   where they were.
+- **A message sent to an agent while its session starts is answered, not lost.**
+  A message that reached a session still starting, or briefly not ready (a
+  Codex thread loading, a template's kickoff), was turned away and dropped
+  without a word. It now waits and runs once the session is ready, once only.
+  A message a session refuses for good (too large, say) is answered in its
+  thread with why. An agent host that starts again after a crash or a failed
+  start goes on from where the last one got to, rather than from the newest
+  event, and a session replaced because its agent moved to another provider or
+  folder hands the messages it never ran to the session that replaces it.
 
 #### Security
 - **An agent id must be a plain file name before it names a directory.**
