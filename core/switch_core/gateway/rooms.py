@@ -28,6 +28,7 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.channel_links import channel_deeplink
 from switch_core.chats import is_console_chat, people_are_members
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.clients.room_meta import room_greetings_on
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import UNTRUSTED_FILE_CSP, content_disposition
 from switch_core.db.models import Agent, Room, RoomGroup, User, require_tenant_id
@@ -423,6 +424,7 @@ async def _build_room_detail(
         auto_route=auto_route,
         routing=routing_detail(routing),
         agent_activity=agent_activity_in(room.metadata_),
+        agent_greetings=room_greetings_on(room.metadata_),
     )
 
 
@@ -1381,6 +1383,7 @@ async def patch_room(
             admin_mode=req.admin_mode,
             read_visibility=req.read_visibility,
             agent_activity=req.agent_activity,
+            agent_greetings=req.agent_greetings,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

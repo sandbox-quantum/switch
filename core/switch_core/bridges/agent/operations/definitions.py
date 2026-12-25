@@ -3629,6 +3629,7 @@ async def update_room(
     external_channel_id: str | None = None,
     aliases: dict[str, str] | None = None,
     agent_activity: str | None = None,
+    agent_greetings: bool | None = None,
 ) -> dict[str, Any]:
     """Update attributes of a room you are a member of.
 
@@ -3687,10 +3688,14 @@ async def update_room(
             owner and room admins still see every step in web chat. Use
             "status" for a room shared with people outside the team, such
             as a customer. Omit to leave it unchanged.
+        agent_greetings: False to have agents post no greeting as they join
+            the room, so the next message (a kickoff) comes first; True to
+            turn their greetings back on. Omit to leave it unchanged.
 
     Returns:
         The full, updated room detail (same shape as get_room_detail),
-        including the room's current `aliases` map and `agent_activity`.
+        including the room's current `aliases` map, `agent_activity` and
+        `agent_greetings`.
     """
     if name is not None:
         refuse_hidden_characters(name)
@@ -3714,6 +3719,7 @@ async def update_room(
         external_channel_id=external_channel_id,
         aliases=aliases,
         agent_activity=activity,
+        agent_greetings=agent_greetings,
     )
     return detail.model_dump()
 

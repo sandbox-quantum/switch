@@ -330,6 +330,8 @@ class RoomDetail(RoomSummary):
     # What people who don't manage the room see of its agents' work: "all"
     # (every step) or "status" (only that an agent is working).
     agent_activity: AgentActivity
+    # Whether the room's agents post a greeting as they join.
+    agent_greetings: bool
 
 
 class RoomCreateRequest(BaseModel):
@@ -369,6 +371,7 @@ class RoomUpdateRequest(BaseModel):
     # Accepted from older clients and ignored, as on create.
     write_visibility: str | None = None
     agent_activity: AgentActivity | None = None
+    agent_greetings: bool | None = None
 
 
 class RoomSetGroupRequest(BaseModel):

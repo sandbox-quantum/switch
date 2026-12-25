@@ -103,6 +103,7 @@ from switch_core.clients.admin_messages import (
     AdminMessageType,
 )
 from switch_core.clients.agent_admin import AgentRequests
+from switch_core.clients.room_meta import room_greetings_on
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Agent,
@@ -5617,6 +5618,7 @@ class AgentCore:
             roles=roles,
             archived=room.archived_at is not None,
             agent_activity=agent_activity_in(room.metadata_),
+            agent_greetings=room_greetings_on(room.metadata_),
             items=items["items"],
             item_types=items["item_types"],
         )
@@ -5675,6 +5677,7 @@ class AgentCore:
         external_channel_id: str | None = None,
         aliases: dict[str, str] | None = None,
         agent_activity: AgentActivity | None = None,
+        agent_greetings: bool | None = None,
     ) -> RoomDetailDescriptor:
         """Update room attributes for a room the agent is a member of.
 
@@ -5721,6 +5724,7 @@ class AgentCore:
                     channel_type,
                     external_channel_id,
                     agent_activity,
+                    agent_greetings,
                 )
             )
             if not aliases_only:
@@ -5748,6 +5752,7 @@ class AgentCore:
                     if agent_activity is not None
                     else None
                 ),
+                agent_greetings=agent_greetings,
             )
             settings_by_id: dict[str, bool] = {}
             if join_event_listeners:

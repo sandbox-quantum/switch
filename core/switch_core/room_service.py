@@ -2404,6 +2404,7 @@ class RoomService:
         admin_mode: bool | None = None,
         read_visibility: str | None = None,
         agent_activity: str | None = None,
+        agent_greetings: bool | None = None,
     ) -> None:
         if agent_activity is not None:
             check_agent_activity(agent_activity)
@@ -2451,6 +2452,7 @@ class RoomService:
                 agent_activity=check_agent_activity(agent_activity)
                 if agent_activity is not None
                 else None,
+                agent_greetings=agent_greetings,
             )
             await session.commit()
         self.room_changed(tenant_id, room_id)
