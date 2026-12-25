@@ -14,7 +14,10 @@ Two rules, in order:
    A failed cross-room call to a room the agent is not in (`target_room_id`
    empty) names no room anyone is in, so it reaches nobody. A messaging app's
    channel is read by everyone in it at once, so no one there counts as a
-   member of another room: such rows are never drawn on a platform.
+   member of another room: such rows are never drawn on a platform. The
+   agent's own text in a turn that posted where the viewer cannot see is
+   withheld from them too, since it routinely says what was posted and
+   where; the turn and its other steps stay.
 2. A room set to `agent_activity: status` shows people who do not manage it
    only that its agents are working: each tool call becomes a blank
    "Working…" step, the agent's own text and the host's notices are left out,
@@ -47,6 +50,9 @@ WORKING_TITLE = "Working…"
 _TURN_KIND = "turn"
 _KEPT_AS_IS = frozenset({"user-message"})
 _BLANKED = frozenset({"tool-activity"})
+# The agent's own words in a turn, withheld with the turn's post in a room
+# the viewer is not in (rule 1).
+_AGENT_TEXT = frozenset({"assistant-message"})
 
 
 def agent_activity_in(metadata: Mapping[str, Any] | None) -> AgentActivity:
@@ -73,6 +79,15 @@ class ActivityRow(Protocol):
     """What the filter reads of a row (`AgentSessionActivityItem`)."""
 
     @property
+    def agent_id(self) -> str: ...
+
+    @property
+    def session_id(self) -> str: ...
+
+    @property
+    def turn_id(self) -> str: ...
+
+    @property
     def kind(self) -> str: ...
 
     @property
@@ -94,6 +109,16 @@ def other_room_target(row: ActivityRow) -> str | None:
 def other_room_targets(rows: Iterable[ActivityRow]) -> set[str]:
     """The other rooms `rows` record posts in, to ask which a viewer is in."""
     return {target for row in rows if (target := other_room_target(row)) is not None}
+
+
+def shown_by_its_turn(row: ActivityRow) -> bool:
+    """Whether a viewer may see `row` only once its whole turn is known: the
+    agent's text, which a post elsewhere in the same turn withholds."""
+    return row.kind in _AGENT_TEXT
+
+
+def _turn_of(row: ActivityRow) -> tuple[str, str, str]:
+    return (row.agent_id, row.session_id, row.turn_id)
 
 
 @dataclass(frozen=True)
@@ -131,13 +156,26 @@ def shown_rows[R: ActivityRow](
 ) -> list[ShownRow[R]]:
     """The rows `viewer` may see, in order, each marked when it must be blanked.
 
+    Whether the agent's text in a turn may show depends on the turn's other
+    rows, so `rows` holds whole turns: a caller after one row filters its
+    turn and picks the row out.
+
     The rows themselves are never changed (they are a session's ORM rows);
     whoever turns a row into what the viewer receives blanks a marked one.
     """
+    rows = list(rows)
+    withheld = {
+        _turn_of(row)
+        for row in rows
+        if (target := other_room_target(row)) is not None
+        and target not in viewer.member_of
+    }
     shown: list[ShownRow[R]] = []
     for row in rows:
         target = other_room_target(row)
         if target is not None and target not in viewer.member_of:
+            continue
+        if row.kind in _AGENT_TEXT and _turn_of(row) in withheld:
             continue
         if viewer.full_detail:
             shown.append(ShownRow(row, blanked=False))

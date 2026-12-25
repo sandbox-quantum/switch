@@ -29,9 +29,12 @@ KINDS = ["turn", "user-message", "assistant-message", "tool-activity", "notice"]
 @dataclass(frozen=True)
 class _Row:
     index: int
+    turn_id: str
     kind: str
     room_id: str | None
     target_room_id: str | None
+    agent_id: str = "agent"
+    session_id: str = "session"
 
 
 def _many() -> settings:
@@ -40,11 +43,16 @@ def _many() -> settings:
 
 
 _rows = st.lists(
-    st.tuples(st.sampled_from(KINDS), st.none() | st.sampled_from(ROOMS)),
+    st.tuples(
+        st.sampled_from(["t1", "t2", "t3"]),
+        st.sampled_from(KINDS),
+        st.none() | st.sampled_from(ROOMS),
+    ),
     max_size=12,
 ).map(
     lambda specs: [
-        _Row(index, kind, ROOM, target) for index, (kind, target) in enumerate(specs)
+        _Row(index, turn, kind, ROOM, target)
+        for index, (turn, kind, target) in enumerate(specs)
     ]
 )
 _viewers = st.builds(
@@ -64,9 +72,18 @@ def test_a_viewer_sees_another_room_only_as_its_member_and_detail_only_as_allowe
     indices = [each.row.index for each in shown]
     assert indices == sorted(indices), "the rows keep their order"
 
+    unseen = {
+        row.turn_id
+        for row in rows
+        if (target := other_room_target(row)) is not None
+        and target not in viewer.member_of
+    }
     for each in shown:
         target = other_room_target(each.row)
         assert target is None or target in viewer.member_of
+        assert not (
+            each.row.kind == "assistant-message" and each.row.turn_id in unseen
+        ), "the agent's text goes with its post in a room the viewer is not in"
         if viewer.full_detail:
             assert not each.blanked
         else:
@@ -79,6 +96,7 @@ def test_a_viewer_sees_another_room_only_as_its_member_and_detail_only_as_allowe
         if (
             other_room_target(row) is None or other_room_target(row) in viewer.member_of
         )
+        and not (row.kind == "assistant-message" and row.turn_id in unseen)
         and (
             viewer.full_detail or row.kind in ("turn", "user-message", "tool-activity")
         )

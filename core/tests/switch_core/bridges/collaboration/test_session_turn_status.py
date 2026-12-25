@@ -221,7 +221,8 @@ def test_a_channel_is_never_shown_a_post_in_another_room() -> None:
     view = shown_turn_view(_buyer_turn(), platform_viewer(None))  # type: ignore[arg-type]
 
     assert view is not None
-    assert [item.item_id for item in view.items] == ["crm", "child", "said"]
+    # The agent's text in that turn would say what it posted, and where.
+    assert [item.item_id for item in view.items] == ["crm", "child"]
     assert view.items[0].title == "salesforce: sf"
 
 

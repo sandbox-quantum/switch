@@ -21,8 +21,9 @@ properties:
   - id: chats.activity-visibility
     title: Agent activity shows only what its viewer may see
     statement: >
-      A viewer is sent an agent's post in another room only when they are a
-      member of that room, and in a room set to `agent_activity: status` a
+      A viewer is sent an agent's post in another room, or the agent's own
+      text in the turn that made it, only when they are a member of that
+      room, and in a room set to `agent_activity: status` a
       viewer who does not manage the room is sent no tool names, tool text or
       agent text, only blank steps; the activity snapshot, the live stream and
       the messaging apps apply the same rule.
@@ -47,7 +48,9 @@ properties:
       dropped. `gateway/test_chats_activity_delivery.py` pins the snapshot and
       the stream giving the same rows on Postgres. Planted: the stream sending
       unfiltered rows (both delivery tests fail); `shown_rows` keeping
-      other-room rows, and blanking people's messages (the property fails).
+      other-room rows, and blanking people's messages (the property fails);
+      keeping the agent's text of a turn that posted elsewhere, and the
+      stream judging that text without its turn (the walk test fails).
   - id: chats.owned-sync-reversible
     title: Owned-room sync takes back only what it gave
     statement: >

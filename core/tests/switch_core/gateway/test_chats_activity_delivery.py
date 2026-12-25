@@ -166,6 +166,7 @@ async def _row(
     text: str = "",
     target_room_id: str | None = None,
     subagent: bool = False,
+    turn_id: str = "t1",
 ) -> None:
     async with chats.factory() as session:
         await session.merge(
@@ -173,7 +174,7 @@ async def _row(
                 tenant_id=TENANT,
                 agent_id=agent.id,
                 session_id="s1",
-                turn_id="t1",
+                turn_id=turn_id,
                 item_id=item_id,
                 kind=kind,
                 subagent=subagent,
@@ -257,6 +258,9 @@ async def _buyer_and_internal_rooms(chats: _Harness) -> tuple[Agent, str, str]:
         kind="tool-activity",
         title="mcp__switch__post_message",
         target_room_id="",
+        # Its own turn: a failed post to a room nobody is in withholds its
+        # turn's text from everyone.
+        turn_id="t2",
     )
     await _row(
         chats, agent, buyer, "said", kind="assistant-message", title="", text="Hi"
@@ -281,12 +285,77 @@ async def test_a_post_in_another_room_reaches_only_that_rooms_members(
     seen_by_buyer = {
         row[0] for row in await _both_paths(chats, chats.bob, agent, buyer)
     }
-    assert seen_by_buyer == {"turn", "asked", "crm", "here", "said", "child"}
+    # The agent's own text in that turn says what it posted and where, so it
+    # goes with the post.
+    assert seen_by_buyer == {"turn", "asked", "crm", "here", "child"}
 
     seen_by_ae = await _both_paths(chats, chats.alice, agent, buyer)
-    assert {row[0] for row in seen_by_ae} == seen_by_buyer | {"there"}
+    assert {row[0] for row in seen_by_ae} == seen_by_buyer | {"there", "said"}
     there = next(row for row in seen_by_ae if row[0] == "there")
     assert there[5] == internal and there[6] is False
+
+
+async def test_the_agents_word_of_a_post_elsewhere_does_not_reach_the_buyer(
+    chats: _Harness,
+) -> None:
+    """The walk: the agent posts in the internal room while answering in the
+    buyer room, then says so. Neither the post nor what it says about it
+    reaches the buyer, by the snapshot or by the stream, whether the stream
+    rereads the turn or is told of the one step."""
+    agent = await chats.agent("plan", owner=chats.alice)
+    buyer = await chats.new_chat(chats.alice, agent, "walk-buyer")
+    internal = await chats.new_chat(chats.alice, agent, "walk-internal")
+    assert (await chats.invite(chats.alice, buyer, chats.bob)).status_code == 200
+    await _row(chats, agent, buyer, "turn", kind="turn", title="")
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "post",
+        kind="tool-activity",
+        title="mcp__switch__post_message",
+        target_room_id=internal,
+    )
+    await _row(
+        chats,
+        agent,
+        buyer,
+        "said",
+        kind="assistant-message",
+        title="",
+        text='I posted "Buyer asked about the security review timeline" '
+        "in walk-internal.",
+    )
+
+    assert [row[0] for row in await _both_paths(chats, chats.bob, agent, buyer)] == [
+        "turn"
+    ]
+    assert (
+        await _activity_frames(
+            chats.service,
+            TENANT,
+            chats.bob,
+            None,
+            _step_change(agent, buyer, "said", 1),
+            {},
+        )
+        == []
+    )
+
+    assert {row[0] for row in await _both_paths(chats, chats.alice, agent, buyer)} == {
+        "turn",
+        "post",
+        "said",
+    }
+    frames = await _activity_frames(
+        chats.service,
+        TENANT,
+        chats.alice,
+        None,
+        _step_change(agent, buyer, "said", 1),
+        {},
+    )
+    assert frames is not None and len(frames) == 1
 
 
 async def test_a_status_room_shows_people_who_do_not_manage_it_only_working(

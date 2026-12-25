@@ -91,6 +91,7 @@ from switch_core.session_activity.visibility import (
     WORKING_TITLE,
     ActivityViewer,
     ShownRow,
+    shown_by_its_turn,
     shown_rows,
 )
 from switch_core.shielded import finish_shielded
@@ -1568,6 +1569,11 @@ async def _activity_frames(
                     change.item_id,
                 )
                 rows = [item] if item is not None else []
+                if item is not None and shown_by_its_turn(item):
+                    # Judged with its turn (`shown_rows`), and sent alone.
+                    rows = await service.turn_items(
+                        session, change.agent_id, change.session_id, change.key
+                    )
             else:
                 rows = await service.turn_items(
                     session, change.agent_id, change.session_id, change.key
@@ -1579,6 +1585,8 @@ async def _activity_frames(
             viewer = await service.activity_viewer(session, user, room, rows)
             frames = []
             for view in activity_views(rows, viewer):
+                if change.item_id is not None and view.item_id != change.item_id:
+                    continue
                 key = (view.agent_id, view.session_id, view.turn_id, view.item_id)
                 if sent.get(key, -1) < view.revision:
                     sent[key] = view.revision
