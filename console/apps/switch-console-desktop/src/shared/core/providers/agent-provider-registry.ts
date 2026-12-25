@@ -72,6 +72,7 @@ export type AgentProviderDefinition = {
    * computer's sign-in. Read it through `providerSupport`.
    */
   support: ProviderSupport;
+  supportsSubscriptionUsage: boolean;
 };
 
 type Catalogue = {

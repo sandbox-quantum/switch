@@ -28,6 +28,7 @@ const provider = (id: string, name: string) => ({
     browserSignIn: null,
     cloud: null,
   },
+  supportsSubscriptionUsage: false,
 });
 
 describe('agent provider catalogue', () => {

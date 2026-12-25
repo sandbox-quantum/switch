@@ -8,6 +8,7 @@ import { cliHasFlag } from '../cli-flag';
 import { clineAcp } from '../cline/cline-adapter';
 import { createCodexAdapter } from '../codex/codex-adapter';
 import { checkCodexSignIn, CODEX_LOGIN } from '../codex/sign-in';
+import { readCodexSubscriptionUsage } from '../codex/subscription-usage';
 import { copilotAcp } from '../copilot/copilot-acp';
 import { cursorAcp } from '../cursor/cursor-adapter';
 import { deepseekHarnessAcp } from '../deepseek-harness/deepseek-harness-acp';
@@ -26,6 +27,7 @@ import { createPiAdapter } from '../pi/pi-adapter';
 import { checkPiSignIn, PI_INHERIT_ENV } from '../pi/sign-in';
 import { qwenAcp } from '../qwen/qwen-acp';
 import type { ProviderReadiness, SignInCheckInput } from '../readiness';
+import type { ReadSubscriptionUsage } from '../subscription-usage';
 import type { ProviderLogger } from '../transport/stdio-json-rpc';
 import {
   ANTIGRAVITY_SUPPORT,
@@ -222,6 +224,7 @@ export interface ProviderRuntime extends ProviderSupport {
    * is spent on start-up or periodic checks.
    */
   verifyOnStart?: boolean;
+  readSubscriptionUsage?: ReadSubscriptionUsage;
 }
 
 /** How auto mode stands for a provider, and what a new agent on it starts with. */
@@ -292,6 +295,7 @@ export function acpProviderRuntime(
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
     ...(hooks.verifySignIn ? { verifySignIn: hooks.verifySignIn } : {}),
+    ...(hooks.readSubscriptionUsage ? { readSubscriptionUsage: hooks.readSubscriptionUsage } : {}),
   };
   // Copied as they are defined, so one read when used (`cursor`'s browser
   // sign-in account, which follows `grok_build`) stays read when used.
@@ -337,6 +341,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     createAdapter: ({ binaryPath, logger }) =>
       createCodexAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkCodexSignIn,
+    readSubscriptionUsage: readCodexSubscriptionUsage,
   },
   {
     ...OPENCODE_SUPPORT,

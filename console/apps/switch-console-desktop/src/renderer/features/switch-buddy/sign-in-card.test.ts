@@ -45,6 +45,7 @@ function definition(id: string, consoleSignIn: boolean, loginCommand: string) {
       browserSignIn: null,
       cloud: null,
     },
+    supportsSubscriptionUsage: false,
   } satisfies AgentProviderDefinition;
 }
 
