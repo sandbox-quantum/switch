@@ -2554,7 +2554,7 @@ class SlackAdapter(PlatformAdapter):
         """
         if not isinstance(content, TurnActivity):
             return False
-        if content.status_only or content.error_summary:
+        if content.status_only or content.detail_hidden or content.error_summary:
             return False
         if content.turn.status in TURN_ENDED:
             return False
@@ -2925,12 +2925,12 @@ class SlackAdapter(PlatformAdapter):
                     awaiting=content.awaiting,
                     step_seconds=content.step_seconds,
                 )
-                if not content.status_only
+                if not (content.status_only or content.detail_hidden)
                 else render_activity(
                     content.items,
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
-                    status_only=content.status_only,
+                    status_only=True,
                 )
             )
             message = with_mention(

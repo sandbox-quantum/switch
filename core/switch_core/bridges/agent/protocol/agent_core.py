@@ -182,6 +182,11 @@ from switch_core.room_wide_mention import (
     room_wide_mention_content,
 )
 from switch_core.security_events import SecuritySignal, log_security_event
+from switch_core.session_activity.visibility import (
+    AgentActivity,
+    agent_activity_in,
+    check_agent_activity,
+)
 from switch_core.sessions.attachments import (
     GUESS_HEAD_BYTES,
     guess_media_type,
@@ -5611,6 +5616,7 @@ class AgentCore:
             },
             roles=roles,
             archived=room.archived_at is not None,
+            agent_activity=agent_activity_in(room.metadata_),
             items=items["items"],
             item_types=items["item_types"],
         )
@@ -5668,6 +5674,7 @@ class AgentCore:
         channel_type: str | None = None,
         external_channel_id: str | None = None,
         aliases: dict[str, str] | None = None,
+        agent_activity: AgentActivity | None = None,
     ) -> RoomDetailDescriptor:
         """Update room attributes for a room the agent is a member of.
 
@@ -5713,6 +5720,7 @@ class AgentCore:
                     bridge_id,
                     channel_type,
                     external_channel_id,
+                    agent_activity,
                 )
             )
             if not aliases_only:
@@ -5735,6 +5743,11 @@ class AgentCore:
                 description=description,
                 instructions=instructions,
                 admin_mode=admin_mode,
+                agent_activity=(
+                    check_agent_activity(agent_activity)
+                    if agent_activity is not None
+                    else None
+                ),
             )
             settings_by_id: dict[str, bool] = {}
             if join_event_listeners:

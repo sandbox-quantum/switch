@@ -1,0 +1,148 @@
+"""Who sees which of an agent's activity rows, and in how much detail.
+
+One filter, `shown_rows`, decides it for every place the rows leave Switch:
+the web chat's activity snapshot (`GET /chats/{room}/activity`), its live
+stream (`/chats/activity/events`) and the turns drawn on messaging apps
+(`session_activity/publisher.py`). Sharing it is the point: the snapshot and
+the stream cannot disagree about a row, and a reader never gets on one path
+what the other withholds.
+
+Two rules, in order:
+
+1. A row recording a post in another room (`target_room_id` set and not the
+   row's own room) reaches only a viewer who is a member of that other room.
+   A failed cross-room call to a room the agent is not in (`target_room_id`
+   empty) names no room anyone is in, so it reaches nobody. A messaging app's
+   channel is read by everyone in it at once, so no one there counts as a
+   member of another room: such rows are never drawn on a platform.
+2. A room set to `agent_activity: status` shows people who do not manage it
+   only that its agents are working: each tool call becomes a blank
+   "Working…" step, the agent's own text and the host's notices are left out,
+   and the turn keeps its state with its words blanked. People's own messages
+   in the turn are theirs and the room's, and stay. Its owner, its room
+   admins and the operator see every row as before.
+
+The setting lives in the room's metadata under `AGENT_ACTIVITY_KEY`, so it
+needs no migration; anything but "status" there reads as "all".
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Final, Literal, Protocol
+
+#: The room metadata key holding the room's activity setting.
+AGENT_ACTIVITY_KEY = "agent_activity"
+AgentActivity = Literal["all", "status"]
+AGENT_ACTIVITY_ALL: Final = "all"
+AGENT_ACTIVITY_STATUS: Final = "status"
+
+#: What a blanked tool call is titled for a viewer of a `status` room.
+WORKING_TITLE = "Working…"
+
+# The rows a `status` room keeps for a viewer who does not manage it: the
+# turn itself, and the people's messages in it. Tool calls stay, blanked;
+# every other kind (the agent's own text, the host's notices) is dropped.
+_TURN_KIND = "turn"
+_KEPT_AS_IS = frozenset({"user-message"})
+_BLANKED = frozenset({"tool-activity"})
+
+
+def agent_activity_in(metadata: Mapping[str, Any] | None) -> AgentActivity:
+    """The room's activity setting, from its metadata: "all" unless set to "status"."""
+    value = (metadata or {}).get(AGENT_ACTIVITY_KEY)
+    return (
+        AGENT_ACTIVITY_STATUS if value == AGENT_ACTIVITY_STATUS else AGENT_ACTIVITY_ALL
+    )
+
+
+def check_agent_activity(value: str) -> AgentActivity:
+    """`value` as a setting, or ValueError naming the ones there are."""
+    if value == AGENT_ACTIVITY_ALL:
+        return AGENT_ACTIVITY_ALL
+    if value == AGENT_ACTIVITY_STATUS:
+        return AGENT_ACTIVITY_STATUS
+    raise ValueError(
+        f"agent_activity must be {AGENT_ACTIVITY_ALL!r} or "
+        f"{AGENT_ACTIVITY_STATUS!r}, not {value!r}."
+    )
+
+
+class ActivityRow(Protocol):
+    """What the filter reads of a row (`AgentSessionActivityItem`)."""
+
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def room_id(self) -> str | None: ...
+
+    @property
+    def target_room_id(self) -> str | None: ...
+
+
+def other_room_target(row: ActivityRow) -> str | None:
+    """The other room a row records a post in, or None for any other row. An
+    empty string is a failed call to a room the agent is not in."""
+    target = row.target_room_id
+    if target is None or target == row.room_id:
+        return None
+    return target
+
+
+def other_room_targets(rows: Iterable[ActivityRow]) -> set[str]:
+    """The other rooms `rows` record posts in, to ask which a viewer is in."""
+    return {target for row in rows if (target := other_room_target(row)) is not None}
+
+
+@dataclass(frozen=True)
+class ActivityViewer:
+    """Who is reading one room's activity, as far as the filter cares.
+
+    `full_detail`: the room shows every row (set to "all", or the viewer
+    manages it). `member_of`: the other rooms the viewer is a member of,
+    among those the rows name; empty for a messaging app's channel.
+    """
+
+    full_detail: bool
+    member_of: frozenset[str]
+
+
+def platform_viewer(metadata: Mapping[str, Any] | None) -> ActivityViewer:
+    """A messaging app's channel, read by everyone in it alike: nobody's
+    other rooms count, and a `status` room is status for all of them."""
+    return ActivityViewer(
+        full_detail=agent_activity_in(metadata) == AGENT_ACTIVITY_ALL,
+        member_of=frozenset(),
+    )
+
+
+@dataclass(frozen=True)
+class ShownRow[T]:
+    """A row a viewer may see; `blanked` when only that it happened may show."""
+
+    row: T
+    blanked: bool
+
+
+def shown_rows[R: ActivityRow](
+    rows: Iterable[R], viewer: ActivityViewer
+) -> list[ShownRow[R]]:
+    """The rows `viewer` may see, in order, each marked when it must be blanked.
+
+    The rows themselves are never changed (they are a session's ORM rows);
+    whoever turns a row into what the viewer receives blanks a marked one.
+    """
+    shown: list[ShownRow[R]] = []
+    for row in rows:
+        target = other_room_target(row)
+        if target is not None and target not in viewer.member_of:
+            continue
+        if viewer.full_detail:
+            shown.append(ShownRow(row, blanked=False))
+        elif row.kind == _TURN_KIND or row.kind in _BLANKED:
+            shown.append(ShownRow(row, blanked=True))
+        elif row.kind in _KEPT_AS_IS:
+            shown.append(ShownRow(row, blanked=False))
+    return shown

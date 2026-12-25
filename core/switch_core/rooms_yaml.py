@@ -61,6 +61,7 @@ from switch_core.room_invites import (
 )
 from switch_core.room_policy import visible_from_outside
 from switch_core.room_service import ROOM_AGENTS_MAX, RoleSpec, RoomCreateConfig
+from switch_core.session_activity.visibility import AgentActivity
 from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.template_yaml import load_template_yaml
 
@@ -632,6 +633,10 @@ class RoomSpec(BaseModel):
     # Applied once the room's agents are in it. Without it a room of a kind
     # starts in Mentions only, and any other room follows its workspace.
     routing: RoutingSpec | None = None
+    # What people who don't manage the room see of its agents' work
+    # (`session_activity.visibility`): "all" (every step) or "status" (only
+    # that an agent is working). Set with the room, before any agent is in it.
+    agent_activity: AgentActivity | None = None
     # Placed once the room exists; only by a plug-in's action, from its store.
     items: list[ItemSpec] = Field(default=[], max_length=ROOM_ITEMS_MAX)
     # Members of the workspace, by user id, put in a Switch Console room as
@@ -1537,6 +1542,7 @@ class RoomYamlService:
             agent_greetings=spec.agent_greetings,
             room_kind=spec.kind,
             follow_ups_off=spec.kind is not None,
+            agent_activity=spec.agent_activity,
         )
         result = await self._rooms.create_room(config)
         room_id = result.room.id

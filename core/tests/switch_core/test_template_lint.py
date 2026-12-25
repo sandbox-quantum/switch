@@ -502,6 +502,19 @@ def test_a_room_that_turns_its_greetings_off_draws_no_finding():
         assert (result.errors, result.warnings) == ([], [])
 
 
+def test_a_rooms_agent_activity_lints_clean():
+    result = lint_template(
+        "room:\n  name: buyer\n  description: d\n  agent_activity: status\n"
+    )
+    assert result.ok and result.errors == [] and result.warnings == []
+    grouped = lint_template(
+        "group:\n  name: deal\nrooms:\n"
+        "  - name: buyer\n    description: d\n    agent_activity: status\n"
+        "  - name: internal\n    description: d\n    agent_activity: all\n"
+    )
+    assert grouped.errors == [] and grouped.warnings == []
+
+
 def test_the_policy_fields_are_known_param_fields():
     text = (
         "params:\n  name:\n    type: string\n    label: Agent name\n"

@@ -2589,7 +2589,7 @@ class MattermostAdapter(PlatformAdapter):
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
-                    tool_detail=True,
+                    tool_detail=not content.detail_hidden,
                 )
                 + tail,
                 answerable=False,
@@ -2690,7 +2690,7 @@ class MattermostAdapter(PlatformAdapter):
         url, key = address
         if isinstance(content, TurnActivity):
             actions = []
-            if self._resolve_activity is not None:
+            if self._resolve_activity is not None and not content.detail_hidden:
                 actions.append(activity_action(key, url, channel_id))
             turn_id = content.interrupt_turn_id
             if turn_id is not None and self._offers_interrupt(content):

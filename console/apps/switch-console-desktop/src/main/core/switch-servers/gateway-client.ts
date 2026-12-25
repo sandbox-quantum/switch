@@ -77,6 +77,7 @@ import type {
   RoomTriageState,
 } from '@switch-console/switch-client/contracts/room-settings';
 import type {
+  RoomAgentActivity,
   RoomAgentSettings,
   RoomSettingField,
 } from '@switch-console/switch-client/contracts/room-settings';
@@ -4653,6 +4654,8 @@ type RoomDetailJson = RoomSummaryJson & {
   auto_route?: RoomAutoRouteJson | null;
   /** Absent from a server that predates one routing mode per room. */
   routing?: RoomRoutingJson | null;
+  /** Absent from a server that predates the setting. */
+  agent_activity?: RoomAgentActivity;
 };
 
 /** The gateway `RoomAdminEntry` wire shape. */
@@ -4711,6 +4714,9 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     archivedAt: r.archived_at ?? null,
     frozen: r.freeze !== undefined && r.freeze !== null,
     ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
+    ...(r.agent_activity !== undefined
+      ? { agentActivity: r.agent_activity === 'status' ? 'status' : 'all' }
+      : {}),
   };
 }
 
@@ -4782,14 +4788,16 @@ export async function updateRoom(
     description?: string;
     instructions?: string;
     readVisibility?: RoomVisibility;
+    agentActivity?: RoomAgentActivity;
   }
 ): Promise<RemoteRoomDetail> {
-  const { readVisibility, ...fields } = changes;
+  const { readVisibility, agentActivity, ...fields } = changes;
   const res = await gatewayFetch(server, `/rooms/${encodeURIComponent(roomId)}`, {
     authenticated: true,
     method: 'PATCH',
     body: {
       ...fields,
+      ...(agentActivity !== undefined ? { agent_activity: agentActivity } : {}),
       ...(readVisibility !== undefined ? roomVisibilityBody(readVisibility) : {}),
     },
   });

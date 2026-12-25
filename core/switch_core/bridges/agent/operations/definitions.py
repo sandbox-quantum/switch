@@ -101,6 +101,7 @@ from switch_core.rooms_yaml import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
+from switch_core.session_activity.visibility import check_agent_activity
 from switch_core.skills_service import room_skill_index
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -3627,6 +3628,7 @@ async def update_room(
     channel_type: str | None = None,
     external_channel_id: str | None = None,
     aliases: dict[str, str] | None = None,
+    agent_activity: str | None = None,
 ) -> dict[str, Any]:
     """Update attributes of a room you are a member of.
 
@@ -3676,15 +3678,27 @@ async def update_room(
             current alias. An alias may contain only letters, digits, '.',
             '-', '_' and must not clash with an agent's real name, a room
             role, or another alias. Omit to leave aliases unchanged.
+        agent_activity: What people who don't manage the room see of its
+            agents' work, in Switch's web chat and on its messaging app.
+            "all" (the default) shows every step: tool names, what they
+            returned, and posts in other rooms to members of those rooms.
+            "status" shows them only that an agent is working ("Working…"),
+            with no tool names, tool text or activity buttons; the room's
+            owner and room admins still see every step in web chat. Use
+            "status" for a room shared with people outside the team, such
+            as a customer. Omit to leave it unchanged.
 
     Returns:
         The full, updated room detail (same shape as get_room_detail),
-        including the room's current `aliases` map.
+        including the room's current `aliases` map and `agent_activity`.
     """
     if name is not None:
         refuse_hidden_characters(name)
     check_length("description", description, DESCRIPTION_MAX_CHARS)
     check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    activity = (
+        check_agent_activity(agent_activity) if agent_activity is not None else None
+    )
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.update_room(
@@ -3699,6 +3713,7 @@ async def update_room(
         channel_type=channel_type,
         external_channel_id=external_channel_id,
         aliases=aliases,
+        agent_activity=activity,
     )
     return detail.model_dump()
 

@@ -93,6 +93,11 @@ from switch_core.room_policy import (
     visibility_for_channel,
     visible_from_outside,
 )
+from switch_core.session_activity.visibility import (
+    AGENT_ACTIVITY_KEY,
+    AgentActivity,
+    check_agent_activity,
+)
 from switch_core.telemetry import TelemetryService, emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.attribution import current_attribution
@@ -289,6 +294,10 @@ class RoomCreateConfig(BaseModel):
     room_kind: str | None = None
     # Starts the room in Mentions only, as `!follow-ups off` would leave it.
     follow_ups_off: bool = False
+    # The room's `agent_activity` (`session_activity.visibility`), stamped
+    # with the room so it holds before any agent works there; None for the
+    # default, "all".
+    agent_activity: AgentActivity | None = None
     # `{agent_id, body}`: what that agent says as it joins, in place of its
     # usual line. Stamped with the room, so it is there before the agent is.
     agent_greeting: dict[str, str] | None = None
@@ -1758,6 +1767,11 @@ class RoomService:
                     ),
                     **(_MENTIONS_ONLY_METADATA if config.follow_ups_off else {}),
                     **(
+                        {AGENT_ACTIVITY_KEY: config.agent_activity}
+                        if config.agent_activity is not None
+                        else {}
+                    ),
+                    **(
                         {"user_external_id": config.user_external_id}
                         if config.user_external_id is not None
                         else {}
@@ -2389,7 +2403,10 @@ class RoomService:
         instructions: str | None = None,
         admin_mode: bool | None = None,
         read_visibility: str | None = None,
+        agent_activity: str | None = None,
     ) -> None:
+        if agent_activity is not None:
+            check_agent_activity(agent_activity)
         if read_visibility is not None and read_visibility not in VISIBILITIES:
             raise ValueError(
                 f"Invalid read_visibility '{read_visibility}' (expected public|private)"
@@ -2431,6 +2448,9 @@ class RoomService:
                 instructions=instructions,
                 admin_mode=admin_mode,
                 read_visibility=read_visibility,
+                agent_activity=check_agent_activity(agent_activity)
+                if agent_activity is not None
+                else None,
             )
             await session.commit()
         self.room_changed(tenant_id, room_id)

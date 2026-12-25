@@ -74,6 +74,13 @@ export const chatActivityItemSchema = z.object({
    */
   targetRoomId: z.string().nullish(),
   /**
+   * The room shows this viewer only that the step happened: it is set to
+   * show its agents' work as a status, and the viewer does not manage it.
+   * Title and text are blank (a tool call is titled "Working…"). Absent from
+   * a server that predates it.
+   */
+  blanked: z.boolean().optional(),
+  /**
    * On a turn's own row, why it ended when Switch ended it: `device_update`
    * when its cloud device was updated mid-reply. Absent from a server that
    * predates it.

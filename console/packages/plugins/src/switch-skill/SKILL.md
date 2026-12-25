@@ -1100,6 +1100,15 @@ can read it and Switch stores its messages.
   operator can. Say so to your owner rather than retrying. A room moved onto
   a channel that is not public becomes private, so only the people taking
   part and its owner can see it.
+  `agent_activity` sets how much of its agents' work the room shows people
+  who don't manage it: `"all"` (the default) shows each tool call and what it
+  returned; `"status"` shows them only "Working…", with no tool names, tool
+  text or View activity button, in web chat and on its messaging app. The
+  room's owner and room admins still see every step in web chat. Set
+  `"status"` for a room shared with people outside the team, such as a
+  customer. It hides your work, not your words: what you post in the room is
+  read by everyone in it. Either way, a post you make in another room is shown
+  only to people who are in that room.
 - **`invite_agent_to_room`** — add an existing agent to an existing room by
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command

@@ -164,6 +164,7 @@ from switch_core.rooms_yaml import (
     room_specs_of,
     template_json_schema,
 )
+from switch_core.session_activity.visibility import agent_activity_in
 from switch_core.telemetry import emit_after_commit
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -421,6 +422,7 @@ async def _build_room_detail(
         **flags,
         auto_route=auto_route,
         routing=routing_detail(routing),
+        agent_activity=agent_activity_in(room.metadata_),
     )
 
 
@@ -1378,6 +1380,7 @@ async def patch_room(
             instructions=req.instructions,
             admin_mode=req.admin_mode,
             read_visibility=req.read_visibility,
+            agent_activity=req.agent_activity,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
