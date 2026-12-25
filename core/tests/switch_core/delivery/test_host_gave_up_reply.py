@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import TENANT_ZERO_ID, AgentController, TenantMember, User
+from switch_core.delivery import recipient as recipient_module
 from switch_core.delivery.recipient import AgentRecipient
 from tests.switch_core.delivery.test_no_session_reply_threading import (
     _deliver,
@@ -31,8 +32,14 @@ GAVE_UP = (
 
 
 def _connected_managed_agent(
-    send_message: _Recorder, *, bound: bool = True, failure: str | None = "internal"
+    send_message: _Recorder,
+    *,
+    bound: bool = True,
+    failure: str | None = "internal",
+    failures: list[str | None] | None = None,
 ) -> tuple[SimpleNamespace, list[str]]:
+    """`failures`, when given, is what the controller reports at each
+    message in turn; otherwise it reports `failure` every time."""
     fake = _fake_self(send_message)
     reads: list[str] = []
 
@@ -41,12 +48,14 @@ def _connected_managed_agent(
 
     async def _agent_host_failure(controller_id: str) -> str | None:
         reads.append(controller_id)
-        return failure
+        return failures.pop(0) if failures is not None else failure
 
     async def owner_handle_in(*_args: object) -> str | None:
         return "owner"
 
-    binding = SimpleNamespace(controller_id="controller-1", running=True)
+    binding = SimpleNamespace(
+        controller_id="controller-1", controller_name="laptop", running=True
+    )
     fake._is_available = _is_available
     fake._agent_host_failure = _agent_host_failure
     fake.owner_handle_in = owner_handle_in
@@ -180,3 +189,76 @@ async def test_the_failure_is_read_from_the_agents_own_entry_in_its_controllers_
     assert await recipient("healthy")._agent_host_failure(controller_id) is None
     assert await recipient("unreported")._agent_host_failure(controller_id) is None
     assert await recipient("gave-up")._agent_host_failure(str(uuid.uuid4())) is None
+
+
+WAITING = (
+    "I'm waiting for my owner (@owner) to allow me on **laptop**, so I can't "
+    "reply yet. They can see what to allow on "
+    "[my page](switchdash://open/agent/{agent_id}?tab=settings). I've kept your "
+    "message, so there's no need to send it again. I'll answer once I'm allowed."
+)
+
+
+@pytest.fixture
+def nobody_told_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recipient_module, "_waiting_to_be_allowed", set())
+
+
+@pytest.mark.usefixtures("nobody_told_yet")
+@pytest.mark.asyncio
+async def test_an_agent_waiting_to_be_allowed_says_so_once() -> None:
+    """A device that has not allowed the agent's folder yet (the controller's
+    `not_allowed_on_device`): the room is told what its owner has to do, once,
+    and the messages after it are kept without saying it again."""
+    send_message = _Recorder()
+    fake, reads = _connected_managed_agent(
+        send_message, failure=recipient_module.NOT_ALLOWED_ON_DEVICE
+    )
+    for _ in range(3):
+        await _deliver(fake, _event(thread_id=None))
+
+    assert reads == ["controller-1"] * 3
+    assert [call["body"] for call in send_message.calls] == [
+        f"@louisa {WAITING.format(agent_id=fake.agent.id)}"
+    ]
+
+
+@pytest.mark.usefixtures("nobody_told_yet")
+@pytest.mark.asyncio
+async def test_it_is_told_again_once_the_agent_ran_or_failed_another_way() -> None:
+    not_allowed = recipient_module.NOT_ALLOWED_ON_DEVICE
+    send_message = _Recorder()
+    fake, _reads = _connected_managed_agent(
+        send_message,
+        failures=[not_allowed, None, not_allowed, "internal", not_allowed],
+    )
+    for _ in range(5):
+        await _deliver(fake, _event(thread_id=None))
+
+    waiting = f"@louisa {WAITING.format(agent_id=fake.agent.id)}"
+    assert [call["body"] for call in send_message.calls] == [
+        waiting,
+        waiting,
+        f"@louisa {GAVE_UP}",
+        waiting,
+    ]
+
+
+@pytest.mark.usefixtures("nobody_told_yet")
+@pytest.mark.asyncio
+async def test_an_older_controller_s_definition_invalid_is_told_as_before() -> None:
+    """A controller from before `not_allowed_on_device` reports the same
+    refusal as `definition_invalid`: the room hears today's reply, on every
+    message."""
+    send_message = _Recorder()
+    fake, _reads = _connected_managed_agent(send_message, failure="definition_invalid")
+    for _ in range(2):
+        await _deliver(fake, _event(thread_id=None))
+
+    not_running = (
+        "@louisa I can't reply right now. I'm not running on my machine. "
+        "My owner (@owner) can see why on "
+        f"[my page](switchdash://open/agent/{fake.agent.id}?tab=settings). I've kept "
+        "your message, so there's no need to send it again. I'll answer when I'm back."
+    )
+    assert [call["body"] for call in send_message.calls] == [not_running] * 2
