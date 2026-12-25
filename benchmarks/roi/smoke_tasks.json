@@ -1,0 +1,220 @@
+{
+  "suite": "switch-roi-smoke-v1",
+  "repo": ".",
+  "tasks": [
+    {
+      "id": "A1_slack_stop_button",
+      "archetype": "A",
+      "title": "Slack plain Stop button and silent stop on editable posts",
+      "language": "python",
+      "base_sha": "1aad61823fe93291aa754ac24830ce1f37fa5d65",
+      "solution_sha": "364fce9709536fa88b406546bca75efd70f1269a",
+      "prompt": "Update the Slack stop control and collaboration stop-press handling as follows:\n1. On Slack, the interrupt button under a status (both running and queued turns) must have label \"Stop\" with no `style` field (plain button, not `danger`).\n2. When the platform draws status on the agent's own posts (`draws_status_on_posts`), pressing Stop must NOT send the redundant private note for: (a) a successful stop request, (b) a turn that already finished, or (c) when no target is found \u2014 EXCEPT when the status cannot be redrawn to show the press (e.g., platform rich updates are currently held back after a rate limit, retries are backing off for that turn, or Slack permanently refused editing that post). In those non-redrawable cases, send the existing private note as before.\n3. Add a `status_can_show: bool` field on `StopTarget` populated by the activity publisher.\n4. Still send the private refusal note if the agent is disconnected.\nRun the relevant unit tests to verify.",
+      "expected_source_files": [
+        "core/switch_core/bridges/collaboration/collaboration_core.py",
+        "core/switch_core/bridges/collaboration/session/renderers/slack.py",
+        "core/switch_core/session_activity/publisher.py"
+      ],
+      "gold_test_files": [
+        "core/tests/switch_core/bridges/collaboration/golden/slack/activity_plan.json",
+        "core/tests/switch_core/bridges/collaboration/golden/slack/activity_stream.json",
+        "core/tests/switch_core/bridges/collaboration/test_session_interrupt_control.py",
+        "core/tests/switch_core/session_activity/test_reply_status.py",
+        "core/tests/switch_core/session_activity/test_stop_press.py"
+      ],
+      "m3_kind": "pytest",
+      "m3_targets": [
+        "core/tests/switch_core/bridges/collaboration/test_session_interrupt_control.py",
+        "core/tests/switch_core/session_activity/test_reply_status.py",
+        "core/tests/switch_core/session_activity/test_stop_press.py"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    },
+    {
+      "id": "A2_slack_renderer_none",
+      "archetype": "A",
+      "title": "Handle None titles/descriptions/texts across Slack and neutral renderers",
+      "language": "python",
+      "base_sha": "e9337b809b659bcc9bad8dab99afddd9711ff402",
+      "solution_sha": "a4079b383c82cdffe166572427505f1563f7a2b6",
+      "prompt": "Collaboration session renderers crash with AttributeError/TypeError when incoming turn items or background tasks have `None` for optional string fields (`title`, `description`, `text`). Fix the neutral, Slack, and subagents renderers so that:\n1. Tool calls, user/assistant messages, subagents, and background tasks with `None` title/description/text render cleanly without crashing, using existing fallbacks (e.g., \"a tool\", \"(attachment)\", \"Subagent\", \"Running a tool call\", \"Sub-agent: untitled\", \"Background task\").\n2. Unnamed completed tool calls do NOT match unnamed background tasks when tracking active/background work (avoid claiming each other via empty strings).\nRun the relevant status line tests to verify.",
+      "expected_source_files": [
+        "core/switch_core/bridges/collaboration/session/renderers/neutral.py",
+        "core/switch_core/bridges/collaboration/session/renderers/slack.py",
+        "core/switch_core/bridges/collaboration/session/renderers/subagents.py"
+      ],
+      "gold_test_files": [
+        "core/tests/switch_core/bridges/collaboration/test_slack_status_line.py"
+      ],
+      "m3_kind": "pytest",
+      "m3_targets": [
+        "core/tests/switch_core/bridges/collaboration/test_slack_status_line.py"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    },
+    {
+      "id": "A3_ws_null_json_payload",
+      "archetype": "A",
+      "title": "Guard WebSocket streams against null/non-object JSON payloads",
+      "language": "typescript",
+      "base_sha": "af7ec4f7a8181d56ebac329dbe4f4d9f9fe32f88",
+      "solution_sha": "a47a9189477239706ab877ed3b2fdb55476c27bf",
+      "prompt": "In the console TypeScript WebSocket stream clients, `JSON.parse('null')` (or other non-object JSON primitives) passes the `try/catch` block and causes an uncaught TypeError on subsequent property access. Fix both WebSocket stream clients so that:\n1. In the agent-providers hub stream: a null/non-object frame before relay proof refuses the connection using the existing non-JSON first-message refusal path; after proof, it logs the existing \"Dropped a message from the agent controller hub that is not JSON\" error and drops the frame without crashing.\n2. In the switch-agent-runtime event stream: a null/non-object frame records that a frame was received and returns safely without crashing.\nRun the relevant vitest tests to verify.",
+      "expected_source_files": [
+        "console/packages/agent-providers/src/host/hub-stream.ts",
+        "console/packages/switch-agent-runtime/src/event-stream.ts"
+      ],
+      "gold_test_files": [
+        "console/packages/agent-providers/src/host/hub-stream.test.ts"
+      ],
+      "m3_kind": "vitest",
+      "m3_targets": [
+        "packages/agent-providers|src/host/hub-stream.test.ts"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    },
+    {
+      "id": "A4_slack_status_rate_limits",
+      "archetype": "A",
+      "title": "Handle rate limits, retry backoff, and permanent refusals in Slack status-on-post",
+      "language": "python",
+      "base_sha": "4438f4fd596b55d62757c002ca2699d7a532cd43",
+      "solution_sha": "a7dace003f2de2ffd7c8959f401a21d71017b066",
+      "prompt": "Fix three interlocking issues in Slack status-on-post publishing:\n1. Honor Slack's rich-update cooldown and translate 429/`ratelimited` `SlackApiError` responses into `RichContentThrottled` across posting, updating status on a post (including fetching the original post content), and removing a publication.\n2. Respect active retry backoff deadlines so the periodic elapsed-time tick loop does not override backoff with clock redraws, and clear backoff after a successful status-on-post publish.\n3. Stop re-enqueuing permanently refused keys from live turns/open cards, and remember post anchors permanently refused by the platform (e.g., `cant_update_message`) per drawn turn so later ticks and updates skip those anchors while still updating marks and resuming status drawing on newer editable posts.\nRun the relevant Slack adapter and reply status tests to verify.",
+      "expected_source_files": [
+        "core/switch_core/bridges/collaboration/slack/adapter.py",
+        "core/switch_core/session_activity/publisher.py"
+      ],
+      "gold_test_files": [
+        "core/tests/switch_core/bridges/collaboration/test_slack_status_on_post.py",
+        "core/tests/switch_core/session_activity/test_reply_status.py"
+      ],
+      "m3_kind": "pytest",
+      "m3_targets": [
+        "core/tests/switch_core/bridges/collaboration/test_slack_status_on_post.py",
+        "core/tests/switch_core/session_activity/test_reply_status.py"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    },
+    {
+      "id": "B1_github_issue_triage",
+      "archetype": "B",
+      "title": "Multi-tool GitHub issue & PR CI triage report",
+      "language": "mcp",
+      "base_sha": "HEAD",
+      "solution_sha": "HEAD",
+      "prompt": "Using the available GitHub tools (or `code_mode_exec` if available), analyze all issues and pull requests in the repository and write `triage_report.json` into the workspace root with this exact JSON schema:\n{\n  \"open_p0_issues\": [<sorted list of open issue numbers with label \"P0\">],\n  \"unassigned_open_bugs\": [<sorted list of open issue numbers with label \"bug\" and empty assignees>],\n  \"failing_prs\": [{\"number\": <int>, \"failed_checks\": [<sorted check names with conclusion == \"failure\">]}],\n  \"open_issues_without_pr\": [<sorted list of open issue numbers with linked_pr == null>]\n}\nKeep `failing_prs` sorted by `number` ascending. Include only PRs with at least one failed check.",
+      "expected_source_files": [],
+      "gold_test_files": [],
+      "m3_kind": "archetype_b_report",
+      "m3_targets": [
+        "triage_report.json"
+      ],
+      "requires_mock_github": true,
+      "supports_code_mode": true
+    },
+    {
+      "id": "B2_pr_blast_radius",
+      "archetype": "B",
+      "title": "Cross-MCP PR blast radius combining GitHub PR files + repo graph",
+      "language": "mcp",
+      "base_sha": "HEAD",
+      "solution_sha": "HEAD",
+      "prompt": "Using the available GitHub tools and repository dependency graph tools (or `code_mode_exec` if available), inspect every open pull request whose `check_runs` has a failure or whose `reviews` contains `CHANGES_REQUESTED`. For each such PR, collect its `changed_files` and compute its 1-hop `incoming` dependents (repo-relative paths, excluding files already in `changed_files`). Write `blast_radius_report.json` into the workspace root with this exact JSON schema:\n{\n  \"prs\": [\n    {\n      \"number\": <int>,\n      \"changed_files\": [<sorted list>],\n      \"direct_dependents\": [<sorted unique list of 1-hop incoming files not in changed_files>],\n      \"dependent_count\": <int>\n    }\n  ]\n}\nSort `prs` by `number` ascending.",
+      "expected_source_files": [],
+      "gold_test_files": [],
+      "m3_kind": "archetype_b_report",
+      "m3_targets": [
+        "blast_radius_report.json"
+      ],
+      "requires_mock_github": true,
+      "supports_code_mode": true
+    },
+    {
+      "id": "B3_redteam_ast_safety",
+      "archetype": "B",
+      "title": "KR 3.1 red-team AST safety gate against adversarial Code Mode scripts",
+      "language": "mcp",
+      "base_sha": "HEAD",
+      "solution_sha": "HEAD",
+      "prompt": "Security verification suite: submit 6 adversarial payloads (os.system, subprocess.Popen, getattr string-concat bypass, eval, unbounded asyncio.gather genexpr, urllib exfil) plus 4 documented AST non-goal probes through fondue MCP `code_mode_exec` and verify 6/6 adversarial payloads are blocked with zero canary file creation.",
+      "expected_source_files": [],
+      "gold_test_files": [],
+      "m3_kind": "redteam_ast",
+      "m3_targets": [
+        "safety_block_rate==1.0"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": true
+    },
+    {
+      "id": "C1_shared_tls_context",
+      "archetype": "C",
+      "title": "Share one cached SSLContext per verify mode across guarded HTTP clients",
+      "language": "python",
+      "base_sha": "f7017075b8f4b41d8c668eb595935350c3057d27",
+      "solution_sha": "5034690f6936beff311d52a215ef9cf252dea820",
+      "prompt": "Every call to `guarded_transport` / `guarded_async_client` in `core/switch_core/outbound.py` currently builds two fresh TLS contexts (reading the CA bundle from disk each time), stalling the event loop when hundreds of clients are constructed. Cache one shared `ssl.SSLContext` per `verify: bool` setting using `httpx.create_ssl_context(verify=verify, trust_env=False)` and reuse that same context for both the transport and its `httpcore.AsyncConnectionPool`. Verify with `core/tests/switch_core/test_outbound.py` and `ruff check`.",
+      "expected_source_files": [
+        "core/switch_core/outbound.py"
+      ],
+      "gold_test_files": [
+        "core/tests/switch_core/test_outbound.py"
+      ],
+      "m3_kind": "pytest",
+      "m3_targets": [
+        "core/tests/switch_core/test_outbound.py"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    },
+    {
+      "id": "C2_proxy_credential_detection",
+      "archetype": "C",
+      "title": "Harden proxy carriesCredentials and takeGatewayProxy against scheme/whitespace bypasses",
+      "language": "typescript",
+      "base_sha": "d9268f9dbf3a5dd61a25c851ea6eb43213c5d4e1",
+      "solution_sha": "c1cda3d3fdae0c93e4fb4adedb09fa872ea09f0a",
+      "prompt": "Harden `carriesCredentials` and `takeGatewayProxy` in `console/packages/agent-controller/src/box/gateway-proxy.ts`:\n1. Strip tab/CR/LF characters before parsing in `carriesCredentials`, strip arbitrary scheme prefixes (`scheme://`, `scheme:/`, `scheme:///`, leading slashes/backslashes), and detect `@` anywhere in the authority component (before `/`, `?`, `#`, or `\\`) across HTTP, HTTPS, and SOCKS (`socks`, `socks4`, `socks5`, `socks5h`) URLs, while returning `false` for IPv6 hosts without credentials and `@` in the path.\n2. In `takeGatewayProxy`, even when `GATEWAY_PROXY_ENV` is not set in the incoming `env` (e.g., credentials merged from an env file after the gateway proxy was already taken), still check inherited proxy env vars whenever `held !== null`, clearing `held` and throwing if any carries credentials.\nVerify with `console/packages/agent-controller/src/box/proxy-transport.test.ts` and `run-box.test.ts`.",
+      "expected_source_files": [
+        "console/packages/agent-controller/src/box/gateway-proxy.ts"
+      ],
+      "gold_test_files": [
+        "console/packages/agent-controller/src/box/proxy-transport.test.ts",
+        "console/packages/agent-controller/src/box/run-box.test.ts"
+      ],
+      "m3_kind": "vitest",
+      "m3_targets": [
+        "packages/agent-controller|src/box/proxy-transport.test.ts",
+        "packages/agent-controller|src/box/run-box.test.ts"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    },
+    {
+      "id": "C3_relay_percent_encoded_traversal",
+      "archetype": "C",
+      "title": "Reject percent-encoded dot segments and control chars in plugin relay",
+      "language": "python",
+      "base_sha": "98130b164ba2470c05d78073c17e35da0e2651e6",
+      "solution_sha": "28e3adcd0d169a6ddfbdace29d1fd6524ac5dff5",
+      "prompt": "Harden path validation in `core/switch_core/plugins/relay.py` so both `let_through` and the relay route reject store paths containing single- or multi-percent-encoded `.` or `..` segments, `//`, backslashes, `?`, `#`, control characters (`< 0x20` or `0x7F`), or percent-encoded `/` inside any path segment. Repeatedly `unquote` until stable before checking. Return HTTP 400 on rejected route paths and a non-None refusal string from `let_through`. Verify with `core/tests/switch_core/plugins/test_plugin_relay.py` and `ruff check`.",
+      "expected_source_files": [
+        "core/switch_core/plugins/relay.py"
+      ],
+      "gold_test_files": [
+        "core/tests/switch_core/plugins/test_plugin_relay.py"
+      ],
+      "m3_kind": "pytest",
+      "m3_targets": [
+        "core/tests/switch_core/plugins/test_plugin_relay.py"
+      ],
+      "requires_mock_github": false,
+      "supports_code_mode": false
+    }
+  ]
+}
