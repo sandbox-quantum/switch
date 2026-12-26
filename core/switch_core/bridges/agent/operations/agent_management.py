@@ -58,6 +58,7 @@ from switch_core.providers.registry import (
     new_agent_auto_approve,
     new_agent_auto_mode,
 )
+from switch_core.session_notices import without_session_notices
 from switch_core.tenant_context import current_tenant_id
 
 AGENT_MANAGEMENT_OPERATIONS = "agent_management"
@@ -378,7 +379,7 @@ async def create_agent(
         provider=provider,
         model=model,
         advanced_config={} if advanced_config is None else advanced_config,
-        instructions=instructions,
+        instructions=without_session_notices(instructions),
         directory=directory,
         auto_mode=new_agent_auto_mode(provider) if auto_mode is None else auto_mode,
         auto_approve=(
@@ -511,7 +512,10 @@ async def request_room_settings(
         for key, value in (
             ("model", model),
             ("advanced_config", advanced_config),
-            ("instructions", instructions),
+            (
+                "instructions",
+                None if instructions is None else without_session_notices(instructions),
+            ),
         )
         if value is not None
     }
@@ -629,7 +633,9 @@ async def request_own_settings(
         provider=None,
         model=model,
         advanced_config=merged,
-        instructions=instructions,
+        instructions=(
+            None if instructions is None else without_session_notices(instructions)
+        ),
         auto_mode=None,
         auto_approve=None,
         directory=None,
@@ -721,7 +727,10 @@ async def set_agent_room_settings(
         for key, value in (
             ("model", model),
             ("advanced_config", advanced_config),
-            ("instructions", instructions),
+            (
+                "instructions",
+                None if instructions is None else without_session_notices(instructions),
+            ),
         )
         if value is not None
     }

@@ -77,6 +77,7 @@ from switch_core.chats.views import (
     SHOWN_EVENT_TYPES,
     ChatCardAnswer,
     ChatMention,
+    agent_change_press_refusal,
     card_answers,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
@@ -2799,6 +2800,14 @@ class ChatService:
             # agents read. Its mentions are its arguments, written as typed.
             if command is not None:
                 mentions, people, mention_spans, typed = [], [], [], []
+                # A press on an agent-change notice by anyone but its owner is
+                # refused privately, as a press on a card naming its pressers
+                # is: nothing is posted, so its nonce never shows.
+                refusal = await agent_change_press_refusal(
+                    session, room.id, user.id, *command
+                )
+                if refusal is not None:
+                    raise ChatError(403, CARD_PRESSER_NOT_ALLOWED, refusal)
             shift = 0
             if mentions:
                 written = body

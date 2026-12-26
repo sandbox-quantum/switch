@@ -715,6 +715,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                     state={agentChangeStates.get(message.messageId) ?? null}
                     answers={agentChangeAnswers.get(message.threadRootId ?? message.messageId) ?? 0}
                     disabled={disabled}
+                    // An older server names no owner id, and the press is checked there.
+                    ownedByViewer={
+                      !message.agentChange.ownerId || message.agentChange.ownerId === chats.userId
+                    }
                     onSend={(body) =>
                       sendPresetPrompt(body, message.threadRootId ?? message.messageId)
                     }

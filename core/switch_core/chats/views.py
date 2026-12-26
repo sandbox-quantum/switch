@@ -169,14 +169,16 @@ class ChatKickoff(CamelModel):
 class ChatAgentChange(CamelModel):
     """On Switch's notice asking an owner to confirm a change an agent asked
     for: what its buttons send, `!agent-change <agent_name> confirm|drop|again
-    <nonce>`, the notice as drawn with buttons (`text`), who may answer it,
-    and when it expires (epoch seconds)."""
+    <nonce>`, the notice as drawn with buttons (`text`), who may answer it
+    (`owner_name`, and their Switch user id), and when it expires (epoch
+    seconds)."""
 
     agent_name: str
     nonce: str
     text: str
     owner_name: str
     expires_at: int
+    owner_id: str | None = None
 
 
 class ChatAgentChangeSettled(CamelModel):
@@ -481,6 +483,46 @@ def _agent_change_press(message: Message) -> str | None:
     return None if line is None else line.format(agent=parts[0].lstrip("@"))
 
 
+# What a press asks to do, for the refusal a press by anyone but the owner gets.
+_AGENT_CHANGE_REFUSED = {
+    "confirm": "approve",
+    "drop": "drop",
+    "again": "ask again for",
+}
+
+
+async def agent_change_press_refusal(
+    session: AsyncSession, room_id: str, user_id: str, command: str, args: str
+) -> str | None:
+    """Why `user_id` may not press a button on an agent-change notice in the
+    room, which is a typed `!agent-change <agent> <action> <nonce>`: only the
+    owner the notice names may, as only the people a card names may press
+    it. None for anything else, the owner's press, or a nonce no notice here
+    carries, which the command itself answers."""
+    parts = args.split()
+    if command != _AGENT_CHANGE_COMMAND or len(parts) != 3:
+        return None
+    what = _AGENT_CHANGE_REFUSED.get(parts[1].lower())
+    if what is None:
+        return None
+    notice = await session.scalar(
+        select(Message.content)
+        .where(
+            Message.room_id == room_id,
+            Message.content[AGENT_CHANGE_KEY]["nonce"].astext == parts[2],
+            Message.content.has_key(ADMIN_MARKER),
+        )
+        .order_by(Message.seq.desc())
+        .limit(1)
+    )
+    change = (notice or {}).get(AGENT_CHANGE_KEY)
+    if not isinstance(change, dict) or change.get("owner_id") in (None, user_id):
+        return None
+    owner = change.get("owner")
+    named = owner if isinstance(owner, str) and owner else "the agent's owner"
+    return f"Only {named} can {what} this."
+
+
 def _command_text(message: Message) -> str:
     if message.event_type != COMMAND_EVENT_TYPE:
         return ""
@@ -757,12 +799,14 @@ def _agent_change(message: Message) -> ChatAgentChange | None:
         or not isinstance(expires_at, int)
     ):
         return None
+    owner_id = change.get("owner_id")
     return ChatAgentChange(
         agent_name=agent_name,
         nonce=nonce,
         text=_approver_named(text, message),
         owner_name=owner,
         expires_at=expires_at,
+        owner_id=owner_id if isinstance(owner_id, str) else None,
     )
 
 
