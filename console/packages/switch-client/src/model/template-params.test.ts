@@ -5,6 +5,7 @@ import {
   extractParams,
   formOptions,
   holds,
+  isChain,
   missingParams,
   PARAM_PATTERN_VALUE_MAX_LENGTH,
   type ParamSpec,
@@ -29,6 +30,7 @@ function param(overrides: Partial<ParamSpec>): ParamSpec {
     min: null,
     max: null,
     condition: null,
+    multiple: false,
     ...overrides,
   };
 }
@@ -201,6 +203,22 @@ describe('extractParams', () => {
     expect(params[0]!.label).toBe('Partner name');
     expect(params[2]!.enum).toEqual(['gold', 'silver']);
     expect(params[3]!.condition).toBe('{app}');
+  });
+
+  it('reads a person param, and a multiple one whose default is its list, not a chain', () => {
+    const [lead, team, helpers] = extractParams({
+      lead: { type: 'person' },
+      team: { type: 'person', multiple: true, default: ['u1', 'u2'] },
+      helpers: { type: 'agent', multiple: true },
+    });
+    expect([lead!.type, lead!.multiple, lead!.required]).toEqual(['person', false, true]);
+    expect([team!.default, team!.multiple, team!.required, isChain(team!)]).toEqual([
+      ['u1', 'u2'],
+      true,
+      false,
+      false,
+    ]);
+    expect([helpers!.multiple, helpers!.required]).toEqual([true, true]);
   });
 
   it('reads nothing from a document without params', () => {

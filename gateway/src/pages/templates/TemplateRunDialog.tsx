@@ -1,5 +1,7 @@
 import {
   Alert,
+  Autocomplete,
+  type AutocompleteRenderInputParams,
   Button,
   CircularProgress,
   Collapse,
@@ -38,8 +40,14 @@ import {
   type Values,
   valueProblem,
 } from "@switch-console/switch-client/model/template-params";
+import { useAuth } from "../../data/AuthContext";
 import { gatewayFetch } from "../../data/gatewayFetch";
-import { templateLibrary } from "../../data/clients";
+import {
+  agentDirectory,
+  managementClient,
+  templateLibrary,
+  workspaceClient,
+} from "../../data/clients";
 import { useBridges } from "../../data/hooks";
 
 const templatesClient = createTemplatesClient({
@@ -59,6 +67,92 @@ export interface TemplateRunDialogProps {
 }
 
 type Loaded = { content: string; params: ParamSpec[]; form: FormOptions };
+
+/** One thing a param can name, as its input offers it. */
+type Choice = { value: string; label: string; detail?: string };
+
+/** The param types whose choices the server knows, and what it lists for each. */
+const LISTED = ["person", "machine", "provider", "agent"] as const;
+type Listed = (typeof LISTED)[number];
+type ChoiceList = { options: Choice[] | null; error: string | null };
+type ChoiceLists = Partial<Record<Listed, ChoiceList>>;
+
+function isListed(type: string): type is Listed {
+  return (LISTED as readonly string[]).includes(type);
+}
+
+/** The choices for one type: workspace members by user id, the caller's
+ * machines by id, the providers Switch runs, the agents the caller sees by
+ * name. */
+async function loadChoices(type: Listed, tenantId: string | undefined): Promise<Choice[]> {
+  switch (type) {
+    case "person": {
+      if (!tenantId) throw new Error("no workspace is selected");
+      const members = await workspaceClient.members(tenantId);
+      return members
+        .filter((m) => !m.service_account)
+        .map((m) => ({ value: m.user_id, label: m.name, detail: m.email }));
+    }
+    case "machine": {
+      const machines = await managementClient.controllers();
+      return machines
+        .filter((m) => m.revoked_at === null)
+        .sort((a, b) => Number(b.state === "online") - Number(a.state === "online"))
+        .map((m) => ({
+          value: m.id,
+          label: m.state === "online" ? m.name : `${m.name} (${m.state})`,
+        }));
+    }
+    case "provider":
+      return (await managementClient.providers()).map((p) => ({ value: p.id, label: p.label }));
+    case "agent":
+      return (await agentDirectory.listAgents())
+        .map((a) => ({ value: a.name, label: a.name }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+  }
+}
+
+/** The choices for each listed type the template's params use, loaded once
+ * it is read; a list that could not be loaded says why. */
+function useChoiceLists(params: ParamSpec[] | null): ChoiceLists {
+  const { session } = useAuth();
+  const tenantId = session?.tenant?.id;
+  const [lists, setLists] = useState<ChoiceLists>({});
+  const wanted = useMemo(
+    () => [...new Set((params ?? []).map((p) => p.type).filter(isListed))],
+    [params],
+  );
+  useEffect(() => {
+    let cancelled = false;
+    for (const type of wanted) {
+      setLists((prev) => ({ ...prev, [type]: { options: null, error: null } }));
+      loadChoices(type, tenantId).then(
+        (options) => {
+          if (!cancelled) setLists((prev) => ({ ...prev, [type]: { options, error: null } }));
+        },
+        (e: unknown) => {
+          if (!cancelled)
+            setLists((prev) => ({
+              ...prev,
+              [type]: { options: null, error: e instanceof Error ? e.message : String(e) },
+            }));
+        },
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [wanted, tenantId]);
+  return lists;
+}
+
+/** What each list is called when it could not be loaded. */
+const LIST_NAMES: Record<Listed, string> = {
+  person: "workspace members",
+  machine: "your machines",
+  provider: "providers",
+  agent: "agents",
+};
 
 /** How the dashboard names `CONSOLE_ROOM` in its list of messaging apps. */
 const HERE = "Switch Rooms (Here)";
@@ -110,6 +204,8 @@ export default function TemplateRunDialog({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [values, setValues] = useState<Values | null>(null);
+  // The values of `multiple` params, which are lists.
+  const [lists, setListValues] = useState<Record<string, string[]>>({});
   const [foldOpen, setFoldOpen] = useState(false);
   // A group made with some of its rooms or links missing: what failed, and
   // where to see what was made. The dialog stays open to say so.
@@ -129,6 +225,7 @@ export default function TemplateRunDialog({
     [bridges.data],
   );
   const bridgesSettled = !bridges.loading;
+  const choices = useChoiceLists(loaded?.params ?? null);
 
   useEffect(() => {
     templateLibrary
@@ -136,6 +233,13 @@ export default function TemplateRunDialog({
       .then((content) => {
         const template = readTemplate(content);
         setLoaded(template);
+        setListValues(
+          Object.fromEntries(
+            template.params
+              .filter((p) => p.multiple)
+              .map((p) => [p.name, Array.isArray(p.default) ? p.default : []]),
+          ),
+        );
         setFoldOpen(template.form.advanced.open);
       })
       .catch((err: unknown) => {
@@ -163,8 +267,17 @@ export default function TemplateRunDialog({
 
   const handleRun = async () => {
     if (!loaded) return;
-    const inputs: Record<string, string | number | boolean> = {};
+    const inputs: Record<string, string | number | boolean | string[]> = {};
     for (const param of shown) {
+      if (param.multiple) {
+        const picked = lists[param.name] ?? [];
+        if (picked.length > 0) inputs[param.name] = picked;
+        else if (mustFill(param)) {
+          setError(`${paramLabel(param)} is required`);
+          return;
+        }
+        continue;
+      }
       const raw = current[param.name];
       const value = typeof raw === "string" ? raw.trim() : raw;
       if (isEmpty(value)) {
@@ -225,10 +338,13 @@ export default function TemplateRunDialog({
       key={param.name}
       param={param}
       value={current[param.name]}
+      listValue={lists[param.name] ?? []}
       apps={apps}
       appsError={bridges.error}
+      choices={isListed(param.type) ? choices[param.type] : undefined}
       disabled={running || param.input === "fixed"}
       onChange={(value) => set(param.name, value)}
+      onListChange={(value) => setListValues((prev) => ({ ...prev, [param.name]: value }))}
     />
   );
 
@@ -318,20 +434,62 @@ export default function TemplateRunDialog({
 function ParamField({
   param,
   value,
+  listValue,
   apps,
   appsError,
+  choices,
   disabled,
   onChange,
+  onListChange,
 }: {
   param: ParamSpec;
   value: string | number | boolean | undefined;
+  listValue: string[];
   apps: string[];
   appsError: string | null;
+  choices: ChoiceList | undefined;
   disabled: boolean;
   onChange: (value: string | number | boolean) => void;
+  onListChange: (value: string[]) => void;
 }) {
   const label = paramLabel(param);
   const help = param.description ?? undefined;
+  if (choices && param.type in LIST_NAMES) {
+    const listed = param.type as Listed;
+    if (choices.error !== null) {
+      // Disclosed: the list could not be read, so the value is typed.
+      const failed = `Could not load ${LIST_NAMES[listed]}: ${choices.error}`;
+      if (!param.multiple) {
+        return (
+          <TextField
+            label={label}
+            required={mustFill(param)}
+            value={value === undefined ? "" : String(value)}
+            onChange={(e) => onChange(e.target.value)}
+            helperText={failed}
+            error
+            size="small"
+            disabled={disabled}
+          />
+        );
+      }
+    }
+    if (listed === "person" || param.multiple) {
+      return (
+        <ChoicePicker
+          param={param}
+          label={label}
+          help={help ?? (choices.error ? `Could not load ${LIST_NAMES[listed]}: ${choices.error}` : undefined)}
+          options={choices.options}
+          value={param.multiple ? listValue : String(value ?? "")}
+          disabled={disabled}
+          onChange={(next) =>
+            Array.isArray(next) ? onListChange(next) : onChange(next)
+          }
+        />
+      );
+    }
+  }
   if (param.type === "boolean") {
     const id = `param-${param.name}`;
     return (
@@ -353,20 +511,23 @@ function ParamField({
       </Stack>
     );
   }
-  const choices =
+  const options: Choice[] | null =
     param.type === "bridge"
       ? apps.map((app) => ({ value: app, label: app === CONSOLE_ROOM ? HERE : app }))
       : param.type === "enum" && param.enum
         ? param.enum.map((option) => ({ value: option, label: option }))
-        : null;
-  if (choices) {
+        : choices
+          ? (choices.options ?? [])
+          : null;
+  if (options) {
     // A value the list does not have (a default naming an app that is down)
     // is still shown, so the form says what it will send.
     const text = typeof value === "string" ? value : String(value ?? "");
-    const options =
-      text && !choices.some((c) => c.value === text)
-        ? [...choices, { value: text, label: text }]
-        : choices;
+    const shownOptions =
+      text && !options.some((c) => c.value === text)
+        ? [...options, { value: text, label: text }]
+        : options;
+    const loadingList = choices !== undefined && choices.options === null;
     const bridgeProblem = param.type === "bridge" && appsError !== null;
     return (
       <TextField
@@ -375,17 +536,23 @@ function ParamField({
         required={mustFill(param)}
         value={text}
         onChange={(e) => onChange(e.target.value)}
-        helperText={bridgeProblem ? `Could not load messaging apps: ${appsError}` : help}
+        helperText={
+          bridgeProblem
+            ? `Could not load messaging apps: ${appsError}`
+            : loadingList
+              ? "Loading…"
+              : help
+        }
         error={bridgeProblem}
         size="small"
         disabled={disabled}
       >
         {!mustFill(param) && (
           <MenuItem value="">
-            <em>None</em>
+            <em>{isChain(param) ? "Picked by Switch" : "None"}</em>
           </MenuItem>
         )}
-        {options.map((option) => (
+        {shownOptions.map((option) => (
           <MenuItem key={option.value} value={option.value}>
             {option.label}
           </MenuItem>
@@ -412,6 +579,83 @@ function ParamField({
       minRows={param.multiline ? 3 : undefined}
       size="small"
       disabled={disabled}
+    />
+  );
+}
+
+
+/** A searchable pick over listed choices, by label or detail (a member's
+ * name or email), storing each one's value: one, or for a `multiple` param
+ * a list. A value the list does not have is still shown as itself. */
+function ChoicePicker({
+  param,
+  label,
+  help,
+  options,
+  value,
+  disabled,
+  onChange,
+}: {
+  param: ParamSpec;
+  label: string;
+  help: string | undefined;
+  options: Choice[] | null;
+  value: string | string[];
+  disabled: boolean;
+  onChange: (value: string | string[]) => void;
+}) {
+  const known = options ?? [];
+  const byValue = (v: string): Choice => known.find((c) => c.value === v) ?? { value: v, label: v };
+  const common = {
+    options: known,
+    loading: options === null,
+    disabled,
+    size: "small" as const,
+    getOptionLabel: (c: Choice) => c.label,
+    isOptionEqualToValue: (a: Choice, b: Choice) => a.value === b.value,
+    filterOptions: (list: Choice[], state: { inputValue: string }) => {
+      const query = state.inputValue.trim().toLowerCase();
+      return query
+        ? list.filter((c) => `${c.label} ${c.detail ?? ""}`.toLowerCase().includes(query))
+        : list;
+    },
+    renderOption: (props: React.HTMLAttributes<HTMLLIElement> & { key: React.Key }, c: Choice) => {
+      const { key: _key, ...rest } = props;
+      return (
+        <li {...rest} key={c.value}>
+          <Stack>
+            <span>{c.label}</span>
+            {c.detail && (
+              <span style={{ fontSize: "0.8em", opacity: 0.7 }}>{c.detail}</span>
+            )}
+          </Stack>
+        </li>
+      );
+    },
+    renderInput: (params: AutocompleteRenderInputParams) => (
+      <TextField
+        {...params}
+        label={label}
+        required={mustFill(param)}
+        helperText={options === null && !help ? "Loading…" : help}
+      />
+    ),
+  };
+  if (Array.isArray(value)) {
+    return (
+      <Autocomplete
+        multiple
+        {...common}
+        value={value.map(byValue)}
+        onChange={(_, picked: Choice[]) => onChange(picked.map((c) => c.value))}
+      />
+    );
+  }
+  return (
+    <Autocomplete
+      {...common}
+      value={value ? byValue(value) : null}
+      onChange={(_, picked: Choice | null) => onChange(picked?.value ?? "")}
     />
   );
 }

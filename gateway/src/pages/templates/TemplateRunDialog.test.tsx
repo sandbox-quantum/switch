@@ -1,21 +1,54 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useParams } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TemplateRunDialog from "./TemplateRunDialog";
-import { templateLibrary, messagingClient } from "../../data/clients";
+import {
+  agentDirectory,
+  managementClient,
+  templateLibrary,
+  messagingClient,
+  workspaceClient,
+} from "../../data/clients";
+import { useAuth } from "../../data/AuthContext";
 import * as gatewayFetch from "../../data/gatewayFetch";
 import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 
 vi.mock("../../data/clients", () => ({
   messagingClient: { bridges: vi.fn() },
   templateLibrary: { content: vi.fn() },
+  workspaceClient: { members: vi.fn() },
+  managementClient: { controllers: vi.fn(), providers: vi.fn() },
+  agentDirectory: { listAgents: vi.fn() },
 }));
+vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("../../data/gatewayFetch");
 
 describe("TemplateRunDialog", () => {
   beforeEach(() => {
     vi.mocked(templateLibrary.content).mockResolvedValue("template: content");
     vi.mocked(messagingClient.bridges).mockResolvedValue([]);
+    vi.mocked(useAuth).mockReturnValue({
+      session: { tenant: { id: "t-1" } },
+    } as unknown as ReturnType<typeof useAuth>);
+    vi.mocked(workspaceClient.members).mockResolvedValue([
+      { user_id: "u-ada", name: "Ada Lovelace", email: "ada@example.com", service_account: false },
+      { user_id: "u-bea", name: "Bea Ortiz", email: "bea@example.com", service_account: false },
+      { user_id: "u-bot", name: "registration", email: "bot@example.com", service_account: true },
+    ] as Awaited<ReturnType<typeof workspaceClient.members>>);
+    vi.mocked(managementClient.controllers).mockResolvedValue([
+      { id: "m-box", name: "box", state: "offline", revoked_at: null },
+      { id: "m-laptop", name: "laptop", state: "online", revoked_at: null },
+      { id: "m-old", name: "old", state: "revoked", revoked_at: "2026-01-01" },
+    ] as Awaited<ReturnType<typeof managementClient.controllers>>);
+    vi.mocked(managementClient.providers).mockResolvedValue([
+      { id: "claude", label: "Claude Code" },
+      { id: "codex", label: "Codex" },
+    ] as Awaited<ReturnType<typeof managementClient.providers>>);
+    vi.mocked(agentDirectory.listAgents).mockResolvedValue([
+      { name: "reviewer" },
+      { name: "expert" },
+    ] as Awaited<ReturnType<typeof agentDirectory.listAgents>>);
     vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -398,5 +431,109 @@ resources:
     expect(await screen.findByText("Acme buyer room: no such bridge")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "See what was made" }));
     expect(await screen.findByText("Room groups page")).toBeTruthy();
+  });
+  const TEAM = `version: 2
+params:
+  lead:
+    type: person
+    label: Deal lead
+  watchers:
+    type: person
+    label: Watchers
+    multiple: true
+    required: false
+resources:
+  room:
+    type: room
+    name: deal
+    description: d
+`;
+
+  it("picks a person from the workspace members, found by email, and sends their user id", async () => {
+    vi.mocked(templateLibrary.content).mockResolvedValue(TEAM);
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t1" templateName="Team" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    const lead = await screen.findByRole("combobox", { name: /Deal lead/ });
+    await userEvent.type(lead, "bea@");
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("listbox"))
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["Bea Ortizbea@example.com"]),
+    );
+    fireEvent.click(within(screen.getByRole("listbox")).getByRole("option"));
+    expect((lead as HTMLInputElement).value).toBe("Bea Ortiz");
+
+    expect(await sentInputs()).toEqual({ lead: "u-bea" });
+  });
+
+  it("refuses to run until a required person is picked", async () => {
+    vi.mocked(templateLibrary.content).mockResolvedValue(TEAM);
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t1" templateName="Team" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    await screen.findByRole("combobox", { name: /Deal lead/ });
+    fireEvent.click(screen.getByRole("button", { name: "Run template" }));
+
+    expect(await screen.findByText("Deal lead is required")).toBeTruthy();
+    expect(vi.mocked(gatewayFetch.gatewayFetch)).not.toHaveBeenCalled();
+  });
+
+  it("picks several people for a multiple param and sends the list, leaving service accounts out", async () => {
+    vi.mocked(templateLibrary.content).mockResolvedValue(TEAM);
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t1" templateName="Team" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    const pick = async (field: RegExp, name: string) => {
+      fireEvent.mouseDown(await screen.findByRole("combobox", { name: field }));
+      fireEvent.click(within(await screen.findByRole("listbox")).getByText(name));
+    };
+    await pick(/Deal lead/, "Ada Lovelace");
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /Watchers/ }));
+    const offered = within(await screen.findByRole("listbox")).getAllByRole("option");
+    expect(offered.map((o) => o.textContent)).not.toContain("registrationbot@example.com");
+    fireEvent.click(within(screen.getByRole("listbox")).getByText("Ada Lovelace"));
+    await pick(/Watchers/, "Bea Ortiz");
+
+    expect(await sentInputs()).toEqual({ lead: "u-ada", watchers: ["u-ada", "u-bea"] });
+  });
+
+  it("offers the caller's machines, the providers and the agents as choices", async () => {
+    vi.mocked(templateLibrary.content).mockResolvedValue(`version: 2
+params:
+  where: { type: machine, label: Machine }
+  runner: { type: provider, label: Provider }
+  helper: { type: agent, label: Helper }
+resources:
+  room: { type: room, name: r, description: d }
+`);
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t1" templateName="Run" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    const choose = async (field: string, option: string, expected: string[]) => {
+      fireEvent.mouseDown(await screen.findByRole("combobox", { name: field }));
+      const options = within(await screen.findByRole("listbox")).getAllByRole("option");
+      await waitFor(() => expect(options.map((o) => o.textContent)).toEqual(expected));
+      fireEvent.click(within(screen.getByRole("listbox")).getByText(option));
+    };
+    await choose("Machine", "box (offline)", ["laptop", "box (offline)"]);
+    await choose("Provider", "Codex", ["Claude Code", "Codex"]);
+    await choose("Helper", "reviewer", ["expert", "reviewer"]);
+
+    expect(await sentInputs()).toEqual({ where: "m-box", runner: "codex", helper: "reviewer" });
   });
 });
