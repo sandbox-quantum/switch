@@ -101,6 +101,8 @@ from switch_core.rooms_yaml import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
+from switch_core.session_activity.visibility import check_agent_activity
+from switch_core.session_notices import without_session_notices
 from switch_core.skills_service import room_skill_index
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -1041,6 +1043,12 @@ async def post_message(
         `trust.card` is "dropped" when Switch Trust redacted the text of your
         `ui` card: the card was not sent, only `body` (as `delivered`).
 
+        `pressers_unmatched` lists the names your card's `pressers` gave that
+        matched nobody in the room who can press (a person with a Switch
+        account, in the room or linked to an account in its channel). The card
+        was posted; a button whose names all matched nobody cannot be pressed
+        by anyone.
+
         In a frozen or archived room the call fails and nothing is posted:
         the room is read-only. Do not retry (see the skill's "Frozen and
         archived rooms").
@@ -1069,8 +1077,9 @@ async def post_message(
         client_txn_id=client_txn_id(),
         ui=spec,
     )
-    return _with_trust(
-        {"event_id": sent.event_id, "room_id": target.room_id}, sent.trust
+    return _with_pressers(
+        _with_trust({"event_id": sent.event_id, "room_id": target.room_id}, sent.trust),
+        sent.pressers_unmatched,
     )
 
 
@@ -1155,7 +1164,8 @@ async def send_targeted_message(
         platform confirmed.
 
         `trust` is present, as for post_message, when Switch Trust changed or
-        flagged the message.
+        flagged the message, and `pressers_unmatched` when the card's
+        `pressers` gave names that matched nobody in the room.
     """
     agent_id = get_agent_id()
     target = await posting_room(room_id)
@@ -1176,14 +1186,27 @@ async def send_targeted_message(
         client_txn_id=client_txn_id(),
         ui=spec,
     )
-    return _with_trust(
-        {
-            "event_id": result.event_id,
-            "room_id": target.room_id,
-            "target_statuses": {n: s.value for n, s in result.target_statuses.items()},
-        },
-        result.trust,
+    return _with_pressers(
+        _with_trust(
+            {
+                "event_id": result.event_id,
+                "room_id": target.room_id,
+                "target_statuses": {
+                    n: s.value for n, s in result.target_statuses.items()
+                },
+            },
+            result.trust,
+        ),
+        result.pressers_unmatched,
     )
+
+
+def _with_pressers(result: dict[str, Any], unmatched: list[str]) -> dict[str, Any]:
+    """A send's result, with `pressers_unmatched` only when its card named
+    pressers that matched nobody in the room."""
+    if unmatched:
+        result["pressers_unmatched"] = unmatched
+    return result
 
 
 def _with_trust(result: dict[str, Any], trust: TrustFeedback | None) -> dict[str, Any]:
@@ -2352,6 +2375,7 @@ async def _provision_as_agent(
         require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+    await rooms_yaml.check_group_name(parsed)
     check_room_setup(
         room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
     )
@@ -3396,7 +3420,9 @@ async def update_agent_detail(
         provider=provider,
         model=model,
         advanced_config=advanced_config,
-        instructions=instructions,
+        instructions=(
+            None if instructions is None else without_session_notices(instructions)
+        ),
         auto_mode=auto_mode,
         auto_approve=auto_approve,
         directory=directory,
@@ -3605,6 +3631,8 @@ async def update_room(
     channel_type: str | None = None,
     external_channel_id: str | None = None,
     aliases: dict[str, str] | None = None,
+    agent_activity: str | None = None,
+    agent_greetings: bool | None = None,
 ) -> dict[str, Any]:
     """Update attributes of a room you are a member of.
 
@@ -3654,15 +3682,31 @@ async def update_room(
             current alias. An alias may contain only letters, digits, '.',
             '-', '_' and must not clash with an agent's real name, a room
             role, or another alias. Omit to leave aliases unchanged.
+        agent_activity: What people who don't manage the room see of its
+            agents' work, in Switch's web chat and on its messaging app.
+            "all" (the default) shows every step: tool names, what they
+            returned, and posts in other rooms to members of those rooms.
+            "status" shows them only that an agent is working ("Working…"),
+            with no tool names, tool text or activity buttons; the room's
+            owner and room admins still see every step in web chat. Use
+            "status" for a room shared with people outside the team, such
+            as a customer. Omit to leave it unchanged.
+        agent_greetings: False to have agents post no greeting as they join
+            the room, so the next message (a kickoff) comes first; True to
+            turn their greetings back on. Omit to leave it unchanged.
 
     Returns:
         The full, updated room detail (same shape as get_room_detail),
-        including the room's current `aliases` map.
+        including the room's current `aliases` map, `agent_activity` and
+        `agent_greetings`.
     """
     if name is not None:
         refuse_hidden_characters(name)
     check_length("description", description, DESCRIPTION_MAX_CHARS)
     check_length("instructions", instructions, INSTRUCTIONS_MAX_CHARS)
+    activity = (
+        check_agent_activity(agent_activity) if agent_activity is not None else None
+    )
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.update_room(
@@ -3677,6 +3721,8 @@ async def update_room(
         channel_type=channel_type,
         external_channel_id=external_channel_id,
         aliases=aliases,
+        agent_activity=activity,
+        agent_greetings=agent_greetings,
     )
     return detail.model_dump()
 

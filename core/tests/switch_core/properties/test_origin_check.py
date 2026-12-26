@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import MutableMapping
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +23,7 @@ from switch_core.gateway.origin_check import (
     COOKIE,
     SIGN_IN_PATHS,
     OriginCheckMiddleware,
+    allowed_origins,
     check_extra_origin,
     normalise_origin,
     refusal_rule,
@@ -400,3 +403,66 @@ def test_extra_origin_refuses_malformed_values(entry: str) -> None:
     schemes, bare hosts, and empty values."""
     with pytest.raises(ValueError, match="GATEWAY_EXTRA_ORIGINS"):
         check_extra_origin(entry)
+
+
+def _serving_config(port: int, ui_dir: Path | None) -> SimpleNamespace:
+    """Config with no origin named, as a server that serves the dashboard
+    itself on `port` (`ui_dir` set) or serves none runs it."""
+    return SimpleNamespace(
+        gateway_public_url=None,
+        frontend_base_url=None,
+        gateway_sso_enabled=False,
+        gateway_oidc_redirect_url=None,
+        gateway_extra_origins=[],
+        gateway_ui_dir=ui_dir,
+        server_port=port,
+    )
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    method=MUTATING_METHODS,
+    port=st.integers(min_value=1, max_value=65535),
+    other_port=st.integers(min_value=1, max_value=65535),
+    loopback=st.sampled_from(["localhost", "127.0.0.1", "[::1]", "LocalHost"]),
+    foreign_host=st.sampled_from(
+        ["evil.example", "0.0.0.0", "10.0.0.1", "localhost.evil.example"]
+    ),
+    serves_dashboard=st.booleans(),
+)
+def test_the_dashboard_s_own_loopback_address_is_its_only_local_origin(
+    method: str,
+    port: int,
+    other_port: int,
+    loopback: str,
+    foreign_host: str,
+    serves_dashboard: bool,
+) -> None:
+    """A server serving the dashboard itself accepts its loopback addresses on
+    its own port, over plain http, and nothing else it wasn't configured with:
+    not another port, not https on that port, not another host, whatever the
+    `Host` header claims. One serving no dashboard accepts none of them."""
+    allowed = allowed_origins(
+        _serving_config(port, Path("/srv/ui") if serves_dashboard else None)  # type: ignore[arg-type]
+    )
+
+    def rule(origin: str) -> str | None:
+        return refusal_rule(
+            _scope(
+                method=method,
+                headers=[
+                    (b"cookie", f"{COOKIE}=ok".encode()),
+                    (b"host", f"localhost:{port}".encode()),
+                    (b"origin", origin.encode()),
+                ],
+            ),
+            allowed,
+        )
+
+    own = rule(f"http://{loopback}:{port}")
+    assert own is (None if serves_dashboard else "origin")
+    if other_port != port:
+        assert rule(f"http://{loopback}:{other_port}") == "origin"
+    if port != 443:
+        assert rule(f"https://{loopback}:{port}") == "origin"
+    assert rule(f"http://{foreign_host}:{port}") == "origin"

@@ -5,6 +5,10 @@ export interface BridgeDetail {
   bridge_type: string;
   display_name: string;
   status: string;
+  // Whether the bridge's connection is up in the server process that
+  // answered: false for every bridge when they run in another one. Absent on
+  // an older server.
+  connected?: boolean;
   agent_greetings_enabled: boolean;
   // Whether the platform can create channels at all. Fixed per platform —
   // not something an operator can change.

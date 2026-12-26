@@ -59,7 +59,7 @@ import {
 import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
-import { MentionMark } from './mention-mark';
+import { MentionMark, NOTICE_MENTION_BADGE } from './mention-mark';
 import { MessageCard } from './message-card';
 import { SecretRequestCard, type SecretRequestAnswer } from './secret-request-card';
 import { TypedMessage } from './typed-message';
@@ -169,6 +169,11 @@ function SecretRequestRow({
   );
 }
 
+/** The chat's people a message names (`namedUserIds`), to badge where its Markdown mentions them. */
+function namedPeople(message: ChatMessage, people: MentionPerson[]): MentionPerson[] {
+  return people.filter((person) => message.namedUserIds.includes(person.userId));
+}
+
 function isBridged(message: ChatMessage): boolean {
   return message.source !== 'console' && message.source !== 'switch';
 }
@@ -207,7 +212,8 @@ function MentionText({
             : null
         }
         serverId={serverId}
-        className="text-foreground"
+        // A person's grey fill is the bubble's own, so theirs is drawn as in a notice.
+        className={segment.token.kind === 'person' ? NOTICE_MENTION_BADGE : 'text-foreground'}
       >
         {segment.text}
       </MentionMark>
@@ -698,7 +704,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   spacing()
                 )}
               >
-                <ChatMarkdown>
+                <ChatMarkdown people={namedPeople(message, people)}>
                   {message.agentChange
                     ? (agentChangeStates.get(message.messageId)?.text ?? message.agentChange.text)
                     : message.body}
@@ -709,6 +715,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                     state={agentChangeStates.get(message.messageId) ?? null}
                     answers={agentChangeAnswers.get(message.threadRootId ?? message.messageId) ?? 0}
                     disabled={disabled}
+                    // An older server names no owner id, and the press is checked there.
+                    ownedByViewer={
+                      !message.agentChange.ownerId || message.agentChange.ownerId === chats.userId
+                    }
                     onSend={(body) =>
                       sendPresetPrompt(body, message.threadRootId ?? message.messageId)
                     }
@@ -721,7 +731,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 id={messageAnchorId(message.messageId)}
                 className={cn('text-center text-xs text-foreground-muted', spacing())}
               >
-                <ChatMarkdown>{message.body}</ChatMarkdown>
+                <ChatMarkdown people={namedPeople(message, people)}>{message.body}</ChatMarkdown>
               </div>
             )}
             {(blocksByAnchor.get(message.messageId) ?? []).map(

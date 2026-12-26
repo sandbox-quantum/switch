@@ -291,6 +291,7 @@ async def _detail(
         bridge_type=bridge.type,
         display_name=bridge.display_name,
         status=bridge.status,
+        connected=collab_lifecycle.is_connected(bridge.id),
         agent_greetings_enabled=bridge.agent_greetings_enabled,
         is_default=bridge.is_default if is_default is None else is_default,
         preconfigured=bridge.preconfigured,

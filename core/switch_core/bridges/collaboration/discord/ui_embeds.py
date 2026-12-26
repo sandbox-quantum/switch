@@ -110,9 +110,9 @@ def _chart(props: ChartProps) -> str:
 
 
 def settled_notice(name: str, label: str) -> str:
-    """Who chose what, as a settled card's footer says it: plain text, since a
+    """Who pressed what, as a settled card's footer says it: plain text, since a
     footer renders neither markdown nor mentions."""
-    return f"✅ {name} chose {label}"
+    return f"✅ {name} pressed {label}"
 
 
 def _embed_fields(spec: UISpec) -> str | None:

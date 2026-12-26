@@ -295,6 +295,9 @@ class _Bridges:
     def unoffered_platform(self, bridge_type: str) -> str | None:
         return None
 
+    def is_connected(self, bridge_id: str) -> bool:
+        return False
+
     def shared_claim_attention(self, bridge_id: str) -> str | None:
         return None
 
@@ -411,6 +414,10 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     )
     protocol.room_service = room_service  # type: ignore[assignment]
     protocol.resource_service = resource_service  # type: ignore[assignment]
+    # One collaboration lifecycle, read by the gateway and by the template
+    # engine the protocol builds (`room_yaml_service`), as `main.py` wires it.
+    bridges = _Bridges()
+    protocol.collab_lifecycle = bridges  # type: ignore[assignment]
     with cached_routes():
         gateway = create_gateway_app(
             agent_store=AgentStore(),
@@ -419,7 +426,7 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
             room_service=room_service,
             bridge_store=CollaborationBridgeStore(),
             client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
-            collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
+            collab_lifecycle=bridges,  # type: ignore[arg-type]
             event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
             session_factory=session_factory,
             user_store=UserStore(),

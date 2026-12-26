@@ -50,5 +50,6 @@ export const chatUiResolve = {
     "react-syntax-highlighter",
     "date-fns",
     "@tanstack/react-query",
+    "js-yaml",
   ],
 };

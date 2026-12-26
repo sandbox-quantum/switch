@@ -2174,7 +2174,7 @@ class DiscordAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Take every answering button off the card and say who chose what; a
+        """Take every answering button off the card and say who pressed what; a
         card takes one answer, so only link buttons stay. Edited through the
         press itself, which reaches a webhook's message and the bot's alike."""
         ref = interaction.message_ref
@@ -3021,7 +3021,7 @@ class DiscordAdapter(PlatformAdapter):
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
-                    tool_detail=True,
+                    tool_detail=not content.detail_hidden,
                 )
             else:
                 ended = content.turn.status in TURN_ENDED
@@ -3312,7 +3312,7 @@ class DiscordAdapter(PlatformAdapter):
         remember what the message last carried.
         """
         view = discord.ui.View(timeout=None)
-        if self._resolve_activity is not None:
+        if self._resolve_activity is not None and not content.detail_hidden:
             view.add_item(
                 discord.ui.Button(
                     label=_ACTIVITY_LABEL,

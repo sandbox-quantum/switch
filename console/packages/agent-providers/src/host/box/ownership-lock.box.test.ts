@@ -1,9 +1,18 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import type * as ownerJudgeModule from '../owner-judge';
 import { withOwnershipLock } from '../ownership-lock';
 import { boxTicketJudge } from './owner-records';
+
+// A lock given no judge falls back to the platform's (`ownerJudge`), which is
+// the box's own on Linux. These tests pass the box judge where they mean it;
+// where they pass none they mean Console on a Mac, whatever this runs on.
+vi.mock('../owner-judge', async (importOriginal) => {
+  const actual = await importOriginal<typeof ownerJudgeModule>();
+  return { ...actual, ownerJudge: () => actual.ownerJudge('darwin') };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -31,7 +40,7 @@ it('passes over a ticket left by an earlier process that had this id', async () 
   expect(performance.now() - started).toBeLessThan(5000);
 });
 
-it('without the box judge (Console), the same ticket still counts', async () => {
+it('without the box judge (Console on a Mac), the same ticket still counts', async () => {
   const { root } = await rootWith(process.pid, { choosing: false, ticket: 1 });
   await expect(withOwnershipLock(root, async () => 'taken')).rejects.toThrow();
 }, 30_000);

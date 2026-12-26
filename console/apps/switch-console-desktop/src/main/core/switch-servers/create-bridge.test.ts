@@ -91,6 +91,7 @@ describe('createBridgeOnServer', () => {
         displayName: 'Acme Slack',
         status: 'active',
         isDefault: false,
+        connected: null,
         preconfigured: null,
         homeUrl: null,
         // Absent on CREATED, same as home_url — a server predating the

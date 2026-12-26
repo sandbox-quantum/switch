@@ -46,10 +46,12 @@ from switch_core.bridges.agent.protocol.types import AgentStatus
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    AgentController,
     ApiKey,
     Client,
     RoleLease,
     Room,
+    TenantMember,
     User,
     room_agents,
 )
@@ -199,6 +201,56 @@ class TestStatuses:
             registry,
         )
         assert statuses == {"auto": AgentStatus.DISCONNECTED}
+
+    async def test_an_agent_whose_host_was_refused_is_not_live(
+        self, db: AsyncSession
+    ) -> None:
+        """Its controller is connected and its owner has it running, but the
+        controller reports it gave up on its host (here a working folder
+        outside the allowed roots), so the room must not show it as online.
+        Its sibling on the same controller still is."""
+        owner = User(
+            name="ada", email=f"ada-{uuid.uuid4().hex[:6]}@example.invalid", role="user"
+        )
+        db.add(owner)
+        await db.flush()
+        db.add(TenantMember(tenant_id=TENANT_ZERO_ID, user_id=owner.id, role="member"))
+        db.add(
+            AgentController(
+                id=CONTROLLER,
+                owner_id=owner.id,
+                name="machine",
+                kind="daemon",
+                status={
+                    "agents": [
+                        {
+                            "agent_id": "refused",
+                            "process": "failed",
+                            "attached": False,
+                            "reason": "definition_invalid",
+                        },
+                        {"agent_id": "healthy", "process": "running", "attached": True},
+                    ]
+                },
+            )
+        )
+        await db.commit()
+        registry = AgentConnectionRegistry()
+        _bind(registry, "refused")
+        _bind(registry, "healthy")
+        _go_live(registry, ("refused", {ROOM}), ("healthy", {ROOM}))
+
+        statuses = await compute_agent_statuses(
+            db,
+            [_agent("refused", "auto_session"), _agent("healthy", "auto_session")],  # type: ignore[list-item]
+            ROOM,
+            _NoRows(),  # type: ignore[arg-type]
+            registry,
+        )
+        assert statuses == {
+            "refused": AgentStatus.DISCONNECTED,
+            "healthy": AgentStatus.LIVE,
+        }
 
 
 class TestTheRegistryAsksTheController:
@@ -1268,7 +1320,9 @@ class TestMembership:
 
 
 def test_only_a_failed_host_counts_as_given_up_not_a_crashed_one() -> None:
-    from switch_core.delivery.recipient import _host_failure_reason
+    from switch_core.bridges.agent.protocol.statuses import (
+        host_failure_reason as _host_failure_reason,
+    )
 
     # The entry the controller sends for the Step 5 failure (status.ts, failure.json).
     gave_up = {

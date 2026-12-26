@@ -976,7 +976,7 @@ async def test_a_pressed_cards_poll_is_retitled_with_who_chose_what(
     retitle = json.loads(form(zulip.sent("POST", "/api/v1/submessage")[-1])["content"])
     assert retitle == {
         "type": "question",
-        "question": "deployer: Pick a fruit · Banana · chosen by Test Person",
+        "question": "deployer: Pick a fruit · Banana · pressed by Test Person",
     }
     assert adapter._poll_records[poll_ref]["settled"] is True
 

@@ -1145,7 +1145,7 @@ def render_activity(
     if status_only:
         state = status_line(
             items, turn, elapsed_seconds=elapsed_seconds, awaiting=None
-        ) or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        ) or turn_state(items, turn, tool_detail=False, elapsed_seconds=elapsed_seconds)
         escaped = escape_mrkdwn(state)
         if turn.status not in TURN_ENDED:
             return SlackMessage(

@@ -11,6 +11,11 @@ import {
 import { accessLine, accessOf } from '@switch-console/chat-ui/model/template-visibility';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { DisclosureRow } from '@switch-console/chat-ui/primitives/disclosure-row';
+import {
+  isRequired,
+  paramLabel,
+  typeLabel,
+} from '@switch-console/switch-client/model/template-params';
 import { Check, Copy, Download, FileText, Pencil, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
@@ -27,7 +32,6 @@ import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider
 import { cn } from '@renderer/utils/utils';
 import { type LoadedTemplate, loadTemplateById } from './agent-template-data';
 import { recordTemplateOpened } from './recent-templates';
-import { isRequired, paramLabel, typeLabel } from './use/use-template-model';
 
 function useViewParams() {
   return useParams('templateDetail').params;

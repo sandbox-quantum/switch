@@ -13,7 +13,7 @@ steps to be recorded to the moment its end was recorded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from switch_core.bridges.collaboration.session.renderers.subagents import (
@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.session.renderers.subagents import (
 )
 from switch_core.db.models import AgentSessionActivityItem
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
+from switch_core.session_activity.visibility import ActivityViewer, shown_rows
 from switch_core.sessions.contract import (
     TURN_ENDED,
     BackgroundTask,
@@ -117,6 +118,36 @@ def shown_turn(view: TurnView) -> TurnUpsert:
     if not view.in_background:
         return view.turn
     return view.turn.model_copy(update={"status": "running"})
+
+
+def shown_turn_view(
+    rows: list[AgentSessionActivityItem], viewer: ActivityViewer
+) -> TurnView | None:
+    """`turn_view` of what a messaging app's channel may see of the turn
+    (`visibility.shown_rows`): no post in another room, and in a `status` room
+    only blank tool calls, with no names, text, tools or subagents."""
+    shown = shown_rows(rows, viewer)
+    view = turn_view([each.row for each in shown])
+    blanked = {each.row.item_id for each in shown if each.blanked}
+    if view is None or not blanked:
+        return view
+    return replace(
+        view,
+        items=[
+            item.model_copy(
+                update={
+                    "title": "",
+                    "text": "",
+                    "description": None,
+                    "tool": None,
+                    "subagent": False,
+                }
+            )
+            if item.item_id in blanked
+            else item
+            for item in view.items
+        ],
+    )
 
 
 def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:

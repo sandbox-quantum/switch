@@ -1129,6 +1129,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
                   crashBackoffMs: 2_000,
                   // Box mode's half: owner markers and restart notices (`InProcessBox`).
                   box: boxParts ? boxParts.inProcess(restartNotice) : null,
+                  devicePolicy,
                 }),
                 new DetachedRuntime({
                   layout,

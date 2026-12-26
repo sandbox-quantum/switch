@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentBridgeEvent } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
+import type { Handoff } from './handoff';
 import { Journal } from './journal';
 
 export function roomInputId(event: AgentBridgeEvent): string | null {
@@ -245,4 +246,68 @@ export class SharedRoomInbox {
     await this.journal.append({ type: 'ack', sequence: event.sequence, identity: key });
     this.outstanding.delete(key);
   }
+}
+
+/**
+ * The room messages the session host at `root` took as commands, by room and
+ * message: read from its inbox, without opening it. A record that cannot be
+ * read throws, since it may be the one that says a message ran.
+ */
+async function commandsTaken(root: string): Promise<Set<string>> {
+  let text: string;
+  try {
+    text = await readFile(join(root, 'inbox.jsonl'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw error;
+  }
+  if (text && !text.endsWith('\n'))
+    throw new Error("The session host's inbox has an incomplete record.");
+  const taken = new Set<string>();
+  for (const line of text.split('\n').filter(Boolean)) {
+    const record = JSON.parse(line) as {
+      type?: unknown;
+      command?: { origin?: { roomId?: unknown; messageId?: unknown } };
+    };
+    const origin = record.command?.origin;
+    if (
+      record.type === 'accepted' &&
+      typeof origin?.roomId === 'string' &&
+      typeof origin.messageId === 'string'
+    )
+      taken.add(identity({ roomId: origin.roomId, messageId: origin.messageId }));
+  }
+  return taken;
+}
+
+/**
+ * Takes back, for the session that replaces it, the room messages a stopped
+ * session host was handed and never ran. Each is released from its room
+ * inbox (`release`), so that session, if it were ever started again, would
+ * not run it as well. One its own inbox shows it took as a command ran
+ * there, or was running when it stopped, and stays: handed on, it would run
+ * twice. So does anything that is not a message, which no session runs.
+ *
+ * Only once the host at `root` has stopped: it owns the journal while it runs.
+ */
+export async function takeBackUnrun(root: string): Promise<Handoff[]> {
+  try {
+    await access(join(root, 'room-inbox.jsonl'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const inbox = await SharedRoomInbox.open(root);
+  const unrun = inbox
+    .pending()
+    .filter((event) => (event.event as { type?: unknown } | undefined)?.type === 'message');
+  if (!unrun.length) return [];
+  const taken = await commandsTaken(root);
+  const handed: Handoff[] = [];
+  for (const { sequence, roomId, messageId, event } of unrun) {
+    if (taken.has(identity({ roomId, messageId }))) continue;
+    await inbox.release({ roomId, messageId });
+    handed.push({ sequence, roomId, messageId, event });
+  }
+  return handed;
 }

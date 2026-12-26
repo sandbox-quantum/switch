@@ -25,14 +25,13 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 from urllib.parse import quote
 
 from sqlalchemy import select
 
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import ORGANIZATION_ADMIN_TENANT_ROLE, TENANT_ADMIN_ROLES
-from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.commands import (
     AGENT_GREETING_KEY,
     COMMANDS_BY_NAME,
@@ -51,6 +50,10 @@ from switch_core.bridges.agent.protocol.message_events import (
 from switch_core.bridges.agent.protocol.presence import (
     agents_present_in,
     rooms_occupied,
+)
+from switch_core.bridges.agent.protocol.statuses import (
+    agent_status_entry,
+    host_failure_reason,
 )
 from switch_core.bridges.agent.protocol.types import (
     AgentEvent,
@@ -434,33 +437,6 @@ def _owner_ref(owner_handle: str | None) -> str:
     return f"my owner (@{owner_handle})" if owner_handle else "my owner"
 
 
-# The process state a controller reports for an agent host it gave up on: down,
-# with the failure recorded, until a restart. Not "crashed", which is a host
-# found not running with no failure recorded, that the controller starts again
-# by itself (agent-controller status.ts). Core does not import management
-# (test_import_boundary.py), so this is not management's FAILED_PROCESS_STATES.
-_HOST_DOWN_STATES = frozenset({"failed"})
-
-
-def _host_failure_reason(entry: dict[str, Any] | None) -> str | None:
-    """The `reason` of an agent's status entry when it reports its agent host
-    failed; None for any other process state (crashed included), or no entry."""
-    if entry is None or entry.get("process") not in _HOST_DOWN_STATES:
-        return None
-    return str(entry.get("reason") or "internal")
-
-
-def _agent_entry(
-    controller: AgentController | None, agent_id: str
-) -> dict[str, Any] | None:
-    """The agent's entry in its controller's last stored status report."""
-    agents = (controller.status or {}).get("agents") if controller is not None else None
-    for entry in agents if isinstance(agents, list) else []:
-        if isinstance(entry, dict) and entry.get("agent_id") == agent_id:
-            return entry
-    return None
-
-
 def _agent_page_link(agent_id: str) -> str:
     """The agent's settings page as a Switch Console link, which the bridges
     turn into the web page on chat platforms (`rewrite_console_links`)."""
@@ -490,6 +466,34 @@ def _host_gave_up_message(owner_handle: str | None, reason: str, agent_id: str) 
         "I can't reply right now. I'm not running on my machine. "
         f"{owner} can see why on {_agent_page_link(agent_id)}. I've kept your "
         "message, so there's no need to send it again. I'll answer when I'm back."
+    )
+
+
+# The reason a controller reports for an agent whose working folder its device
+# has not allowed it yet (agent-controller `reconcile.ts`, `definitionRefusal`):
+# nothing is broken, it waits for its owner. An older controller reports it as
+# `definition_invalid`, and the room is told as for any other failure.
+NOT_ALLOWED_ON_DEVICE = "not_allowed_on_device"
+
+#: The agents whose room has been told they wait to be allowed on their
+#: machine, in this process: told once, not on every message, until the
+#: controller reports anything else for the agent (it runs, or fails another
+#: way) and the next message finds that out.
+_waiting_to_be_allowed: set[str] = set()
+_WAITING_TO_BE_ALLOWED_MAX = 10_000
+
+
+def _waiting_to_be_allowed_message(
+    owner_handle: str | None, machine: str, agent_id: str
+) -> str:
+    """A managed agent its controller has not started because the device has
+    not allowed it yet (its working folder): its owner has to allow it there."""
+    owner = _owner_ref(owner_handle)
+    return (
+        f"I'm waiting for {owner} to allow me on **{machine}**, so I can't reply "
+        f"yet. They can see what to allow on {_agent_page_link(agent_id)}. I've "
+        "kept your message, so there's no need to send it again. I'll answer "
+        "once I'm allowed."
     )
 
 
@@ -1109,15 +1113,15 @@ class AgentRecipient:
                     session, agent, meta, self._sender_handle(event)
                 )
             return False, unavailable, True
-        if box_cluster_on() and self._connections.controllers.is_bound(self.agent.id):
+        if self._connections.controllers.is_bound(self.agent.id):
             # Connected is not the same as able to answer: the controller may
-            # have given up on this agent's host. Only where hosted agents
-            # run: without a box cluster, as before.
+            # have given up on this agent's host, in a box or on a machine of
+            # the user's own alike.
             async with self.session_factory() as session:
-                unavailable = await self._controller_host_failed_reply(
+                host_down, unavailable = await self._controller_host_failed_reply(
                     session, agent, meta
                 )
-            return unavailable is None, unavailable, False
+            return not host_down, unavailable, False
         return True, None, False
 
     async def _post_unavailable(
@@ -1497,14 +1501,15 @@ class AgentRecipient:
 
         The per-agent greeting can be switched off per bridge: on Mattermost,
         for one, whose native "X joined the channel" notice makes it
-        redundant.
+        redundant. A room can switch it off too, so a template's kickoff is
+        the first thing in it (`AGENT_GREETINGS_KEY`).
         """
         meta = self._meta
         name = self.agent.name
         if not meta.agent_greetings_enabled:
             logger.info(
                 "Suppressing self-join greeting for %s in %s "
-                "(agent greetings disabled on the room's bridge)",
+                "(agent greetings turned off for the room or its bridge)",
                 name,
                 self._room.room_id,
             )
@@ -1923,19 +1928,32 @@ class AgentRecipient:
 
     async def _controller_host_failed_reply(
         self, session: AsyncSession, agent: Agent, meta: RoomMeta
-    ) -> str | None:
+    ) -> tuple[bool, str | None]:
         """For an agent run by a connected controller (one `_is_available`
-        counts as live): why it can't answer when its controller reports it
-        gave up on the agent's host, which nothing else would tell the room.
-        None while the host is not reported failed."""
+        counts as live): whether its controller reports it gave up on the
+        agent's host, and why it can't answer, which nothing else would tell
+        the room. An agent waiting to be allowed on its machine is told once
+        (`_waiting_to_be_allowed`), then nothing more is said for it."""
         binding = self._connections.controllers.binding(self.agent.id)
         if binding is None:
-            return None
+            return False, None
         failure = await self._agent_host_failure(binding.controller_id)
+        if failure != NOT_ALLOWED_ON_DEVICE:
+            _waiting_to_be_allowed.discard(self.agent.id)
         if failure is None:
-            return None
+            return False, None
+        if failure == NOT_ALLOWED_ON_DEVICE:
+            if self.agent.id in _waiting_to_be_allowed:
+                return True, None
+            if len(_waiting_to_be_allowed) >= _WAITING_TO_BE_ALLOWED_MAX:
+                _waiting_to_be_allowed.clear()
+            _waiting_to_be_allowed.add(self.agent.id)
         owner = await self.owner_handle_in(session, agent, meta.bridge_id)
-        return _host_gave_up_message(owner, failure, self.agent.id)
+        if failure == NOT_ALLOWED_ON_DEVICE:
+            return True, _waiting_to_be_allowed_message(
+                owner, binding.controller_name, self.agent.id
+            )
+        return True, _host_gave_up_message(owner, failure, self.agent.id)
 
     async def _agent_host_failure(self, controller_id: str) -> str | None:
         """Why this agent's controller last reported its agent host failed (the
@@ -1948,7 +1966,10 @@ class AgentRecipient:
                 tenant_session(self.session_factory, self.tenant_id) as session,
             ):
                 controller = await session.get(AgentController, controller_id)
-                entry = _agent_entry(controller, self.agent.id)
+                entry = agent_status_entry(
+                    controller.status if controller is not None else None,
+                    self.agent.id,
+                )
         except Exception:
             logger.warning(
                 "Could not read the status of agent %s from controller %s",
@@ -1957,7 +1978,7 @@ class AgentRecipient:
                 exc_info=True,
             )
             return None
-        return _host_failure_reason(entry)
+        return host_failure_reason(entry)
 
     async def _wake_cloud_machine(self, controller_id: str) -> CloudMachineState | None:
         """Starts the Switch Cloud machine running `controller_id` if it is

@@ -8,6 +8,17 @@ export const MENTION_BADGE =
   'rounded-sm bg-background-tertiary-1 ring-2 ring-background-tertiary-1';
 
 /**
+ * A person's mention badge in Switch's own notices and in messages. A notice
+ * sits on the chat itself or in a card of the same fill as `MENTION_BADGE`, as
+ * a person's message bubble does, so a fill alone would vanish into one or the
+ * other: this one has the chat's own fill and a hairline border, which stands
+ * out on both, in either theme. Not for the composer, where padding would move
+ * the text.
+ */
+export const NOTICE_MENTION_BADGE =
+  'rounded-sm bg-background px-1 font-medium text-foreground ring-1 ring-border';
+
+/**
  * A mention badge tinted with its agent's avatar colour, neutral until that is
  * known or when there is none. Background and an outer ring only: it sits
  * behind the composer's text, so it must not change the text's width.

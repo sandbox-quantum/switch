@@ -1,3 +1,8 @@
+import {
+  hasPlaceholder,
+  interpolate,
+  type Values,
+} from '@switch-console/switch-client/model/template-params';
 import type {
   ParsedAgentEntry,
   TemplateConnection,
@@ -7,7 +12,6 @@ import { newAgentPermissions } from '@shared/core/agents/agents';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { consoleAddressing, consoleAutoApprove } from './agent-permissions';
-import { hasPlaceholder, interpolate, type Values } from './use-template-model';
 
 /**
  * A template run on a server with agent management: every agent the

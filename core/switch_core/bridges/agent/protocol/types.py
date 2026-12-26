@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from switch_core.session_activity.visibility import AgentActivity
+
 # The most subagents one bulk registration may name: each is registered on its
 # own, with a call to every messaging app of its workspace.
 SUBAGENTS_MAX = 50
@@ -190,12 +192,15 @@ class TrustFeedback(BaseModel):
 class SentMessage(BaseModel):
     event_id: str
     trust: TrustFeedback | None
+    # The names a card's `pressers` gave that matched nobody in the room.
+    pressers_unmatched: list[str] = []
 
 
 class SendTargetedResult(BaseModel):
     event_id: str
     target_statuses: dict[str, AgentStatus | RoomWideMentionStatus]
     trust: TrustFeedback | None
+    pressers_unmatched: list[str] = []
 
 
 class ParticipantDescriptor(BaseModel):
@@ -258,6 +263,12 @@ class RoomDetailDescriptor(BaseModel):
     # with presence), and `assumable_by_me`.
     roles: list[dict[str, Any]] = []
     archived: bool = False
+    # What people who don't manage the room see of its agents' work: "all"
+    # or "status" (`session_activity.visibility`).
+    agent_activity: AgentActivity
+    # Whether the room's agents post a greeting as they join
+    # (`AGENT_GREETINGS_KEY`).
+    agent_greetings: bool
     # The items plugins keep in the room (`plugins/`), and for each plugin and
     # type among them its instructions and accesses, as `list_room_items`.
     items: list[dict[str, Any]]

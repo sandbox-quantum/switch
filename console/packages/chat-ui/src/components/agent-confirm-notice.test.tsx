@@ -126,13 +126,14 @@ describe('ChatTimelineView agent change buttons', () => {
     'planner wants to change builder\n\nRaul can reply `!agent-change builder confirm` or `… drop` within 10 minutes.';
   const cardText = 'planner wants to change builder\n\nOnly Raul can approve';
   const inMinutes = (minutes: number) => Math.floor(Date.now() / 1000) + minutes * 60;
-  const notice = (expiresAt = inMinutes(10)): ChatMessage => ({
+  const notice = (expiresAt = inMinutes(10), ownerId = 'me'): ChatMessage => ({
     ...systemNotice(1, body),
     agentChange: {
       agentName: 'builder',
       nonce: 'n-1',
       text: cardText,
       ownerName: 'Raul',
+      ownerId,
       expiresAt,
     },
   });
@@ -192,6 +193,22 @@ describe('ChatTimelineView agent change buttons', () => {
     expect(sent).toEqual([{ body: '!agent-change builder confirm n-1', threadRootId: 'm1' }]);
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Drop' })).toBeDisabled();
+  });
+
+  it('draws the buttons as not pressable for anyone but the owner, and says who can', async () => {
+    const sent: { body: string; threadRootId: string | null }[] = [];
+    const timeline = new ChatTimeline('room-1', makeApi(sent));
+    timeline.apply(notice(inMinutes(10), 'raul'));
+    view(timeline);
+
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Drop' })).toBeDisabled();
+    expect(screen.getByTestId('structured-system-notice')).toHaveTextContent(
+      'Only Raul can answer this'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await act(async () => {});
+    expect(sent).toEqual([]);
   });
 
   it('gives the buttons back when Switch answers without deciding it', async () => {

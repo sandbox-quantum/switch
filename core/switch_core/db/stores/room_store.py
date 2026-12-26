@@ -27,6 +27,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from switch_core.authz import Principal, require_group_filing
 from switch_core.chats import MEMBER_CLIENT_TYPE
+from switch_core.clients.room_meta import AGENT_GREETINGS_KEY
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.fingerprint import Fingerprint, row_hash
 from switch_core.db.id_lists import any_of
@@ -50,6 +51,11 @@ from switch_core.db.models import (
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.decision.routing import RoomRouting, room_routing_in, routing_metadata
 from switch_core.room_policy import PRIVATE_CHANNELS
+from switch_core.session_activity.visibility import (
+    AGENT_ACTIVITY_KEY,
+    AgentActivity,
+    check_agent_activity,
+)
 from switch_core.skill_delivery import restart_agents_on_commit
 
 # Where a room's name came from, in its `metadata`. Both "channel" and
@@ -1937,10 +1943,25 @@ class RoomStore:
         instructions: str | None = None,
         admin_mode: bool | None = None,
         read_visibility: str | None = None,
+        agent_activity: AgentActivity | None = None,
+        agent_greetings: bool | None = None,
     ) -> None:
         room = await session.get(Room, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
+        if agent_activity is not None:
+            room.metadata_ = {
+                **(room.metadata_ or {}),
+                AGENT_ACTIVITY_KEY: check_agent_activity(agent_activity),
+            }
+        if agent_greetings is not None:
+            # Off is stored; on is the key's absence, as a room is made.
+            metadata = dict(room.metadata_ or {})
+            if agent_greetings:
+                metadata.pop(AGENT_GREETINGS_KEY, None)
+            else:
+                metadata[AGENT_GREETINGS_KEY] = False
+            room.metadata_ = metadata
         if name is not None and name != room.name:
             room.name = name
             # Named by someone: a platform's channel name no longer replaces it.

@@ -87,6 +87,13 @@ from switch_core.plugins.service import Plugins, kind_refusal
 from switch_core.plugins.views import RoomItemView
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.listener import Change, RoomSubscription
+from switch_core.session_activity.visibility import (
+    WORKING_TITLE,
+    ActivityViewer,
+    ShownRow,
+    shown_by_its_turn,
+    shown_rows,
+)
 from switch_core.shielded import finish_shielded
 
 logger = logging.getLogger(__name__)
@@ -285,12 +292,33 @@ class ActivityItemView(CamelModel):
     message_id: str | None
     # On a user message sent while another turn ran: "steered" or "queued".
     delivery: str | None
-    # On a Switch posting tool call: the target room_id passed by the agent
-    # (empty string: a failed cross-room call to a room the agent isn't in).
+    # On a Switch tool call: the room_id passed by the agent (empty string: a
+    # failed cross-room call to a room the agent isn't in).
     target_room_id: str | None = None
+    # This viewer may see only that the step happened (`shown_rows`: the
+    # room is set to "status", or the call reached a room they are not in):
+    # title and text are blank, a tool call is titled "Working…" and names
+    # no other room.
+    blanked: bool = False
     occurred_at: datetime
     created_at: datetime
     updated_at: datetime
+
+    @classmethod
+    def shown(cls, shown: ShownRow[AgentSessionActivityItem]) -> ActivityItemView:
+        """The row as `shown_rows` lets its viewer see it."""
+        view = cls.of(shown.row)
+        if not shown.blanked:
+            return view
+        return view.model_copy(
+            update={
+                "title": WORKING_TITLE if view.kind == "tool-activity" else "",
+                "text": "",
+                "subagent": False,
+                "target_room_id": None,
+                "blanked": True,
+            }
+        )
 
     @classmethod
     def of(cls, row: AgentSessionActivityItem) -> ActivityItemView:
@@ -320,6 +348,14 @@ class ActivityItemView(CamelModel):
 class RoomActivity(CamelModel):
     items: list[ActivityItemView]
     approvals: list[ApprovalRequestView]
+
+
+def activity_views(
+    rows: list[AgentSessionActivityItem], viewer: ActivityViewer
+) -> list[ActivityItemView]:
+    """What `viewer` receives of `rows`, the same for the room's activity
+    snapshot and its live stream (`shown_rows`)."""
+    return [ActivityItemView.shown(shown) for shown in shown_rows(rows, viewer)]
 
 
 Service = Annotated[ChatService, Depends(get_chat_service)]
@@ -588,8 +624,9 @@ async def room_activity(
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
         items, approvals = await service.room_activity(session, room.id)
+        viewer = await service.activity_viewer(session, user, room, items)
         return RoomActivity(
-            items=[ActivityItemView.of(row) for row in items],
+            items=activity_views(items, viewer),
             approvals=[ApprovalRequestView.of(row) for row in approvals],
         )
 
@@ -1533,16 +1570,27 @@ async def _activity_frames(
                     change.item_id,
                 )
                 rows = [item] if item is not None else []
+                if item is not None and shown_by_its_turn(item):
+                    # Judged with its turn (`shown_rows`), and sent alone.
+                    rows = await service.turn_items(
+                        session, change.agent_id, change.session_id, change.key
+                    )
             else:
                 rows = await service.turn_items(
                     session, change.agent_id, change.session_id, change.key
                 )
+            rows = [row for row in rows if row.room_id == change.room_id]
+            room = await session.get(Room, change.room_id) if rows else None
+            if room is None:
+                return []
+            viewer = await service.activity_viewer(session, user, room, rows)
             frames = []
-            for row in rows:
-                key = (row.agent_id, row.session_id, row.turn_id, row.item_id)
-                if row.room_id == change.room_id and sent.get(key, -1) < row.revision:
-                    sent[key] = row.revision
-                    view = ActivityItemView.of(row)
+            for view in activity_views(rows, viewer):
+                if change.item_id is not None and view.item_id != change.item_id:
+                    continue
+                key = (view.agent_id, view.session_id, view.turn_id, view.item_id)
+                if sent.get(key, -1) < view.revision:
+                    sent[key] = view.revision
                     frames.append(
                         _frame("activity", view.model_dump(mode="json", by_alias=True))
                     )

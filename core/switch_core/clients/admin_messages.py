@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import NamedTuple
@@ -164,6 +165,13 @@ def platform_on_behalf_of(content: Mapping[str, object]) -> OnBehalfOf | None:
         name if isinstance(name, str) and name else user_id,
         agent_id if isinstance(agent_id, str) and agent_id else None,
     )
+
+
+def named_as_a_word(label: str, body: str) -> re.Match[str] | None:
+    """Where `body` first names someone called `label` on its own: not as
+    part of a longer word, a handle or an address (an agent called "MaxBot"
+    beside a person called "Max")."""
+    return re.search(rf"(?<![\w@.]){re.escape(label)}(?![\w])", body)
 
 
 class AdminMessageType(StrEnum):

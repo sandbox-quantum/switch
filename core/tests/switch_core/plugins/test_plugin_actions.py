@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select, update
 
-from switch_core.addressing import AddressingRule, parse_policy
+from switch_core.addressing import AddressingRule, can_address, parse_policy
+from switch_core.agent_exposure import others_can_address
 from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
@@ -25,6 +26,7 @@ from switch_core.bridges.agent.operations.definitions import (
     list_plugins,
     run_plugin_action,
 )
+from switch_core.bridges.agent.turn_asker import acts_with_owner_rights
 from switch_core.chats import room_kind_of
 from switch_core.db.models import Agent, Message, Plugin, Room
 from switch_core.db.stores.plugin_store import RoomItemStore
@@ -68,10 +70,46 @@ async def _items(world: World, room_id: str) -> list[tuple[str, str, str]]:
 
 
 async def _designer_rules(world: World) -> list[AddressingRule]:
+    return await _rules(world, world.designer)
+
+
+async def _rules(world: World, agent: Agent) -> list[AddressingRule]:
     async with world.factory() as session:
-        designer = await session.get(Agent, world.designer.id)
-        assert designer is not None
-        return parse_policy(designer.addressing_policy).rules
+        stored = await session.get(Agent, agent.id)
+        assert stored is not None
+        return parse_policy(stored.addressing_policy).rules
+
+
+async def _person_may_address(
+    world: World, agent: Agent, room_id: str, user_id: str
+) -> bool:
+    async with world.factory() as session:
+        stored = await session.get(Agent, agent.id)
+        assert stored is not None
+        return can_address(
+            parse_policy(stored.addressing_policy),
+            room_id=room_id,
+            group_id=None,
+            sender_kind="user",
+            sender_id=user_id,
+            sender_user_ids=[user_id],
+            sender_owner_user_id=None,
+            owner_user_id=stored.owner_id,
+        )
+
+
+async def _keeps_owner_rights(world: World, agent: Agent) -> bool:
+    """Whether the agent may still change the room with its owner's rights on
+    a request that is not its owner's: room schedules and the room's
+    documents (`room_policy` "configure")."""
+    async with world.factory() as session:
+        stored = await session.get(Agent, agent.id)
+        assert stored is not None
+        return not await others_can_address(
+            session, stored
+        ) and await acts_with_owner_rights(
+            session, stored, stored.owner_id, "configure"
+        )
 
 
 async def _posted(world: World, room_id: str) -> list[tuple[str | None, str | None]]:
@@ -147,6 +185,82 @@ async def test_new_design_makes_a_design_room_set_up_as_the_playground_needs(
     ]
     assert await _listed(world, world.alice.id) == [room_id]
     assert await _listed(world, world.bob.id) == [room_id]
+
+
+async def test_let_people_in_true_opens_every_agent_of_the_runner_s(
+    world: World,
+) -> None:
+    """`let_people_in: true`, as the playground's template has it: each of
+    the room's people may address every one of the runner's agents in it, a
+    keeper that only its owner and her agents could address included, which
+    then no longer acts with her rights."""
+    keeper_before = await _rules(world, world.keeper)
+
+    response = await world.run(
+        world.alice,
+        {
+            "name": "Bakery",
+            "designer": "designer",
+            "other_agents": ["keeper"],
+            "people": [world.bob.id],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    [summary] = response.json()["rooms"]
+    room_id = summary["roomId"]
+    assert _let_in(room_id, world.bob.id) in await _designer_rules(world)
+    assert await _rules(world, world.keeper) == [
+        *keeper_before,
+        _let_in(room_id, world.bob.id),
+    ]
+    assert await _person_may_address(world, world.keeper, room_id, world.bob.id)
+    assert not await _keeps_owner_rights(world, world.keeper)
+
+
+async def test_let_people_in_as_a_list_opens_only_the_agents_it_names(
+    world: World,
+) -> None:
+    """`let_people_in: [designer]` opens the designer to the room's people
+    and leaves the keeper as its own addressing says: bob may not address
+    it, and it keeps its owner's rights over the room's schedules and
+    documents."""
+    keeper_before = await _rules(world, world.keeper)
+    document = (
+        "room:\n"
+        "  name: Desk\n"
+        "  description: d\n"
+        "  bridge: Switch Console\n"
+        "  agents: [designer, keeper]\n"
+        f"  people: [{world.bob.id}]\n"
+        "  let_people_in: [designer]\n"
+    )
+
+    result = await _as_agent(world, create_room_from_yaml, yaml=document)
+
+    room_id = result["room_id"]
+    assert _let_in(room_id, world.bob.id) in await _designer_rules(world)
+    assert await _person_may_address(world, world.designer, room_id, world.bob.id)
+    assert await _rules(world, world.keeper) == keeper_before
+    assert not await _person_may_address(world, world.keeper, room_id, world.bob.id)
+    assert await _keeps_owner_rights(world, world.keeper)
+
+
+async def test_let_people_in_lists_only_the_room_s_own_agents(world: World) -> None:
+    document = (
+        "room:\n"
+        "  name: Desk\n"
+        "  description: d\n"
+        "  bridge: Switch Console\n"
+        "  agents: [designer]\n"
+        f"  people: [{world.bob.id}]\n"
+        "  let_people_in: [keeper]\n"
+    )
+
+    with pytest.raises(ValueError, match="keeper, which is not among the room"):
+        await _as_agent(world, create_room_from_yaml, yaml=document)
+
+    assert await _room_count(world) == 0
 
 
 async def test_without_routing_to_the_designer_only_a_mention_reaches_an_agent(

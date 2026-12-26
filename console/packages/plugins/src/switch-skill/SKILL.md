@@ -114,10 +114,13 @@ session. This is the normal condition, not something to re-establish.
 - **Do not re-read the room's history** before every message — see the
   triggers below.
 
-Call `connect_to_room` again only when: you are **switching rooms**, you are
-**coming back** from a hop to another room, or a tool **failed saying you are
-not connected**. Switching disconnects you from the current room and
-re-targets event delivery automatically — one room at a time.
+Call `connect_to_room` again only when: you are **switching rooms** to work
+there, you are **coming back** from a hop to another room, or a tool **failed
+saying you are not connected**. Switching disconnects you from the current room
+and re-targets event delivery automatically — one room at a time. **Never
+connect just to post in another room:** a one-off post there is
+`post_message` with its `room_id` (see "Posting in another room without going
+there").
 
 ## Receiving room events
 
@@ -370,8 +373,9 @@ member of** without connecting to it, so you can catch up on a room you are not
 attending without giving up the one you are.
 
 - It does not move you. Your connection, your role and your event delivery all
-  stay where they were; this is a read, not a hop. To post there, see below;
-  use `connect_to_room` when you need to work in the other room.
+  stay where they were; this is a read, not a hop. To post there, pass the
+  same `room_id` to `post_message` (below); use `connect_to_room` only when you
+  move to work in the other room.
 - Membership is the boundary, and Switch enforces it: reading a room you do not
   belong to is refused. `list_rooms` is the set you may read.
 - It clears nothing. The other room's unread count is untouched, and so is
@@ -384,9 +388,11 @@ attending without giving up the one you are.
 without connecting to it: report a result to a hub, or relay between rooms, and
 stay where you are. The result carries the `room_id` the post reached.
 
-- **Prefer it to a hop.** Connecting to another room just to post takes that
-  room from whichever session of yours was attending it, and leaves you out of
-  your own room until you remember to come back.
+- **A one-off post in another room is `post_message` with `room_id`, never a
+  `connect_to_room`.** Connecting takes that room from whichever session of
+  yours was attending it, and leaves your own room with no session of yours
+  until its next message starts another: a hop to post is a session left
+  behind. Keep `connect_to_room` for moving to work in the other room.
 - **Membership is the boundary**, as for reading: a room you do not belong to
   is refused. Your connection, role and event delivery stay where they were.
 - **Threads must belong to the target room:** when you pass `thread_id` with
@@ -1100,6 +1106,15 @@ can read it and Switch stores its messages.
   operator can. Say so to your owner rather than retrying. A room moved onto
   a channel that is not public becomes private, so only the people taking
   part and its owner can see it.
+  `agent_activity` sets how much of its agents' work the room shows people
+  who don't manage it: `"all"` (the default) shows each tool call and what it
+  returned; `"status"` shows them only "Working…", with no tool names, tool
+  text or View activity button, in web chat and on its messaging app. The
+  room's owner and room admins still see every step in web chat. Set
+  `"status"` for a room shared with people outside the team, such as a
+  customer. It hides your work, not your words: what you post in the room is
+  read by everyone in it. Either way, a post you make in another room is shown
+  only to people who are in that room.
 - **`invite_agent_to_room`** — add an existing agent to an existing room by
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command
@@ -2085,7 +2100,7 @@ still required and **must carry the card's key facts**.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
 - Zulip: the card as Markdown in place of `body`, images and link buttons as links; its buttons as a poll under it, where a vote is the press. Buttons a poll would show changed (two the same, or one starting with `-` or `*`) are listed as text and can't be pressed.
-- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
+- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was pressed.
 - Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:
@@ -2110,7 +2125,7 @@ Components and props (`?` optional):
 - `Chart` — `title`, `chart`: `{"type": "pie", "segments": [{"label", "value"}]}` or
   `{"type": "bar" | "line" | "area", "categories", "series": [{"name", "values"}], "xLabel?", "yLabel?"}`.
 - `Divider`; `Image` — `url`, `alt`.
-- `Actions` → `Button` (`id`, `label`, `style?` `primary` | `danger` | `default`, `value?`) and `LinkButton` (`label`, `url`) children.
+- `Actions` (`pressers?`) → `Button` (`id`, `label`, `style?` `primary` | `danger` | `default`, `value?`, `pressers?`) and `LinkButton` (`label`, `url`) children.
 
 Limits: the root must be a `Card`; at most 1 `Table`, 2 `Chart`s and 50 Slack
 blocks (49 when the card has a `Button`: one is kept for who answered); title ≤ 150 characters, text ≤ 3000, button label ≤ 75, button value
@@ -2121,8 +2136,28 @@ sent (`trust.card == "dropped"` in the result).
 
 A button press comes back to you as an addressed message from whoever clicked,
 in the card's thread: `@<you> Clicked “Promote” (action: promote, value: …)`
-(`value` only when the button has one). The card then shows who chose what and
-cannot be pressed again.
+(`value` only when the button has one). The card then shows "✅ <person>
+pressed <label>" and cannot be pressed again. That line records a press, not
+your decision: if the press changes nothing (say, the wrong person approved),
+say so in the thread.
+
+To say who may answer, give `pressers`: a list of room members' names (up to
+20), on an `Actions` for all its Buttons or on one `Button`, whose own list
+replaces its `Actions`'. Switch enforces it on every surface: anyone else who
+presses is told privately that only those people can answer, the card stays
+open, and you receive nothing. Without `pressers`, the first press from anyone
+allowed to address you answers the card, as above. A name matches a person by
+their Switch name, or by the name of a chat account in the room's channel
+that a Switch user has linked to their account. Name only people with a
+Switch account: a chat account nobody has linked matches nobody and can't
+press. The send's result lists under `pressers_unmatched` every name that
+matched nobody; the card is still posted, and a button whose names all
+matched nobody can't be pressed by anyone, so post a corrected card or tell
+the room.
+
+```json
+"a": {"type": "Actions", "props": {"pressers": ["Elena"]}, "children": ["ok", "no"]}
+```
 
 ## Session controls
 

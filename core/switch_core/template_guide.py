@@ -135,17 +135,22 @@ existing agent may stand in for it.
                value: {urls: [...]}}]
   docs: [{name, description, instructions, content}]
   aliases: {agent key or name: alias}   # @alias addresses it in this room
+  agent_greetings: true | false  # false: its agents join without their
+                                 # greeting, so the kickoff comes first
   packages: [{id: package id} or {name: package name}]   # packages that
                                  # exist, attached as they are
   kickoff: text                  # posted once the room exists
   group: <group key>             # when the template has a group
   people: [user ids]             # Switch Console rooms: members put in it
-  let_people_in: true | false    # each of people may address, in this room,
-                                 # the room's agents the deployer owns
+  let_people_in: true | false | [agent keys]   # each of people may address,
+                                 # in this room, the room's agents the
+                                 # deployer owns: all of them, or those listed
   brief: text                    # Switch Console rooms: the first message,
                                  # as the deployer (empty for none)
   routing: {mode: one_agent | mentions_only | follow_ups | auto,
             agent: <agent key or name>}   # agent only for one_agent
+  agent_activity: all (the default) | status   # status: people who don't
+                                 # manage the room see only "Working…"
   kind: <room kind>              # app actions only
   items: [{plugin, type, title}] # app actions only
 
@@ -184,6 +189,21 @@ only without it. Choose it from a param with if: in its value:
     routing:
       - {if: "{route_to_designer}", value: {mode: one_agent, agent: "{designer}"}}
       - {value: {mode: mentions_only}}
+agent_activity says how much of its agents' work the room shows people who
+don't manage it (its owner and room admins see every step either way). all
+shows each tool call and what it returned; status shows only "Working…",
+with no tool names, tool text or activity buttons, in web chat and on the
+messaging app. Use status for a room shared with outside people, such as a
+customer. Either way, a post an agent makes in another room shows only to
+people in that room.
+let_people_in: true opens every agent of the deployer's in the room to its
+people; a list opens only the agents it names, by key, each one of the
+room's agents, and leaves the rest as their own addressing says. List the
+agents people talk to and leave out a keeper that sets addressing: owner or
+owner-agents: one nobody else may address keeps its owner's rights in the
+room (room schedules, the room's documents), which it loses once anyone
+else may address it:
+    let_people_in: [designer]
 people, let_people_in and brief go in a Switch Console room. brief is
 posted as the person running the template once the room is set up (when you
 run it, as your kickoff); a room has a kickoff or a brief, not both. A room

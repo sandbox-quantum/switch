@@ -41,6 +41,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 from switch_core.bridges.agent.protocol.controller_presence import Binding
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
+from switch_core.clients.room_meta import AGENT_GREETINGS_KEY
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentEventHead,
@@ -203,6 +204,29 @@ class TestTwoProcesses:
         assert len(greetings) == 1
         assert "@newcomer" in (greetings[0].body or "")
         assert asked_there == []
+
+    async def test_a_room_with_greetings_off_hears_no_arrival_greeting(
+        self, session_factory: SessionFactory
+    ) -> None:
+        """A template's `agent_greetings: false`, stamped on the room as it
+        is made, keeps every arriving agent quiet, so its kickoff comes first."""
+        here = process_on(session_factory)
+        room = await make_room(session_factory)
+        async with tenant_session(session_factory, room.tenant_id) as session:
+            await session.execute(
+                update(Room)
+                .where(Room.id == room.id)
+                .values(metadata_={AGENT_GREETINGS_KEY: False})
+            )
+            await session.commit()
+        newcomer, newcomer_client = await make_agent(session_factory, "newcomer")
+
+        await here.provisioning.invite_to_room(
+            room.transport_room_id, newcomer_client.transport_user_id
+        )
+        await here.idle()
+
+        assert await said_by(session_factory, room, newcomer_client) == []
 
     @pytest.mark.parametrize(
         ("routing", "says"),

@@ -73,6 +73,7 @@ function bridge(id: string, displayName: string): RemoteBridge {
     displayName,
     status: 'active',
     isDefault: false,
+    connected: null,
     preconfigured: null,
     homeUrl: null,
     channelCreationSupported: true,

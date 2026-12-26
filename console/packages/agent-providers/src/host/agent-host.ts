@@ -35,11 +35,12 @@ import {
   sharedSessionsBase,
   type Supervision,
 } from './launch';
+import { ownerJudge } from './owner-judge';
 import { releaseOwner, replaceOwner, withOwnershipLockOutlasting } from './ownership-lock';
 import { SessionPlacements } from './placements';
 import { tokenForms } from './redaction';
 import { RESET_FAILED_LINE, SESSION_READY_MS } from './room-control-followup';
-import { roomInputId } from './room-inbox';
+import { roomInputId, takeBackUnrun } from './room-inbox';
 import { type GiveUpReason, RESET_WHILE_WAITING_MESSAGE, type RoomWaitList } from './room-wait';
 import {
   SessionHostFailedError,
@@ -1167,12 +1168,20 @@ export async function runAgentHost(
   };
   const ownerPath = join(root, 'shared-owner.lock');
   const owner = { pid: process.pid, token: randomUUID() };
+  // A box's judge, or outside a box the same one on Linux (`ownerJudge`):
+  // null on macOS and Windows, which keep the plain liveness check.
+  const plainJudge = bx ? null : await ownerJudge();
+  const recordedOwnerAlive = bx
+    ? bx.recordedOwnerAlive
+    : plainJudge
+      ? async (path: string, pid: number) => (await plainJudge.judge(path, pid)).kind !== 'stale'
+      : null;
   // Outlasting: a Console restarting starts this while the one it replaces
   // may still be shutting down, holding the lock.
   const owned = await withOwnershipLockOutlasting(
     root,
     async () => {
-      if (!bx) {
+      if (!recordedOwnerAlive) {
         let text: string | null = null;
         try {
           text = await readFile(ownerPath, 'utf8');
@@ -1195,7 +1204,7 @@ export async function runAgentHost(
         const leftByEarlierProcess = pid === process.pid && (held === undefined || held !== token);
         // Judged first, so a stale lock is seen (and logged) as such, then the
         // same-id check. Either way an earlier owner's lock is taken over.
-        const mayBeAlive = await bx!.recordedOwnerAlive(ownerPath, pid);
+        const mayBeAlive = await recordedOwnerAlive(ownerPath, pid);
         if (mayBeAlive && !leftByEarlierProcess)
           throw new Error('The shared SDK watcher is already running.');
       } catch (error) {
@@ -1818,16 +1827,37 @@ export async function runAgentHost(
      * Stops a session of an earlier identity of the agent (`otherIdentity`)
      * and takes it out of its room, so the room's next message, or a reset,
      * starts a session where the agent works now.
+     *
+     * Answers the room messages it was handed and never ran
+     * (`takeBackUnrun`), oldest first, for its successor to take: stopped,
+     * it would never run them. One that can't be taken back is left where it
+     * was, said in the log: a message lost is told, one run twice is not undone.
      */
-    const retire = async (saved: SharedHostConfig, current: SharedHostConfig) => {
+    const retire = async (
+      saved: SharedHostConfig,
+      current: SharedHostConfig
+    ): Promise<Handoff[]> => {
       const sessionId = saved.session.sessionId;
       console.warn(
         `Session ${sessionId} runs ${saved.start.provider} in ${saved.start.input.cwd}, and its agent now runs ${current.start.provider} in ${current.start.input.cwd}; stopping it, and its room gets a session where the agent works now.`
       );
-      await supervision.stop(sharedSessionRoot(sessionId));
-      if (placements.roomOf(sessionId) === null) return;
-      await placements.unplace(sessionId);
-      publishQuietly();
+      const sessionRoot = sharedSessionRoot(sessionId);
+      await supervision.stop(sessionRoot);
+      const unrun = await takeBackUnrun(sessionRoot).catch((error: unknown) => {
+        console.warn(
+          `Could not take back the room messages session ${sessionId} was handed and never ran, so they stay with it: ${error instanceof Error ? error.message : String(error)}`
+        );
+        return [];
+      });
+      if (unrun.length)
+        console.warn(
+          `Session ${sessionId} was handed ${unrun.length} room message(s) it never ran; they go to the session its room has next.`
+        );
+      if (placements.roomOf(sessionId) !== null) {
+        await placements.unplace(sessionId);
+        publishQuietly();
+      }
+      return unrun;
     };
     /**
      * The shape of the agent's grants as last read (`servicesShape`), which
@@ -2762,13 +2792,15 @@ export async function runAgentHost(
      */
     const admit = async (event: Handoff, spawning: boolean, waiting: boolean): Promise<boolean> => {
       const placed = placements.sessionIn(event.roomId);
+      /** What the room's retired session was handed and never ran: ahead of this event. */
+      let unrun: Handoff[] = [];
       if (placed) {
         const owner = await sessionConfig(placed);
         // The template as last read: every message passes here, and only a
         // replaced config.json or skill index (`onConfigReplaced`) changes the identity
         // compared. Reading the file each time races that replace on Windows.
         const current = latestTemplate;
-        if (owner && otherIdentity(owner, current)) await retire(owner, current);
+        if (owner && otherIdentity(owner, current)) unrun = await retire(owner, current);
         else if (owner && !(await stopped(placed))) {
           await deliver(owner, event, waiting);
           return true;
@@ -2780,7 +2812,11 @@ export async function runAgentHost(
           );
         }
       }
-      if (!spawning) return false;
+      if (!spawning) {
+        // Held, as this event is next: they wait for the room's next session together.
+        for (const earlier of unrun) await hold(earlier, spawning, false);
+        return false;
+      }
       const config = await assignments.assign(
         await withSkillIndexFile(
           root,
@@ -2791,6 +2827,7 @@ export async function runAgentHost(
       await placements.place(config.session.sessionId, event.roomId);
       publishQuietly();
       if (stream?.announcesSessionStarts) await tellStarting(config, event);
+      for (const earlier of unrun) await deliver(config, earlier, false);
       await deliver(config, event, waiting);
       return true;
     };
@@ -2809,6 +2846,17 @@ export async function runAgentHost(
         );
       }
       if (!parked) await assignments.park(event, spawning);
+    };
+    /**
+     * Holds what a retired session never ran (`retire`) for whichever session
+     * takes its room next, queued with the events like any held one.
+     */
+    const holdUnrun = (unrun: Handoff[]): void => {
+      if (!unrun.length) return;
+      pending = pending.then(async () => {
+        for (const event of unrun) await hold(event, spawn, false);
+      });
+      void pending.catch((error: Error) => fail(error));
     };
     /** Looks at each held room again, and answers the ones that can now be. */
     const resolveHeld = async () => {
@@ -2871,19 +2919,26 @@ export async function runAgentHost(
       const run = async (): Promise<string | null> => {
         const placed = placements.sessionIn(roomId);
         const current = await currentTemplate();
+        let unrun: Handoff[] = [];
         if (placed) {
           const owner = await sessionConfig(placed);
-          if (owner && otherIdentity(owner, current)) await retire(owner, current);
+          if (owner && otherIdentity(owner, current)) unrun = await retire(owner, current);
           else if (owner && !(await stopped(placed))) {
             if (!links.ready(sharedSessionRoot(placed)) && !(await warmLaunch(owner))) return null;
             return placed;
           }
         }
-        if (!spawn) return null;
+        if (!spawn) {
+          for (const earlier of unrun) await hold(earlier, spawn, false);
+          return null;
+        }
         const config = await assignments.warm(current, roomId);
         await placements.place(config.session.sessionId, roomId);
         publishQuietly();
-        if (!(await warmLaunch(config))) return null;
+        const launched = await warmLaunch(config);
+        // What the retired session never ran is the new one's, started or waiting for room.
+        for (const earlier of unrun) await deliver(config, earlier, false);
+        if (!launched) return null;
         return config.session.sessionId;
       };
       const warmed = pending.then(run);
@@ -3000,7 +3055,7 @@ export async function runAgentHost(
           if (saved && otherIdentity(saved, current)) {
             const room = placements.roomOf(sessionId);
             if (room === null) {
-              await retire(saved, current);
+              holdUnrun(await retire(saved, current));
               console.warn(
                 `Dropped command ${command.commandId}: session ${sessionId} belonged to an earlier identity of its agent and serves no room, so it was stopped instead.`
               );
@@ -3247,6 +3302,34 @@ export async function runAgentHost(
      * granted or taken away reaches it only through a new host.
      */
     const redefinitionDue = new Set<string>();
+    /**
+     * Sessions that lost the room they attended (another session of the agent
+     * took it, or the room was let go) and attend no other. Nothing would
+     * ever reach one again, yet its host and provider would run on: the room
+     * starts a new session at its next message. Once idle, its host is
+     * stopped (`standDown`), its folder and conversation kept, so a room
+     * moved back to it starts it again.
+     */
+    const pushedOut = new Set<string>();
+    /**
+     * Stops the host of a session that attends no room, keeping its folder.
+     * The room messages it was handed and never ran go to whichever session
+     * their room has next (`takeBackUnrun`), as a retired session's do.
+     */
+    const standDown = async (sessionId: string): Promise<void> => {
+      console.warn(
+        `Session ${sessionId} attends no room since another session of its agent took its room; stopping its host now that it is idle. Its conversation is kept.`
+      );
+      const sessionRoot = sharedSessionRoot(sessionId);
+      await supervision.stop(sessionRoot);
+      const unrun = await takeBackUnrun(sessionRoot).catch((error: unknown) => {
+        console.warn(
+          `Could not take back the room messages session ${sessionId} was handed and never ran, so they stay with it: ${error instanceof Error ? error.message : String(error)}`
+        );
+        return [];
+      });
+      holdUnrun(unrun);
+    };
     let redefining = false;
     const applyDefinition = async () => {
       const replaced = templateReplaced;
@@ -3256,12 +3339,36 @@ export async function runAgentHost(
       const ours = new Set(
         assignments.sessions().map((config) => sharedSessionRoot(config.session.sessionId))
       );
+      const stoodDown = new Set<string>();
+      for (const sessionId of [...pushedOut]) {
+        const sessionRoot = sharedSessionRoot(sessionId);
+        if (placements.roomOf(sessionId) !== null || !links.ready(sessionRoot)) {
+          pushedOut.delete(sessionId);
+          continue;
+        }
+        if (links.busy(sessionRoot)?.busy !== false) {
+          redefinitionDue.add(sessionRoot);
+          continue;
+        }
+        pushedOut.delete(sessionId);
+        stoodDown.add(sessionId);
+        try {
+          await standDown(sessionId);
+        } catch (error) {
+          console.warn(
+            `Could not stop the host of session ${sessionId}, which attends no room: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
       const idle: { root: string; saved: SharedHostConfig }[] = [];
       const earlier: SharedHostConfig[] = [];
       for (const sessionRoot of links.live()) {
         if (!ours.has(sessionRoot) || !links.ready(sessionRoot)) continue;
         const saved = await sessionConfigAt(sessionRoot);
         if (!saved || saved.session.agentId !== agentId) continue;
+        // One waiting to be stopped once idle, or stopped just now, is not restarted.
+        if (pushedOut.has(saved.session.sessionId) || stoodDown.has(saved.session.sessionId))
+          continue;
         const retiring = otherIdentity(saved, current);
         if (
           !retiring &&
@@ -3275,7 +3382,7 @@ export async function runAgentHost(
       }
       for (const saved of earlier) {
         try {
-          await retire(saved, current);
+          holdUnrun(await retire(saved, current));
         } catch (error) {
           console.warn(
             `Could not stop session ${saved.session.sessionId} of an earlier identity of its agent: ${error instanceof Error ? error.message : String(error)}`
@@ -3340,6 +3447,7 @@ export async function runAgentHost(
     // in is kept through a displacement; a session's first placement is the
     // room it was started for, and isn't one.
     const lastRoom = new Map(Object.entries(placements.snapshot()));
+    let attending = new Set(lastRoom.keys());
     unbind.push(
       placements.onChange((placed) => {
         let arrived = false;
@@ -3347,7 +3455,15 @@ export async function runAgentHost(
           const before = lastRoom.get(sessionId);
           if (before !== undefined && before !== roomId) arrived = true;
           lastRoom.set(sessionId, roomId);
+          pushedOut.delete(sessionId);
         }
+        // A session that attended a room until this change and attends none now.
+        for (const sessionId of attending)
+          if (!(sessionId in placed)) {
+            pushedOut.add(sessionId);
+            arrived = true;
+          }
+        attending = new Set(Object.keys(placed));
         if (arrived) redefine();
       }),
       onConfigReplaced(root, stop.signal, () => {

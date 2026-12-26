@@ -2,7 +2,10 @@
  * A bridged room's settings page: what someone who may write to the room can
  * change, and what someone who may not is shown instead.
  */
+import { withChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { runInAction } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +32,8 @@ const admin = vi.hoisted(() => ({ value: true }));
 const agentOwner = vi.hoisted(() => ({ value: 'u-other' }));
 const setRoomGroup = vi.hoisted(() => vi.fn());
 const listBridgePeople = vi.hoisted(() => vi.fn());
+const listRoomSchedules = vi.hoisted(() => vi.fn());
+const setRoomSchedulePaused = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -64,6 +69,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       roomAgentCandidates: vi.fn(() => Promise.resolve(null)),
       setRoomGroup,
       listBridgePeople,
+      listRoomSchedules,
+      setRoomSchedulePaused,
     },
     agents: { getAgents: vi.fn(() => Promise.resolve([])) },
     switchServers: {
@@ -103,6 +110,7 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: [] }),
 }));
 
+import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { RoomConfigurationPanel } from '@renderer/features/switch-rooms/room-configuration-panel';
 import { RoomSidePanel } from '@renderer/features/switch-rooms/room-side-panel';
 import { rpc } from '@renderer/lib/ipc';
@@ -184,6 +192,9 @@ beforeEach(() => {
   admin.value = true;
   listBridgePeople.mockReset();
   listBridgePeople.mockResolvedValue([]);
+  listRoomSchedules.mockReset();
+  listRoomSchedules.mockResolvedValue([]);
+  setRoomSchedulePaused.mockReset();
   setRoomGroup.mockReset();
   setRoomGroup.mockImplementation(() =>
     Promise.resolve({ ...ROOM, groupId: null, groupName: null })
@@ -692,5 +703,107 @@ describe('room admins in the side column', () => {
     const el = await renderPanel('side');
     expect(fold(el, 'Room admins')).toBeNull();
     expect(el.textContent).not.toContain('room admin');
+  });
+});
+
+describe('a group chat made with no messaging app, such as a template room', () => {
+  const SCHEDULE = {
+    id: 'sched-1',
+    authorId: 'u-me',
+    authorAgentId: 'a-1',
+    agentIds: ['a-1'],
+    text: 'Post the standup.',
+    cron: '0 9 * * 1',
+    runAt: null,
+    timezone: 'Europe/London',
+    paused: false,
+    nextRunAt: '2099-01-05T09:00:00+00:00',
+    lastRunAt: null,
+  };
+  const CHAT: ChatSummary = {
+    roomId: 'room-1',
+    name: 'design-review',
+    channelType: 'group',
+    bridgeType: null,
+    channelName: null,
+    agents: [
+      {
+        id: 'a-1',
+        name: 'keeper',
+        displayName: 'Keeper',
+        iconUrl: null,
+        provider: null,
+        alias: null,
+        ownerName: null,
+        ownedByViewer: true,
+      },
+    ],
+    canManage: true,
+    ownsAgent: true,
+    memberUserIds: ['u-me'],
+    memberCount: 1,
+    unreadCount: 0,
+    lastMessage: null,
+  };
+
+  beforeEach(() => {
+    getRoomDetail.mockResolvedValue({
+      ...ROOM,
+      bridgeType: null,
+      bridgeId: null,
+      bridgeDisplayName: null,
+      isConsoleChat: true,
+    });
+    listRoomSchedules.mockResolvedValue([SCHEDULE]);
+    setRoomSchedulePaused.mockResolvedValue({ ...SCHEDULE, paused: true });
+    vi.spyOn(chatsStore, 'chat').mockReturnValue(CHAT);
+    runInAction(() => {
+      chatsStore.serverId = 'server-1';
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    runInAction(() => {
+      chatsStore.serverId = null;
+    });
+  });
+
+  async function renderChat(): Promise<HTMLDivElement> {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    await act(async () =>
+      root!.render(
+        withChatHost(
+          <QueryClientProvider client={client}>
+            <RoomConfigurationPanel roomId="room-1" />
+          </QueryClientProvider>
+        )
+      )
+    );
+    for (let i = 0; i < 6; i++) await act(async () => await Promise.resolve());
+    return container;
+  }
+
+  it('shows its schedules, named after its agents, and pauses one', async () => {
+    const el = await renderChat();
+
+    expect(button(el, /Leave room…/)).toBeDefined();
+    expect(el.querySelector('h2')?.textContent).toBe('General');
+    expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toContain('Schedules');
+    expect(el.textContent).toContain('Post the standup.');
+    expect(el.textContent).toContain('Set up by @Keeper · To @Keeper');
+    expect(button(el, /Add schedule/)).toBeDefined();
+
+    await click(el.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!);
+
+    expect(setRoomSchedulePaused).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      roomId: 'room-1',
+      scheduleId: 'sched-1',
+      paused: true,
+    });
   });
 });

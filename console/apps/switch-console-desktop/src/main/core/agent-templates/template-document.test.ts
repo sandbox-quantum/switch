@@ -2,7 +2,6 @@ import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import {
   composeTemplateDocument,
-  formOptions,
   serverDocument,
   parseAgentTemplate,
   parseTemplateAgents,
@@ -227,17 +226,6 @@ describe('substituteAgentSlots: whole names', () => {
     expect(() => parseAgentTemplate('agents:\n  - name: a\n    instructions: i\n')).toThrow(
       /several agents/
     );
-  });
-});
-
-describe('formOptions', () => {
-  it('reads the advanced fold settings and falls back to a folded "Advanced"', () => {
-    expect(
-      formOptions('form:\n  advanced:\n    label: More\n    open: true\nroom:\n  name: r\n')
-    ).toEqual({ advanced: { label: 'More', open: true } });
-    expect(formOptions('room:\n  name: r\n')).toEqual({
-      advanced: { label: 'Advanced', open: false },
-    });
   });
 });
 

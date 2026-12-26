@@ -93,6 +93,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
+from switch_core.card_pressers import resolve_pressers
 from switch_core.channel_links import channel_web_url
 from switch_core.chats import is_console_chat, people_are_members, room_kind_of
 from switch_core.chats.service import ChatError
@@ -102,6 +103,7 @@ from switch_core.clients.admin_messages import (
     AdminMessageType,
 )
 from switch_core.clients.agent_admin import AgentRequests
+from switch_core.clients.room_meta import room_greetings_on
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Agent,
@@ -181,7 +183,15 @@ from switch_core.room_wide_mention import (
     room_wide_mention_content,
 )
 from switch_core.security_events import SecuritySignal, log_security_event
-from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.session_activity.visibility import (
+    AgentActivity,
+    agent_activity_in,
+    check_agent_activity,
+)
+from switch_core.sessions.attachments import (
+    GUESS_HEAD_BYTES,
+    guess_media_type,
+)
 from switch_core.skills_service import note_rooms_used
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.agent_replies import report_agent_reply
@@ -1601,7 +1611,9 @@ class AgentCore:
                 else None
             )
             approver = (
-                await approver_in(session, owner.id, owner.name, room.bridge_id)
+                await approver_in(
+                    session, owner.id, owner.name, room.bridge_id, room_id=room.id
+                )
                 if owner is not None
                 else None
             )
@@ -1622,15 +1634,18 @@ class AgentCore:
             if approver is not None
             else "The agent's owner"
         )
-        await admin.send_admin(
-            transport_room_id,
+        body = (
             f"🗑️ **{caller_label}** asks to delete **{target_label}**. Nothing has "
             f"been deleted. {who} or a workspace admin can confirm with "
             f"`!delete-agent {target_name} confirm` within 2 minutes; otherwise "
-            "the request lapses.",
+            "the request lapses."
+        )
+        await admin.send_admin(
+            transport_room_id,
+            body,
             message_type=AdminMessageType.AGENT_LIFECYCLE,
             thread_root_id=thread_root_id,
-            extra_content=approver.content() if approver is not None else None,
+            extra_content=approver.content(body) if approver is not None else None,
         )
         logger.info(
             "Agent %s asked to delete agent %s in room %s",
@@ -2357,6 +2372,7 @@ class AgentCore:
                 client, room.transport_room_id, thread_id
             )
         ui_dropped = False
+        pressers_unmatched: list[str] = []
         if ui is None:
             delivered, pending_alert, verdict = await self._enforce_trust(
                 room, content, thread_root_id, client
@@ -2367,9 +2383,13 @@ class AgentCore:
             )
             ui_dropped = sent_ui is None
             if sent_ui is not None:
+                async with self._bound_session() as session:
+                    pressers = await resolve_pressers(session, room.id, sent_ui)
+                pressers_unmatched = pressers.unmatched
                 extra_content = {
                     **(extra_content or {}),
                     UI_CONTENT_KEY: sent_ui.model_dump(mode="json", exclude_none=True),
+                    **pressers.content,
                 }
         event_id = await client.send_message(
             room.transport_room_id,
@@ -2417,6 +2437,7 @@ class AgentCore:
             trust=_trust_feedback(
                 verdict, delivered, pending_alert, notice_error, ui_dropped
             ),
+            pressers_unmatched=pressers_unmatched,
         )
 
     async def send_media(
@@ -2469,7 +2490,11 @@ class AgentCore:
         if not files:
             raise ValueError("no attachments provided")
         files = [
-            (data, filename, normalise_mime_type(mimetype))
+            (
+                data,
+                filename,
+                guess_media_type(filename, data[:GUESS_HEAD_BYTES], mimetype),
+            )
             for data, filename, mimetype in files
         ]
         max_bytes = self.config.agent_media_max_bytes
@@ -2906,7 +2931,10 @@ class AgentCore:
                 room_id, room_row.bridge_id if room_row is not None else None
             )
         return SendTargetedResult(
-            event_id=sent.event_id, target_statuses=target_statuses, trust=sent.trust
+            event_id=sent.event_id,
+            target_statuses=target_statuses,
+            trust=sent.trust,
+            pressers_unmatched=sent.pressers_unmatched,
         )
 
     async def _refuse_room_wide_mention_collisions(
@@ -4034,6 +4062,9 @@ class AgentCore:
             and self._member_poster is not None
             else None
         )
+        # A protocol wired without a bridge lifecycle sees no connections, so
+        # the template engine filters no bridge on being connected.
+        bridges = getattr(self, "collab_lifecycle", None)
         return RoomYamlService(
             room_service=self.room_service,
             resource_service=self.resource_service,
@@ -4049,6 +4080,7 @@ class AgentCore:
             decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
+            bridge_connected=bridges.is_connected if bridges is not None else None,
         )
 
     async def _resolve_acting_identity(
@@ -5588,6 +5620,8 @@ class AgentCore:
             },
             roles=roles,
             archived=room.archived_at is not None,
+            agent_activity=agent_activity_in(room.metadata_),
+            agent_greetings=room_greetings_on(room.metadata_),
             items=items["items"],
             item_types=items["item_types"],
         )
@@ -5645,6 +5679,8 @@ class AgentCore:
         channel_type: str | None = None,
         external_channel_id: str | None = None,
         aliases: dict[str, str] | None = None,
+        agent_activity: AgentActivity | None = None,
+        agent_greetings: bool | None = None,
     ) -> RoomDetailDescriptor:
         """Update room attributes for a room the agent is a member of.
 
@@ -5690,6 +5726,8 @@ class AgentCore:
                     bridge_id,
                     channel_type,
                     external_channel_id,
+                    agent_activity,
+                    agent_greetings,
                 )
             )
             if not aliases_only:
@@ -5712,6 +5750,12 @@ class AgentCore:
                 description=description,
                 instructions=instructions,
                 admin_mode=admin_mode,
+                agent_activity=(
+                    check_agent_activity(agent_activity)
+                    if agent_activity is not None
+                    else None
+                ),
+                agent_greetings=agent_greetings,
             )
             settings_by_id: dict[str, bool] = {}
             if join_event_listeners:

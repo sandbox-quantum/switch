@@ -5,6 +5,7 @@ import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { ownerJudge } from '../owner-judge';
 import { fenceDeadOwner } from '../process-fence';
 import {
   boxFenceDeadOwner,
@@ -571,3 +572,34 @@ describe('processCommandLine', () => {
     }
   );
 });
+
+describe.skipIf(process.platform === 'win32')(
+  'ownerJudge, the same verdict outside a box on Linux',
+  () => {
+    it('judges a reused id as stale and a current record of a live process as alive', async () => {
+      const judge = (await ownerJudge('linux'))!;
+      const dir = await mkdtemp(join(tmpdir(), 'owner-judge-'));
+      const path = join(dir, 'owner.json');
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        await writeFile(path, JSON.stringify({ pid: process.ppid }));
+        await expect(judge.judge(path, process.ppid)).resolves.toEqual({ kind: 'alive' });
+        const fourDaysAgo = new Date(Date.now() - 4 * 24 * 3600 * 1000);
+        await utimes(path, fourDaysAgo, fourDaysAgo);
+        await expect(judge.judge(path, process.ppid)).resolves.toMatchObject({ kind: 'stale' });
+        expect(judge.recordFolder(join(dir, 'sdk-sessions', 'abc', 'owner.json'))).toBe(
+          'sdk-sessions/abc'
+        );
+      } finally {
+        info.mockRestore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('counts a ticket under this process’s id only while this process holds it', async () => {
+      const judge = (await ownerJudge('linux'))!;
+      await expect(judge.ticketJudge('/unused', process.pid, false)).resolves.toBe(true);
+      await expect(judge.ticketJudge('/unused', process.pid, true)).resolves.toBe(false);
+    });
+  }
+);

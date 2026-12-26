@@ -388,3 +388,93 @@ resources:
     (agent,) = plan.new_agents
     assert (agent.auto_mode, agent.auto_approve) == expected
     assert agent.bypass_by_default is by_default
+
+
+KEEPER_DESK = """\
+version: 2
+resources:
+  keeper:
+    type: agent
+    name: desk-keeper
+    instructions: Keep the desk's schedules.
+    provider: claude
+    machine: laptop
+    directory: /work/keeper
+    addressing: owner-agents
+  helper:
+    type: agent
+    name: desk-helper
+    instructions: Help the desk's people.
+    provider: claude
+    machine: laptop
+    directory: /work/helper
+  desk:
+    type: room
+    name: Desk
+    description: The team's desk.
+    bridge: Switch Console
+    agents: [keeper, helper]
+    people: [u-aura, u-phil]
+    let_people_in: [helper]
+"""
+
+
+def test_let_people_in_lists_agents_by_key_and_compiles_to_their_names():
+    doc = _compiled({}, KEEPER_DESK)
+
+    assert doc["room"]["let_people_in"] == ["desk-helper"]
+    assert RoomSpec.model_validate(doc["room"]).let_people_in == ["desk-helper"]
+    assert lint_template(KEEPER_DESK).errors == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "code"),
+    [
+        ("[helpr]", "let_people_in_unknown_agent"),
+        ("[desk]", "let_people_in_unknown_agent"),
+        ("[outsider]", "let_people_in_agent_not_in_room"),
+        ("yes please", "invalid_let_people_in"),
+    ],
+)
+def test_lint_catches_a_let_people_in_that_names_no_agent_of_the_room(listed, code):
+    text = KEEPER_DESK.replace("let_people_in: [helper]", f"let_people_in: {listed}")
+    if listed == "[outsider]":
+        text = text.replace(
+            "  desk:\n",
+            "  outsider:\n"
+            "    type: agent\n"
+            "    name: outsider\n"
+            "    instructions: Elsewhere.\n"
+            "    provider: claude\n"
+            "    machine: laptop\n"
+            "    directory: /work/outsider\n"
+            "  desk:\n",
+        )
+
+    assert code in {f.code for f in lint_template(text).errors}
+    if listed.startswith("["):
+        with pytest.raises(TemplateError, match="let_people_in lists"):
+            _compiled({}, text)
+
+
+def test_a_room_spec_s_let_people_in_names_only_its_own_agents():
+    with pytest.raises(ValueError, match="not among the room's agents"):
+        RoomSpec.model_validate(
+            {
+                "name": "Desk",
+                "description": "d",
+                "agents": ["helper"],
+                "let_people_in": ["keeper"],
+            }
+        )
+    assert (
+        RoomSpec.model_validate(
+            {
+                "name": "Desk",
+                "description": "d",
+                "agents": ["helper"],
+                "let_people_in": True,
+            }
+        ).let_people_in
+        is True
+    )
