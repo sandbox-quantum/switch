@@ -4007,6 +4007,59 @@ it('restarts a session displaced from its room and placed in another with that r
   }
 });
 
+it('stops the host of a session pushed out of its room once its turn ends, keeping its folder', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pushed-out-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const hosts = sessionHosts();
+  const stoppedRoots: string[] = [];
+  hosts.supervision.stop = async (sessionRoot: string) => {
+    stoppedRoots.push(sessionRoot);
+  };
+  const first = await existing(root, config);
+  const second = await existing(root, config);
+  await assignTo(root, config, 1, 'room', first.sessionId);
+  grantsNow.shape = null;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const s of [first, second]) await hosts.start(s.sessionRoot);
+  // The first is mid-turn when the second takes its room; the second is idle.
+  hosts.busy(first.sessionRoot, true);
+  hosts.busy(second.sessionRoot, false);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const control = new WatcherControl();
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await settle();
+    await control.place(second.sessionId, 'room');
+    await settle();
+    // Its turn is not cut short, and the session now in the room runs on.
+    expect(stoppedRoots).toEqual([]);
+
+    hosts.busy(first.sessionRoot, false);
+    await eventually(() => stoppedRoots.length === 1);
+    expect(stoppedRoots).toEqual([first.sessionRoot]);
+    // Stopped, not deleted: a room moved back to it starts it on its conversation.
+    await expect(readFile(join(first.sessionRoot, 'config.json'), 'utf8')).resolves.toContain(
+      first.sessionId
+    );
+    await settle();
+    expect(stoppedRoots).toEqual([first.sessionRoot]);
+  } finally {
+    abort.abort();
+    await run;
+  }
+});
+
 describe.skipIf(process.platform === 'win32')('the owner lock on Linux outside a box', () => {
   afterEach(() => {
     judging.on = false;

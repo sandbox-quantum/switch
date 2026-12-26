@@ -3302,6 +3302,34 @@ export async function runAgentHost(
      * granted or taken away reaches it only through a new host.
      */
     const redefinitionDue = new Set<string>();
+    /**
+     * Sessions that lost the room they attended (another session of the agent
+     * took it, or the room was let go) and attend no other. Nothing would
+     * ever reach one again, yet its host and provider would run on: the room
+     * starts a new session at its next message. Once idle, its host is
+     * stopped (`standDown`), its folder and conversation kept, so a room
+     * moved back to it starts it again.
+     */
+    const pushedOut = new Set<string>();
+    /**
+     * Stops the host of a session that attends no room, keeping its folder.
+     * The room messages it was handed and never ran go to whichever session
+     * their room has next (`takeBackUnrun`), as a retired session's do.
+     */
+    const standDown = async (sessionId: string): Promise<void> => {
+      console.warn(
+        `Session ${sessionId} attends no room since another session of its agent took its room; stopping its host now that it is idle. Its conversation is kept.`
+      );
+      const sessionRoot = sharedSessionRoot(sessionId);
+      await supervision.stop(sessionRoot);
+      const unrun = await takeBackUnrun(sessionRoot).catch((error: unknown) => {
+        console.warn(
+          `Could not take back the room messages session ${sessionId} was handed and never ran, so they stay with it: ${error instanceof Error ? error.message : String(error)}`
+        );
+        return [];
+      });
+      holdUnrun(unrun);
+    };
     let redefining = false;
     const applyDefinition = async () => {
       const replaced = templateReplaced;
@@ -3311,12 +3339,36 @@ export async function runAgentHost(
       const ours = new Set(
         assignments.sessions().map((config) => sharedSessionRoot(config.session.sessionId))
       );
+      const stoodDown = new Set<string>();
+      for (const sessionId of [...pushedOut]) {
+        const sessionRoot = sharedSessionRoot(sessionId);
+        if (placements.roomOf(sessionId) !== null || !links.ready(sessionRoot)) {
+          pushedOut.delete(sessionId);
+          continue;
+        }
+        if (links.busy(sessionRoot)?.busy !== false) {
+          redefinitionDue.add(sessionRoot);
+          continue;
+        }
+        pushedOut.delete(sessionId);
+        stoodDown.add(sessionId);
+        try {
+          await standDown(sessionId);
+        } catch (error) {
+          console.warn(
+            `Could not stop the host of session ${sessionId}, which attends no room: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
       const idle: { root: string; saved: SharedHostConfig }[] = [];
       const earlier: SharedHostConfig[] = [];
       for (const sessionRoot of links.live()) {
         if (!ours.has(sessionRoot) || !links.ready(sessionRoot)) continue;
         const saved = await sessionConfigAt(sessionRoot);
         if (!saved || saved.session.agentId !== agentId) continue;
+        // One waiting to be stopped once idle, or stopped just now, is not restarted.
+        if (pushedOut.has(saved.session.sessionId) || stoodDown.has(saved.session.sessionId))
+          continue;
         const retiring = otherIdentity(saved, current);
         if (
           !retiring &&
@@ -3395,6 +3447,7 @@ export async function runAgentHost(
     // in is kept through a displacement; a session's first placement is the
     // room it was started for, and isn't one.
     const lastRoom = new Map(Object.entries(placements.snapshot()));
+    let attending = new Set(lastRoom.keys());
     unbind.push(
       placements.onChange((placed) => {
         let arrived = false;
@@ -3402,7 +3455,15 @@ export async function runAgentHost(
           const before = lastRoom.get(sessionId);
           if (before !== undefined && before !== roomId) arrived = true;
           lastRoom.set(sessionId, roomId);
+          pushedOut.delete(sessionId);
         }
+        // A session that attended a room until this change and attends none now.
+        for (const sessionId of attending)
+          if (!(sessionId in placed)) {
+            pushedOut.add(sessionId);
+            arrived = true;
+          }
+        attending = new Set(Object.keys(placed));
         if (arrived) redefine();
       }),
       onConfigReplaced(root, stop.signal, () => {
