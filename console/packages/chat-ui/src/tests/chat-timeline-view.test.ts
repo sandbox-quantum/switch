@@ -277,6 +277,7 @@ describe('ChatTimelineView owner-approval notices', () => {
         'Only @Ada Lovelace can approve',
       ].join('\n'),
       ownerName: 'Ada Lovelace',
+      ownerId: ada.userId,
       expiresAt: Math.floor(Date.now() / 1000) + 600,
     },
   });

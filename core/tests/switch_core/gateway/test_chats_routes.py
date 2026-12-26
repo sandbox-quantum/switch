@@ -2711,6 +2711,7 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
         "nonce": "n-1",
         "text": change["text"],
         "ownerName": "alice",
+        "ownerId": chats.alice.id,
         "expiresAt": 1_800_000_600,
     }
     assert shown_notice["agentChangeSettled"] is None
@@ -2942,6 +2943,81 @@ async def test_a_press_on_an_agent_change_notice_reads_as_what_it_did(
         CONFIRM_COMMAND,
         "builder confirm 3f9c2a",
     )
+
+
+async def test_only_the_owner_may_press_an_agent_change_notice(
+    chats: _Harness,
+) -> None:
+    """A press on the notice's buttons by anyone but the owner it names is
+    refused privately, as a press on a card naming its pressers is: nothing
+    is posted, so the nonce never shows in the room. The owner's press goes
+    through, and a nonce no notice here carries is left to the command."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    invited = await chats.invite(chats.alice, room_id, chats.bob)
+    assert invited.status_code == 200, invited.text
+    sent = await chats.send(chats.alice, room_id, "n1", "notice")
+    assert sent.status_code == 200, sent.text
+    notice_id = sent.json()["messages"][0]["messageId"]
+    async with chats.factory() as session:
+        row = (
+            await session.execute(
+                select(Message).where(Message.transport_event_id == notice_id)
+            )
+        ).scalar_one()
+        # As Switch posts it: the admin marker, and the request's owner.
+        row.sender_client_id = None
+        row.content = {
+            ADMIN_MARKER: {"type": "agent_change"},
+            AGENT_CHANGE_KEY: {
+                "agent": "builder",
+                "nonce": "3f9c2a",
+                "owner_id": chats.alice.id,
+                "owner": "alice",
+                "text": "helper wants to change builder\n\nOnly alice can approve",
+                "expires_at": 1_800_000_600,
+            },
+        }
+        await session.commit()
+
+    async def row_count() -> int:
+        async with chats.factory() as session:
+            return int(
+                await session.scalar(
+                    select(func.count()).where(Message.room_id == room_id)
+                )
+                or 0
+            )
+
+    before = await row_count()
+
+    for txn, action in (("b1", "confirm"), ("b2", "drop"), ("b3", "again")):
+        pressed = await chats.send(
+            chats.bob, room_id, txn, f"!agent-change builder {action} 3f9c2a"
+        )
+        assert pressed.status_code == 403, pressed.text
+        assert _code(pressed) == "CARD_PRESSER_NOT_ALLOWED"
+    assert pressed.json()["detail"]["message"] == "Only alice can ask again for this."
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    assert "3f9c2a" not in json.dumps(
+        [m for m in page.json()["messages"] if m["messageId"] != notice_id]
+    )
+    assert await row_count() == before
+    [shown] = [m for m in page.json()["messages"] if m["messageId"] == notice_id]
+    assert shown["agentChange"]["ownerId"] == chats.alice.id
+
+    owner = await chats.send(
+        chats.alice, room_id, "a1", "!agent-change builder confirm 3f9c2a"
+    )
+    assert owner.status_code == 200, owner.text
+    assert owner.json()["messages"][0]["body"] == "Approved the change to builder"
+    stale = await chats.send(
+        chats.bob, room_id, "b4", "!agent-change builder confirm other"
+    )
+    assert stale.status_code == 200, stale.text
 
 
 async def test_a_message_that_only_starts_with_a_bang_stays_a_message(
