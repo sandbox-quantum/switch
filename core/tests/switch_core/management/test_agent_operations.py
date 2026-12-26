@@ -3908,6 +3908,52 @@ class TestAnAgentAsksForSettingsOfItsOwnEverywhere:
             f"{long}\n{rule}"
         )
 
+    async def test_a_session_note_sent_back_with_the_instructions_is_not_asked_for(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """An agent that takes its session's notes with its instructions as one
+        text sends the secrets-folder note back with the rule it adds. The
+        owner is shown, and approves, the rule alone: no device path or
+        session folder is stored as an instruction."""
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        now = "You build the release.\n\nKeep the build green."
+        async with harness.session_factory() as session:
+            row = await session.scalar(
+                select(AgentDefinition).where(AgentDefinition.agent_id == builder_id)
+            )
+            assert row is not None
+            row.definition = {**row.definition, "instructions": now}
+            await session.commit()
+        note = (
+            "Your folder for secrets your owner gives you as files is "
+            "/home/node/.switch-controller/agents/a1/session-secrets/s1 (also "
+            "$SWITCH_SECRETS_DIR). One your owner gives you while this session "
+            "runs appears there too, as a file named after it, within about half "
+            "a minute: never ask them to reset the session for it. Read one only "
+            "when a task needs it, and never post, print or copy its value."
+        )
+        rule = "Never push to main without a review."
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_settings",
+            as_builder,
+            {"instructions": f"{now}\n\n{note}\n{rule}"},
+        )
+
+        assert held.status_code == 200, held.text
+        typed = desk.posted[-1]
+        assert (f"- instructions: 1 line added, 0 removed\n- added `{rule}`\n") in typed
+        assert "session-secrets" not in typed
+        await desk.send(await desk.in_person(owner), "builder confirm")
+        assert (await _definition(harness, builder_id))["instructions"] == (
+            f"{now}\n\n{rule}"
+        )
+
     async def test_nobody_but_the_owner_can_approve_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:

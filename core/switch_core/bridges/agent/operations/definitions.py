@@ -102,6 +102,7 @@ from switch_core.rooms_yaml import (
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
 from switch_core.session_activity.visibility import check_agent_activity
+from switch_core.session_notices import without_session_notices
 from switch_core.skills_service import room_skill_index
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -3419,7 +3420,9 @@ async def update_agent_detail(
         provider=provider,
         model=model,
         advanced_config=advanced_config,
-        instructions=instructions,
+        instructions=(
+            None if instructions is None else without_session_notices(instructions)
+        ),
         auto_mode=auto_mode,
         auto_approve=auto_approve,
         directory=directory,
