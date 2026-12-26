@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { SWITCH_SKILL_CONTEXT, SWITCH_SKILL_FILE, SWITCH_SKILL_NAME } from './index';
 
 describe('switch skill', () => {
+  it('makes a one-off post in another room post_message with room_id, never a connect', () => {
+    const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
+    expect(text).toContain(
+      'A one-off post in another room is `post_message` with `room_id`, never a `connect_to_room`.'
+    );
+    expect(text).toContain('Never connect just to post in another room:');
+    expect(text).toContain('Keep `connect_to_room` for moving to work in the other room.');
+  });
+
   it('declares the name its skills folder is given', () => {
     const name = /^---\n(?:.*\n)*?name:\s*"?([\w-]+)"?\s*$/m.exec(SWITCH_SKILL_FILE)?.[1];
     expect(name).toBe(SWITCH_SKILL_NAME);

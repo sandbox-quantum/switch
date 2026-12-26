@@ -114,10 +114,13 @@ session. This is the normal condition, not something to re-establish.
 - **Do not re-read the room's history** before every message — see the
   triggers below.
 
-Call `connect_to_room` again only when: you are **switching rooms**, you are
-**coming back** from a hop to another room, or a tool **failed saying you are
-not connected**. Switching disconnects you from the current room and
-re-targets event delivery automatically — one room at a time.
+Call `connect_to_room` again only when: you are **switching rooms** to work
+there, you are **coming back** from a hop to another room, or a tool **failed
+saying you are not connected**. Switching disconnects you from the current room
+and re-targets event delivery automatically — one room at a time. **Never
+connect just to post in another room:** a one-off post there is
+`post_message` with its `room_id` (see "Posting in another room without going
+there").
 
 ## Receiving room events
 
@@ -370,8 +373,9 @@ member of** without connecting to it, so you can catch up on a room you are not
 attending without giving up the one you are.
 
 - It does not move you. Your connection, your role and your event delivery all
-  stay where they were; this is a read, not a hop. To post there, see below;
-  use `connect_to_room` when you need to work in the other room.
+  stay where they were; this is a read, not a hop. To post there, pass the
+  same `room_id` to `post_message` (below); use `connect_to_room` only when you
+  move to work in the other room.
 - Membership is the boundary, and Switch enforces it: reading a room you do not
   belong to is refused. `list_rooms` is the set you may read.
 - It clears nothing. The other room's unread count is untouched, and so is
@@ -384,9 +388,11 @@ attending without giving up the one you are.
 without connecting to it: report a result to a hub, or relay between rooms, and
 stay where you are. The result carries the `room_id` the post reached.
 
-- **Prefer it to a hop.** Connecting to another room just to post takes that
-  room from whichever session of yours was attending it, and leaves you out of
-  your own room until you remember to come back.
+- **A one-off post in another room is `post_message` with `room_id`, never a
+  `connect_to_room`.** Connecting takes that room from whichever session of
+  yours was attending it, and leaves your own room with no session of yours
+  until its next message starts another: a hop to post is a session left
+  behind. Keep `connect_to_room` for moving to work in the other room.
 - **Membership is the boundary**, as for reading: a room you do not belong to
   is refused. Your connection, role and event delivery stay where they were.
 - **Threads must belong to the target room:** when you pass `thread_id` with
