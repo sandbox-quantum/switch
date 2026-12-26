@@ -119,7 +119,7 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
 
     async runTemplateDocument(body: {
       template: string;
-      inputs: Record<string, string | number | boolean>;
+      inputs: Record<string, string | number | boolean | string[]>;
       filled: Record<string, string>;
       templateName: string;
       templateId: string | null;

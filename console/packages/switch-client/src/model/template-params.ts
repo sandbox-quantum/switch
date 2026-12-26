@@ -11,7 +11,12 @@ import { load } from 'js-yaml';
 /** Param types whose value names something that exists on the server. The
  * form offers a picker over the matching list, and the server checks the
  * value before provisioning. Mirrors `ENTITY_PARAM_TYPES` in core. */
-export const ENTITY_PARAM_TYPES = ['agent', 'bridge', 'room', 'user'] as const;
+export const ENTITY_PARAM_TYPES = ['agent', 'bridge', 'room', 'user', 'person'] as const;
+
+/** Param types that may take a list of values (`multiple: true`), spliced
+ * into the list they are written in. A `person` is a workspace member, by
+ * user id. Mirrors `MULTIPLE_PARAM_TYPES` in core. */
+export const MULTIPLE_PARAM_TYPES: readonly ParamType[] = ['agent', 'person'];
 
 /** The `bridge` value that puts a template's room in Switch Console rather
  * than on a messaging app, with the person running it as a member. Offered
@@ -102,6 +107,9 @@ export type ParamSpec = {
   max: number | null;
   /** A version 2 param's `if:`: asked only while it holds. Null when it has none. */
   condition: string | null;
+  /** An `agent` or `person` param whose value is a list of them. Its default,
+   * when it has one, is that list, not candidates. */
+  multiple: boolean;
 };
 
 export function extractParams(raw: unknown): ParamSpec[] {
@@ -123,6 +131,7 @@ export function extractParams(raw: unknown): ParamSpec[] {
         min: null,
         max: null,
         condition: null,
+        multiple: false,
       };
     }
     const s = spec as Record<string, unknown>;
@@ -130,16 +139,23 @@ export function extractParams(raw: unknown): ParamSpec[] {
     // An unknown type is read as a string so the form still renders; the
     // server's schema is what rejects it, with a message naming the type.
     const validType = PARAM_TYPES.includes(type as ParamType) ? (type as ParamType) : 'string';
+    const multiple = s.multiple === true && MULTIPLE_PARAM_TYPES.includes(validType);
+    const list =
+      multiple && Array.isArray(s.default)
+        ? s.default.filter((v): v is string => typeof v === 'string')
+        : null;
     const chain =
-      Array.isArray(s.default) && CHAIN_PARAM_TYPES.includes(validType)
+      !multiple && Array.isArray(s.default) && CHAIN_PARAM_TYPES.includes(validType)
         ? s.default.filter((c): c is string => typeof c === 'string')
         : null;
     const def: ParamSpec['default'] =
-      chain !== null
-        ? chain
-        : s.default !== undefined && !Array.isArray(s.default)
-          ? (s.default as string | number | boolean | null)
-          : null;
+      list !== null
+        ? list
+        : chain !== null
+          ? chain
+          : s.default !== undefined && !Array.isArray(s.default)
+            ? (s.default as string | number | boolean | null)
+            : null;
     return {
       name,
       type: validType,
@@ -154,6 +170,7 @@ export function extractParams(raw: unknown): ParamSpec[] {
       min: validType === 'number' && typeof s.min === 'number' ? s.min : null,
       max: validType === 'number' && typeof s.max === 'number' ? s.max : null,
       condition: typeof s.if === 'string' ? s.if : null,
+      multiple,
     };
   });
 }
@@ -279,7 +296,7 @@ export function isRequired(param: ParamSpec): boolean {
 
 /** Whether the default is a chain of candidates rather than a value. */
 export function isChain(param: ParamSpec): param is ParamSpec & { default: string[] } {
-  return Array.isArray(param.default);
+  return Array.isArray(param.default) && !param.multiple;
 }
 
 /** Each param's starting value: its default, `false` for a boolean without

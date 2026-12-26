@@ -17,6 +17,7 @@ function param(overrides: Partial<ParamSpec>): ParamSpec {
     min: null,
     max: null,
     condition: null,
+    multiple: false,
     ...overrides,
   };
 }
