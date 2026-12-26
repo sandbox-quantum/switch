@@ -142,8 +142,9 @@ existing agent may stand in for it.
   kickoff: text                  # posted once the room exists
   group: <group key>             # when the template has a group
   people: [user ids]             # Switch Console rooms: members put in it
-  let_people_in: true | false    # each of people may address, in this room,
-                                 # the room's agents the deployer owns
+  let_people_in: true | false | [agent keys]   # each of people may address,
+                                 # in this room, the room's agents the
+                                 # deployer owns: all of them, or those listed
   brief: text                    # Switch Console rooms: the first message,
                                  # as the deployer (empty for none)
   routing: {mode: one_agent | mentions_only | follow_ups | auto,
@@ -195,6 +196,14 @@ with no tool names, tool text or activity buttons, in web chat and on the
 messaging app. Use status for a room shared with outside people, such as a
 customer. Either way, a post an agent makes in another room shows only to
 people in that room.
+let_people_in: true opens every agent of the deployer's in the room to its
+people; a list opens only the agents it names, by key, each one of the
+room's agents, and leaves the rest as their own addressing says. List the
+agents people talk to and leave out a keeper that sets addressing: owner or
+owner-agents: one nobody else may address keeps its owner's rights in the
+room (room schedules, the room's documents), which it loses once anyone
+else may address it:
+    let_people_in: [designer]
 people, let_people_in and brief go in a Switch Console room. brief is
 posted as the person running the template once the room is set up (when you
 run it, as your kickoff); a room has a kickoff or a brief, not both. A room

@@ -643,12 +643,27 @@ class RoomSpec(BaseModel):
     # its creator is.
     people: list[str] = Field(default=[], max_length=ROOM_USERS_MAX)
     # Each of `people` may address the room's agents that whoever runs the
-    # template owns, in this room ("this person, in this room").
-    let_people_in: bool = False
+    # template owns, in this room ("this person, in this room"): true for
+    # every one of them, or a list of those it opens, by name, the rest left
+    # as their own addressing says (a keeper that acts with its owner's
+    # rights only while nobody else may address it, say).
+    let_people_in: bool | list[str] = False
     # The room's first message, posted as the person who runs the template
     # once the room is set up; empty for none. When an agent runs it, it is
     # posted as a kickoff is, with the agent's authority.
     brief: str | None = None
+
+    @model_validator(mode="after")
+    def _people_let_in_to_its_own_agents(self) -> RoomSpec:
+        if isinstance(self.let_people_in, list):
+            strangers = [a for a in self.let_people_in if a not in self.agents]
+            if strangers:
+                raise ValueError(
+                    f"let_people_in names {', '.join(strangers)}, which "
+                    f"{'is' if len(strangers) == 1 else 'are'} not among the "
+                    "room's agents."
+                )
+        return self
 
 
 # ── Group document models ────────────────────────────────────────────────
@@ -1674,7 +1689,14 @@ class RoomYamlService:
                 created_by=user_id,
             )
         if spec.let_people_in and people:
-            await self._let_people_in(room, [p.id for p in people], owner_id=user_id)
+            await self._let_people_in(
+                room,
+                [p.id for p in people],
+                owner_id=user_id,
+                only=spec.let_people_in
+                if isinstance(spec.let_people_in, list)
+                else None,
+            )
 
     async def _set_routing(self, room: Room, routing: RoutingSpec) -> None:
         decisions = self._require_decisions()
@@ -1700,14 +1722,22 @@ class RoomYamlService:
             await session.commit()
 
     async def _let_people_in(
-        self, room: Room, user_ids: list[str], *, owner_id: str
+        self,
+        room: Room,
+        user_ids: list[str],
+        *,
+        owner_id: str,
+        only: list[str] | None,
     ) -> None:
         """Each person may address each of the room's agents `owner_id` owns,
-        in this room; another person's agent is left as its owner set it."""
+        in this room, or only those named in `only`; another person's agent,
+        and one `only` leaves out, is left as its own addressing says."""
         async with self._session_factory() as session:
             for agent_id in await self._room_store.get_agent_ids(session, room.id):
                 agent = await self._agent_store.get(session, agent_id)
                 if agent is None or agent.owner_id != owner_id:
+                    continue
+                if only is not None and agent.name not in only:
                     continue
                 before = parse_policy(agent.addressing_policy)
                 policy = before
