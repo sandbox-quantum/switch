@@ -441,6 +441,51 @@ def _lint_v2(
             room_count += 1
         else:
             has_group = True
+    agent_keys = {
+        str(k)
+        for k, v in resources.items()
+        if isinstance(v, dict) and v.get("type") == "agent"
+    }
+    for key, spec in resources.items():
+        if not isinstance(spec, dict) or spec.get("type") != "room":
+            continue
+        let_in = spec.get("let_people_in")
+        if let_in is None or isinstance(let_in, bool):
+            continue
+        listed = spec.get("agents")
+        in_room: list[Any] = listed if isinstance(listed, list) else []
+        if not isinstance(let_in, list) or not all(isinstance(a, str) for a in let_in):
+            # A conditional value ({if:, value:} entries) is read when it runs.
+            if isinstance(let_in, list) and all(isinstance(a, dict) for a in let_in):
+                continue
+            errors.append(
+                Finding(
+                    "invalid_let_people_in",
+                    f"Room '{key}': let_people_in is true, false, or a list of "
+                    "the keys of this template's agents in the room.",
+                    str(key),
+                )
+            )
+            continue
+        for agent in let_in:
+            if agent not in agent_keys:
+                errors.append(
+                    Finding(
+                        "let_people_in_unknown_agent",
+                        f"Room '{key}': let_people_in lists '{agent}', which is "
+                        "not the key of an agent this template creates.",
+                        str(key),
+                    )
+                )
+            elif agent not in in_room:
+                errors.append(
+                    Finding(
+                        "let_people_in_agent_not_in_room",
+                        f"Room '{key}': let_people_in lists '{agent}', which is "
+                        "not among the room's agents.",
+                        str(key),
+                    )
+                )
     if room_count > 1 and not has_group:
         errors.append(
             Finding(

@@ -348,6 +348,18 @@ def compile_v2(text: str, inputs: dict[str, Any], builtins: dict[str, str]) -> C
             room["aliases"] = {
                 agent_name(k, key): v for k, v in room["aliases"].items()
             }
+        let_in = room.get("let_people_in")
+        if isinstance(let_in, list):
+            opened = [agent_name(a, key) for a in let_in]
+            in_room = spec.get("agents") or []
+            strangers = [a for a in let_in if a not in agent_keys or a not in in_room]
+            if strangers:
+                raise TemplateError(
+                    f"{key}: let_people_in lists {', '.join(map(str, strangers))}; "
+                    "it lists the keys of this template's agents in the room's "
+                    "agents."
+                )
+            room["let_people_in"] = opened
         if isinstance(room.get("routing"), dict) and "agent" in room["routing"]:
             room["routing"] = {
                 **room["routing"],
