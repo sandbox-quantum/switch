@@ -71,45 +71,45 @@ type Loaded = { content: string; params: ParamSpec[]; form: FormOptions };
 /** One thing a param can name, as its input offers it. */
 type Choice = { value: string; label: string; detail?: string };
 
-/** The param types whose choices the server knows, and what it lists for each. */
-const LISTED = ["person", "machine", "provider", "agent"] as const;
-type Listed = (typeof LISTED)[number];
 type ChoiceList = { options: Choice[] | null; error: string | null };
+
+/** The choices for each param type the server knows: workspace members by
+ * user id, the caller's devices by id, the providers Switch runs, the agents
+ * the caller sees by name. Keyed by the template's type names. */
+const LOADERS = {
+  person: async (tenantId: string | undefined): Promise<Choice[]> => {
+    if (!tenantId) throw new Error("no workspace is selected");
+    const members = await workspaceClient.members(tenantId);
+    return members
+      .filter((m) => !m.service_account)
+      .map((m) => ({ value: m.user_id, label: m.name, detail: m.email }));
+  },
+  machine: async (): Promise<Choice[]> => {
+    const devices = await managementClient.controllers();
+    return devices
+      .filter((d) => d.revoked_at === null)
+      .sort((a, b) => Number(b.state === "online") - Number(a.state === "online"))
+      .map((d) => ({
+        value: d.id,
+        label: d.state === "online" ? d.name : `${d.name} (${d.state})`,
+      }));
+  },
+  provider: async (): Promise<Choice[]> =>
+    (await managementClient.providers()).map((p) => ({ value: p.id, label: p.label })),
+  agent: async (): Promise<Choice[]> =>
+    (await agentDirectory.listAgents())
+      .map((a) => ({ value: a.name, label: a.name }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+} satisfies Record<string, (tenantId: string | undefined) => Promise<Choice[]>>;
+type Listed = keyof typeof LOADERS;
 type ChoiceLists = Partial<Record<Listed, ChoiceList>>;
 
 function isListed(type: string): type is Listed {
-  return (LISTED as readonly string[]).includes(type);
+  return Object.hasOwn(LOADERS, type);
 }
 
-/** The choices for one type: workspace members by user id, the caller's
- * machines by id, the providers Switch runs, the agents the caller sees by
- * name. */
-async function loadChoices(type: Listed, tenantId: string | undefined): Promise<Choice[]> {
-  switch (type) {
-    case "person": {
-      if (!tenantId) throw new Error("no workspace is selected");
-      const members = await workspaceClient.members(tenantId);
-      return members
-        .filter((m) => !m.service_account)
-        .map((m) => ({ value: m.user_id, label: m.name, detail: m.email }));
-    }
-    case "machine": {
-      const machines = await managementClient.controllers();
-      return machines
-        .filter((m) => m.revoked_at === null)
-        .sort((a, b) => Number(b.state === "online") - Number(a.state === "online"))
-        .map((m) => ({
-          value: m.id,
-          label: m.state === "online" ? m.name : `${m.name} (${m.state})`,
-        }));
-    }
-    case "provider":
-      return (await managementClient.providers()).map((p) => ({ value: p.id, label: p.label }));
-    case "agent":
-      return (await agentDirectory.listAgents())
-        .map((a) => ({ value: a.name, label: a.name }))
-        .sort((a, b) => a.label.localeCompare(b.label));
-  }
+function loadChoices(type: Listed, tenantId: string | undefined): Promise<Choice[]> {
+  return LOADERS[type](tenantId);
 }
 
 /** The choices for each listed type the template's params use, loaded once
@@ -149,7 +149,7 @@ function useChoiceLists(params: ParamSpec[] | null): ChoiceLists {
 /** What each list is called when it could not be loaded. */
 const LIST_NAMES: Record<Listed, string> = {
   person: "workspace members",
-  machine: "your machines",
+  machine: "your devices",
   provider: "providers",
   agent: "agents",
 };
