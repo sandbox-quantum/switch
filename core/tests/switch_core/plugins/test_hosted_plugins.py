@@ -258,6 +258,7 @@ async def test_a_package_is_kept_as_a_version_and_changes_nothing_live(
             "name": world.admin.name,
         },
         "live": False,
+        "hasSource": False,
     }
     # No plug-in yet: it is a draft, and its versions are listed all the same.
     missing = await world.client.get(
@@ -1178,3 +1179,106 @@ async def test_out_of_range_plugin_version_is_refused_with_422(
         f"/plugins/studio/versions/{version}", headers=admin
     )
     assert removed.status_code == 422, removed.text
+
+
+async def test_package_source_is_stored_in_object_store_and_exported_without_serving_under_ui(
+    world: World,
+) -> None:
+    import io
+    import zipfile
+
+    from switch_core.plugins.object_storage import (
+        InMemoryObjectStore,
+        best_effort_delete_workspace_objects,
+        set_active_object_store,
+    )
+
+    store = InMemoryObjectStore(prefix="env")
+    world.packages._object_store = store
+    world.item_files.object_store = store
+    admin = world.as_user(world.admin)
+    alice = world.as_user(world.alice)
+
+    source_files = {
+        "package.json": b'{"name":"studio-app"}',
+        "src/app/App.tsx": b"export function App() { return null; }\n",
+    }
+    # v1 without source
+    up1 = await _upload(world, package())
+    assert up1.status_code == 201, up1.text
+    assert up1.json()["hasSource"] is False
+
+    # v2 with source -> stored in object store, never in ui/
+    up2 = await _upload(world, package(source=source_files))
+    assert up2.status_code == 201, up2.text
+    assert up2.json()["hasSource"] is True
+    assert len(store.objects) == 1
+    source_key = next(iter(store.objects))
+    assert source_key.startswith(f"env/{TENANT}/packages/studio/")
+
+    # Before live: non-manager cannot export draft v2, admin can
+    assert (await world.client.get("/plugins/studio/export", headers=alice)).status_code == 403
+    assert (
+        await world.client.get("/plugins/studio/versions/2/export", headers=alice)
+    ).status_code == 403
+    assert (
+        await world.client.get("/plugins/studio/versions/1/export", headers=admin)
+    ).status_code == 404
+
+    # Make v2 live
+    assert (await _make_live(world, 2)).status_code == 200
+    listed = (await world.client.get("/plugins/studio", headers=alice)).json()
+    assert listed["hasSource"] is True
+
+    # Source is never served under hosted ui/
+    leaked = await _apps(world, f"{STUDIO_PATH}/source/package.json")
+    assert leaked.status_code == 404
+
+    # Any workspace member can export the live version (ui at root + source under source/)
+    exported = await world.client.get("/plugins/studio/export", headers=alice)
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        names = set(archive.namelist())
+        assert "index.html" in names
+        assert "assets/app-1a2b.js" in names
+        assert "source/package.json" in names
+        assert "source/src/app/App.tsx" in names
+        assert archive.read("source/package.json") == source_files["package.json"]
+
+    # v3 with source, then delete v3 -> object is removed from S3
+    up3 = await _upload(world, package(source={"README.md": b"v3"}))
+    assert up3.status_code == 201
+    assert len(store.objects) == 2
+    deleted = await world.client.delete("/plugins/studio/versions/3", headers=admin)
+    assert deleted.status_code == 204, deleted.text
+    assert len(store.objects) == 1
+    assert source_key in store.objects
+
+    # Workspace deletion sweeps remaining package objects too
+    set_active_object_store(store)
+    try:
+        await best_effort_delete_workspace_objects(TENANT)
+    finally:
+        set_active_object_store(None)
+    assert store.objects == {}
+
+
+async def test_package_source_falls_back_to_plugin_blobs_without_object_store(
+    world: World,
+) -> None:
+    import io
+    import zipfile
+
+    world.packages._object_store = None
+    admin = world.as_user(world.admin)
+
+    up = await _upload(world, package(source={"src/main.ts": b"console.log(1)\n"}))
+    assert up.status_code == 201, up.text
+    assert up.json()["hasSource"] is True
+
+    exported = await world.client.get("/plugins/studio/versions/1/export", headers=admin)
+    assert exported.status_code == 200, exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        assert archive.read("source/src/main.ts") == b"console.log(1)\n"
+        assert archive.read("index.html") == INDEX

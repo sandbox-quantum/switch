@@ -207,6 +207,7 @@ def create_package_publish_router(
             except PluginError as error:
                 return _refusal(error.status, error.message)
             if version.slug != claims.slug:
+                await packages.cleanup_uncommitted_source(version)
                 return _refusal(
                     403,
                     f"The package's plugin.json is plug-in {version.slug!r}, and "
@@ -217,12 +218,14 @@ def create_package_publish_router(
                 try:
                     await packages.require_maker(session, version, owner.id)
                 except PluginError as error:
+                    await packages.cleanup_uncommitted_source(version)
                     return _refusal(error.status, f"{error.message} Nothing was kept.")
             answer = {
                 "slug": version.slug,
                 "version": version.version,
                 "files": version.files,
                 "bytes": version.bytes,
+                "has_source": version.has_source,
                 "preview_url": packages.preview_url(version),
             }
             await session.commit()

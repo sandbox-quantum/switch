@@ -278,6 +278,8 @@ class PluginView(CamelModel):
     # with `{version}` for its number (null with no apps address).
     hosted: bool
     live_version: int | None
+    # True when the live version carries saved source that can be exported.
+    has_source: bool
     preview_url_template: str | None
     about: AboutView
     # What it asks the workspace to fill in, and how many required ones are
@@ -299,6 +301,7 @@ class PluginView(CamelModel):
         first: PluginVersion | None,
         look: PluginLook | None,
         can_manage: bool,
+        has_source: bool = False,
     ) -> PluginView:
         look_now = shown(
             name=plugin.name,
@@ -343,6 +346,7 @@ class PluginView(CamelModel):
             declared=False,
             hosted=plugin.hosted,
             live_version=plugin.live_version,
+            has_source=has_source,
             preview_url_template=plugins.preview_url_template(plugin),
             about=AboutView.of(look_now),
             setup=SetupView.of(plugin.setup, plugin.settings),
@@ -374,6 +378,7 @@ class VersionView(CamelModel):
     published_by: PublisherView
     created_at: str
     live: bool
+    has_source: bool
     # Where this version's screens are served, live or not; null with no
     # apps address.
     preview_url: str | None
@@ -395,6 +400,7 @@ class VersionView(CamelModel):
             ),
             created_at=version.created_at.isoformat(),
             live=live == version.version,
+            has_source=version.has_source,
             preview_url=packages.ticketed_preview_url(version),
         )
 
@@ -509,12 +515,18 @@ async def _view(
     is_admin: bool,
 ) -> PluginView:
     first = await packages.first_version(session, plugin.slug)
+    live = (
+        await packages.version(session, plugin.slug, plugin.live_version)
+        if plugin.live_version is not None
+        else None
+    )
     return PluginView.of(
         plugin,
         plugins,
         first=first,
         look=await packages.look(session, plugin.slug),
         can_manage=await _manages(session, packages, user, is_admin, first),
+        has_source=live.has_source if live is not None else False,
     )
 
 
@@ -647,7 +659,11 @@ async def publish_package(
     live = await packages.live_version(session, version.slug)
     if not is_admin:
         # Nothing is committed yet, so a refusal here keeps nothing.
-        await packages.require_maker(session, version, user.id)
+        try:
+            await packages.require_maker(session, version, user.id)
+        except PluginError:
+            await packages.cleanup_uncommitted_source(version)
+            raise
     await session.commit()
     await session.refresh(version)
     return VersionView.of(version, packages, live)
@@ -933,10 +949,64 @@ async def make_version_live(
     return await _installed(session, installed, plugins, packages, user, is_admin)
 
 
+@router.get("/{slug}/export", response_model=None)
+async def export_plugin_source(
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
+) -> Response:
+    """Export the plug-in's live (or latest draft) version with its saved
+    source as a studio-ready zip. One not installed yet is restricted to its
+    managers."""
+    if await plugins.find(session, slug) is None:
+        await _require_manager(session, packages, slug, user, is_admin)
+    ver, archive = await packages.export_source(session, slug)
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-v{ver.version}.zip"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{slug}/versions/{version}/export", response_model=None)
+async def export_version_source(
+    slug: str,
+    version: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
+) -> Response:
+    """Export a specific version of a hosted plug-in with its saved source as
+    a studio-ready zip. Non-live versions are restricted to managers."""
+    installed = await plugins.find(session, slug)
+    if installed is None or installed.live_version != version:
+        await _require_manager(session, packages, slug, user, is_admin)
+    ver, archive = await packages.export_source(session, slug, version)
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-v{ver.version}.zip"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.delete("/{slug}/versions/{version}", status_code=204)
 async def delete_version(
     slug: str,
     version: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    request: Request,
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
@@ -945,6 +1015,7 @@ async def delete_version(
     await _require_manager(session, packages, slug, user, is_admin)
     await packages.delete_version(session, slug, version)
     await session.commit()
+    await get_item_files(request).delete_queued_objects(require_tenant_id())
     return Response(status_code=204)
 
 

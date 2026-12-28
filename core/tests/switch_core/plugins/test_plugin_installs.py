@@ -121,6 +121,7 @@ async def test_anyone_in_the_workspace_sees_the_plugins_and_what_their_actions_t
         "declared": False,
         "hosted": False,
         "liveVersion": None,
+        "hasSource": False,
         "previewUrlTemplate": None,
         "madeBy": None,
         "canManage": False,

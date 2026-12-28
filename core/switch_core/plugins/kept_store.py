@@ -382,7 +382,7 @@ def create_kept_store_router(
             )
         try:
             version = version_asked(request, latest)
-        except _Refused as refused:
+        except Refused as refused:
             return refusal(request, refused.status, refused.message)
         view_token = sign_view_token(
             plugin.secret,
@@ -456,7 +456,7 @@ def create_kept_store_router(
                 return refusal(request, 404, "Nothing is published yet.")
             try:
                 version = version_asked(request, latest)
-            except _Refused as refused:
+            except Refused as refused:
                 return refusal(request, refused.status, refused.message)
             stored = await files.all_of_version(session, owner, version)
         name = (

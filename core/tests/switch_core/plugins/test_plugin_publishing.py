@@ -335,6 +335,7 @@ async def test_an_upload_with_a_pass_is_a_draft_published_by_the_agent(
         "version": 1,
         "files": 2,
         "bytes": answer.json()["bytes"],
+        "has_source": False,
         "preview_url": f"{APPS_URL}/apps/{TENANT}/studio/@1/",
     }
     assert answer.headers["cache-control"] == "no-store"

@@ -39,13 +39,17 @@ def hosted_manifest(**overrides: Any) -> dict[str, Any]:
 
 
 def package(
-    manifest: dict[str, Any] | None = None, ui: dict[str, bytes] | None = None
+    manifest: dict[str, Any] | None = None,
+    ui: dict[str, bytes] | None = None,
+    source: dict[str, bytes] | None = None,
 ) -> bytes:
-    """A package: the manifest and the built app under `ui/`."""
+    """A package: the manifest, the built app under `ui/`, and optionally its
+    source under `source/`."""
     files = {"index.html": INDEX, "assets/app-1a2b.js": SCRIPT} if ui is None else ui
     return zip_of(
         {
             "plugin.json": json.dumps(manifest or hosted_manifest()).encode(),
             **{f"ui/{path}": data for path, data in files.items()},
+            **{f"source/{path}": data for path, data in (source or {}).items()},
         }
     )
