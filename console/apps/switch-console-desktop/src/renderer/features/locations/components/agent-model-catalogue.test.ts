@@ -1,6 +1,7 @@
 import type { RepoAgentField } from '@switch-console/core/agents/plugins';
 import { describe, expect, it } from 'vitest';
 import {
+  clearUnsupportedVariants,
   fieldCatalogueState,
   fieldWithCatalogue,
   type ModelCatalogueResult,
@@ -214,4 +215,33 @@ it('uses the same editable model suggestions even for a legacy select field', ()
   );
   expect(state.options).toBeUndefined();
   expect(state.suggestions).toEqual([{ id: 'example-model', variants: [] }]);
+});
+
+describe('clearUnsupportedVariants', () => {
+  const fields = [modelField, variantField];
+
+  it('clears the variant when the selected model accepts no variants', () => {
+    const form = { model: 'ollama/gemma4:latest', variant: 'high' };
+    expect(clearUnsupportedVariants(fields, form, CATALOGUE)).toEqual({
+      model: 'ollama/gemma4:latest',
+      variant: '',
+    });
+  });
+
+  it('keeps the variant when the selected model supports variants', () => {
+    const form = { model: 'google/gemini-2.5-flash', variant: 'high' };
+    expect(clearUnsupportedVariants(fields, form, CATALOGUE)).toBe(form);
+  });
+
+  it('keeps the variant when the model’s variants are unknown or the catalogue is unavailable', () => {
+    const unknownModel = { model: 'anthropic/claude-fable-5-2', variant: 'high' };
+    expect(clearUnsupportedVariants(fields, unknownModel, CATALOGUE)).toBe(unknownModel);
+    expect(
+      clearUnsupportedVariants(
+        fields,
+        { model: 'ollama/gemma4:latest', variant: 'high' },
+        { kind: 'unavailable', reason: 'offline' }
+      )
+    ).toEqual({ model: 'ollama/gemma4:latest', variant: 'high' });
+  });
 });

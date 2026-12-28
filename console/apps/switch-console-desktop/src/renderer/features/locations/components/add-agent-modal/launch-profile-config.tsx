@@ -17,6 +17,7 @@ import {
   type FormValue,
 } from '../agent-definition-fields';
 import {
+  clearUnsupportedVariants,
   fieldCatalogueState,
   fieldWithCatalogue,
   type ModelCatalogueResult,
@@ -76,6 +77,10 @@ export function LaunchProfileConfig({
   }, [fields]);
 
   useEffect(() => {
+    setState((prev) => clearUnsupportedVariants(fields, prev, catalogue));
+  }, [fields, catalogue]);
+
+  useEffect(() => {
     onChange(
       providerId
         ? providerConfigFromAttributes(providerId, attributesFromForm(fields, state))
@@ -83,9 +88,12 @@ export function LaunchProfileConfig({
     );
   }, [providerId, fields, state, onChange]);
 
-  const setField = useCallback((key: string, value: FormValue) => {
-    setState((prev) => ({ ...prev, [key]: value }));
-  }, []);
+  const setField = useCallback(
+    (key: string, value: FormValue) => {
+      setState((prev) => clearUnsupportedVariants(fields, { ...prev, [key]: value }, catalogue));
+    },
+    [fields, catalogue]
+  );
 
   // Also rendered for a provider that keeps no per-agent settings, so a
   // problem with the server's fields for it is still shown.

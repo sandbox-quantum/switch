@@ -18,7 +18,10 @@ import type {
   FormState,
   FormValue,
 } from '@renderer/features/locations/components/agent-definition-fields';
-import type { ModelCatalogueResult } from '@renderer/features/locations/components/agent-model-catalogue';
+import {
+  clearUnsupportedVariants,
+  type ModelCatalogueResult,
+} from '@renderer/features/locations/components/agent-model-catalogue';
 import {
   AgentEditsProvider,
   useAgentEdit,
@@ -129,7 +132,23 @@ function ManagedAgentPageContent({
   const setValue = <K extends keyof Edits['values']>(key: K, value: Draft[K]) =>
     setEdits((current) => ({ ...current, values: { ...current.values, [key]: value } }));
   const setField = (key: string, value: FormValue) =>
-    setEdits((current) => ({ ...current, form: { ...current.form, [key]: value } }));
+    setEdits((current) => {
+      const merged = clearUnsupportedVariants(
+        fields,
+        { ...saved.form, ...current.form, [key]: value },
+        catalogue
+      );
+      const nextForm: FormState = { ...current.form, [key]: value };
+      for (const field of fields) {
+        if (
+          field.catalogue?.kind === 'model-variant' &&
+          merged[field.key] !== nextForm[field.key]
+        ) {
+          nextForm[field.key] = merged[field.key]!;
+        }
+      }
+      return { ...current, form: nextForm };
+    });
 
   const save = async () => {
     setError(null);
