@@ -324,7 +324,7 @@ export class HostedSession {
     private readonly adapter: ProviderAdapter,
     private readonly events: Journal<ServerEvent>,
     private readonly inbox: Journal<RecordEntry>,
-    flightRecorder: FlightRecorder | null = null
+    flightRecorder: FlightRecorder | null
   ) {
     this.flightRecorder = flightRecorder;
     // Every host from this one on runs `message.retry`; one built before says nothing, meaning no.
@@ -1838,8 +1838,9 @@ export class HostedSession {
     this.queue.push(command);
     this.flightRecorder?.recordHumanIntervention({
       turnId,
-      kind: 'follow_up_after_edit',
+      kind: command.body.delivery === 'steer' ? 'steer' : 'follow_up_after_edit',
       userText: command.body.text,
+      origin: command.origin,
     });
   }
 
@@ -1910,6 +1911,7 @@ export class HostedSession {
       turnId: expectedTurnId,
       kind: 'steer',
       userText: body.text,
+      origin: command.origin,
     });
     // The turn now answers this message too: one asked of the agent makes
     // a turn that was only offered to it owe the room a reply.

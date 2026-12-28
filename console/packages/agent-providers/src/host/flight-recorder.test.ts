@@ -1,14 +1,18 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Origin } from '@switch-console/shared/session-v1';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ProviderItem, ProviderRuntimeEvent } from '../events';
 import {
   FLIGHT_RECORDER_ENV,
   FLIGHT_RECORDER_FILE,
+  FOLLOW_UP_WINDOW_MS,
   FlightRecorder,
   type FlightRecorderEvent,
+  isHumanOrigin,
   parseSwitchReviewFindings,
   resolveFlightRecorderOptions,
 } from './flight-recorder';
@@ -32,6 +36,22 @@ const base = {
   sessionId: 'sess-1',
   createdAt: '2026-12-28T17:00:00Z',
 } as const;
+
+const humanOrigin: Origin = {
+  surface: 'console',
+  actorId: 'user-1',
+  roomId: null,
+  threadId: null,
+  messageId: null,
+};
+
+const agentOrigin: Origin = {
+  surface: 'slack',
+  actorId: 'agent:helper',
+  roomId: 'room-1',
+  threadId: null,
+  messageId: 'm-1',
+};
 
 function itemEvent(
   type: 'item.started' | 'item.updated' | 'item.completed',
@@ -61,6 +81,12 @@ async function readEvents(path: string): Promise<FlightRecorderEvent[]> {
     .map((line) => JSON.parse(line) as FlightRecorderEvent);
 }
 
+function initGitRepo(dir: string): void {
+  execFileSync('git', ['init'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+}
+
 describe('FlightRecorder', () => {
   it('resolves opt-in options from config and env var', async () => {
     const dir = await makeTempDir();
@@ -74,6 +100,16 @@ describe('FlightRecorder', () => {
     expect(resolveFlightRecorderOptions(dir, { enabled: true })?.path).toBe(
       join(dir, FLIGHT_RECORDER_FILE)
     );
+  });
+
+  it('distinguishes human origins from agent and system origins', () => {
+    expect(isHumanOrigin(humanOrigin)).toBe(true);
+    expect(isHumanOrigin(agentOrigin)).toBe(false);
+    expect(isHumanOrigin({ ...humanOrigin, actorId: 'system' })).toBe(false);
+    expect(isHumanOrigin({ ...humanOrigin, actorId: 'switch' })).toBe(false);
+    expect(isHumanOrigin({ ...humanOrigin, actorId: 'bot:ci' })).toBe(false);
+    expect(isHumanOrigin({ ...humanOrigin, actorId: '' })).toBe(false);
+    expect(isHumanOrigin({ ...humanOrigin, surface: 'system' })).toBe(false);
   });
 
   it('scrubs explicit Redactions tokens and GitHub token shapes before writing', async () => {
@@ -104,16 +140,54 @@ describe('FlightRecorder', () => {
     expect(raw).toContain('[REDACTED]');
   });
 
-  it('captures edit_tool, bash_edit_diff, and real git_fallback diffs', async () => {
+  it('preserves /ws/ segments inside cwd-relative paths', async () => {
     const dir = await makeTempDir();
-    execFileSync('git', ['init'], { cwd: dir });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-1',
+      provider: 'claude',
+      cwd: dir,
+      gitDiffFallback: false,
+    });
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'e1',
+        type: 'file_change',
+        payload: {
+          file_path: join(dir, 'src/ws/handler.ts'),
+          old_string: 'a',
+          new_string: 'b',
+        },
+      }),
+      'ep-1'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'e2',
+        type: 'file_change',
+        payload: {
+          file_path: join(dir, 'srv/ws/a/ws/b.ts'),
+          old_string: 'c',
+          new_string: 'd',
+        },
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+    const edits = (await readEvents(logPath)).filter((e) => e.event_type === 'edit_snapshot');
+    expect(edits.map((e) => e.file_path)).toEqual(['src/ws/handler.ts', 'srv/ws/a/ws/b.ts']);
+  });
+
+  it('captures honest diff_sha256, real file_sha256, bash_edit_diff, and git_fallback diffs', async () => {
+    const dir = await makeTempDir();
+    initGitRepo(dir);
     const file = join(dir, 'mod.py');
     await writeFile(file, 'x = 1\n');
     execFileSync('git', ['add', 'mod.py'], { cwd: dir });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: dir });
     await writeFile(file, 'x = 2\n');
+    const expectedFileHash = `sha256:${createHash('sha256').update('x = 2\n').digest('hex')}`;
 
     const logPath = join(dir, FLIGHT_RECORDER_FILE);
     const recorder = new FlightRecorder({
@@ -127,7 +201,7 @@ describe('FlightRecorder', () => {
       itemEvent('item.completed', 't1', {
         id: 'e-tool',
         type: 'file_change',
-        payload: { file_path: join(dir, 'a.py'), old_string: 'a = 1', new_string: 'a = 2' },
+        payload: { file_path: join(dir, 'missing.py'), old_string: 'a = 1', new_string: 'a = 2' },
       }),
       'ep-1'
     );
@@ -177,15 +251,42 @@ describe('FlightRecorder', () => {
     );
     await recorder.flush();
 
-    const events = await readEvents(logPath);
-    const edits = events.filter((e) => e.event_type === 'edit_snapshot');
+    const edits = (await readEvents(logPath)).filter((e) => e.event_type === 'edit_snapshot');
     expect(edits.map((e) => e.diff_source)).toEqual([
       'edit_tool',
       'bash_edit_diff',
       'git_fallback',
     ]);
+    expect(edits[0]?.file_sha256).toBeNull();
+    expect(edits[0]?.diff_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(edits[2]?.file_sha256).toBe(expectedFileHash);
     expect(edits[2]?.unified_diff).toContain('-x = 1');
     expect(edits[2]?.unified_diff).toContain('+x = 2');
+  });
+
+  it('does not scrape exit codes from stdout when payload.exitCode is absent', async () => {
+    const dir = await makeTempDir();
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-1',
+      provider: 'claude',
+      gitDiffFallback: false,
+    });
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'v1',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'pytest test_cli.py' },
+        text: 'PASSED test_cli.py::test_exit — Exit code 2 expected\n',
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+    const verifies = (await readEvents(logPath)).filter((e) => e.event_type === 'verify_event');
+    expect(verifies).toHaveLength(1);
+    expect(verifies[0]).toMatchObject({ exit_code: null, is_error: false, duration_ms: null });
   });
 
   it('captures verify_event, code_mode_event (exec & shadow inline), and mcp_tool_event', async () => {
@@ -258,35 +359,46 @@ describe('FlightRecorder', () => {
     expect(mcpEvents[0]?.arg_bytes).toBeGreaterThan(0);
   });
 
-  it('records human interventions, parses streamed code-review findings, and auto-corroborates fixes', async () => {
+  it('matches review findings by hunk line overlap, emits candidate_resolved with real bad_hunk, and defaults severity to unknown', async () => {
     const dir = await makeTempDir();
+    initGitRepo(dir);
+    await writeFile(join(dir, 'probe.ts'), 'const a = 1;\n');
+    execFileSync('git', ['add', 'probe.ts'], { cwd: dir });
+    execFileSync('git', ['commit', '-m', 'c1'], { cwd: dir });
+    const sha1 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+
+    const warnings: string[] = [];
     const logPath = join(dir, FLIGHT_RECORDER_FILE);
     const recorder = new FlightRecorder({
       path: logPath,
       sessionId: 'sess-1',
       provider: 'claude',
-      gitDiffFallback: false,
-    });
-
-    // follow_up_after_edit ignored before any edit exists
-    recorder.recordHumanIntervention({
-      turnId: 't0',
-      kind: 'follow_up_after_edit',
-      userText: 'initial prompt',
+      cwd: dir,
+      gitDiffFallback: true,
+      onWarning: (msg) => warnings.push(msg),
     });
 
     const reviewText = [
-      'Looks mostly good. One issue:',
+      '```switch-review-findings',
+      '{not valid json',
+      '```',
       '```switch-review-findings',
       JSON.stringify([
         {
           file_path: 'src/probe.ts',
           line_start: 10,
           line_end: 14,
-          severity: 'high',
-          category: 'reliability',
           invariant: 'Storage GET probes must set retries >= 2.',
           suggested_fix: 'Add retries: 2.',
+        },
+        {
+          file_path: 'src/probe.ts',
+          line_start: 100,
+          line_end: 104,
+          severity: 'low',
+          category: 'reliability',
+          invariant: 'Unrelated finding far away.',
+          suggested_fix: 'Leave open.',
         },
       ]),
       '```',
@@ -300,65 +412,215 @@ describe('FlightRecorder', () => {
       itemEvent('item.completed', 't1', { id: 'msg-1', type: 'assistant_message' }),
       'ep-1'
     );
+    await recorder.flush();
 
-    // Subsequent edit touching src/probe.ts promotes finding to accepted
+    // Advance HEAD mid-session before resolving the finding
+    await writeFile(join(dir, 'probe.ts'), 'const a = 2;\n');
+    execFileSync('git', ['add', 'probe.ts'], { cwd: dir });
+    execFileSync('git', ['commit', '-m', 'c2'], { cwd: dir });
+    const sha2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+
     recorder.ingest(
       itemEvent('item.completed', 't2', {
         id: 'edit-1',
         type: 'file_change',
-        payload: {
-          file_path: 'src/probe.ts',
-          old_string: 'op: "GET"',
-          new_string: 'op: "GET", retries: 2',
-        },
+        payload: { file_path: 'src/probe.ts' },
+        text: '--- a/src/probe.ts\n+++ b/src/probe.ts\n@@ -11,1 +11,1 @@\n-  op: "GET",\n+  op: "GET", retries: 2,',
       }),
-      'ep-1'
-    );
-    recorder.recordHumanIntervention({
-      turnId: 't2',
-      kind: 'steer',
-      userText: 'also update tests',
-    });
-    recorder.recordHumanIntervention({
-      turnId: 't3',
-      kind: 'follow_up_after_edit',
-      userText: 'good catch',
-    });
-    recorder.ingest(
-      {
-        ...base,
-        type: 'request.opened',
-        turnId: 't3',
-        requestId: 'req-1',
-        requestType: 'command_execution_approval',
-        title: 'Run rm',
-        detail: 'rm -rf tmp',
-        options: [],
-      },
-      'ep-1'
-    );
-    recorder.ingest(
-      { ...base, type: 'request.resolved', requestId: 'req-1', decision: 'decline' },
       'ep-1'
     );
     await recorder.flush();
 
-    expect(parseSwitchReviewFindings(reviewText)).toHaveLength(1);
+    expect(warnings.some((w) => w.includes('invalid JSON'))).toBe(true);
     const events = await readEvents(logPath);
-    expect(events.filter((e) => e.event_type === 'review_finding')).toHaveLength(1);
+    const findings = events.filter((e) => e.event_type === 'review_finding');
+    expect(findings).toHaveLength(2);
+    expect(findings[0]).toMatchObject({
+      severity: 'unknown',
+      category: 'unknown',
+      git_head_sha: sha1,
+    });
     const resolved = events.filter((e) => e.event_type === 'finding_resolved');
     expect(resolved).toHaveLength(1);
     expect(resolved[0]).toMatchObject({
-      status: 'accepted',
+      finding_id: findings[0]?.finding_id,
+      status: 'candidate_resolved',
       resolved_turn_id: 't2',
-      fix_edit_ids: ['edit-1'],
+      resolved_commit_sha: sha2,
+      bad_hunk: '  op: "GET",',
     });
-    const humans = events.filter((e) => e.event_type === 'human_intervention');
-    expect(humans.map((h) => h.kind)).toEqual([
-      'steer',
-      'follow_up_after_edit',
-      'approval_decline',
+    expect(parseSwitchReviewFindings('```switch-review-findings\n{}\n```')).toEqual([]);
+  });
+
+  it('filters non-human origins, clears edits after one follow-up, and respects FOLLOW_UP_WINDOW_MS', async () => {
+    const dir = await makeTempDir();
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-1',
+      provider: 'claude',
+      gitDiffFallback: false,
+    });
+
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'edit-1',
+        type: 'file_change',
+        payload: { file_path: 'a.ts', old_string: '1', new_string: '2' },
+      }),
+      'ep-1'
+    );
+    // Agent message clears preceding edits and must not log
+    recorder.recordHumanIntervention({
+      turnId: 't2',
+      kind: 'follow_up_after_edit',
+      userText: 'from agent',
+      origin: agentOrigin,
+      ts: '2026-12-28T17:01:00Z',
+    });
+    // Human follow-up right after agent message sees no unconsumed edits
+    recorder.recordHumanIntervention({
+      turnId: 't3',
+      kind: 'follow_up_after_edit',
+      userText: 'unrelated later',
+      origin: humanOrigin,
+      ts: '2026-12-28T17:02:00Z',
+    });
+
+    // Fresh edit followed by human follow-up logs once, next human message does not
+    recorder.ingest(
+      itemEvent('item.completed', 't4', {
+        id: 'edit-2',
+        type: 'file_change',
+        payload: { file_path: 'b.ts', old_string: '1', new_string: '2' },
+      }),
+      'ep-1'
+    );
+    recorder.recordHumanIntervention({
+      turnId: 't5',
+      kind: 'follow_up_after_edit',
+      userText: 'actual follow-up',
+      origin: humanOrigin,
+      ts: '2026-12-28T17:03:00Z',
+    });
+    recorder.recordHumanIntervention({
+      turnId: 't6',
+      kind: 'follow_up_after_edit',
+      userText: 'second prompt without edit',
+      origin: humanOrigin,
+      ts: '2026-12-28T17:04:00Z',
+    });
+
+    // Edit followed by human message past FOLLOW_UP_WINDOW_MS is ignored
+    recorder.ingest(
+      itemEvent('item.completed', 't7', {
+        id: 'edit-3',
+        type: 'file_change',
+        payload: { file_path: 'c.ts', old_string: '1', new_string: '2' },
+      }),
+      'ep-1'
+    );
+    const lateTs = new Date(
+      Date.parse('2026-12-28T17:00:00Z') + FOLLOW_UP_WINDOW_MS + 1000
+    ).toISOString();
+    recorder.recordHumanIntervention({
+      turnId: 't8',
+      kind: 'follow_up_after_edit',
+      userText: 'hours later',
+      origin: humanOrigin,
+      ts: lateTs,
+    });
+    recorder.recordHumanIntervention({
+      turnId: 't9',
+      kind: 'steer',
+      userText: 'live steer',
+      origin: humanOrigin,
+      ts: lateTs,
+    });
+    await recorder.flush();
+
+    const humans = (await readEvents(logPath)).filter((e) => e.event_type === 'human_intervention');
+    expect(
+      humans.map((h) => ({ turn: h.turn_id, kind: h.kind, edits: h.preceding_edit_ids }))
+    ).toEqual([
+      { turn: 't5', kind: 'follow_up_after_edit', edits: ['edit-2'] },
+      { turn: 't9', kind: 'steer', edits: [] },
     ]);
+  });
+
+  it('captures epoch synchronously so a concurrent resetEpoch cannot restamp queued edits', async () => {
+    const dir = await makeTempDir();
+    initGitRepo(dir);
+    const file = join(dir, 'mod.py');
+    await writeFile(file, 'x = 1\n');
+    execFileSync('git', ['add', 'mod.py'], { cwd: dir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: dir });
+    await writeFile(file, 'x = 2\n');
+
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-1',
+      provider: 'claude',
+      cwd: dir,
+      gitDiffFallback: true,
+    });
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'e-race',
+        type: 'file_change',
+        payload: { Path: file },
+      }),
+      'ep-1'
+    );
+    // Immediately start a new epoch while git diff fallback for ep-1 is queued
+    recorder.ingest(
+      itemEvent('item.started', 't2', { id: 'next-item', type: 'command_execution' }),
+      'ep-2'
+    );
+    await recorder.flush();
+
+    const edits = (await readEvents(logPath)).filter((e) => e.event_type === 'edit_snapshot');
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.epoch).toBe('ep-1');
+  });
+
+  it('warns once and drops evicted in-flight item completions rather than fabricating values', async () => {
+    const dir = await makeTempDir();
+    const warnings: string[] = [];
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-1',
+      provider: 'claude',
+      gitDiffFallback: false,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    for (let i = 0; i <= 500; i += 1) {
+      recorder.ingest(
+        itemEvent('item.started', 't1', {
+          id: `cmd-${i}`,
+          type: 'command_execution',
+          payload: { command: `echo ${i}` },
+        }),
+        'ep-1'
+      );
+    }
+    // cmd-0 was evicted; its completion must be skipped rather than fabricated
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'cmd-0',
+        type: 'command_execution',
+        title: 'fallback title',
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+
+    expect(warnings.filter((w) => w.includes('in-flight item buffer exceeded'))).toHaveLength(1);
+    const verifies = (await readEvents(logPath)).filter((e) => e.event_type === 'verify_event');
+    expect(verifies).toHaveLength(0);
   });
 
   it('rotates the log file once maxBytes is reached', async () => {

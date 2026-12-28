@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, open, rename, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
+import { mkdir, open, readFile, rename, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import type { Origin } from '@switch-console/shared/session-v1';
 import type {
   Compaction,
   ProviderRuntimeEvent,
@@ -12,8 +12,6 @@ import type {
 } from '../events';
 import { Redactions } from './redaction';
 
-const execFileAsync = promisify(execFile);
-
 export const FLIGHT_RECORDER_SCHEMA_VERSION = 'flight-recorder-v0';
 export const FLIGHT_RECORDER_ENV = 'SWITCH_FLIGHT_RECORDER';
 export const FLIGHT_RECORDER_FILE = 'flight-recorder.jsonl';
@@ -22,11 +20,14 @@ export const FLIGHT_RECORDER_DIFF_LIMIT = 16 * 1024;
 export const FLIGHT_RECORDER_CODE_LIMIT = 16 * 1024;
 export const FLIGHT_RECORDER_OUTPUT_HEAD = 6 * 1024;
 export const FLIGHT_RECORDER_OUTPUT_TAIL = 2 * 1024;
+export const FOLLOW_UP_WINDOW_MS = 30 * 60 * 1000;
 
 const GIT_TIMEOUT_MS = 1000;
 const GIT_MAX_BUFFER = 256 * 1024;
+const FILE_HASH_MAX_BYTES = 5 * 1024 * 1024;
 const RECENT_EDIT_LIMIT = 20;
 const ITEM_CACHE_LIMIT = 500;
+const EVICTED_CACHE_LIMIT = 1000;
 
 export type DiffSource =
   | 'edit_tool'
@@ -48,6 +49,7 @@ export type FlightRecorderConfig = {
   model?: string | null;
   gitDiffFallback?: boolean;
   onError?: (error: unknown) => void;
+  onWarning?: (message: string) => void;
 };
 
 export type FlightRecorderOptions = {
@@ -60,6 +62,7 @@ export type FlightRecorderOptions = {
   redactions?: Redactions | null;
   gitDiffFallback?: boolean;
   onError?: (error: unknown) => void;
+  onWarning?: (message: string) => void;
 };
 
 export type ReviewFindingDraft = {
@@ -96,8 +99,8 @@ export type FlightRecorderEvent = EventEnvelope &
         step_index: number;
         item_id: string;
         file_path: string;
-        before_sha256: string;
-        after_sha256: string;
+        diff_sha256: string | null;
+        file_sha256: string | null;
         unified_diff: string;
         diff_source: DiffSource;
         truncated: boolean;
@@ -146,11 +149,11 @@ export type FlightRecorderEvent = EventEnvelope &
     | {
         event_type: 'finding_resolved';
         finding_id: string;
-        status: 'accepted';
+        status: 'candidate_resolved';
         resolved_turn_id: string;
         resolved_commit_sha: string | null;
         fix_edit_ids: string[];
-        bad_hunk: string;
+        bad_hunk: string | null;
         good_hunk: string;
       }
     | {
@@ -195,13 +198,12 @@ type BufferedItem = {
   turnId: string;
   itemId: string;
   stepIndex: number;
-  startedAtMs: number;
+  startedAtMs: number | null;
   payload: Record<string, unknown> | null;
   text: string;
   toolName: string | null;
   tool: string | null;
   title: string;
-  compactions: Compaction[];
 };
 
 type OpenRequest = {
@@ -211,10 +213,22 @@ type OpenRequest = {
 };
 
 type OpenFinding = {
+  epoch: string;
   findingId: string;
   filePath: string;
+  lineStart: number;
+  lineEnd: number;
   invariant: string;
   suggestedFix: string;
+};
+
+type DiffHunk = {
+  oldStart: number;
+  oldEnd: number;
+  newStart: number;
+  newEnd: number;
+  removedLines: string[];
+  text: string;
 };
 
 type BashEditHunk = {
@@ -230,7 +244,6 @@ type BashEditFile = {
   hunks?: BashEditHunk[];
 };
 
-const EXIT_CODE_RE = /(?:Command exited with code|Exit code)\s+(\d+)/i;
 const TEST_CMD_RE =
   /\b(?:pytest|vitest|cargo\s+test|bazel\s+test|pnpm\s+(?:--filter\s+\S+\s+)?test|playwright\s+test)\b/;
 const LINT_CMD_RE = /\b(?:ruff|mypy|tsc|oxlint|eslint|clippy|ast-grep|cargo\s+check|pyright)\b/;
@@ -239,14 +252,30 @@ const BUILD_CMD_RE =
 const SEARCH_CMD_RE =
   /\b(?:grep|rg|egrep|fgrep|find|sed|cat|head|tail|ls|wc|awk|git\s+(?:diff|log|show|status|grep))\b/;
 const DIFF_REVIEW_CMD_RE = /\b(?:git\s+diff|gh\s+pr\s+diff)\b/;
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 const HEREDOC_INLINE_RE =
   /\b(python3?|node|ruby)\s+-\s*<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\r?\n([\s\S]*?)\r?\n\2(?:\s|$)/;
 const FLAG_INLINE_RE = /\b(python3?|node|ruby)\s+-(?:c|e)\s+(['"])([\s\S]*?)\2/;
 const REVIEW_BLOCK_RE = /```switch-review-findings\s*\r?\n([\s\S]*?)```/g;
+const NON_HUMAN_ACTOR_RE = /^(?:agent|system|bot):/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** True when a command's origin represents a human sender rather than an agent or system. */
+export function isHumanOrigin(origin: Origin): boolean {
+  const actor = origin.actorId.trim();
+  if (!actor) return false;
+  if (actor === 'system' || actor === 'switch') return false;
+  if (NON_HUMAN_ACTOR_RE.test(actor)) return false;
+  if (origin.surface === 'system' || origin.surface === 'agent') return false;
+  return true;
+}
+
+function sha256Hex(data: string | Buffer): string {
+  return `sha256:${createHash('sha256').update(data).digest('hex')}`;
 }
 
 function sha256Short(text: string): string {
@@ -290,13 +319,10 @@ function unwrapInput(payload: Record<string, unknown> | null): Record<string, un
   return payload;
 }
 
+/** Strips only the known `cwd` prefix so repo-relative directories such as `src/ws/` survive. */
 function normalizePath(filePath: string, cwd: string | null): string {
   if (!filePath) return '';
   const norm = filePath.replaceAll('\\', '/');
-  if (norm.includes('/ws/')) {
-    const [, rest] = norm.split('/ws/');
-    return (rest ?? '').replace(/^\/+/, '');
-  }
   if (cwd) {
     const cwdNorm = cwd.replaceAll('\\', '/').replace(/\/+$/, '');
     if (norm.startsWith(`${cwdNorm}/`)) return norm.slice(cwdNorm.length + 1);
@@ -351,10 +377,71 @@ function makeInlineDiff(filePath: string, oldText: string, newText: string): str
   return lines.join('\n');
 }
 
+function extractDiffHunks(diff: string): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  let current: {
+    oldStart: number;
+    oldEnd: number;
+    newStart: number;
+    newEnd: number;
+    removedLines: string[];
+    lines: string[];
+  } | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    hunks.push({
+      oldStart: current.oldStart,
+      oldEnd: current.oldEnd,
+      newStart: current.newStart,
+      newEnd: current.newEnd,
+      removedLines: current.removedLines,
+      text: current.lines.join('\n'),
+    });
+    current = null;
+  };
+
+  for (const line of diff.split(/\r?\n/)) {
+    const match = HUNK_HEADER_RE.exec(line);
+    if (match?.[1] !== undefined && match[3] !== undefined) {
+      flush();
+      const oldStart = Number.parseInt(match[1], 10);
+      const oldLines = match[2] !== undefined ? Number.parseInt(match[2], 10) : 1;
+      const newStart = Number.parseInt(match[3], 10);
+      const newLines = match[4] !== undefined ? Number.parseInt(match[4], 10) : 1;
+      current = {
+        oldStart,
+        oldEnd: oldLines === 0 ? oldStart : oldStart + oldLines - 1,
+        newStart,
+        newEnd: newLines === 0 ? newStart : newStart + newLines - 1,
+        removedLines: [],
+        lines: [line],
+      };
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('diff --git ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+      flush();
+      continue;
+    }
+    current.lines.push(line);
+    if (line.startsWith('-')) current.removedLines.push(line.slice(1));
+  }
+  flush();
+  return hunks;
+}
+
+function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart <= bEnd && bStart <= aEnd;
+}
+
 function detectInlineScript(command: string): { language: string; code: string } | null {
   const heredoc = HEREDOC_INLINE_RE.exec(command);
   if (heredoc?.[1] && heredoc[3] !== undefined) {
-    return { language: heredoc[1].startsWith('python') ? 'python' : heredoc[1], code: heredoc[3] };
+    return {
+      language: heredoc[1].startsWith('python') ? 'python' : heredoc[1],
+      code: heredoc[3],
+    };
   }
   const flag = FLAG_INLINE_RE.exec(command);
   if (flag?.[1] && flag[3] !== undefined) {
@@ -424,23 +511,33 @@ function parseCodeModeOutput(text: string): {
 
 /**
  * Parses fenced ```` ```switch-review-findings ```` JSON arrays emitted by the
- * pure-Markdown `code-review` skill. Malformed blocks or incomplete entries are
- * skipped rather than throwing into the session host stream.
+ * pure-Markdown `code-review` skill. Malformed blocks are disclosed through
+ * `onMalformed` rather than silently dropped or throwing into the host stream.
  */
-export function parseSwitchReviewFindings(text: string): ReviewFindingDraft[] {
+export function parseSwitchReviewFindings(
+  text: string,
+  onMalformed?: (reason: string) => void
+): ReviewFindingDraft[] {
   const results: ReviewFindingDraft[] = [];
   REVIEW_BLOCK_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = REVIEW_BLOCK_RE.exec(text)) !== null) {
     const rawJson = match[1]?.trim();
-    if (!rawJson) continue;
+    if (!rawJson) {
+      onMalformed?.('empty switch-review-findings block');
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawJson);
     } catch {
+      onMalformed?.('invalid JSON in switch-review-findings block');
       continue;
     }
-    if (!Array.isArray(parsed)) continue;
+    if (!Array.isArray(parsed)) {
+      onMalformed?.('switch-review-findings block is not a JSON array');
+      continue;
+    }
     for (const entry of parsed) {
       if (!isRecord(entry)) continue;
       const filePath = typeof entry.file_path === 'string' ? entry.file_path.trim() : '';
@@ -458,8 +555,14 @@ export function parseSwitchReviewFindings(text: string): ReviewFindingDraft[] {
         file_path: filePath,
         line_start: lineStart,
         line_end: lineEnd,
-        severity: typeof entry.severity === 'string' ? entry.severity : 'medium',
-        category: typeof entry.category === 'string' ? entry.category : 'invariant',
+        severity:
+          typeof entry.severity === 'string' && entry.severity.trim()
+            ? entry.severity.trim()
+            : 'unknown',
+        category:
+          typeof entry.category === 'string' && entry.category.trim()
+            ? entry.category.trim()
+            : 'unknown',
         invariant,
         suggested_fix: typeof entry.suggested_fix === 'string' ? entry.suggested_fix : '',
       });
@@ -487,6 +590,7 @@ export function resolveFlightRecorderOptions(
     maxBytes: config?.maxBytes ?? FLIGHT_RECORDER_MAX_BYTES,
     gitDiffFallback: config?.gitDiffFallback ?? true,
     onError: config?.onError,
+    onWarning: config?.onWarning,
   };
 }
 
@@ -508,19 +612,22 @@ export class FlightRecorder {
   private readonly redactions: Redactions;
   private readonly gitDiffFallback: boolean;
   private readonly onError: (error: unknown) => void;
+  private readonly onWarning: (message: string) => void;
 
   private epoch: string | null = null;
-  private headSha: string | null = null;
   private stepCounter = 0;
   private findingCounter = 0;
   private degraded = false;
   private errorReported = false;
+  private lastEditAtMs: number | null = null;
   private queue: Promise<void> = Promise.resolve();
 
+  private readonly warned = new Set<string>();
   private readonly inFlight = new Map<string, BufferedItem>();
+  private readonly evictedItems = new Set<string>();
   private readonly openRequests = new Map<string, OpenRequest>();
   private readonly openFindings = new Map<string, OpenFinding>();
-  private readonly recentEditIds: string[] = [];
+  private readonly editsSinceLastUserMessage: string[] = [];
   private readonly turnHasEdit = new Set<string>();
   private readonly turnHasDiffCmd = new Set<string>();
   private readonly turnCompactions = new Map<string, Compaction[]>();
@@ -538,6 +645,11 @@ export class FlightRecorder {
       options.onError ??
       ((error) => {
         console.warn('FlightRecorder disabled after write error:', String(error));
+      });
+    this.onWarning =
+      options.onWarning ??
+      ((message) => {
+        console.warn(`FlightRecorder: ${message}`);
       });
   }
 
@@ -568,14 +680,14 @@ export class FlightRecorder {
             user_text: '',
             request_type: req.requestType,
             detail: req.detail,
-            preceding_edit_ids: [...this.recentEditIds],
+            preceding_edit_ids: [...this.editsSinceLastUserMessage],
           });
         }
         return;
       }
       case 'item.started':
       case 'item.updated': {
-        const item = this.upsertItem(event.turnId, event.item.id);
+        const item = this.upsertItem(event.turnId, event.item.id, true);
         if (event.item.payload) item.payload = event.item.payload;
         if (event.item.toolName) item.toolName = event.item.toolName;
         if (event.item.tool) item.tool = event.item.tool;
@@ -586,12 +698,14 @@ export class FlightRecorder {
       }
       case 'item.delta':
       case 'content.delta': {
-        const item = this.upsertItem(event.turnId, event.itemId);
+        const item = this.upsertItem(event.turnId, event.itemId, true);
         item.text += event.delta;
         return;
       }
       case 'item.completed': {
-        const item = this.upsertItem(event.turnId, event.item.id);
+        const completedKey = this.itemKey(event.turnId, event.item.id);
+        if (this.evictedItems.delete(completedKey)) return;
+        const item = this.upsertItem(event.turnId, event.item.id, false);
         if (event.item.payload) item.payload = event.item.payload;
         if (event.item.toolName) item.toolName = event.item.toolName;
         if (event.item.tool) item.tool = event.item.tool;
@@ -603,7 +717,6 @@ export class FlightRecorder {
           list.push(event.item.compaction);
           this.turnCompactions.set(event.turnId, list);
         }
-        const completedKey = this.itemKey(event.turnId, event.item.id);
         this.inFlight.delete(completedKey);
         this.handleCompletedItem(event, item);
         return;
@@ -636,10 +749,30 @@ export class FlightRecorder {
     turnId: string;
     kind: 'steer' | 'follow_up_after_edit';
     userText: string;
+    origin: Origin;
     ts?: string;
   }): void {
     if (this.degraded || this.epoch === null) return;
-    if (input.kind === 'follow_up_after_edit' && this.recentEditIds.length === 0) return;
+    if (!isHumanOrigin(input.origin)) {
+      this.editsSinceLastUserMessage.length = 0;
+      this.lastEditAtMs = null;
+      return;
+    }
+    const preceding = [...this.editsSinceLastUserMessage];
+    const lastEditMs = this.lastEditAtMs;
+    this.editsSinceLastUserMessage.length = 0;
+    this.lastEditAtMs = null;
+    if (input.kind === 'follow_up_after_edit') {
+      const parsedTs = input.ts ? Date.parse(input.ts) : Number.NaN;
+      const nowMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+      if (
+        preceding.length === 0 ||
+        lastEditMs === null ||
+        nowMs - lastEditMs > FOLLOW_UP_WINDOW_MS
+      ) {
+        return;
+      }
+    }
     this.enqueue({
       ...this.envelope(input.ts),
       event_type: 'human_intervention',
@@ -648,12 +781,18 @@ export class FlightRecorder {
       user_text: input.userText,
       request_type: null,
       detail: null,
-      preceding_edit_ids: [...this.recentEditIds],
+      preceding_edit_ids: preceding,
     });
   }
 
   async flush(): Promise<void> {
     await this.queue;
+  }
+
+  private warnOnce(key: string, message: string): void {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    this.onWarning(message);
   }
 
   private envelope(ts?: string): EventEnvelope {
@@ -669,7 +808,7 @@ export class FlightRecorder {
     return JSON.stringify([turnId, itemId]);
   }
 
-  private upsertItem(turnId: string, itemId: string): BufferedItem {
+  private upsertItem(turnId: string, itemId: string, sawStartSignal: boolean): BufferedItem {
     const key = this.itemKey(turnId, itemId);
     const existing = this.inFlight.get(key);
     if (existing) return existing;
@@ -677,35 +816,51 @@ export class FlightRecorder {
       turnId,
       itemId,
       stepIndex: this.stepCounter++,
-      startedAtMs: Date.now(),
+      startedAtMs: sawStartSignal ? Date.now() : null,
       payload: null,
       text: '',
       toolName: null,
       tool: null,
       title: '',
-      compactions: [],
     };
     this.inFlight.set(key, item);
     while (this.inFlight.size > ITEM_CACHE_LIMIT) {
       const oldest = this.inFlight.keys().next().value;
       if (oldest === undefined) break;
       this.inFlight.delete(oldest);
+      this.evictedItems.add(oldest);
+      while (this.evictedItems.size > EVICTED_CACHE_LIMIT) {
+        const drop = this.evictedItems.values().next().value;
+        if (drop === undefined) break;
+        this.evictedItems.delete(drop);
+      }
+      this.warnOnce(
+        'in_flight_eviction',
+        `in-flight item buffer exceeded ${ITEM_CACHE_LIMIT}; evicted item completions will be skipped rather than fabricated`
+      );
     }
     return item;
   }
 
   private resetEpoch(epoch: string, ts: string): void {
     this.epoch = epoch;
-    this.headSha = null;
     this.stepCounter = 0;
     this.inFlight.clear();
+    this.evictedItems.clear();
     this.openRequests.clear();
     this.openFindings.clear();
-    this.recentEditIds.length = 0;
+    this.editsSinceLastUserMessage.length = 0;
+    this.lastEditAtMs = null;
     this.turnHasEdit.clear();
     this.turnHasDiffCmd.clear();
     this.turnCompactions.clear();
 
+    const envelope: EventEnvelope = {
+      schema_version: FLIGHT_RECORDER_SCHEMA_VERSION,
+      ts,
+      session_id: this.sessionId,
+      epoch,
+    };
     this.enqueueTask(async () => {
       let branch: string | null = null;
       let baseSha: string | null = null;
@@ -714,13 +869,9 @@ export class FlightRecorder {
           this.gitCommand(['rev-parse', '--abbrev-ref', 'HEAD']),
           this.gitCommand(['rev-parse', 'HEAD']),
         ]);
-        this.headSha = baseSha;
       }
       await this.writeLine({
-        schema_version: FLIGHT_RECORDER_SCHEMA_VERSION,
-        ts,
-        session_id: this.sessionId,
-        epoch,
+        ...envelope,
         event_type: 'session_meta',
         provider: this.provider,
         model: this.model,
@@ -736,7 +887,8 @@ export class FlightRecorder {
     event: Extract<ProviderRuntimeEvent, { type: 'item.completed' }>,
     item: BufferedItem
   ): void {
-    const durationMs = Math.max(0, Date.now() - item.startedAtMs);
+    const durationMs =
+      item.startedAtMs === null ? null : Math.max(0, Date.now() - item.startedAtMs);
     const input = unwrapInput(item.payload);
     const ts = event.createdAt;
 
@@ -794,15 +946,10 @@ export class FlightRecorder {
         item.title;
       if (DIFF_REVIEW_CMD_RE.test(command)) this.turnHasDiffCmd.add(event.turnId);
       const commandKind = classifyCommand(command, bashFiles.length > 0);
-      let exitCode: number | null =
+      const exitCode: number | null =
         typeof item.payload?.exitCode === 'number' && Number.isFinite(item.payload.exitCode)
           ? item.payload.exitCode
           : null;
-      if (exitCode === null) {
-        const parsedExit = EXIT_CODE_RE.exec(item.text);
-        if (parsedExit?.[1] !== undefined) exitCode = Number.parseInt(parsedExit[1], 10);
-        else if (event.item.status === 'failed') exitCode = 1;
-      }
       const isError = event.item.status === 'failed' || (exitCode !== null && exitCode !== 0);
       const clippedOut = clipHeadTail(
         item.text,
@@ -898,36 +1045,48 @@ export class FlightRecorder {
     }
 
     if (event.item.type === 'assistant_message') {
-      const findings = parseSwitchReviewFindings(item.text);
+      const findings = parseSwitchReviewFindings(item.text, (reason) =>
+        this.warnOnce(`malformed_review:${reason}`, reason)
+      );
+      if (findings.length === 0) return;
+      const envelope = this.envelope(ts);
+      const findingEpoch = envelope.epoch;
       for (const f of findings) {
         const filePath = normalizePath(f.file_path, this.cwd);
         if (!filePath) continue;
         this.findingCounter += 1;
         const findingId = `rf_${sha256Short(`${event.turnId}:${this.findingCounter}:${filePath}:${f.invariant}`).slice(7, 15)}`;
         this.openFindings.set(findingId, {
+          epoch: findingEpoch,
           findingId,
           filePath,
+          lineStart: f.line_start,
+          lineEnd: f.line_end,
           invariant: f.invariant,
           suggestedFix: f.suggested_fix,
         });
-        this.enqueue({
-          ...this.envelope(ts),
-          event_type: 'review_finding',
-          turn_id: event.turnId,
-          step_index: item.stepIndex,
-          finding_id: findingId,
-          source: 'review_skill',
-          git_head_sha: this.headSha,
-          file_path: filePath,
-          line_start: f.line_start,
-          line_end: f.line_end,
-          enclosing_symbol: null,
-          file_role: null,
-          severity: f.severity,
-          category: f.category,
-          invariant: f.invariant,
-          suggested_fix: f.suggested_fix,
-          hunk_hash: sha256Short(`${filePath}:${f.line_start}-${f.line_end}:${f.invariant}`),
+        this.enqueueTask(async () => {
+          const headSha =
+            this.gitDiffFallback && this.cwd ? await this.gitCommand(['rev-parse', 'HEAD']) : null;
+          await this.writeLine({
+            ...envelope,
+            event_type: 'review_finding',
+            turn_id: event.turnId,
+            step_index: item.stepIndex,
+            finding_id: findingId,
+            source: 'review_skill',
+            git_head_sha: headSha,
+            file_path: filePath,
+            line_start: f.line_start,
+            line_end: f.line_end,
+            enclosing_symbol: null,
+            file_role: null,
+            severity: f.severity,
+            category: f.category,
+            invariant: f.invariant,
+            suggested_fix: f.suggested_fix,
+            hunk_hash: sha256Short(`${filePath}:${f.line_start}-${f.line_end}:${f.invariant}`),
+          });
         });
       }
     }
@@ -942,17 +1101,15 @@ export class FlightRecorder {
     rawDiff: string;
     diffSource: DiffSource;
   }): void {
+    const envelope = this.envelope(input.ts);
+    const capturedEpoch = envelope.epoch;
     this.turnHasEdit.add(input.turnId);
-    this.recentEditIds.push(input.itemId);
-    while (this.recentEditIds.length > RECENT_EDIT_LIMIT) this.recentEditIds.shift();
-
-    const matchedFindings: OpenFinding[] = [];
-    for (const [id, finding] of this.openFindings) {
-      if (finding.filePath === input.filePath) {
-        matchedFindings.push(finding);
-        this.openFindings.delete(id);
-      }
+    this.editsSinceLastUserMessage.push(input.itemId);
+    while (this.editsSinceLastUserMessage.length > RECENT_EDIT_LIMIT) {
+      this.editsSinceLastUserMessage.shift();
     }
+    const parsedTs = input.ts ? Date.parse(input.ts) : Number.NaN;
+    this.lastEditAtMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
 
     this.enqueueTask(async () => {
       let diffText = input.rawDiff;
@@ -971,48 +1128,135 @@ export class FlightRecorder {
         }
       }
       const clipped = clipDiff(diffText);
+      const fileSha = await this.readFileSha256(input.filePath);
       await this.writeLine({
-        ...this.envelope(input.ts),
+        ...envelope,
         event_type: 'edit_snapshot',
         turn_id: input.turnId,
         step_index: input.stepIndex,
         item_id: input.itemId,
         file_path: input.filePath,
-        before_sha256: sha256Short(`${input.filePath}:before:${input.stepIndex}`),
-        after_sha256: sha256Short(clipped.diff || `${input.filePath}:after:${input.stepIndex}`),
+        diff_sha256: clipped.diff ? sha256Hex(clipped.diff) : null,
+        file_sha256: fileSha,
         unified_diff: clipped.diff,
         diff_source: diffSource,
         truncated: clipped.truncated,
       });
-      for (const finding of matchedFindings) {
+
+      const hunks = extractDiffHunks(diffText);
+      const matched: Array<{ finding: OpenFinding; badHunk: string | null; goodHunk: string }> = [];
+      for (const [id, finding] of this.openFindings) {
+        if (finding.epoch !== capturedEpoch || finding.filePath !== input.filePath) continue;
+        if (finding.lineStart === 0 && diffText.length > 0) {
+          const first = hunks[0];
+          matched.push({
+            finding,
+            badHunk:
+              first && first.removedLines.length > 0
+                ? first.removedLines.join('\n').slice(0, 1200)
+                : null,
+            goodHunk: (first ? first.text : clipped.diff).slice(0, 1200),
+          });
+          this.openFindings.delete(id);
+          continue;
+        }
+        const hit = hunks.find(
+          (hunk) =>
+            rangesOverlap(finding.lineStart, finding.lineEnd, hunk.oldStart, hunk.oldEnd) ||
+            rangesOverlap(finding.lineStart, finding.lineEnd, hunk.newStart, hunk.newEnd)
+        );
+        if (!hit) continue;
+        matched.push({
+          finding,
+          badHunk: hit.removedLines.length > 0 ? hit.removedLines.join('\n').slice(0, 1200) : null,
+          goodHunk: hit.text.slice(0, 1200),
+        });
+        this.openFindings.delete(id);
+      }
+
+      if (matched.length === 0) return;
+      const resolvedCommitSha =
+        this.gitDiffFallback && this.cwd ? await this.gitCommand(['rev-parse', 'HEAD']) : null;
+      for (const entry of matched) {
         await this.writeLine({
-          ...this.envelope(input.ts),
+          ...envelope,
           event_type: 'finding_resolved',
-          finding_id: finding.findingId,
-          status: 'accepted',
+          finding_id: entry.finding.findingId,
+          status: 'candidate_resolved',
           resolved_turn_id: input.turnId,
-          resolved_commit_sha: this.headSha,
+          resolved_commit_sha: resolvedCommitSha,
           fix_edit_ids: [input.itemId],
-          bad_hunk: finding.invariant,
-          good_hunk: clipped.diff.slice(0, 1200),
+          bad_hunk: entry.badHunk,
+          good_hunk: entry.goodHunk,
         });
       }
     });
   }
 
-  private async gitCommand(args: string[]): Promise<string | null> {
-    if (!this.cwd) return null;
+  private async readFileSha256(filePath: string): Promise<string | null> {
+    if (!this.cwd || !filePath || filePath.startsWith('-')) return null;
     try {
-      const { stdout } = await execFileAsync('git', args, {
-        cwd: this.cwd,
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer: GIT_MAX_BUFFER,
-      });
-      const trimmed = stdout.trim();
-      return trimmed.length > 0 ? trimmed : null;
+      const target = resolve(this.cwd, filePath);
+      const info = await stat(target);
+      if (!info.isFile() || info.size > FILE_HASH_MAX_BYTES) return null;
+      const content = await readFile(target);
+      return sha256Hex(content);
     } catch {
       return null;
     }
+  }
+
+  private gitCommand(args: string[]): Promise<string | null> {
+    if (!this.cwd) return Promise.resolve(null);
+    const cwd = this.cwd;
+    const warnKey = `git:${args[0] ?? 'cmd'}`;
+    return new Promise((done) => {
+      let settled = false;
+      let stdoutBytes = 0;
+      const chunks: Buffer[] = [];
+      const finish = (value: string | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        done(value);
+      };
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (error: unknown) {
+        this.warnOnce(warnKey, `git ${args[0]} failed to spawn: ${String(error)}`);
+        finish(null);
+        return;
+      }
+      const timer = setTimeout(() => {
+        child.kill();
+        this.warnOnce(warnKey, `git ${args[0]} timed out after ${GIT_TIMEOUT_MS}ms`);
+        finish(null);
+      }, GIT_TIMEOUT_MS);
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > GIT_MAX_BUFFER) {
+          child.kill();
+          this.warnOnce(warnKey, `git ${args[0]} output exceeded ${GIT_MAX_BUFFER} bytes`);
+          finish(null);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      child.once('error', (error: unknown) => {
+        this.warnOnce(warnKey, `git ${args[0]} failed: ${String(error)}`);
+        finish(null);
+      });
+      child.once('close', (code) => {
+        if (code !== 0) {
+          this.warnOnce(warnKey, `git ${args[0]} exited with code ${String(code)}`);
+          finish(null);
+          return;
+        }
+        const trimmed = Buffer.concat(chunks).toString('utf8').trim();
+        finish(trimmed.length > 0 ? trimmed : null);
+      });
+    });
   }
 
   private enqueue(event: FlightRecorderEvent): void {
