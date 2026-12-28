@@ -94,7 +94,7 @@ from switch_core.clients.admin_messages import (
     SAID_FOR_AGENT_FLAG,
 )
 from switch_core.clients.mention_warnings import MentionWarnings, unmatched_mentions
-from switch_core.clients.room_meta import RoomMeta
+from switch_core.clients.room_meta import RoomMeta, room_greetings_on
 from switch_core.db.agent_event_notify_ddl import (
     AGENT_EVENT_CHANNEL,
     agent_event_announcement,
@@ -573,7 +573,8 @@ class RoomReads:
                 room_id=room.id,
                 name=room.name,
                 bridge_id=room.bridge_id,
-                agent_greetings_enabled=True if greetings is None else greetings,
+                agent_greetings_enabled=(greetings is not False)
+                and room_greetings_on(room.metadata_),
                 channel_type=room.channel_type,
                 platform=None if bridge_type is None else platform_name(bridge_type),
                 threads_share_context=shares_context,

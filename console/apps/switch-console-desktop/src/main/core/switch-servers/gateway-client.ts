@@ -77,6 +77,7 @@ import type {
   RoomTriageState,
 } from '@switch-console/switch-client/contracts/room-settings';
 import type {
+  RoomAgentActivity,
   RoomAgentSettings,
   RoomSettingField,
 } from '@switch-console/switch-client/contracts/room-settings';
@@ -2684,6 +2685,8 @@ type BridgeJson = {
   display_name: string;
   status: string;
   is_default?: boolean;
+  // Absent on a server predating it.
+  connected?: boolean;
   // Absent on a server predating the flag.
   preconfigured?: boolean;
   home_url?: string | null;
@@ -2729,6 +2732,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     displayName: b.display_name,
     status: b.status,
     isDefault: b.is_default ?? false,
+    connected: b.connected ?? null,
     preconfigured: b.preconfigured ?? null,
     homeUrl: b.home_url ?? null,
     channelCreationSupported,
@@ -4650,6 +4654,8 @@ type RoomDetailJson = RoomSummaryJson & {
   auto_route?: RoomAutoRouteJson | null;
   /** Absent from a server that predates one routing mode per room. */
   routing?: RoomRoutingJson | null;
+  /** Absent from a server that predates the setting. */
+  agent_activity?: RoomAgentActivity;
 };
 
 /** The gateway `RoomAdminEntry` wire shape. */
@@ -4708,6 +4714,9 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     archivedAt: r.archived_at ?? null,
     frozen: r.freeze !== undefined && r.freeze !== null,
     ...(r.routing ? { routing: roomRouting(r.routing, r.auto_route) } : {}),
+    ...(r.agent_activity !== undefined
+      ? { agentActivity: r.agent_activity === 'status' ? 'status' : 'all' }
+      : {}),
   };
 }
 
@@ -4779,14 +4788,16 @@ export async function updateRoom(
     description?: string;
     instructions?: string;
     readVisibility?: RoomVisibility;
+    agentActivity?: RoomAgentActivity;
   }
 ): Promise<RemoteRoomDetail> {
-  const { readVisibility, ...fields } = changes;
+  const { readVisibility, agentActivity, ...fields } = changes;
   const res = await gatewayFetch(server, `/rooms/${encodeURIComponent(roomId)}`, {
     authenticated: true,
     method: 'PATCH',
     body: {
       ...fields,
+      ...(agentActivity !== undefined ? { agent_activity: agentActivity } : {}),
       ...(readVisibility !== undefined ? roomVisibilityBody(readVisibility) : {}),
     },
   });
@@ -5115,7 +5126,8 @@ export async function createRoomSchedule(
   return mapRoomSchedule((await res.json()) as RoomScheduleJson);
 }
 
-/** Replace what a schedule says, to whom and when; the signed-in user becomes its author. */
+/** Replace what a schedule says, to whom and when; the signed-in user becomes its author
+ * when what it says or to whom changes, while a change of time keeps its author. */
 export async function updateRoomSchedule(
   server: SwitchServer,
   roomId: string,

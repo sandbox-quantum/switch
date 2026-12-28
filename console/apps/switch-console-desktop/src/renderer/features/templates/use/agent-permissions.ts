@@ -1,8 +1,8 @@
+import { holds, type Values } from '@switch-console/switch-client/model/template-params';
 import type { AgentTemplateAddressing } from '@main/core/agent-templates/agent-template-format';
 import type { ParsedAgentEntry } from '@main/core/agent-templates/template-document';
 import { newAgentPermissions } from '@shared/core/agents/agents';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
-import { holds, type Values } from './use-template-model';
 
 /**
  * What a template gives a new agent that decides what anyone can make it do:

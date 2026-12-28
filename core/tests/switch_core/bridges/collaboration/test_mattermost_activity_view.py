@@ -194,6 +194,24 @@ async def test_a_bridge_with_no_callback_address_draws_no_button() -> None:
     assert _buttons(_posts(adapter).created[0]) == []
 
 
+async def test_a_room_that_shows_only_status_draws_no_button_and_no_tool() -> None:
+    """A room set to `agent_activity: status`: the post says the agent is
+    working, names no tool and offers no way into the log."""
+    adapter, _ = _viewer()
+    running = _item(kind="tool-activity", status="in-progress", title="")
+
+    await adapter.post_rich(
+        CHANNEL,
+        "worker",
+        TurnActivity([running], _turn("running"), detail_hidden=True),
+        "root-1",
+    )
+
+    post = _posts(adapter).created[0]
+    assert _buttons(post) == []
+    assert "Now:" not in post["message"]
+
+
 async def test_a_request_card_gets_its_options_and_not_this() -> None:
     adapter, _ = _viewer()
 

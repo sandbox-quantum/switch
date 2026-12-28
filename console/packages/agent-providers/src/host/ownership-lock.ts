@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
 import { fileMode } from './host-permissions';
+import { ownerJudge } from './owner-judge';
 
 const ticketSchema = z.strictObject({
   choosing: z.boolean(),
@@ -66,9 +67,10 @@ export class OwnershipContendedError extends Error {
 
 /**
  * Says whether a ticket names no contender: `own` when it carries this
- * process's id and this process holds it right now. Given only in box mode
+ * process's id and this process holds it right now. Box mode passes its own
  * (`box/owner-records`), where a restarted container hands the same low ids out
- * again; without it a ticket counts while its id answers as alive.
+ * again; given none, Linux uses the same one (`ownerJudge`), and elsewhere a
+ * ticket counts while its id answers as alive.
  */
 export type TicketJudge = (path: string, pid: number, own: boolean) => Promise<boolean>;
 
@@ -83,8 +85,9 @@ const ownTickets = new Set<string>();
 export async function withOwnershipLock<T>(
   root: string,
   action: () => Promise<T>,
-  judge?: TicketJudge
+  given?: TicketJudge
 ): Promise<T> {
+  const judge = given ?? (await ownerJudge())?.ticketJudge;
   const directory = join(root, 'ownership');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const id = `${process.pid}-${randomUUID()}.json`;

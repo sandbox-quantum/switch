@@ -1,7 +1,13 @@
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import { Textarea } from '@switch-console/chat-ui/primitives/textarea';
-import type { ParamSpec } from '@main/core/room-templates/controller';
+import {
+  isChain,
+  isRequired,
+  type ParamSpec,
+  paramLabel,
+  typeLabel,
+} from '@switch-console/switch-client/model/template-params';
 import { AgentTypePicker } from '@renderer/features/locations/components/add-agent-modal/agent-type-picker';
 import { LocalDirectorySelector } from '@renderer/features/locations/components/add-agent-modal/local-directory-selector';
 import { MachineProviderPicker } from '@renderer/features/locations/components/add-agent-modal/machine-provider-picker';
@@ -17,7 +23,6 @@ import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import { RoomChoiceField } from './room-pick-field';
 import { MachineSelect, RunLocationSelect } from './run-location-select';
-import { isChain, isRequired, paramLabel, typeLabel } from './use-template-model';
 
 /** One input of a template on the Use page, with the control its type calls for. */
 export function ParamField({

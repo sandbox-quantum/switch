@@ -630,7 +630,7 @@ class TestAgentCards:
 
         [reply] = graph.sends()
         assert reply["context"] == {"message_id": CARD_REF}
-        assert reply["text"]["body"] == "✅ You chose *Promote*"
+        assert reply["text"]["body"] == "✅ You pressed *Promote*"
 
 
 class TestNoticesGetApproveAndDrop:

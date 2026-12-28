@@ -63,6 +63,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
     ChannelInUse,
 )
+from switch_core.card_pressers import CARD_PRESSER_NOT_ALLOWED, only_they_can_answer
 from switch_core.channel_links import channel_web_url
 from switch_core.chats import (
     MEMBER_CLIENT_TYPE,
@@ -76,6 +77,7 @@ from switch_core.chats.views import (
     SHOWN_EVENT_TYPES,
     ChatCardAnswer,
     ChatMention,
+    agent_change_press_refusal,
     card_answers,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
@@ -141,6 +143,12 @@ from switch_core.room_read_only import read_only_state, refusal_text
 from switch_core.room_service import RoomCreateConfig, RoomService
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.maintenance import ACTIVITY_RETENTION
+from switch_core.session_activity.visibility import (
+    AGENT_ACTIVITY_ALL,
+    ActivityViewer,
+    agent_activity_in,
+    other_room_targets,
+)
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days
@@ -166,8 +174,10 @@ from switch_core.ui_spec import (
     UI_PRESS_KEY,
     ButtonProps,
     UISpecError,
+    allowed_pressers,
     card_buttons,
     parse_ui_spec,
+    presser_names,
 )
 
 if TYPE_CHECKING:
@@ -1047,6 +1057,41 @@ class ChatService:
         return (
             await self._activity_store.for_room(session, room_id, since),
             await self._approval_store.for_room(session, room_id, since),
+        )
+
+    async def activity_viewer(
+        self,
+        session: AsyncSession,
+        user: User,
+        room: Room,
+        rows: Collection[AgentSessionActivityItem],
+    ) -> ActivityViewer:
+        """How `user` may see `rows` of `room`'s activity (`shown_rows`):
+        whether they manage the room (its owner, a room admin or the
+        operator), whether it shows them every step (it is not set to
+        `status`, or they manage it), and the other rooms the rows name that
+        they are a member of."""
+        manager = self.can_manage(user, room) or bool(
+            await self._room_store.admin_room_ids(session, user.id, [room.id])
+        )
+        full = manager or agent_activity_in(room.metadata_) == AGENT_ACTIVITY_ALL
+        targets = other_room_targets(rows)
+        member_of: set[str] = set()
+        if targets:
+            client = await self.member_client(session, user.id)
+            if client is not None:
+                member_of = set(
+                    (
+                        await session.scalars(
+                            select(ClientRoom.room_id).where(
+                                ClientRoom.client_id == client.id,
+                                any_of(ClientRoom.room_id, targets),
+                            )
+                        )
+                    ).all()
+                )
+        return ActivityViewer(
+            manager=manager, full_detail=full, member_of=frozenset(member_of)
         )
 
     async def turn_items(
@@ -2755,6 +2800,14 @@ class ChatService:
             # agents read. Its mentions are its arguments, written as typed.
             if command is not None:
                 mentions, people, mention_spans, typed = [], [], [], []
+                # A press on an agent-change notice by anyone but its owner is
+                # refused privately, as a press on a card naming its pressers
+                # is: nothing is posted, so its nonce never shows.
+                refusal = await agent_change_press_refusal(
+                    session, room.id, user.id, *command
+                )
+                if refusal is not None:
+                    raise ChatError(403, CARD_PRESSER_NOT_ALLOWED, refusal)
             shift = 0
             if mentions:
                 written = body
@@ -2934,7 +2987,9 @@ class ChatService:
         card and the button come from the card's message, never the caller.
         It is a send (`send`), so it gets the same membership, pace and Switch
         Trust checks, once the presser is shown to be someone who may address
-        the author. A card takes one answer: a press on one already answered,
+        the author. A card whose button names who may press it refuses
+        anyone else with ChatError CARD_PRESSER_NOT_ALLOWED, recording and
+        delivering nothing. A card takes one answer: a press on one already answered,
         here or on a messaging app the room is bridged to, raises ChatError
         CARD_ANSWERED; a retry of the press that answered it answers again
         with what it posted.
@@ -2976,6 +3031,13 @@ class ChatService:
             if button is None:
                 raise ChatError(
                     422, "BUTTON_NOT_ON_CARD", "That button is not on this card."
+                )
+            allowed = allowed_pressers(spec, card.content, button)
+            if allowed is not None and user.id not in allowed:
+                raise ChatError(
+                    403,
+                    CARD_PRESSER_NOT_ALLOWED,
+                    only_they_can_answer(presser_names(spec, button)),
                 )
             decision = await self._addressing.permitted(
                 session, agent=author, room_id=room.id, sender=client.transport_user_id

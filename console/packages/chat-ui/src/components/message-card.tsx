@@ -5,7 +5,7 @@ import type {
 } from '@switch-console/switch-client/contracts/ui-spec';
 import type { CardPress } from '@switch-console/switch-client/stores/chat-timeline-store';
 import { ExternalLink } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect } from 'react';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
@@ -19,9 +19,13 @@ import { ChatMarkdown } from '../ui/chat-markdown';
  * spec (`ui-spec.ts`). Text is markdown as a body is; images wait until the
  * reader asks for them, as a body's do. A Button press goes to the agent as
  * the reader's message (`onPress`); once a press answered the card its Buttons
- * go and a line says who chose what, as on a messaging app. A LinkButton
- * opens its address.
+ * go and a line says who pressed what, as on a messaging app. A press refused
+ * because the card names who may press that button is said in a toast, and
+ * the card stays open for them. A LinkButton opens its address.
  */
+
+/** The refusals already toasted, so a card drawn again does not say it twice. */
+const toasted = new WeakSet<CardPress>();
 
 type Draw = {
   spec: UISpec;
@@ -164,7 +168,10 @@ function Element({ id, draw }: { id: string; draw: Draw }): ReactNode {
         (child) => !(draw.answered && draw.spec.elements[child]?.type === 'Button')
       );
       if (!shown.length) return null;
-      const refused = draw.press?.state === 'failed' ? draw.press : null;
+      const refused =
+        draw.press?.state === 'failed' && draw.press.failure !== 'not-a-presser'
+          ? draw.press
+          : null;
       return (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap gap-2">
@@ -231,8 +238,15 @@ export function MessageCard({
   disabled: boolean;
   onPress: (button: UIButton) => void;
 }) {
-  const { openLink } = useChatHost();
+  const { openLink, toast } = useChatHost();
   const draw: Draw = { spec, answered: answer !== null, press, disabled, onPress, openLink };
+  useEffect(() => {
+    if (press?.state !== 'failed' || press.failure !== 'not-a-presser' || toasted.has(press))
+      return;
+    toasted.add(press);
+    // One sentence as the title: a host may draw the title and description on one line.
+    toast({ title: press.error ?? 'You can’t answer this card.', variant: 'destructive' });
+  }, [press, toast]);
   return (
     <div
       data-testid="message-card"
@@ -241,7 +255,7 @@ export function MessageCard({
       <Element id={spec.root} draw={draw} />
       {answer && (
         <p className="text-xs text-foreground-muted">
-          ✅ {answer.by} chose <span className="font-medium text-foreground">{answer.label}</span>
+          ✅ {answer.by} pressed <span className="font-medium text-foreground">{answer.label}</span>
         </p>
       )}
     </div>

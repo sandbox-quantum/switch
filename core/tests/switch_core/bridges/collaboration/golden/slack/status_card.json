@@ -42,7 +42,7 @@
           "block_id": "switch-request:tok-status",
           "elements": [
             {
-              "text": "Worked for 1m 15s. 1 tool call.",
+              "text": "Worked for 1m 15s.",
               "type": "mrkdwn"
             }
           ],
@@ -56,7 +56,7 @@
         },
         "event_type": "switch_publication"
       },
-      "text": "Worked for 1m 15s. 1 tool call.",
+      "text": "Worked for 1m 15s.",
       "ts": "1800000000.000001"
     },
     "method": "chat.update"

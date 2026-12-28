@@ -188,20 +188,23 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
             },
         )
         thread_root_id = await turn_thread(session, agent, room_id)
-        approver = await approver_in(session, owner.id, owner.name, room.bridge_id)
+        approver = await approver_in(
+            session, owner.id, owner.name, room.bridge_id, room_id=room.id
+        )
+        body = requested_text(
+            agent_label_with_identifier(agent.display_name, agent.name),
+            approver.tagged,
+        )
         # Posted before the commit, so a request the room was never told of is not kept.
         notice_id = await post_notice(
             protocol.client_lifecycle,
             room.transport_room_id,
-            requested_text(
-                agent_label_with_identifier(agent.display_name, agent.name),
-                approver.tagged,
-            ),
+            body,
             thread_root_id=thread_root_id,
             addressed_to=None,
             asking=request.request_id,
             state=request.state("asked"),
-            extra_content=approver.content(),
+            extra_content=approver.content(body),
         )
         await note_thread(session, request, thread_root_id or notice_id)
         await session.commit()

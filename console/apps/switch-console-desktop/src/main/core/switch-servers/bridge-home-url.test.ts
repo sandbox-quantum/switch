@@ -9,6 +9,7 @@ function bridge(overrides: Partial<RemoteBridge>): RemoteBridge {
     displayName: 'Slack',
     status: 'active',
     isDefault: true,
+    connected: null,
     preconfigured: null,
     homeUrl: null,
     channelCreationSupported: true,

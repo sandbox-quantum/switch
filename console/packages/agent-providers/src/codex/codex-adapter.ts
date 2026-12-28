@@ -223,39 +223,62 @@ const SANDBOX_MODES = new Set<CodexSandboxMode>([
   'danger-full-access',
 ]);
 
+type CodexConfig = Record<string, unknown>;
+
+function tableOf(value: unknown): CodexConfig {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as CodexConfig)
+    : {};
+}
+
+/** The session's Codex configuration (`config.toml` in `codexHome`), read once; empty when there is none. */
+async function readCodexConfig(codexHome: string | undefined): Promise<CodexConfig> {
+  if (!codexHome) return {};
+  let text: string;
+  try {
+    text = await readFile(join(codexHome, 'config.toml'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+  return parse(text);
+}
+
 /**
  * The `sandbox_mode` the session's Codex configuration names, passed with the
  * thread as well: a resumed thread otherwise keeps the sandbox it started
  * with, whatever the configuration says now. Null when it names none, so Codex
  * applies its own default.
  */
-async function configuredSandbox(codexHome: string | undefined): Promise<CodexSandboxMode | null> {
-  if (!codexHome) return null;
-  let text: string;
-  try {
-    text = await readFile(join(codexHome, 'config.toml'), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-  const mode = parse(text).sandbox_mode;
+function configuredSandbox(config: CodexConfig): CodexSandboxMode | null {
+  const mode = config.sandbox_mode;
   return typeof mode === 'string' && SANDBOX_MODES.has(mode as CodexSandboxMode)
     ? (mode as CodexSandboxMode)
     : null;
 }
 
-/** The model the configuration in `codexHome` names, which a thread left on its default inherits. */
-async function configuredModel(codexHome: string | undefined): Promise<string | null> {
-  if (!codexHome) return null;
-  let text: string;
-  try {
-    text = await readFile(join(codexHome, 'config.toml'), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-  const model = parse(text).model;
-  return typeof model === 'string' && model.trim() ? model.trim() : null;
+/**
+ * The model the configuration names, which a thread left on its default
+ * inherits, and whether it runs somewhere other than OpenAI's own service: a
+ * `model_provider` other than `openai` (LiteLLM, Ollama, an OpenAI-compatible
+ * gateway), or OpenAI's with its base URL overridden. The sign-in's model
+ * list says nothing about what such a provider offers. The profile the
+ * configuration selects overrides its top level, as it does in Codex.
+ */
+function configuredModel(config: CodexConfig): { model: string | null; customProvider: boolean } {
+  const profile =
+    typeof config.profile === 'string' ? tableOf(tableOf(config.profiles)[config.profile]) : {};
+  const setting = (key: string): unknown => profile[key] ?? config[key];
+  const text = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value.trim() : null;
+  const provider = text(setting('model_provider')) ?? 'openai';
+  const baseUrl =
+    text(setting('openai_base_url')) ??
+    text(tableOf(tableOf(config.model_providers).openai).base_url);
+  return {
+    model: text(setting('model')),
+    customProvider: provider !== 'openai' || baseUrl !== null,
+  };
 }
 
 /**
@@ -572,23 +595,27 @@ export class CodexAdapter implements ProviderAdapter {
         await this.signInFromKeyring(client, input.cwd, keyringLogin);
       }
 
-      const configured = await configuredSandbox(input.env.CODEX_HOME);
+      const codexConfig = await readCodexConfig(input.env.CODEX_HOME);
+      const configured = configuredSandbox(codexConfig);
       const sandbox = sandboxFor(input.runtimeMode, configured);
-      const configuredName = input.model?.id ? null : await configuredModel(input.env.CODEX_HOME);
+      const { model: configuredName, customProvider } = configuredModel(codexConfig);
       const wanted = input.model?.id
         ? { model: input.model.id, from: 'agent' as const }
         : configuredName
           ? { model: configuredName, from: 'configuration' as const }
           : null;
       const chatgpt = z.object({ type: z.literal('chatgpt') }).safeParse(account.account).success;
-      const usable = await usableModelFor(client, wanted, chatgpt).catch((error: unknown) => {
-        // The session still starts on the model it was given, as it always did.
-        this.logger.warn('Could not check the model against this sign-in', {
-          sessionId: input.sessionId,
-          error: String(error),
-        });
-        return null;
-      });
+      // A custom provider runs the model it is given, or its configuration's.
+      const usable = customProvider
+        ? null
+        : await usableModelFor(client, wanted, chatgpt).catch((error: unknown) => {
+            // The session still starts on the model it was given, as it always did.
+            this.logger.warn('Could not check the model against this sign-in', {
+              sessionId: input.sessionId,
+              error: String(error),
+            });
+            return null;
+          });
       if (usable && 'refused' in usable) throw new Error(usable.refused);
       const fallback = usable;
       if (fallback) {

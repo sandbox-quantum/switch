@@ -18,6 +18,8 @@ import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
 import {
   followupCommandId,
+  messageRefusal,
+  passingRefusal,
   RESET_ACCEPTED_LINE,
   RESET_FAILED_LINE,
   RESET_RESTING_LINE,
@@ -30,6 +32,7 @@ import { SharedRoomInbox, type roomConnectionSchema } from './room-inbox';
 import {
   planAttachments,
   roomCommand,
+  roomCommandId,
   roomContextId,
   roomContextMessageSchema,
   roomContextText,
@@ -1126,7 +1129,17 @@ export async function runSharedHost(
     const run = async (
       value: unknown,
       requesterName: string | null,
-      room: { told: boolean; resting: boolean; direct: boolean }
+      room: {
+        told: boolean;
+        resting: boolean;
+        direct: boolean;
+        /**
+         * A room message being admitted: a refusal that passes by itself
+         * (`passingRefusal`) is answered with its reason and left unrecorded,
+         * so the message can be offered again and run then.
+         */
+        admitting?: boolean;
+      }
     ): Promise<CommandStatus | string> => {
       executionSignal.throwIfAborted();
       active();
@@ -1172,6 +1185,10 @@ export async function runSharedHost(
           );
         await host!.command(command);
       } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        // Recorded, the refusal would be the answer to every later offer of
+        // the same message; the host's checks that raise these record nothing.
+        if (room.admitting && passingRefusal(reason)) return reason;
         await host!.reject(command, error);
       }
       const status = host!
@@ -1272,17 +1289,59 @@ export async function runSharedHost(
       }
       return status ?? 'The host did not record the command.';
     };
-    /** Turn each room message handed over into the command it amounts to, in order. */
+    /**
+     * Says that the session refused a room message for good: in the
+     * transcript, and in the room, in the message's thread, so the sender
+     * isn't left waiting on an answer that will never come.
+     */
+    const tellRefused = async (
+      event: { roomId: string; messageId: string },
+      threadId: string | null,
+      reason: string
+    ): Promise<void> => {
+      const said = options.redactions.text(reason.replace(/^Error: /, ''));
+      await host!.notice(`Room message ${event.messageId} could not be run: ${said}`);
+      if (!parentChannel || !options.roomConnection) return;
+      void parentChannel
+        .ask({
+          type: 'room-reply',
+          roomId: event.roomId,
+          threadId,
+          body: options.redactions.text(messageRefusal(said)),
+        })
+        .catch((error: unknown) =>
+          console.warn(
+            `Could not tell room ${event.roomId} that message ${event.messageId} was refused: ${String(error)}`
+          )
+        );
+    };
+    /**
+     * Turn each room message handed over into the command it amounts to, in
+     * order. Readiness is read again for each one: taking a message, fetching
+     * its attachments and asking for its room's instructions all wait, and the
+     * session can be starting again by the time the next is up. A message the
+     * session can't take yet stays unacknowledged, and the ones behind it wait
+     * with it, for the next pass.
+     */
     const admitRoomMessages = async (inbox: SharedRoomInbox): Promise<void> => {
       // Which attachments the session takes is read from its snapshot, which
       // an event still being written to disk has not reached yet.
       if (inbox.pending().length) await host!.published();
       for (const event of inbox.pending()) {
+        // Read as the host's own check reads it, so a pass stops where a take would be refused.
+        if (!['ready', 'running'].includes(host!.snapshot().session.status)) return;
         const message = roomMessageSchema.safeParse(event.event);
         if (!message.success) {
           await host!.notice(
             `Room message ${event.messageId} reached this session without its content, so it could not be run. Ask the sender to address the agent again.`
           );
+          await inbox.acknowledge(event);
+          continue;
+        }
+        // Already taken: the host recorded its command, and a stop before the
+        // acknowledgement left it here. Run again, it would run twice.
+        const commandId = roomCommandId(agentId, event.roomId, message.data.payload.message_id);
+        if (host!.snapshot().commandStatuses.some((entry) => entry.commandId === commandId)) {
           await inbox.acknowledge(event);
           continue;
         }
@@ -1325,7 +1384,17 @@ export async function runSharedHost(
         // Taken by the host before the delivery is acknowledged: the host's
         // inbox is durable, so a crash between the two runs the message once
         // rather than losing it.
-        const outcome = await run(command, null, { told: true, resting: false, direct: false });
+        const outcome = await run(command, null, {
+          told: true,
+          resting: false,
+          direct: false,
+          admitting: true,
+        });
+        if (typeof outcome === 'string' && passingRefusal(outcome)) {
+          // Kept, with what was to be told with it, for the next pass.
+          secretNotes.unshift(...told);
+          return;
+        }
         if (typeof outcome !== 'string' && outcome.status !== 'rejected') {
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
@@ -1336,7 +1405,14 @@ export async function runSharedHost(
                   ? toldRooms.skills
                   : { ...toldRooms.skills, [event.roomId]: room.skills },
             });
-        } else secretNotes.unshift(...told);
+        } else {
+          secretNotes.unshift(...told);
+          await tellRefused(
+            event,
+            command.origin.threadId,
+            typeof outcome === 'string' ? outcome : (outcome.message ?? outcome.code ?? 'refused')
+          );
+        }
         await inbox.acknowledge(event);
       }
     };

@@ -1,18 +1,30 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   detachedSupervision,
   ensureSharedProcess,
   inProcessSupervision,
+  liveSupervisor,
   SDK_SESSIONS_DIR_ENV,
   sharedSessionRoot,
   sharedSessionsBase,
 } from './launch';
+import type * as ownerJudgeModule from './owner-judge';
 import { killProcessTree } from './process-fence';
 import { SessionLinks } from './session-channel';
 import { owedSessionStart, type HostStartSource } from './session-start';
@@ -20,6 +32,16 @@ import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
 import { SKILL_INDEX_FILE, withSkillIndexFile, writeSkillIndexFile } from './skill-index-file';
 
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
+
+/**
+ * Whether saved ids are judged as on Linux outside a box (`ownerJudge`). Off,
+ * they are not, as on macOS, whatever this runs on.
+ */
+const judging = vi.hoisted(() => ({ on: false }));
+vi.mock('./owner-judge', async (importOriginal) => {
+  const actual = await importOriginal<typeof ownerJudgeModule>();
+  return { ...actual, ownerJudge: () => actual.ownerJudge(judging.on ? 'linux' : 'darwin') };
+});
 
 /**
  * Script for a stand-in host that runs `then` when asked to stop, as a real
@@ -580,3 +602,104 @@ describe('skills by digest on disk', () => {
     expect(back.execution?.skillIndex).toBeUndefined();
   });
 });
+
+describe.skipIf(process.platform === 'win32')(
+  'Linux outside a box: an owner record is judged by when it was written',
+  () => {
+    beforeEach(() => {
+      judging.on = true;
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      judging.on = false;
+      vi.restoreAllMocks();
+    });
+    const fourDaysAgo = () => new Date(Date.now() - 4 * 24 * 3600 * 1000);
+
+    async function withRecord(record: object, written?: Date): Promise<string> {
+      const root = await mkdtemp(join(tmpdir(), 'owner-record-judged-'));
+      roots.push(root);
+      await mkdir(join(root, 'supervisor'), { recursive: true });
+      const path = join(root, 'supervisor', 'owner.json');
+      await writeFile(path, JSON.stringify(record));
+      if (written) await utimes(path, written, written);
+      return root;
+    }
+
+    it('reads a record an earlier process with this same id left, under another token, as no supervisor', async () => {
+      // A container restart: the controller has the low id the earlier one had.
+      const root = await withRecord({ pid: process.pid, token: 'left-before', build: 'b' });
+      await expect(liveSupervisor(root)).resolves.toBeNull();
+    });
+
+    it('reads a record older than the process holding its id now as no supervisor', async () => {
+      // The id was handed on: the parent stands in for whatever holds it now.
+      const root = await withRecord({ pid: process.ppid, token: 't', build: 'b' }, fourDaysAgo());
+      await expect(liveSupervisor(root)).resolves.toBeNull();
+    });
+
+    it('still reads a current record of another live process as a supervisor', async () => {
+      const root = await withRecord({ pid: process.ppid, token: 't', build: 'b' });
+      await expect(liveSupervisor(root)).resolves.toEqual({ build: 'b' });
+    });
+
+    it('clears a record whose id another program holds now, and stops nothing', async () => {
+      const root = await withRecord({ pid: process.ppid, token: 't', build: 'b' }, fourDaysAgo());
+      await expect(detachedSupervision('bundle.mjs').stop(root)).resolves.toBeUndefined();
+      expect(() => process.kill(process.ppid, 0)).not.toThrow();
+      await expect(readFile(join(root, 'supervisor', 'owner.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('clears a current record whose process does not name this root, and stops nothing', async () => {
+      const root = await withRecord({ pid: process.ppid, token: 't', build: 'b' });
+      const supervision = inProcessSupervision('/nonexistent-entrypoint.mjs', new SessionLinks());
+      await expect(supervision.stop(root)).resolves.toBeUndefined();
+      await supervision.close();
+      expect(() => process.kill(process.ppid, 0)).not.toThrow();
+      await expect(readFile(join(root, 'supervisor', 'owner.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('still stops a live host its current record names', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'owner-record-live-'));
+      roots.push(root);
+      await mkdir(join(root, 'supervisor'));
+      const host = spawn(
+        process.execPath,
+        [
+          '-e',
+          `${onStop(root, 'process.exit(0)')};console.log('ready');setInterval(()=>{},1000);`,
+          root,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      try {
+        await once(host.stdout!, 'data');
+        // Written once the host runs, as a host writes its own.
+        await writeFile(
+          join(root, 'supervisor', 'owner.json'),
+          JSON.stringify({ pid: host.pid, token: 't', build: 'b' })
+        );
+        const exit = once(host, 'exit');
+        await detachedSupervision('bundle.mjs').stop(root);
+        await exit;
+      } finally {
+        if (host.exitCode === null) host.kill('SIGKILL');
+      }
+    });
+
+    it('without the judge, as on macOS, still refuses to stop a live process that does not name the root', async () => {
+      judging.on = false;
+      const root = await withRecord({ pid: process.ppid, token: 't', build: 'b' }, fourDaysAgo());
+      await expect(detachedSupervision('bundle.mjs').stop(root)).rejects.toThrow(
+        'The saved PID no longer identifies this SDK host'
+      );
+      expect(() => process.kill(process.ppid, 0)).not.toThrow();
+      await expect(liveSupervisor(root)).resolves.toEqual({ build: 'b' });
+    });
+  }
+);

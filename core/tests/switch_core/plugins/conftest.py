@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.addressing import owner_only_policy
+from switch_core.addressing import owner_and_owner_agents_policy, owner_only_policy
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -138,6 +138,9 @@ class World:
     designer: Agent
     # Alice's: an agent that runs actions for her.
     buddy: Agent
+    # Alice's: one only she and her agents may address, as a template's keeper
+    # declares, so it keeps her rights in its rooms (schedules, documents).
+    keeper: Agent
 
     def as_user(self, user: User) -> dict[str, str]:
         return {"x-user": user.id}
@@ -205,6 +208,13 @@ async def world(
         owner_only_policy([]).model_dump(),
     )
     buddy = await _agent(session_factory, lifecycle, "buddy", alice, None)
+    keeper = await _agent(
+        session_factory,
+        lifecycle,
+        "keeper",
+        alice,
+        owner_and_owner_agents_policy().model_dump(),
+    )
 
     items = RoomItems(
         session_factory=session_factory,
@@ -351,6 +361,7 @@ async def world(
                 admin=admin,
                 designer=designer,
                 buddy=buddy,
+                keeper=keeper,
             )
     finally:
         op_context._protocol = previous

@@ -1,8 +1,8 @@
-import { dump, load } from 'js-yaml';
 import {
   CONSOLE_PARAM_TYPES,
   type ConsoleParamType,
-} from '@shared/core/switch-servers/room-template-params';
+} from '@switch-console/switch-client/model/template-params';
+import { dump, load } from 'js-yaml';
 import {
   type AgentTemplateAddressing,
   type AgentTemplateSource,
@@ -411,27 +411,6 @@ function parseLocalApps(raw: unknown, warnings: string[], label: string): Templa
     out.push({ app: appRaw as TemplateLocalApp['app'], autoApprove: [] });
   }
   return out;
-}
-
-/** How the Use page lays out what the template folds away. From the document's `form:` block. */
-export type FormOptions = {
-  advanced: {
-    /** The heading of the fold that holds the `input: advanced` and `input: fixed` params. */
-    label: string;
-    /** Whether the fold starts open. */
-    open: boolean;
-  };
-};
-
-export function formOptions(yamlText: string): FormOptions {
-  const form = asRecord(parseYaml(yamlText).form);
-  const advanced = asRecord(form?.advanced);
-  return {
-    advanced: {
-      label: optionalString(advanced?.label) ?? 'Advanced',
-      open: advanced?.open === true,
-    },
-  };
 }
 
 /**

@@ -2526,7 +2526,7 @@ class TeamsAdapter(PlatformAdapter):
         )
 
     def _settled_line(self, name: str, label: str) -> str:
-        return f"✅ {self.escape_label_for_body(name)} chose {self._card_text(label)}"
+        return f"✅ {self.escape_label_for_body(name)} pressed {self._card_text(label)}"
 
     def _card_text(self, text: str) -> str:
         """Card text with its links to Switch Console pages made openable,
@@ -2544,7 +2544,7 @@ class TeamsAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Redraw the card from its room message with who chose what in place
+        """Redraw the card from its room message with who pressed what in place
         of its buttons; a card takes one answer, so only link buttons stay."""
         ref = interaction.message_ref
         if ref is None or self._connector is None:
@@ -3414,7 +3414,7 @@ class TeamsAdapter(PlatformAdapter):
                     elapsed_seconds=content.elapsed_seconds,
                     mention=mention,
                     error_summary=content.error_summary,
-                    tool_detail=True,
+                    tool_detail=not content.detail_hidden,
                 )
                 + tail
             )

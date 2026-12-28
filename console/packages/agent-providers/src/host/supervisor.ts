@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
 import type { OwnerVerdict } from './box/owner-records';
+import { ownerJudge } from './owner-judge';
 import { releaseOwner, replaceOwner, type TicketJudge, withOwnershipLock } from './ownership-lock';
 import { fenceDeadOwner, killProcessTree } from './process-fence';
 import { pipeRedactedLogs } from './redaction';
@@ -46,7 +47,7 @@ async function ownerRecord(path: string): Promise<{ pid: number; token?: string 
   }
 }
 
-/** A supervisor gave up waiting on an earlier worker it could not tell was alive (box mode). */
+/** A supervisor gave up waiting on an earlier worker it could not tell was alive (box mode, or on Linux). */
 export class AdoptUnsureError extends Error {
   constructor(message: string) {
     super(message);
@@ -134,10 +135,13 @@ export async function superviseSharedHost(input: {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const ownerPath = join(directory, 'owner.json');
   const owner = { pid: process.pid, token: randomUUID(), build: input.build };
+  // A box's judge, or outside a box the same one on Linux (`ownerJudge`):
+  // null on macOS and Windows, which keep the plain liveness check.
+  const judge = box ?? (await ownerJudge());
   await withOwnershipLock(
     directory,
     async () => {
-      if (!box) {
+      if (!judge) {
         const pid = await ownerPid(ownerPath);
         if (pid !== null && isProcessAlive(pid, 'recorded'))
           throw new Error('The shared host supervisor is already running.');
@@ -148,7 +152,7 @@ export async function superviseSharedHost(input: {
           !leftByEarlierSupervisor(ownerPath, record) &&
           isProcessAlive(record.pid, 'recorded')
         ) {
-          const verdict = await box.judge(ownerPath, record.pid);
+          const verdict = await judge.judge(ownerPath, record.pid);
           if (verdict.kind === 'alive')
             throw new Error('The shared host supervisor is already running.');
           // Not taken over on a guess, and not left silent either: the start fails
@@ -162,7 +166,7 @@ export async function superviseSharedHost(input: {
       await replaceOwner(ownerPath, owner);
       heldSupervisors.set(resolve(ownerPath), owner.token);
     },
-    box?.ticketJudge
+    judge?.ticketJudge
   );
   try {
     let unsureSince: number | null = null;
@@ -171,11 +175,12 @@ export async function superviseSharedHost(input: {
       const lockPath = join(input.root, 'shared-owner.lock');
       const existing = await ownerPid(lockPath);
       const living = existing !== null && isProcessAlive(existing, 'recorded');
-      // In a box a stale lock (left by an earlier worker, before this box, or
-      // naming a thread of another process) has no living worker to adopt.
+      // Judged (in a box, or on Linux), a stale lock (left by an earlier
+      // worker, before this box or machine, or naming a thread of another
+      // process) has no living worker to adopt.
       const verdict: OwnerVerdict =
-        living && box
-          ? await box.judge(lockPath, existing)
+        living && judge
+          ? await judge.judge(lockPath, existing)
           : living
             ? { kind: 'alive' }
             : { kind: 'stale', reason: 'gone' };
@@ -184,10 +189,10 @@ export async function superviseSharedHost(input: {
         await delay(500, undefined, { signal: input.signal });
         continue;
       }
-      if (box && verdict.kind === 'unknown') {
+      if (judge && verdict.kind === 'unknown') {
         // Neither adopted nor replaced on a guess, but not waited on for ever
         // either: past the limit the start fails, so the agent says it is down.
-        const limit = box.unsureLimitMs ?? ADOPT_UNSURE_LIMIT_MS;
+        const limit = box?.unsureLimitMs ?? ADOPT_UNSURE_LIMIT_MS;
         unsureSince ??= Date.now();
         if (Date.now() - unsureSince > limit)
           throw new AdoptUnsureError(
@@ -298,7 +303,7 @@ export async function superviseSharedHost(input: {
   } catch (error) {
     if (!input.signal.aborted) throw error;
   } finally {
-    await releaseOwner(directory, ownerPath, owner, box?.ticketJudge);
+    await releaseOwner(directory, ownerPath, owner, judge?.ticketJudge);
     if (heldSupervisors.get(resolve(ownerPath)) === owner.token)
       heldSupervisors.delete(resolve(ownerPath));
   }

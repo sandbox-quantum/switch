@@ -34,6 +34,7 @@ from switch_core.trust.identity import TrustAgent
 from switch_core.ui_spec import (
     UI_CONTENT_KEY,
     UI_PRESS_KEY,
+    UI_PRESSERS_KEY,
     UISpec,
     button_action,
     card_buttons,
@@ -401,6 +402,97 @@ def test_a_press_on_a_message_the_bridge_did_not_post_is_refused() -> None:
         "This card is no longer connected to a Switch room, so your answer was "
         "not sent."
     ]
+
+
+def _pressers_card(resolved: dict[str, list[str]] | None) -> SimpleNamespace:
+    """CARD with its Actions naming Elena as the one who may press, and the
+    ids that resolved to when it was posted (`resolved`, None: never stored)."""
+    spec = copy.deepcopy(CARD)
+    spec["elements"]["a"]["props"] = {"pressers": ["Elena"]}
+    content: dict[str, Any] = {"body": "Deploy?", UI_CONTENT_KEY: spec}
+    if resolved is not None:
+        content[UI_PRESSERS_KEY] = resolved
+    return _card(content=content)
+
+
+def _claimed_by(bridge: SimpleNamespace, *user_ids: str) -> list[str]:
+    """The presser's platform account is linked by `user_ids`; returns who asked."""
+    asked: list[str] = []
+
+    async def member_claimants(external_user_id: str) -> list[str]:
+        asked.append(external_user_id)
+        return list(user_ids)
+
+    bridge._member_claimants = member_claimants
+    return asked
+
+
+ELENA_ONLY = {"approve": ["user-elena"], "reject": ["user-elena"]}
+
+
+def test_a_named_presser_answers_the_card() -> None:
+    bridge = _bridge(_pressers_card(ELENA_ONLY), channel="C1", card_ref=CARD_REF)
+    asked = _claimed_by(bridge, "user-elena")
+
+    _press(bridge)
+
+    assert asked == ["U1"]
+    assert bridge.actor.sent[0][1] == (
+        "@deploybot Clicked “Approve” (action: approve, value: v-1)"
+    )
+    assert bridge._adapter.settled == [("switch.ui:approve", "Approve")]
+    assert bridge._adapter.told == []
+
+
+def test_anyone_else_is_told_privately_and_the_card_stays_open() -> None:
+    bridge = _bridge(_pressers_card(ELENA_ONLY), channel="C1", card_ref=CARD_REF)
+    _claimed_by(bridge, "user-marcus")
+
+    _press(bridge)
+
+    assert bridge._adapter.told == ["Only Elena can answer this card."]
+    assert bridge.actor.sent == []
+    assert bridge._adapter.settled == []
+    assert bridge._bridge_message_map_store.answers == {}
+    assert bridge._session_activity_service.asked == []
+
+    # Elena can still answer it.
+    _claimed_by(bridge, "user-elena")
+    _press(bridge)
+    assert bridge._adapter.settled == [("switch.ui:approve", "Approve")]
+
+
+def test_an_account_nobody_linked_cannot_press_and_is_told_to_link() -> None:
+    bridge = _bridge(_pressers_card(ELENA_ONLY), channel="C1", card_ref=CARD_REF)
+    _claimed_by(bridge)
+
+    _press(bridge)
+
+    assert bridge._adapter.told == [
+        f"Only Elena can answer this card. {LINK_YOUR_ACCOUNT}"
+    ]
+    assert bridge.actor.sent == []
+    assert bridge._bridge_message_map_store.answers == {}
+
+
+def test_a_card_whose_pressers_were_never_resolved_takes_no_press() -> None:
+    bridge = _bridge(_pressers_card(None), channel="C1", card_ref=CARD_REF)
+    _claimed_by(bridge, "user-elena")
+
+    _press(bridge)
+
+    assert bridge._adapter.told == ["Only Elena can answer this card."]
+    assert bridge.actor.sent == []
+
+
+def test_a_card_naming_nobody_never_asks_who_linked_the_account() -> None:
+    bridge = _bridge(_card(), channel="C1", card_ref=CARD_REF)
+    asked = _claimed_by(bridge)
+
+    _press(bridge)
+
+    assert asked == []
+    assert bridge._adapter.settled == [("switch.ui:approve", "Approve")]
 
 
 def _notice(*, admin: bool = True, agent: str = "builder") -> SimpleNamespace:
@@ -1001,6 +1093,31 @@ async def test_a_platform_press_from_a_presser_who_may_not_address_is_refused(
         "You can't answer this card: you're not allowed to address Deploy "
         "<\u200b!here>."
     ]
+
+
+@pytest.mark.parametrize("platform_press", PLATFORM_PRESSES)
+async def test_a_platform_press_by_someone_the_card_does_not_name_is_refused(
+    platform_press: PlatformPress,
+) -> None:
+    bridge, interaction = await _platform_bridge(platform_press)
+    named = copy.deepcopy(INJECTED_CARD)
+    named["elements"]["a"]["props"] = {"pressers": ["Elena"]}
+    bridge.actor.transport.card = _card(
+        content={
+            "body": "Deploy?",
+            UI_CONTENT_KEY: named,
+            UI_PRESSERS_KEY: {"approve": ["user-elena"], "reject": ["user-elena"]},
+        }
+    )
+    asked = _claimed_by(bridge, "user-marcus")
+
+    await _deliver(bridge, interaction)
+
+    assert asked == [interaction.sender_id]
+    assert bridge.actor.sent == []
+    assert bridge._adapter.settled == []
+    assert bridge._bridge_message_map_store.answers == {}
+    assert bridge._adapter.told == ["Only Elena can answer this card."]
 
 
 @pytest.mark.parametrize(

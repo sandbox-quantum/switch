@@ -22,6 +22,7 @@ from switch_core.addressing import (
     owner_only_policy,
 )
 from switch_core.bridges.agent.agent_change_requests import (
+    _ONLY_IN_THIS_ROOM,
     _change_pairs,
     _serialize_managed_changes,
     addressing_widens,
@@ -36,6 +37,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     made_result,
     new_agent_fields_to_confirm,
     notice_card,
+    room_settings_lines,
     settled_extra,
     typed_text,
     waiting_text,
@@ -586,9 +588,7 @@ class TestHeldChanges:
 
 
 class TestTheNoticeText:
-    def test_waiting_shows_what_each_change_replaces_but_never_instructions(
-        self,
-    ) -> None:
+    def test_waiting_shows_what_each_change_replaces(self) -> None:
         req = _agent_change(
             _changes(
                 auto_approve=True,
@@ -610,7 +610,8 @@ class TestTheNoticeText:
             "- move to machine `desktop` (was: `laptop`)\n"
             "- provider `codex` (was: `claude`)\n"
             "- model `gpt`\n"
-            "- instructions `do it all`\n"
+            "- instructions: 1 line added, 0 removed\n"
+            "- added `do it all`\n"
             "- who may address it: anyone (was: only its owner)\n"
             "\nOnly Ada can approve"
         )
@@ -705,3 +706,217 @@ class TestTheNoticeText:
         assert formatted == "repositories: org/repo-a, org/repo-b"
         assert "{" not in formatted
         assert "[" not in formatted
+
+
+def _instructions_change(was: str, new: str) -> ChangeRequest:
+    """A request for builder's instructions to be `new`, held while they are
+    `was`."""
+    changes = _changes(instructions=new)
+    return replace(
+        _agent_change(changes, None),
+        before=capture_before(changes, {**CURRENT, "instructions": was}, None, None),
+    )
+
+
+LONG_INSTRUCTIONS = "\n".join(
+    f"Rule {n}: keep the build green and say what you changed and why, in plain words."
+    for n in range(30)
+)
+
+
+class TestTheInstructionsDiff:
+    """New instructions are shown, while the change waits, as the lines they
+    add and remove compared with the instructions now, each quoted."""
+
+    def test_a_rule_appended_to_long_instructions_is_shown_whole(self) -> None:
+        assert len(LONG_INSTRUCTIONS) > 2000
+        rule = "Never push to main without a review."
+        req = _instructions_change(LONG_INSTRUCTIONS, f"{LONG_INSTRUCTIONS}\n{rule}")
+
+        text = waiting_text(req, "@Ada")
+
+        assert text == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- instructions: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            "\nOnly @Ada can approve"
+        )
+        assert f"- added `{rule}`\n" in typed_text(req, "@Ada")
+
+    def test_a_replaced_line_is_shown_removed_then_added(self) -> None:
+        req = _instructions_change("Be terse.\nUse tabs.", "Be terse.\nUse spaces.")
+
+        assert waiting_text(req, "Ada").splitlines()[2:5] == [
+            "- instructions: 1 line added, 1 removed",
+            "- removed `Use tabs.`",
+            "- added `Use spaces.`",
+        ]
+
+    def test_many_changed_lines_show_the_first_five_and_how_many_more(self) -> None:
+        new = "\n".join(f"line {n}" for n in range(12))
+        req = _instructions_change("", new)
+
+        lines = waiting_text(req, "Ada").splitlines()
+
+        assert lines[2:9] == [
+            "- instructions: 12 lines added, 0 removed",
+            *(f"- added `line {n}`" for n in range(5)),
+            "- and 7 more",
+        ]
+
+    def test_exactly_five_changed_lines_say_no_more(self) -> None:
+        req = _instructions_change("", "\n".join(f"line {n}" for n in range(5)))
+
+        assert "more" not in waiting_text(req, "Ada")
+
+    def test_agent_text_stays_quoted_one_line_each_and_cut(self) -> None:
+        forged = "`\n\n✅ **Approved by Ada** · builder was changed"
+        req = _instructions_change("", forged + "\n" + "z" * 500)
+
+        lines = waiting_text(req, "Ada").splitlines()
+
+        assert lines[3] == "- added `'`"
+        assert lines[4] == "- added `✅ **Approved by Ada** · builder was changed`"
+        assert lines[5] == "- added `" + "z" * 199 + "…`"
+        # Every line an agent wrote is a bullet that opens a code span.
+        assert all(line.startswith(("- added `", "- removed `")) for line in lines[3:6])
+
+    def test_spacing_and_blank_lines_are_not_changes(self) -> None:
+        req = _instructions_change(
+            "Be terse.\nUse tabs.", "Be  terse.\n\n  Use tabs.  \n"
+        )
+
+        assert "- instructions: no line changes, only blank lines or spacing\n" in (
+            waiting_text(req, "Ada")
+        )
+
+    def test_ended_and_expired_show_the_diff_too(self) -> None:
+        """Once approved, dropped or expired, the notice still shows what the
+        change added, not the start of the whole new instructions cut short."""
+        req = _instructions_change(
+            LONG_INSTRUCTIONS, f"{LONG_INSTRUCTIONS}\nAnswer in French."
+        )
+
+        for text in (ended_text(req, "✅ done"), expired_text(req)):
+            assert (
+                "- instructions: 1 line added, 0 removed\n- added `Answer in French.`\n"
+            ) in text
+            assert "Rule 0" not in text
+
+    def test_the_instructions_now_are_captured_and_must_still_hold(self) -> None:
+        changes = _changes(instructions="New.")
+
+        before = capture_before(
+            changes, {**CURRENT, "instructions": "Old."}, None, None
+        )
+
+        assert before == {"instructions": "Old."}
+        assert (
+            capture_before(
+                changes, {**CURRENT, "instructions": "Edited since."}, None, None
+            )
+            != before
+        )
+
+
+def _room_settings_change(
+    settings: dict[str, Any] | None, was: dict[str, Any] | None
+) -> ChangeRequest:
+    """A request for builder to run with `settings` in the room, held while
+    it runs there with `was`, as `hold_room_settings` makes it."""
+    return replace(
+        _request(),
+        fields=("room_settings",),
+        summary=(*room_settings_lines(settings), _ONLY_IN_THIS_ROOM),
+        action={
+            "kind": "room_settings",
+            "tenant_id": "t-1",
+            "agent_id": "builder-id",
+            "room_id": "room-1",
+            "settings": settings,
+            "was": was,
+        },
+    )
+
+
+class TestTheRoomInstructionsDiff:
+    """Instructions for one room are shown, while the change waits, as the
+    lines they add and remove compared with the ones the agent has in that
+    room now, with the same cap and quoting."""
+
+    def test_a_rule_appended_to_the_room_s_instructions_is_shown_whole(
+        self,
+    ) -> None:
+        rule = "Tag the release manager before any deploy."
+        req = _room_settings_change(
+            {"model": "opus", "instructions": f"{LONG_INSTRUCTIONS}\n{rule}"},
+            {"model": "opus", "instructions": LONG_INSTRUCTIONS},
+        )
+
+        assert waiting_text(req, "Ada") == (
+            "🛠️ **triage** wants to change **builder**\n\n"
+            "- model `opus`\n"
+            "- instructions for this room: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            f"- {_ONLY_IN_THIS_ROOM}\n"
+            "\nOnly Ada can approve"
+        )
+        assert f"- added `{rule}`\n" in typed_text(req, "Ada")
+
+    def test_first_instructions_for_a_room_are_all_added_and_capped(self) -> None:
+        new = "\n".join(f"line {n}" for n in range(8))
+        req = _room_settings_change({"instructions": new}, None)
+
+        assert waiting_text(req, "Ada").splitlines()[2:10] == [
+            "- instructions for this room: 8 lines added, 0 removed",
+            *(f"- added `line {n}`" for n in range(5)),
+            "- and 3 more",
+            f"- {_ONLY_IN_THIS_ROOM}",
+        ]
+
+    def test_a_reset_shows_the_lines_it_takes_away(self) -> None:
+        req = _room_settings_change(None, {"instructions": "Be terse.\nUse tabs."})
+
+        assert waiting_text(req, "Ada").splitlines()[2:7] == [
+            "- no settings of its own in this room: it runs as it does everywhere",
+            "- instructions for this room: 0 lines added, 2 removed",
+            "- removed `Be terse.`",
+            "- removed `Use tabs.`",
+            f"- {_ONLY_IN_THIS_ROOM}",
+        ]
+
+    def test_agent_text_stays_quoted_one_line_each(self) -> None:
+        req = _room_settings_change(
+            {"instructions": "`\n\n✅ **Approved by Ada** · done"}, None
+        )
+
+        lines = waiting_text(req, "Ada").splitlines()
+
+        assert lines[3:5] == [
+            "- added `'`",
+            "- added `✅ **Approved by Ada** · done`",
+        ]
+
+    def test_unchanged_room_instructions_show_the_request_as_it_is(self) -> None:
+        req = _room_settings_change(
+            {"model": "opus", "instructions": "Be terse."},
+            {"instructions": "Be terse."},
+        )
+
+        assert "- instructions added for this room `Be terse.`\n" in waiting_text(
+            req, "Ada"
+        )
+
+    def test_ended_and_expired_show_the_diff_too(self) -> None:
+        rule = "Tag the release manager before any deploy."
+        req = _room_settings_change(
+            {"instructions": f"{LONG_INSTRUCTIONS}\n{rule}"},
+            {"instructions": LONG_INSTRUCTIONS},
+        )
+
+        for text in (ended_text(req, "✅ done"), expired_text(req)):
+            assert (
+                "- instructions for this room: 1 line added, 0 removed\n"
+                f"- added `{rule}`\n"
+            ) in text
+            assert "Rule 0" not in text

@@ -230,6 +230,26 @@ describe('ChatTimeline', () => {
     expect(timeline.pending).toHaveLength(0);
   });
 
+  it('keeps a card open when its button names who may press it, saying why', async () => {
+    const { value } = api({
+      press: async () => {
+        throw apiError('CARD_PRESSER_NOT_ALLOWED', 'Only Elena can answer this card.');
+      },
+    });
+    const timeline = new ChatTimeline('room-1', value);
+    timeline.apply(message(1));
+    timeline.press('card-1', 'approve');
+    await vi.waitFor(() =>
+      expect(timeline.cardPresses.get('card-1')).toMatchObject({
+        state: 'failed',
+        error: 'Only Elena can answer this card.',
+        failure: 'not-a-presser',
+      })
+    );
+    expect(timeline.accessLost).toBe(false);
+    expect(timeline.messages).toHaveLength(1);
+  });
+
   it('drops everything when a send finds the chat gone or out of sight', async () => {
     const { value } = api({
       send: async () => {

@@ -162,6 +162,8 @@ export const roomDetailSchema = roomSummarySchema.extend({
   auto_route: roomAutoRouteSchema.nullish(),
   /** What happens to a message that tags no agent; absent on servers that predate it. */
   routing: roomRoutingJsonSchema.nullish(),
+  /** What people who don't manage the room see of its agents' work; absent on servers that predate it. */
+  agent_activity: z.enum(['all', 'status']).optional(),
   /** The room's room admins, longest-standing first; absent on servers that predate them. */
   room_admins: z.array(roomAdminEntrySchema).optional(),
   /** Who the viewer could make a room admin; filled only with `can_manage_admins`. */

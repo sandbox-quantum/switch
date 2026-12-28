@@ -9,8 +9,14 @@ from typing import Any
 
 from sqlalchemy import select
 
+from switch_core.card_pressers import resolve_pressers
 from switch_core.db.models import Agent, CardAnswer, Message
-from switch_core.ui_spec import UI_CONTENT_KEY, UI_PRESS_KEY
+from switch_core.ui_spec import (
+    UI_CONTENT_KEY,
+    UI_PRESS_KEY,
+    UI_PRESSERS_KEY,
+    parse_ui_spec,
+)
 from tests.switch_core.gateway.conftest import _Harness
 
 SPEC: dict[str, Any] = {
@@ -45,8 +51,16 @@ SPEC: dict[str, Any] = {
 }
 
 
-async def _card(chats: _Harness, agent: Agent, room_id: str, ui: object = SPEC) -> str:
-    """A message in the room rewritten as the agent's, carrying `ui`."""
+async def _card(
+    chats: _Harness,
+    agent: Agent,
+    room_id: str,
+    ui: object = SPEC,
+    *,
+    resolve: bool = False,
+) -> str:
+    """A message in the room rewritten as the agent's, carrying `ui`; with
+    `resolve`, and the ids its `pressers` resolve to, as a post stores them."""
     sent = await chats.send(chats.alice, room_id, "card-source", "Ready to deploy.")
     assert sent.status_code == 200, sent.text
     card_id = str(sent.json()["messages"][0]["messageId"])
@@ -59,8 +73,23 @@ async def _card(chats: _Harness, agent: Agent, room_id: str, ui: object = SPEC) 
         row.sender_client_id = agent.client_id
         row.sender_name = agent.name
         row.content = {**row.content, UI_CONTENT_KEY: ui}
+        if resolve:
+            resolved = await resolve_pressers(session, room_id, parse_ui_spec(ui))
+            row.content = {**row.content, **resolved.content}
         await session.commit()
     return card_id
+
+
+def _with_pressers(actions: list[str] | None, hold: list[str] | None) -> dict[str, Any]:
+    """SPEC, its Actions and its Hold button naming who may press them."""
+    elements = {
+        k: {**v, "props": dict(v["props"])} for k, v in SPEC["elements"].items()
+    }
+    if actions is not None:
+        elements["actions"]["props"]["pressers"] = actions
+    if hold is not None:
+        elements["hold"]["props"]["pressers"] = hold
+    return {"root": SPEC["root"], "elements": elements}
 
 
 async def _shown(chats: _Harness, room_id: str) -> dict[str, dict[str, Any]]:
@@ -236,3 +265,94 @@ async def test_a_press_names_a_button_the_card_drew(chats: _Harness) -> None:
     assert unknown_button.json()["detail"]["code"] == "BUTTON_NOT_ON_CARD"
     assert not_a_card.status_code == 404, not_a_card.text
     assert not_a_card.json()["detail"]["code"] == "CARD_NOT_FOUND"
+
+
+async def _press(
+    chats: _Harness, room_id: str, card_id: str, user: Any, button: str, request: str
+) -> Any:
+    return await chats.client.post(
+        f"/chats/{room_id}/cards/{card_id}/press",
+        json={"requestId": request, "buttonId": button},
+        headers=chats.as_user(user),
+    )
+
+
+async def test_a_card_naming_its_pressers_refuses_anyone_else_and_stays_open(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
+    card_id = await _card(
+        chats, agent, room_id, _with_pressers(["Bob"], None), resolve=True
+    )
+    before = len(await chats.message_rows(room_id))
+
+    refused = await _press(chats, room_id, card_id, chats.alice, "ship", "p1")
+
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "CARD_PRESSER_NOT_ALLOWED"
+    assert refused.json()["detail"]["message"] == "Only Bob can answer this card."
+    assert len(await chats.message_rows(room_id)) == before
+    async with chats.factory() as session:
+        assert (await session.execute(select(CardAnswer))).first() is None
+    assert (await _shown(chats, room_id))[card_id]["uiAnswer"] is None
+
+    pressed = await _press(chats, room_id, card_id, chats.bob, "ship", "p2")
+
+    assert pressed.status_code == 200, pressed.text
+    assert pressed.json()["messages"][0]["body"] == (
+        "@helper Clicked “Ship it” (action: ship)"
+    )
+    assert (await _shown(chats, room_id))[card_id]["uiAnswer"] == {
+        "by": "bob",
+        "label": "Ship it",
+    }
+
+
+async def test_a_button_s_own_pressers_replace_its_actions(chats: _Harness) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
+    card_id = await _card(
+        chats, agent, room_id, _with_pressers(["bob"], ["alice"]), resolve=True
+    )
+
+    bob_holds = await _press(chats, room_id, card_id, chats.bob, "hold", "p1")
+    alice_holds = await _press(chats, room_id, card_id, chats.alice, "hold", "p2")
+
+    assert bob_holds.status_code == 403, bob_holds.text
+    assert bob_holds.json()["detail"]["message"] == "Only alice can answer this card."
+    assert alice_holds.status_code == 200, alice_holds.text
+
+
+async def test_a_card_whose_pressers_were_never_resolved_takes_no_press(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    card_id = await _card(chats, agent, room_id, _with_pressers(["alice"], None))
+
+    refused = await _press(chats, room_id, card_id, chats.alice, "ship", "p1")
+
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "CARD_PRESSER_NOT_ALLOWED"
+
+
+async def test_pressers_resolve_to_the_room_s_members_by_name(chats: _Harness) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
+
+    async with chats.factory() as session:
+        resolved = await resolve_pressers(
+            session,
+            room_id,
+            parse_ui_spec(_with_pressers(["@Bob", "carol", "Nobody"], ["ALICE"])),
+        )
+
+    # carol is in the workspace but not in this room.
+    assert resolved.unmatched == ["carol", "Nobody"]
+    assert resolved.content == {
+        UI_PRESSERS_KEY: {"ship": [chats.bob.id], "hold": [chats.alice.id]}
+    }

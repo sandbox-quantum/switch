@@ -101,14 +101,15 @@ export type ChatKickoff = z.infer<typeof chatKickoffSchema>;
  * On Switch's notice asking an owner to confirm a change an agent asked for:
  * its buttons send `!agent-change <agentName> confirm|drop|again <nonce>`.
  * `text` is the notice as drawn with buttons (the body says what to type
- * instead), `ownerName` who may answer it, `expiresAt` when it lapses, in
- * epoch seconds.
+ * instead), `ownerName` who may answer it and `ownerId` their Switch user id
+ * (null from an older server), `expiresAt` when it lapses, in epoch seconds.
  */
 export const chatAgentChangeSchema = z.object({
   agentName: z.string(),
   nonce: z.string(),
   text: z.string(),
   ownerName: z.string(),
+  ownerId: z.string().nullable().default(null),
   expiresAt: z.number().int(),
 });
 export type ChatAgentChange = z.infer<typeof chatAgentChangeSchema>;

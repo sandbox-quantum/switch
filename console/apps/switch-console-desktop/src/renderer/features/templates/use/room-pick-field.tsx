@@ -1,7 +1,7 @@
+import { NEW } from '@switch-console/switch-client/model/template-params';
 import { TileGrid } from '@renderer/features/room-templates/entity-fields';
 import { PickerCombobox } from '@renderer/lib/components/picker-combobox';
 import { ChosenRoomTile, type RoomPick, RoomPickerRow } from '@renderer/lib/components/room-picker';
-import { NEW } from '@shared/core/switch-servers/room-template-params';
 
 /**
  * The room an agent works in, for a `room` param: one of the workspace's

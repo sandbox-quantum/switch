@@ -5,19 +5,38 @@ import {
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Switch } from '@switch-console/chat-ui/primitives/switch';
+import {
+  bridgeCandidates,
+  CONSOLE_ROOM,
+  defaultsFor,
+  type FormOptions,
+  hasPlaceholder,
+  holds,
+  interpolate,
+  isChain,
+  isEmpty,
+  missingParams,
+  NEW,
+  type ParamSpec,
+  paramLabel,
+  placeholdersIn,
+  resolveChain,
+  serverInputs,
+  type Values,
+  valueProblem,
+} from '@switch-console/switch-client/model/template-params';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Loader2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  FormOptions,
   ParsedAgentEntry,
   TemplateConnection,
   TemplateKind,
   UnsaidRuntime,
 } from '@main/core/agent-templates/template-document';
 import type { AgentTemplateOrigin } from '@main/core/agents/agent-config-file';
-import type { ParamSpec, ParsedTemplate } from '@main/core/room-templates/controller';
+import type { ParsedTemplate } from '@main/core/room-templates/controller';
 import type {
   ProvisionFromTemplateResult,
   TemplateRunResult,
@@ -65,7 +84,6 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
-import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
 import { CollapsibleInput } from './use/collapsible-input';
@@ -96,24 +114,10 @@ import { RoomChoiceField } from './use/room-pick-field';
 import { LOCAL_RUN_LOCATION, runLocationLabel, useAllowedHosts } from './use/run-location-select';
 import {
   agentCreateSteps,
-  bridgeCandidates,
   type CreateStep,
   createStepStatus,
-  defaultsFor,
-  hasPlaceholder,
-  holds,
-  interpolate,
-  isChain,
-  isEmpty,
-  missingParams,
-  paramLabel,
-  placeholdersIn,
-  resolveChain,
   roomOnlyParams,
-  serverInputs,
   unsaidMessage,
-  type Values,
-  valueProblem,
 } from './use/use-template-model';
 
 type Params = {

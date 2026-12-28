@@ -22,6 +22,7 @@ from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
 )
+from switch_core.clients.room_meta import AGENT_GREETINGS_KEY
 from switch_core.db.models import Client, CollaborationBridge, Room
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
@@ -315,3 +316,35 @@ async def test_a_channel_slack_refuses_fails_the_room_with_slacks_reason(
     async with session_factory() as session:
         rooms = await session.execute(select(Room).where(Room.name == name))
         assert rooms.scalars().all() == []
+
+
+async def test_a_room_made_with_greetings_off_carries_it_from_the_start(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Stamped in the insert that makes the room, so an agent put in it at
+    creation already finds it (`AGENT_GREETINGS_KEY`); a room that leaves
+    greetings on carries nothing."""
+    svc, bridge_id = await _service(session_factory)
+    quiet = await svc.create_room(
+        RoomCreateConfig(
+            name="Quiet",
+            description="d",
+            bridge_id=bridge_id,
+            channel_type="channel_public",
+            agent_greetings=False,
+        )
+    )
+    usual = await svc.create_room(
+        RoomCreateConfig(
+            name="Usual",
+            description="d",
+            bridge_id=bridge_id,
+            channel_type="channel_public",
+        )
+    )
+    async with session_factory() as session:
+        quiet_room = await RoomStore().get(session, quiet.room.id)
+        usual_room = await RoomStore().get(session, usual.room.id)
+    assert quiet_room is not None and usual_room is not None
+    assert (quiet_room.metadata_ or {})[AGENT_GREETINGS_KEY] is False
+    assert AGENT_GREETINGS_KEY not in (usual_room.metadata_ or {})

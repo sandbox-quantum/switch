@@ -36,6 +36,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     reopen_refusal,
     room_settings_lines,
     settled_extra,
+    settled_lines,
     suspension_refusal,
     waiting_text,
 )
@@ -2848,7 +2849,7 @@ async def _answer_agent_change(
             "That button is for an earlier request; nothing was changed.",
         )
         return
-    lines = "".join(f"\n- {line}" for line in waiting.summary)
+    lines = "".join(f"\n- {line}" for line in settled_lines(waiting))
     if action not in ("confirm", "drop"):
         await _reply(
             host,

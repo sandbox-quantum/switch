@@ -2,7 +2,17 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as runtime from '@sandboxaq/switch-agent-runtime';
@@ -27,7 +37,9 @@ import {
 import type { AgentStreamDeps } from './agent-host';
 import type { Handoff } from './handoff';
 import { ensureSharedProcess, type Supervision } from './launch';
+import type * as ownerJudgeModule from './owner-judge';
 import { replaceFile } from './replace-file';
+import { roomInboxHolds } from './room-inbox';
 import { RoomWaitList } from './room-wait';
 import { type SessionRequest, SessionLinks } from './session-channel';
 import {
@@ -67,6 +79,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return (actual.readFile as (...args: unknown[]) => unknown)(path, ...rest);
     }) as typeof actual.readFile,
   };
+});
+/**
+ * Whether saved ids are judged as on Linux outside a box (`ownerJudge`). Off,
+ * they are not, as on macOS, whatever this runs on.
+ */
+const judging = vi.hoisted(() => ({ on: false }));
+vi.mock('./owner-judge', async (importOriginal) => {
+  const actual = await importOriginal<typeof ownerJudgeModule>();
+  return { ...actual, ownerJudge: () => actual.ownerJudge(judging.on ? 'linux' : 'darwin') };
 });
 vi.mock('./launch', () => ({
   sharedSessionRoot: (id: string) => join(paths.root, id),
@@ -2084,6 +2105,85 @@ it('gives a room a new session where its agent works now, once the agent’s dir
   expect(published.at(-1)).toEqual({ [launched[0]!.sessionId]: 'room' });
 });
 
+it('hands its new session what the session it replaced was handed and never ran, ahead of the next message, once', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-moved-held-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const before = structuredClone(config);
+  before.start.input.cwd = join(root, 'where-it-was');
+  const stale = await existing(root, before);
+  await assignTo(root, before, 1, 'room', stale.sessionId);
+  // The kickoff reached the old session while it was starting, and never ran;
+  // an earlier message it did take as a command, and stopped before acknowledging.
+  const kickoff = addressed(3, 'room');
+  const taken = addressed(4, 'room');
+  const handoff = (event: AgentBridgeEvent) => ({
+    type: 'handoff',
+    sequence: event.sequence,
+    roomId: 'room',
+    messageId: (event.payload as { message_id: string }).message_id,
+    event: { type: event.type, payload: event.payload, missed: null, room_context: null },
+  });
+  await writeFile(
+    join(stale.sessionRoot, 'room-inbox.jsonl'),
+    [handoff(taken), handoff(kickoff)].map((record) => JSON.stringify(record) + '\n').join('')
+  );
+  await writeFile(
+    join(stale.sessionRoot, 'inbox.jsonl'),
+    JSON.stringify({
+      type: 'accepted',
+      command: { commandId: 'taken', origin: { roomId: 'room', messageId: 'message-4' } },
+    }) + '\n'
+  );
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const hosts = sessionHosts();
+  hosts.supervision.stop = async () => {};
+  const launched: string[] = [];
+  vi.mocked(ensureSharedProcess).mockImplementation(
+    async ({ root: sessionRoot, config: started }) => {
+      launched.push(started.session.sessionId);
+      return hosts.start(sessionRoot);
+    }
+  );
+
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await streams[0]!.onEvent!(addressed(5, 'room'));
+    await eventually(() => settled(root));
+    await eventually(
+      () => launched.length === 1 && hosts.to(join(root, launched[0]!)).length === 2
+    );
+  } finally {
+    abort.abort();
+    await run;
+  }
+  expect(launched).toHaveLength(1);
+  expect(
+    hosts
+      .to(join(root, launched[0]!))
+      .map((request) => (request as { handoff?: { messageId: string } }).handoff?.messageId)
+  ).toEqual(['message-3', 'message-5']);
+  expect(hosts.to(stale.sessionRoot)).toEqual([]);
+  // Given back by the old session, so it would not run it too if started again;
+  // the one it had taken stays with it.
+  expect(await roomInboxHolds(stale.sessionRoot, { roomId: 'room', messageId: 'message-3' })).toBe(
+    false
+  );
+  expect(await roomInboxHolds(stale.sessionRoot, { roomId: 'room', messageId: 'message-4' })).toBe(
+    true
+  );
+});
+
 it('stops its live sessions once the agent’s directory moves, each once its turn has ended', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shared-watch-live-moved-'));
   roots.push(root);
@@ -3905,4 +4005,185 @@ it('restarts a session displaced from its room and placed in another with that r
     abort.abort();
     await run;
   }
+});
+
+it('stops the host of a session pushed out of its room once its turn ends, keeping its folder', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pushed-out-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const hosts = sessionHosts();
+  const stoppedRoots: string[] = [];
+  hosts.supervision.stop = async (sessionRoot: string) => {
+    stoppedRoots.push(sessionRoot);
+  };
+  const first = await existing(root, config);
+  const second = await existing(root, config);
+  await assignTo(root, config, 1, 'room', first.sessionId);
+  grantsNow.shape = null;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const s of [first, second]) await hosts.start(s.sessionRoot);
+  // The first is mid-turn when the second takes its room; the second is idle.
+  hosts.busy(first.sessionRoot, true);
+  hosts.busy(second.sessionRoot, false);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const control = new WatcherControl();
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    control,
+    openSwitchStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    await settle();
+    await control.place(second.sessionId, 'room');
+    await settle();
+    // Its turn is not cut short, and the session now in the room runs on.
+    expect(stoppedRoots).toEqual([]);
+
+    hosts.busy(first.sessionRoot, false);
+    await eventually(() => stoppedRoots.length === 1);
+    expect(stoppedRoots).toEqual([first.sessionRoot]);
+    // Stopped, not deleted: a room moved back to it starts it on its conversation.
+    await expect(readFile(join(first.sessionRoot, 'config.json'), 'utf8')).resolves.toContain(
+      first.sessionId
+    );
+    await settle();
+    expect(stoppedRoots).toEqual([first.sessionRoot]);
+  } finally {
+    abort.abort();
+    await run;
+  }
+});
+
+describe.skipIf(process.platform === 'win32')('the owner lock on Linux outside a box', () => {
+  afterEach(() => {
+    judging.on = false;
+  });
+
+  /** Runs a watcher on `root` until its lock no longer holds `left`, then stops it. */
+  async function takesOver(root: string, config: ReturnType<typeof watchable>, left: string) {
+    const lock = join(root, 'shared-owner.lock');
+    const { supervision } = sessionHosts();
+    const stop = new AbortController();
+    const running = runAgentHost(
+      root,
+      config,
+      stop.signal,
+      supervision,
+      new WatcherControl(),
+      openSwitchStream
+    );
+    try {
+      await eventually(async () => {
+        const text = await readFile(lock, 'utf8').catch(() => '');
+        return text !== '' && !text.includes(left);
+      });
+    } finally {
+      stop.abort();
+      await running;
+    }
+  }
+
+  async function refused(root: string, config: ReturnType<typeof watchable>) {
+    const { supervision } = sessionHosts();
+    await expect(
+      runAgentHost(
+        root,
+        config,
+        new AbortController().signal,
+        supervision,
+        new WatcherControl(),
+        openSwitchStream
+      )
+    ).rejects.toThrow('The shared SDK watcher is already running.');
+  }
+
+  it('takes a lock naming this process with a token it never wrote', async () => {
+    // A container restart gives the controller the same low id again, so the
+    // earlier one's lock names this very process.
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-own-id-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    await writeFile(
+      join(root, 'shared-owner.lock'),
+      JSON.stringify({ pid: process.pid, token: 'an-earlier-process' })
+    );
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await takesOver(root, config, 'an-earlier-process');
+  });
+
+  it('takes a lock older than the process now holding its id, and leaves that process alone', async () => {
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-reused-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const lock = join(root, 'shared-owner.lock');
+    await writeFile(lock, JSON.stringify({ pid: process.ppid, token: 'left-four-days-ago' }));
+    const fourDaysAgo = new Date(Date.now() - 4 * 24 * 3600 * 1000);
+    await utimes(lock, fourDaysAgo, fourDaysAgo);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    await takesOver(root, config, 'left-four-days-ago');
+    expect(() => process.kill(process.ppid, 0)).not.toThrow();
+  });
+
+  it('still refuses a current lock held by another live process', async () => {
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-live-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    await writeFile(
+      join(root, 'shared-owner.lock'),
+      JSON.stringify({ pid: process.ppid, token: 'the-parent-holds-it' })
+    );
+    await refused(root, config);
+  });
+
+  it('still refuses a second watcher in this process while the first runs', async () => {
+    judging.on = true;
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-linux-same-process-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const lock = join(root, 'shared-owner.lock');
+    const { supervision } = sessionHosts();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = new AbortController();
+    const running = runAgentHost(
+      root,
+      config,
+      first.signal,
+      supervision,
+      new WatcherControl(),
+      openSwitchStream
+    );
+    try {
+      await eventually(async () => (await readFile(lock, 'utf8').catch(() => '')) !== '');
+      await refused(root, config);
+    } finally {
+      first.abort();
+      await running;
+    }
+  });
+
+  it('without the judge, as on macOS, an old lock naming a live process still refuses', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-watch-unjudged-'));
+    roots.push(root);
+    paths.root = root;
+    const config = await spawning(root);
+    const lock = join(root, 'shared-owner.lock');
+    await writeFile(lock, JSON.stringify({ pid: process.ppid, token: 'left-four-days-ago' }));
+    const fourDaysAgo = new Date(Date.now() - 4 * 24 * 3600 * 1000);
+    await utimes(lock, fourDaysAgo, fourDaysAgo);
+    await refused(root, config);
+  });
 });

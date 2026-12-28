@@ -18,6 +18,50 @@ properties:
       `src/fast/chat-membership.ts` (`chatMembershipReadAuthority`) drives
       chat list/message reads through the gateway routes across join, removal,
       re-add, and workspace removal.
+  - id: chats.activity-visibility
+    title: Agent activity shows only what its viewer may see
+    statement: >
+      A viewer is sent what an agent's Switch call posted, read or returned in
+      another room only when they are a member of that room (a post is left
+      out, any other call blanked), a Switch call that reads across rooms or
+      is not known is blank for anyone but the room's managers while an
+      in-room call shows in full, the agent's own text reaches
+      only the managers, and in a room set to `agent_activity: status` a
+      viewer who does not manage the room is sent only blank steps; the
+      activity snapshot, the live stream and the messaging apps apply the
+      same rule.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: >
+        No fast-lane scenario drives a buyer and an account owner through
+        linked rooms and a `status` room yet; the journey is walked by hand on
+        a local stack with the PR.
+    notes: >
+      `session_activity/visibility.py` (`shown_rows`) is the one filter;
+      `gateway/chats.py` uses it for `GET /chats/{room}/activity` and
+      `_activity_frames` (which judges an agent-text step with its whole
+      turn), and `session_activity/publisher.py` through
+      `bridge_turns.shown_turn_view`, where a channel is nobody's member of
+      another room and manages nothing. The session host records the room a
+      Switch call names as `target_room_id` (`chat-projector.ts`), and the
+      session's own room for the tools that act there when given none
+      (`switch-room-tools.ts`, mirrored as `OWN_ROOM_SWITCH_TOOLS` with a test
+      that the lists match). The pure
+      property generates rows and viewers and checks each rule, and that a
+      manager loses nothing else. `gateway/test_chats_activity_delivery.py`
+      pins the snapshot and the stream giving the same rows on Postgres,
+      including the agent's text written before its post and a
+      `read_context` of another room. Planted: the stream sending unfiltered
+      rows; `shown_rows` keeping other-room rows, blanking people's messages,
+      sending agent text to non-managers, showing another room's read in
+      full, showing a Switch call with no recorded room in full, and blanking
+      an older host's in-room `read_context`; the session host not recording
+      the own room; a tool dropped from one of the two lists; the
+      stream judging agent text without its turn. Each made a check fail.
   - id: chats.owned-sync-reversible
     title: Owned-room sync takes back only what it gave
     statement: >

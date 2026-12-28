@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { SharedRoomInbox } from './room-inbox';
+import { roomInboxHolds, SharedRoomInbox, takeBackUnrun } from './room-inbox';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -134,4 +134,79 @@ it('replays a release written before the delivery was acknowledged', async () =>
   expect(inbox.pending()).toEqual([
     { type: 'received', sequence: 4, roomId: 'room', messageId: 'message-1' },
   ]);
+});
+
+const message = (messageId: string) => ({
+  type: 'message',
+  payload: { addressed: true, message_id: messageId, body: 'hello' },
+});
+
+it('takes back, once, what a stopped session was handed and never ran, for its successor', async () => {
+  const { root } = await inboxWith([
+    {
+      type: 'handoff',
+      sequence: 1,
+      roomId: 'room',
+      messageId: 'never-ran',
+      event: message('never-ran'),
+    },
+    {
+      type: 'handoff',
+      sequence: 2,
+      roomId: 'room',
+      messageId: 'finished',
+      event: message('finished'),
+    },
+    { type: 'ack', sequence: 2, identity: JSON.stringify(['room', 'finished']) },
+    {
+      type: 'handoff',
+      sequence: 3,
+      roomId: 'room',
+      messageId: 'was-running',
+      event: message('was-running'),
+    },
+    {
+      type: 'handoff',
+      sequence: 4,
+      roomId: 'room',
+      messageId: 'room_join:abc',
+      event: { type: 'room_join', payload: { listening: true } },
+    },
+  ]);
+  // The host took `was-running` as a command and stopped before acknowledging it.
+  await writeFile(
+    join(root, 'inbox.jsonl'),
+    JSON.stringify({
+      type: 'accepted',
+      command: { commandId: 'c', origin: { roomId: 'room', messageId: 'was-running' } },
+    }) + '\n'
+  );
+
+  expect(await takeBackUnrun(root)).toEqual([
+    { sequence: 1, roomId: 'room', messageId: 'never-ran', event: message('never-ran') },
+  ]);
+  // Given back, so the stopped session would not run it too if started again.
+  expect(await roomInboxHolds(root, { roomId: 'room', messageId: 'never-ran' })).toBe(false);
+  expect((await SharedRoomInbox.open(root)).pending().map((event) => event.messageId)).toEqual([
+    'was-running',
+    'room_join:abc',
+  ]);
+  // Asked again, nothing is handed on a second time.
+  expect(await takeBackUnrun(root)).toEqual([]);
+});
+
+it('takes back nothing from a session that never had a room inbox, and leaves it without one', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-room-inbox-'));
+  roots.push(root);
+  expect(await takeBackUnrun(root)).toEqual([]);
+  await expect(access(join(root, 'room-inbox.jsonl'))).rejects.toThrow();
+});
+
+it('takes back nothing when it cannot read whether the session ran a message', async () => {
+  const { root } = await inboxWith([
+    { type: 'handoff', sequence: 1, roomId: 'room', messageId: 'one', event: message('one') },
+  ]);
+  await writeFile(join(root, 'inbox.jsonl'), '{"type":"accepted"');
+  await expect(takeBackUnrun(root)).rejects.toThrow('incomplete record');
+  expect(await roomInboxHolds(root, { roomId: 'room', messageId: 'one' })).toBe(true);
 });

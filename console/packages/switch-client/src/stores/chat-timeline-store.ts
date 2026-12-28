@@ -102,14 +102,16 @@ export type TimelineApi = {
 
 /**
  * A press on a card's button the room has not echoed yet: waiting for the
- * server, or refused or unanswered (`error`). A press again of the same button
- * reuses the request id, so a press that did land is posted once.
+ * server, or refused or unanswered (`error`, and what kind of failure it was
+ * in `failure`). A press again of the same button reuses the request id, so a
+ * press that did land is posted once.
  */
 export type CardPress = {
   requestId: string;
   buttonId: string;
   state: 'pressing' | 'failed';
   error: string | null;
+  failure: ChatFailure['kind'] | null;
 };
 
 /** A send that fails this way was in a chat the person had open and can no
@@ -330,6 +332,7 @@ export class ChatTimeline {
       buttonId,
       state: 'pressing',
       error: null,
+      failure: null,
     };
     this.cardPresses.set(cardId, press);
     void this.api
@@ -347,7 +350,12 @@ export class ChatTimeline {
             this.revoke();
             return;
           }
-          this.cardPresses.set(cardId, { ...press, state: 'failed', error: failure.message });
+          this.cardPresses.set(cardId, {
+            ...press,
+            state: 'failed',
+            error: failure.message,
+            failure: failure.kind,
+          });
         });
       });
   }

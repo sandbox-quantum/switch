@@ -280,9 +280,7 @@ def _parse_admin_card(data: str) -> tuple[str, str] | None:
 
 
 def _settled_line(name: str, label: str) -> str:
-    return (
-        f"\n✅ {html.escape(name, quote=False)} chose {html.escape(label, quote=False)}"
-    )
+    return f"\n✅ {html.escape(name, quote=False)} pressed {html.escape(label, quote=False)}"
 
 
 def _style_kwargs(button: ButtonProps) -> dict[str, Any] | None:
@@ -1422,7 +1420,7 @@ class TelegramAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Redraw the card from its room message with who chose what under it;
+        """Redraw the card from its room message with who pressed what under it;
         a card takes one answer, so only its link buttons stay."""
         ref = interaction.message_ref
         if ref is None:

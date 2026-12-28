@@ -157,6 +157,9 @@ class _NoBridges:
     def bridges_for_tenant(self, tenant_id: str) -> list:
         return []
 
+    def is_connected(self, bridge_id: str) -> bool:
+        return False
+
 
 @dataclass
 class StackInfo:

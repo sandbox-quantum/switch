@@ -454,7 +454,7 @@ async def test_a_settled_card_is_redrawn_with_who_chose_and_only_its_links(
     body = _card(update["activity"])["body"]
     assert [e["type"] for e in body[1:]] == ["TextBlock", "ActionSet", "TextBlock"]
     assert [a["type"] for a in body[2]["actions"]] == ["Action.OpenUrl"]
-    assert body[3]["text"] == "✅ @​kim chose Go"
+    assert body[3]["text"] == "✅ @​kim pressed Go"
 
 
 @pytest.mark.parametrize("n", [20000, 30000, 60000])

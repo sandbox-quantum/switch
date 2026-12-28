@@ -20,13 +20,16 @@ const localTime = (epochSeconds: number) =>
  * a typed one. The buttons wait while it is answered: an answer that moves the
  * notice on replaces them, and any other answer under the notice (`answers`, a
  * refusal) gives them back, as does hearing nothing for a few seconds. Approve
- * and Drop go once the request expires, before Switch says so.
+ * and Drop go once the request expires, before Switch says so. Only the owner
+ * the notice names may press them (`ownedByViewer`); anyone else sees them
+ * drawn as not pressable, with who can, as Switch would refuse the press.
  */
 export function AgentChangeButtons({
   change,
   state,
   answers,
   disabled,
+  ownedByViewer,
   onSend,
 }: {
   change: ChatAgentChange;
@@ -34,6 +37,8 @@ export function AgentChangeButtons({
   /** How many of Switch's answers under the notice moved nothing on. */
   answers: number;
   disabled: boolean;
+  /** Whether the viewer is the owner the notice names, who alone may press. */
+  ownedByViewer: boolean;
   onSend: (body: string) => void;
 }) {
   const waiting = state === null || state.state === 'waiting';
@@ -55,6 +60,8 @@ export function AgentChangeButtons({
     return () => clearTimeout(timer);
   }, [pressed]);
   const answering = pressed !== null && pressed.stateKey === stateKey && answers <= pressed.answers;
+  const locked = disabled || answering || !ownedByViewer;
+  const onlyOwner = ownedByViewer ? undefined : `Only ${change.ownerName} can answer this`;
   const press = (action: 'confirm' | 'drop' | 'again') => {
     setPressed({ stateKey, answers });
     onSend(`!agent-change ${change.agentName} ${action} ${change.nonce}`);
@@ -62,13 +69,14 @@ export function AgentChangeButtons({
   if (waiting && !lapsed)
     return (
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={disabled || answering} onClick={() => press('confirm')}>
+        <Button size="sm" disabled={locked} title={onlyOwner} onClick={() => press('confirm')}>
           Approve
         </Button>
         <Button
           variant="outline"
           size="sm"
-          disabled={disabled || answering}
+          disabled={locked}
+          title={onlyOwner}
           onClick={() => press('drop')}
         >
           Drop
@@ -76,14 +84,18 @@ export function AgentChangeButtons({
         <span data-testid="agent-change-expiry" className="text-xs text-foreground-muted">
           expires at {localTime(expiresAt)}
         </span>
+        {onlyOwner && <span className="text-xs text-foreground-muted">· {onlyOwner}</span>}
       </div>
     );
   if (state?.state === 'expired')
     return (
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" disabled={disabled || answering} onClick={() => press('again')}>
+        <Button size="sm" disabled={locked} title={onlyOwner} onClick={() => press('again')}>
           Ask again
         </Button>
+        {onlyOwner && (
+          <span className="self-center text-xs text-foreground-muted">{onlyOwner}</span>
+        )}
       </div>
     );
   return null;

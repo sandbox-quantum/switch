@@ -6,6 +6,7 @@ import pytest
 
 from switch_core.bridges.agent.commands import AGENT_GREETING_KEY
 from switch_core.clients.admin_messages import SAID_FOR_AGENT_FLAG
+from switch_core.clients.room_meta import AGENT_GREETINGS_KEY, room_greetings_on
 from switch_core.delivery.conversation import UntaggedReach
 from switch_core.delivery.recipient import AgentRecipient, opening_message_for
 
@@ -202,3 +203,12 @@ async def test_otherwise_the_line_says_to_tag_it() -> None:
     body = send_message.calls[0]["body"]
     assert "@cc-bug-fixing" in body
     assert "no need to tag" not in body
+
+
+def test_a_room_turns_its_greetings_off_only_by_saying_so() -> None:
+    """The room's own setting, as the router reads it with the bridge's: a
+    room that never set it, or set it on, keeps its greetings."""
+    assert room_greetings_on(None)
+    assert room_greetings_on({})
+    assert room_greetings_on({AGENT_GREETINGS_KEY: True})
+    assert not room_greetings_on({AGENT_GREETINGS_KEY: False})

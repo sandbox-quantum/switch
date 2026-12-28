@@ -99,6 +99,8 @@ export const REASON_CODES = [
   'connector_not_connected',
   'connector_revoked',
   'definition_invalid',
+  // An agent's working folder the device has not allowed it yet: its owner can allow it.
+  'not_allowed_on_device',
   'repo_clone_failed',
   'crash_loop',
   'out_of_memory',

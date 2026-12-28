@@ -1809,7 +1809,7 @@ class SlackAdapter(PlatformAdapter):
         spec: UISpec,
         body: str,
     ) -> None:
-        """Take every answering button off the card and say under it who chose
+        """Take every answering button off the card and say under it who pressed
         what; a card takes one answer, so only link buttons stay. Edits the
         message as the press saw it (`_pressed_cards`), leaving the rest of the
         card as it was."""
@@ -1828,7 +1828,7 @@ class SlackAdapter(PlatformAdapter):
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"✅ {escape_mrkdwn(interaction.sender_display_name)} chose "
+                    "text": f"✅ {escape_mrkdwn(interaction.sender_display_name)} pressed "
                     f"{escape_mrkdwn(label)}",
                 }
             ],
@@ -2554,7 +2554,7 @@ class SlackAdapter(PlatformAdapter):
         """
         if not isinstance(content, TurnActivity):
             return False
-        if content.status_only or content.error_summary:
+        if content.status_only or content.detail_hidden or content.error_summary:
             return False
         if content.turn.status in TURN_ENDED:
             return False
@@ -2925,12 +2925,12 @@ class SlackAdapter(PlatformAdapter):
                     awaiting=content.awaiting,
                     step_seconds=content.step_seconds,
                 )
-                if not content.status_only
+                if not (content.status_only or content.detail_hidden)
                 else render_activity(
                     content.items,
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
-                    status_only=content.status_only,
+                    status_only=True,
                 )
             )
             message = with_mention(

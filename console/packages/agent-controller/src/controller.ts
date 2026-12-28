@@ -46,6 +46,7 @@ import {
   type ConfigPart,
   type CredentialChange,
   definitionProblem,
+  definitionRefusal,
   reconcile,
   type ReconcileDeps,
   restartAgentsOn,
@@ -1023,8 +1024,8 @@ export async function runController(
           client,
           assignment: () => assignment,
           restartAgent: async (entry) => {
-            const problem = definitionProblem(entry, definitionContext());
-            if (problem) return { reason: 'definition_invalid', detail: problem };
+            const problem = definitionRefusal(entry, definitionContext());
+            if (problem) return problem;
             // Asked for by its owner: started now, not on its next message.
             boxed?.restartAsked(entry.agent_id);
             return startAgent(

@@ -637,7 +637,7 @@ class RoomScheduler:
             await admin.send_notice(
                 room.transport_room_id,
                 f"Paused a schedule: {creator.name}, who it speaks for, may no longer "
-                "manage this room. Someone who may can edit it to take it over, then resume it.",
+                "manage this room. Someone who may can change its message or agents to take it over, then resume it.",
             )
             self._report_fired(
                 schedule, by_buddy, "paused", "author_lost_room", due_at, now

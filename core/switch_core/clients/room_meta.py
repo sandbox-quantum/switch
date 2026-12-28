@@ -4,14 +4,23 @@ from pydantic import BaseModel
 
 from switch_core.decision.routing import RoomRouting, RoutingMode
 
+# The room's own greetings setting in its metadata: False when its agents post
+# no greeting as they join (a template's `agent_greetings: false`). Absent is on.
+AGENT_GREETINGS_KEY = "agent_greetings"
+
+
+def room_greetings_on(metadata: dict[str, object] | None) -> bool:
+    """Whether the room's own setting lets its agents greet as they join."""
+    return (metadata or {}).get(AGENT_GREETINGS_KEY) is not False
+
 
 class RoomMeta(BaseModel):
     room_id: str
     name: str
     bridge_id: str | None = None
-    # Whether agents should post their self-join greeting in this room. Driven by
-    # the room's collaboration bridge toggle; True for non-bridged
-    # rooms and when no bridge resolves.
+    # Whether agents should post their self-join greeting in this room: off
+    # when the room's collaboration bridge turns greetings off or the room
+    # does (`AGENT_GREETINGS_KEY`), on otherwise.
     agent_greetings_enabled: bool = True
     channel_type: str | None = None
     # The messaging app the room is on, by its name for a reader ("Zulip",

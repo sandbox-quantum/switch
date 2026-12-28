@@ -7,6 +7,7 @@ import type {
 } from '@switch-console/shared/session-v1';
 import type { ProviderRuntimeEvent } from '../events';
 import type { Redactions } from '../host/redaction';
+import { defaultsToOwnRoom, switchToolName } from './switch-room-tools';
 
 type TurnContext = { commandId: string | null; origin: Origin | null };
 
@@ -62,22 +63,27 @@ function newTurnState(): TurnState {
 }
 
 /** Projects chat and tool summaries only. The host owns sequencing and durable publication. */
-const SWITCH_POST_TOOL =
-  /^(?:Run\s+)?(?:mcp__switch__|mcp_switch_|mcp__editor_switch_[^_\s]+__|switch[._])(post_message|send_targeted_message|send_attachment)(?:[\s:]|$)/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * The room a Switch tool call names, recorded on its row (`target_room_id`)
+ * so Switch shows what it read or posted in another room only to that room's
+ * members: the `room_id` the agent passed, or, for a tool that acts on the
+ * session's own room when given none (`OWN_ROOM_SWITCH_TOOLS`) and whose
+ * input is known to carry none, `ownRoomId`. A call whose input the provider
+ * does not report names no room here (the tool pipe may name it later).
+ */
 function targetRoomIdFromItem(
   item: { title: string; tool?: string; toolName?: string; payload?: Record<string, unknown> },
-  previous?: string
+  previous: string | undefined,
+  ownRoomId: string | null
 ): string | undefined {
-  const isSwitchPost =
-    SWITCH_POST_TOOL.test(item.tool ?? '') ||
-    SWITCH_POST_TOOL.test(item.toolName ?? '') ||
-    SWITCH_POST_TOOL.test(item.title);
-  if (!isSwitchPost) return undefined;
+  const tool =
+    switchToolName(item.tool) ?? switchToolName(item.toolName) ?? switchToolName(item.title);
+  if (tool === null) return undefined;
   const payload = item.payload;
   if (isRecord(payload)) {
     const candidates = [
@@ -90,6 +96,7 @@ function targetRoomIdFromItem(
         return candidate.trim();
       }
     }
+    if (previous === undefined && ownRoomId && defaultsToOwnRoom(tool)) return ownRoomId;
   }
   return previous;
 }
@@ -253,7 +260,11 @@ export class ChatProjector {
             : {}),
           ...(kind === 'tool-activity'
             ? (() => {
-                const targetRoomId = targetRoomIdFromItem(event.item, previous?.item.targetRoomId);
+                const targetRoomId = targetRoomIdFromItem(
+                  event.item,
+                  previous?.item.targetRoomId,
+                  context.origin?.roomId ?? null
+                );
                 return targetRoomId
                   ? { targetRoomId: targetRoomId.slice(0, ITEM_PART_CHARACTERS) }
                   : {};

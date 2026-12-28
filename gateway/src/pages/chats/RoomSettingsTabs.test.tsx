@@ -262,7 +262,7 @@ describe("the room's Configuration tab", () => {
     expect(calls.some((call) => call.method === "DELETE")).toBe(true);
   });
 
-  it("gives a chat made with no messaging app Console's shorter page: general, roles, room info and leaving", async () => {
+  it("gives a chat made with no messaging app Console's shorter page: general, roles, schedules, room info and leaving", async () => {
     answerFetch({
       ...QUIET,
       "GET /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null, is_console_chat: true })],
@@ -278,9 +278,65 @@ describe("the room's Configuration tab", () => {
     expect(screen.queryByLabelText("Access")).toBeNull();
     expect(screen.queryByText("Group")).toBeNull();
     expect(screen.queryByRole("region", { name: "Routing" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Schedules" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Schedules" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Add schedule/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Archive$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete room…" })).toBeNull();
+  });
+
+  it("lists a template room's schedules on its shorter page, named after its agents, and pauses one", async () => {
+    const schedule = {
+      id: "s1",
+      room_id: "r1",
+      author_id: "me",
+      author_agent_id: "a1",
+      agent_ids: ["a1"],
+      text: "Post the standup.",
+      cron: "0 9 * * 1",
+      run_at: null,
+      timezone: "Europe/London",
+      paused: false,
+      next_run_at: "2099-01-05T09:00:00Z",
+      last_run_at: null,
+      last_skipped_at: null,
+      last_skip_reason: null,
+    };
+    const calls = answerFetch({
+      ...QUIET,
+      "GET /rooms/r1": [200, roomJson({ bridge_id: null, bridge_type: null, is_console_chat: true })],
+      "GET /rooms/r1/schedules": [200, [schedule]],
+      "PUT /rooms/r1/schedules/s1/paused": [200, { ...schedule, paused: true }],
+    });
+    renderTab(
+      "configuration",
+      chatOf({
+        ...GROUP_CHAT,
+        canManage: true,
+        agents: [
+          {
+            id: "a1",
+            name: "keeper",
+            displayName: "Keeper",
+            iconUrl: null,
+            provider: null,
+            alias: null,
+            ownerName: null,
+            ownedByViewer: true,
+          },
+        ],
+      }),
+    );
+
+    expect(await screen.findByText("Post the standup.")).toBeTruthy();
+    expect(screen.getByText(/Set up by @Keeper · To @Keeper/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+        path: "/rooms/r1/schedules/s1/paused",
+        body: { paused: true },
+      }),
+    );
   });
 
   it("renames a chat through the room route", async () => {

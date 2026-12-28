@@ -15,6 +15,7 @@ import {
   DevicePolicySource,
   effectiveDefinition,
   howToAllow,
+  outsideRoots,
   unallowedDirectory,
 } from './device-policy';
 import { silentLogger } from './log';
@@ -152,6 +153,24 @@ describe('a directory outside the workspaces folder', () => {
     ).toBeNull();
     expect(unallowedDirectory(agent({ directory: home }), dir)).toBe(home);
   });
+
+  it('judges a folder not made yet by the deepest part of it that exists', () => {
+    const { home, workspaces } = layout();
+    const missing = join(home, 'agents', 'codex-1');
+    expect(outsideRoots(missing, [workspaces, home])).toBeNull();
+    expect(outsideRoots(missing, [workspaces])).toBe(missing);
+    expect(outsideRoots(join(home, '..', 'elsewhere'), [home])).toBe(join(root, 'elsewhere'));
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'names where a link leads for a folder not made yet whose existing part leads out',
+    () => {
+      const { home, workspaces } = layout();
+      symlinkSync(home, join(workspaces, 'out'));
+      expect(outsideRoots(join(workspaces, 'out', 'new'), [workspaces])).toBe(join(home, 'new'));
+      expect(outsideRoots(join(workspaces, 'out', 'new'), [workspaces, home])).toBeNull();
+    }
+  );
 
   it('asks no consent for a relative directory, which definitionProblem refuses outright', () => {
     const { dir } = layout();

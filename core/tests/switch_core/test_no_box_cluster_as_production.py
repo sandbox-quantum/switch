@@ -6,10 +6,11 @@ one behaviour that boxes changed back to what it was before boxes, on a server
 without a box cluster, next to its box-cluster side where that's quick to show.
 The Postgres halves sit with their features: the managed-agent view
 (`management/test_gateway_routes.py`), the hosted controller's listing, owner
-summary and refusals (`gateway/test_hosted_controller.py`), the host-gave-up
-reply (`delivery/test_host_gave_up_reply.py`), the cloud-machine lists
-(`gateway/test_hosted_open_to_all.py`) and `management_tenant_ids`
-(`management/test_workspace_allowed.py`)."""
+summary and refusals (`gateway/test_hosted_controller.py`), the cloud-machine
+lists (`gateway/test_hosted_open_to_all.py`) and `management_tenant_ids`
+(`management/test_workspace_allowed.py`). The host-gave-up reply is no longer
+one of them: it is told in every deployment
+(`delivery/test_host_gave_up_reply.py`)."""
 
 from __future__ import annotations
 

@@ -66,3 +66,24 @@ export function retryRefusal(reason: string | null): string {
     return "I couldn't try that again: my current session never worked on that message.";
   return `I couldn't try that again: ${reason?.replace(/^Error: /, '') || 'the session refused it.'}`;
 }
+
+/**
+ * Whether a session's refusal of a room message passes by itself: the
+ * session is still starting or briefly not ready, it was reset or restarted
+ * after the message's command was built, or its host is stopping. A message
+ * refused for one of these is kept and offered again, never recorded as
+ * refused. Anything else is a refusal that will not pass.
+ */
+export function passingRefusal(reason: string): boolean {
+  const text = reason.replace(/^Error: /, '');
+  return (
+    text === 'Session is not ready.' ||
+    text.startsWith('STALE_EPOCH') ||
+    text.startsWith('HOST_STOPPING')
+  );
+}
+
+/** What the room is told when the session refused a message addressed to the agent for good. */
+export function messageRefusal(reason: string | null): string {
+  return `I couldn't take that message: ${reason?.replace(/^Error: /, '') || 'my session refused it.'}`;
+}

@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import { removeTestRoot } from '../testing/remove-test-root';
+import type * as ownerJudgeModule from './owner-judge';
 import {
+  OwnershipContendedError,
   releaseOwner,
   replaceOwner,
   withOwnershipLock,
@@ -14,6 +16,19 @@ import {
 } from './ownership-lock';
 
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
+
+/**
+ * Whether tickets are judged as on Linux outside a box (`ownerJudge`). Off,
+ * they are not, as on macOS, whatever this runs on.
+ */
+const judging = vi.hoisted(() => ({ on: false }));
+vi.mock('./owner-judge', async (importOriginal) => {
+  const actual = await importOriginal<typeof ownerJudgeModule>();
+  return { ...actual, ownerJudge: () => actual.ownerJudge(judging.on ? 'linux' : 'darwin') };
+});
+afterEach(() => {
+  judging.on = false;
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -140,3 +155,31 @@ it('outlasts a live process that left its ticket while shutting down, and names 
     exiting.kill('SIGKILL');
   }
 }, 40_000);
+
+it.skipIf(process.platform === 'win32')(
+  'on Linux passes over a ticket an earlier process with this same id left',
+  async () => {
+    // A container restart: the controller has the low id the earlier one had,
+    // and finds that one's ticket, still choosing, under its own id.
+    const leave = async (root: string) => {
+      await mkdir(join(root, 'ownership'), { recursive: true });
+      await writeFile(
+        join(root, 'ownership', `${process.pid}-00000000-0000-0000-0000-000000000000.json`),
+        JSON.stringify({ choosing: true, ticket: 0 })
+      );
+    };
+    judging.on = true;
+    const judged = await rootDirectory();
+    await leave(judged);
+    await expect(withOwnershipLock(judged, async () => 'owner')).resolves.toBe('owner');
+
+    // Unjudged, as on macOS, the same ticket holds the lock up until it gives up.
+    judging.on = false;
+    const unjudged = await rootDirectory();
+    await leave(unjudged);
+    await expect(withOwnershipLock(unjudged, async () => 'owner')).rejects.toBeInstanceOf(
+      OwnershipContendedError
+    );
+  },
+  40_000
+);

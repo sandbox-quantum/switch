@@ -28,6 +28,7 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.channel_links import channel_deeplink
 from switch_core.chats import is_console_chat, people_are_members
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.clients.room_meta import room_greetings_on
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import UNTRUSTED_FILE_CSP, content_disposition
 from switch_core.db.models import Agent, Room, RoomGroup, User, require_tenant_id
@@ -164,6 +165,7 @@ from switch_core.rooms_yaml import (
     room_specs_of,
     template_json_schema,
 )
+from switch_core.session_activity.visibility import agent_activity_in
 from switch_core.telemetry import emit_after_commit
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -421,6 +423,8 @@ async def _build_room_detail(
         **flags,
         auto_route=auto_route,
         routing=routing_detail(routing),
+        agent_activity=agent_activity_in(room.metadata_),
+        agent_greetings=room_greetings_on(room.metadata_),
     )
 
 
@@ -806,6 +810,7 @@ async def create_room_from_yaml(
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
         await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+        await rooms_yaml.check_group_name(parsed)
         check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=None)
         await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         if isinstance(parsed.spec, GroupSpec):
@@ -1154,6 +1159,7 @@ async def run_as_person(
             )
             await rooms_yaml.check_entity_params(parsed, reader=reader)
             await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+            await rooms_yaml.check_group_name(parsed)
             check_room_setup(
                 room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
             )
@@ -1376,6 +1382,8 @@ async def patch_room(
             instructions=req.instructions,
             admin_mode=req.admin_mode,
             read_visibility=req.read_visibility,
+            agent_activity=req.agent_activity,
+            agent_greetings=req.agent_greetings,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

@@ -200,9 +200,14 @@ async def update_room_schedule(
     schedule.next_run_at = await _checked_first_run(
         session, room_store, room_id, body, config, adding=False
     )
-    schedule.author_id = user.id
-    schedule.author_agent_id = None
-    schedule.agent_ids = list(dict.fromkeys(body.agent_ids))
+    agent_ids = list(dict.fromkeys(body.agent_ids))
+    # Changing what it says or to whom makes the editor its author, so nobody
+    # can make a schedule say something for someone else. Moving only when it
+    # runs keeps the author; whether they may still speak is asked on every run.
+    if body.text != schedule.text or set(agent_ids) != set(schedule.agent_ids):
+        schedule.author_id = user.id
+        schedule.author_agent_id = None
+    schedule.agent_ids = agent_ids
     schedule.text = body.text
     schedule.cron = body.cron
     schedule.run_at = body.run_at

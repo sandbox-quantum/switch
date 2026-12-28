@@ -351,6 +351,23 @@ async def test_the_button_survives_a_redraw_without_being_remembered() -> None:
     assert _buttons(webhook.edits[0]) == [(_ACTIVITY_LABEL, _ACTIVITY_VIEW_ID, None)]
 
 
+async def test_a_room_that_shows_only_status_offers_no_way_into_the_log() -> None:
+    """A room set to `agent_activity: status` shows its channel that the agent
+    is working and nothing more, so no View activity button is drawn."""
+    adapter, _channel, _thread, webhook = _guild_setup()
+    _resolving(adapter, _snapshot())
+
+    await adapter.update_rich(
+        str(CHANNEL_ID),
+        "my-agent",
+        f"{ROOT_MESSAGE_ID}:901",
+        _activity(detail_hidden=True),
+        None,
+    )
+
+    assert _buttons(webhook.edits[0]) == []
+
+
 # ── The private copy ─────────────────────────────────────────────────────────
 
 

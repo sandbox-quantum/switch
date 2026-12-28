@@ -114,3 +114,36 @@ async def test_a_bridges_own_note_comes_before_a_shared_bot(
 
     [detail] = [d for d in listed if d.bridge_id == bridge_id]
     assert detail.attention == shown
+
+
+class _Connected(_NoRunningBridges):
+    def __init__(self, connected: set[str]) -> None:
+        self._connected = connected
+
+    def is_connected(self, bridge_id: str) -> bool:
+        return bridge_id in self._connected
+
+
+async def test_each_bridge_says_whether_its_connection_is_up_here(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """What a template form leaves out of its messaging apps (and `$first`
+    skips): a bridge enabled in the database whose connection is down."""
+    async with session_factory() as session:
+        up = await _make_bridge(session)
+        down = await _make_bridge(session, is_default=True)
+        await session.commit()
+
+    async with session_factory() as session:
+        listed = await list_bridges(
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            _Connected({up}),  # type: ignore[arg-type]
+            _admin(),
+            True,
+        )
+
+    connected = {d.bridge_id: d.connected for d in listed}
+    assert connected[up] is True
+    assert connected[down] is False

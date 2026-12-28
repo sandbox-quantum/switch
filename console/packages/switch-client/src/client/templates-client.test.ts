@@ -38,7 +38,7 @@ describe('createTemplatesClient', () => {
               listening: true,
             },
           ],
-          room: { id: 'r1', name: 'Test Room', description: null, created: '2024-01-01' },
+          room: { room_id: 'r1', room_name: 'Test Room', failed_attachments: [] },
         }),
         { status: 201 }
       )
@@ -62,7 +62,54 @@ describe('createTemplatesClient', () => {
           listening: true,
         },
       ],
-      room: { id: 'r1', name: 'Test Room', description: null, created: '2024-01-01' },
+      rooms: { group: null, rooms: [{ id: 'r1', name: 'Test Room' }], errors: [] },
+    });
+  });
+
+  it('reads a group run as the group and the rooms made in it', async () => {
+    mockCall.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          created_agents: [],
+          room: {
+            group_id: 'g1',
+            group_name: 'Acme deal',
+            rooms: [
+              { room_id: 'r1', room_name: 'Acme buyer room' },
+              { room_id: 'r2', room_name: 'Acme internal room' },
+            ],
+            errors: [
+              { room_index: 2, room_name: 'Acme legal room', error: 'no such bridge' },
+              { kind: 'link', from: 'Acme buyer room', to: 'Acme legal room', error: 'missing' },
+            ],
+          },
+        }),
+        { status: 201 }
+      )
+    );
+
+    const result = await client.runTemplateDocument({
+      template: 'version: 2',
+      inputs: {},
+      filled: {},
+      templateName: 'Partner',
+      templateId: null,
+    });
+
+    expect(result).toEqual({
+      kind: 'created',
+      createdAgents: [],
+      rooms: {
+        group: { id: 'g1', name: 'Acme deal' },
+        rooms: [
+          { id: 'r1', name: 'Acme buyer room' },
+          { id: 'r2', name: 'Acme internal room' },
+        ],
+        errors: [
+          { room: 'Acme legal room', error: 'no such bridge' },
+          { room: 'Acme buyer room', error: 'missing' },
+        ],
+      },
     });
   });
 
@@ -88,7 +135,7 @@ describe('createTemplatesClient', () => {
     expect(result).toEqual({
       kind: 'created',
       createdAgents: [],
-      room: null,
+      rooms: null,
     });
   });
 

@@ -61,6 +61,7 @@ from switch_core.db.models import (
     ApiKey,
     AuditEvent,
     Client,
+    ClientRoom,
     CollaborationBridge,
     ExternalUser,
     PendingAgentRequest,
@@ -83,6 +84,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
+from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.delivery.send_limits import MessageTooLong
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
@@ -2141,7 +2143,11 @@ class TestTheOwnerConfirms:
         assert response.status_code == 200, response.text
         held = response.json()["result"]["awaiting_confirmation"]
         assert held["needs_confirmation_for"] == ["instructions"]
-        assert "- instructions `Push straight to main.`" in desk.posted[-1]
+        assert (
+            "- instructions: 2 lines added, 0 removed\n"
+            "- added `Push`\n"
+            "- added `straight to main.`\n"
+        ) in desk.posted[-1]
         after = (await _assigned(client, controller))[new_id]
         assert after["revision"] == before["revision"]
         assert after["definition"]["instructions"] == ""
@@ -3672,6 +3678,56 @@ class TestAnAgentAsksForSettingsOfItsOwnInARoom:
         assert row is not None
         assert row.definition["model"] is None
 
+    async def test_new_instructions_for_the_room_show_what_they_change(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """Compared with the instructions the agent has in this room now: a
+        rule appended to long ones is the one line shown, and a reset shows
+        the lines it takes away."""
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        long = "\n".join(
+            f"Room rule {n}: answer in the thread you were asked in, briefly."
+            for n in range(35)
+        )
+        async with harness.session_factory() as session:
+            await RoomStore().set_agent_settings(
+                session, desk.room_id, builder_id, {"instructions": long}
+            )
+            await session.commit()
+        rule = "Tag the release manager before any deploy."
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_room_settings",
+            as_builder,
+            {"instructions": f"{long}\n{rule}"},
+        )
+
+        assert held.status_code == 200, held.text
+        assert (
+            "- instructions for this room: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            "- only in this room; its settings everywhere else stay as they are\n"
+        ) in desk.posted[-1]
+        assert "Room rule 0" not in desk.posted[-1]
+
+        await desk.send(await desk.in_person(owner), "builder drop")
+        reset = await _call(
+            client, builder_id, "request_room_settings", as_builder, {"reset": True}
+        )
+
+        assert reset.status_code == 200, reset.text
+        assert (
+            "- no settings of its own in this room: it runs as it does everywhere\n"
+            "- instructions for this room: 0 lines added, 35 removed\n"
+            "- removed `Room rule 0: answer in the thread you were asked in, briefly.`\n"
+        ) in desk.posted[-1]
+        assert "- and 30 more\n" in desk.posted[-1]
+
     async def test_nobody_but_the_owner_can_approve_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:
@@ -3784,6 +3840,119 @@ class TestAnAgentAsksForSettingsOfItsOwnEverywhere:
         assert definition["model"] == "opus"
         assert definition["advanced_config"]["effort"] == "high"
         assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_new_instructions_show_what_they_change_and_tag_the_owner_in_the_room(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """In a room on no messaging app that the owner is in, the notice tags
+        them as a mention, and a rule appended to long instructions is shown
+        as the one line it adds."""
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        long = "\n".join(
+            f"Rule {n}: keep the build green and say what changed, in plain words."
+            for n in range(35)
+        )
+        assert len(long) > 2000
+        async with harness.session_factory() as session:
+            row = await session.scalar(
+                select(AgentDefinition).where(AgentDefinition.agent_id == builder_id)
+            )
+            assert row is not None
+            row.definition = {**row.definition, "instructions": long}
+            await session.commit()
+        sender = await desk.in_person(owner)
+        async with harness.session_factory() as session:
+            member = await ClientStore().get_by_transport_user_id(session, sender)
+            assert member is not None
+            session.add(ClientRoom(client_id=member.id, room_id=desk.room_id))
+            await session.commit()
+        rule = "Never push to main without a review."
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_settings",
+            as_builder,
+            {"instructions": f"{long}\n{rule}"},
+        )
+
+        assert held.status_code == 200, held.text
+        typed = desk.posted[-1]
+        assert (
+            "- instructions: 1 line added, 0 removed\n"
+            f"- added `{rule}`\n"
+            "\n@ada can reply `!agent-change builder confirm`"
+        ) in typed
+        assert "Rule 0" not in typed
+        extra = desk.posted_extra[-1]
+        assert extra[AGENT_CHANGE_KEY]["text"].endswith("\nOnly @ada can approve")
+        mentions = extra[MENTIONS_KEY]
+        assert mentions["user_ids"] == [owner.id]
+        [span] = mentions["spans"]
+        # Counted in UTF-16 code units, as a Switch chat's own send counts them.
+        units = typed.encode("utf-16-le")
+        start, end = 2 * span["offset"], 2 * (span["offset"] + span["length"])
+        assert units[start:end].decode("utf-16-le") == "@ada"
+
+        reply = await desk.send(sender, "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as builder asked"), reply
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        for said in (reply, settled["text"]):
+            assert f"- instructions: 1 line added, 0 removed\n- added `{rule}`" in said
+            assert "Rule 0" not in said
+        assert (await _definition(harness, builder_id))["instructions"] == (
+            f"{long}\n{rule}"
+        )
+
+    async def test_a_session_note_sent_back_with_the_instructions_is_not_asked_for(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """An agent that takes its session's notes with its instructions as one
+        text sends the secrets-folder note back with the rule it adds. The
+        owner is shown, and approves, the rule alone: no device path or
+        session folder is stored as an instruction."""
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        now = "You build the release.\n\nKeep the build green."
+        async with harness.session_factory() as session:
+            row = await session.scalar(
+                select(AgentDefinition).where(AgentDefinition.agent_id == builder_id)
+            )
+            assert row is not None
+            row.definition = {**row.definition, "instructions": now}
+            await session.commit()
+        note = (
+            "Your folder for secrets your owner gives you as files is "
+            "/home/node/.switch-controller/agents/a1/session-secrets/s1 (also "
+            "$SWITCH_SECRETS_DIR). One your owner gives you while this session "
+            "runs appears there too, as a file named after it, within about half "
+            "a minute: never ask them to reset the session for it. Read one only "
+            "when a task needs it, and never post, print or copy its value."
+        )
+        rule = "Never push to main without a review."
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_settings",
+            as_builder,
+            {"instructions": f"{now}\n\n{note}\n{rule}"},
+        )
+
+        assert held.status_code == 200, held.text
+        typed = desk.posted[-1]
+        assert (f"- instructions: 1 line added, 0 removed\n- added `{rule}`\n") in typed
+        assert "session-secrets" not in typed
+        await desk.send(await desk.in_person(owner), "builder confirm")
+        assert (await _definition(harness, builder_id))["instructions"] == (
+            f"{now}\n\n{rule}"
+        )
 
     async def test_nobody_but_the_owner_can_approve_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk

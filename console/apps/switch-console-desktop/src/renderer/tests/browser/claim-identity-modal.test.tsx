@@ -73,6 +73,7 @@ const SLACK: RemoteBridge = {
   displayName: 'Acme Slack',
   status: 'active',
   isDefault: false,
+  connected: null,
   preconfigured: null,
   homeUrl: null,
   channelCreationSupported: true,

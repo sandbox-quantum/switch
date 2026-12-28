@@ -16,7 +16,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  allowInPolicy,
   bundleIdentity,
+  type DevicePolicy,
+  emptyDevicePolicy,
   type OpenAgentStream,
   readSharedCredentials,
   SKILL_INDEX_FILE,
@@ -72,6 +75,8 @@ let userProfile: string | undefined;
 let opened: { agentId: string; scope: string; filter: string; signal: AbortSignal }[];
 let attempts: number;
 let failOpens: number;
+/** What the device allows its agents in the shared runtime's tests. */
+let policy: DevicePolicy;
 const children: ChildProcess[] = [];
 
 /** The controller's end of each watcher's stream: it records the open and never delivers anything. */
@@ -112,6 +117,7 @@ beforeEach(() => {
   opened = [];
   attempts = 0;
   failOpens = 0;
+  policy = emptyDevicePolicy();
   runtime = new InProcessRuntime({
     layout: dataLayout(join(dir, 'data')),
     workspaces: join(dir, 'data', 'workspaces'),
@@ -120,6 +126,7 @@ beforeEach(() => {
     log: silentLogger,
     crashBackoffMs: 5,
     box: null,
+    devicePolicy: { current: () => policy },
   });
 });
 
@@ -381,6 +388,7 @@ describe('InProcessRuntime', () => {
       log: silentLogger,
       crashBackoffMs: 5,
       box: null,
+      devicePolicy: { current: () => policy },
     });
     const readiness = await checking.probe('codex', '/usr/bin/codex', '/tmp', {
       status: 'connected',
@@ -424,14 +432,90 @@ describe('InProcessRuntime', () => {
     ).rejects.toMatchObject({
       reason: 'definition_invalid',
     });
+    // Missing, and outside every folder the device allows: not made.
     await expect(
       runtime.workingDirectory('agent-1', 'scout', join(dir, 'missing'))
     ).rejects.toMatchObject({
       reason: 'definition_invalid',
+      message: expect.stringContaining('does not exist on this machine'),
     });
+    expect(existsSync(join(dir, 'missing'))).toBe(false);
     await expect(runtime.workingDirectory('agent-1', 'scout', bundle)).rejects.toMatchObject({
       reason: 'definition_invalid',
     });
+  });
+
+  it('makes a missing directory inside a folder the device allows the agent, private to this user', async () => {
+    // A fresh machine: the device allows the agent a folder, and the agent's
+    // own folder in it is not there yet.
+    const allowed = join(dir, 'agents');
+    const named = join(allowed, 'codex-1', 'work');
+    policy = allowInPolicy(emptyDevicePolicy(), 'agent-1', { bypass: false, directory: allowed });
+    expect(await runtime.workingDirectory('agent-1', 'scout', named)).toBe(named);
+    expect(statSync(named).isDirectory()).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(named).mode & 0o777).toBe(0o700);
+      expect(statSync(join(allowed, 'codex-1')).mode & 0o777).toBe(0o700);
+    }
+    // Another agent's grant is not this one's.
+    const theirs = join(allowed, 'other');
+    await expect(runtime.workingDirectory('agent-2', 'other', theirs)).rejects.toMatchObject({
+      reason: 'definition_invalid',
+    });
+    expect(existsSync(theirs)).toBe(false);
+    // Every agent's grant is.
+    policy = allowInPolicy(policy, '*', { bypass: false, directory: join(dir, 'shared') });
+    const everyones = join(dir, 'shared', 'other');
+    expect(await runtime.workingDirectory('agent-2', 'other', everyones)).toBe(everyones);
+    // A path that climbs out of the allowed folder is not inside it.
+    const escaping = join(allowed, '..', 'escaped');
+    await expect(runtime.workingDirectory('agent-1', 'scout', escaping)).rejects.toMatchObject({
+      reason: 'definition_invalid',
+    });
+    expect(existsSync(join(dir, 'escaped'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not make a missing directory an allowed folder only reaches through a link out of it',
+    async () => {
+      const allowed = join(dir, 'agents');
+      const elsewhere = join(dir, 'elsewhere');
+      mkdirSync(allowed, { recursive: true });
+      mkdirSync(elsewhere, { recursive: true });
+      symlinkSync(elsewhere, join(allowed, 'linked'));
+      policy = allowInPolicy(emptyDevicePolicy(), 'agent-1', { bypass: false, directory: allowed });
+      await expect(
+        runtime.workingDirectory('agent-1', 'scout', join(allowed, 'linked', 'work'))
+      ).rejects.toMatchObject({ reason: 'definition_invalid' });
+      expect(existsSync(join(elsewhere, 'work'))).toBe(false);
+    }
+  );
+
+  it('makes a missing directory where no device policy applies only when its parent is there', async () => {
+    const unpoliced = new InProcessRuntime({
+      layout: dataLayout(join(dir, 'data')),
+      workspaces: join(dir, 'data', 'workspaces'),
+      bundlePath: bundle,
+      openStream,
+      log: silentLogger,
+      crashBackoffMs: 5,
+      box: null,
+      devicePolicy: null,
+    });
+    const named = join(dir, 'work');
+    expect(await unpoliced.workingDirectory('agent-1', 'scout', named)).toBe(named);
+    expect(statSync(named).isDirectory()).toBe(true);
+    if (process.platform !== 'win32') expect(statSync(named).mode & 0o777).toBe(0o700);
+    const deeper = join(dir, 'not-there', 'work');
+    await expect(unpoliced.workingDirectory('agent-1', 'scout', deeper)).rejects.toMatchObject({
+      reason: 'definition_invalid',
+      message: expect.stringContaining('does not exist on this machine'),
+    });
+    expect(existsSync(join(dir, 'not-there'))).toBe(false);
+    // The data directory is refused whether or not it is there yet.
+    await expect(
+      unpoliced.workingDirectory('agent-1', 'scout', join(dir, 'data', 'secrets'))
+    ).rejects.toMatchObject({ reason: 'definition_invalid' });
   });
 
   it('makes a missing directory inside the workspaces directory, and only there', async () => {
@@ -476,6 +560,7 @@ describe('InProcessRuntime', () => {
       log: silentLogger,
       crashBackoffMs: 5,
       box: null,
+      devicePolicy: { current: () => policy },
     });
     await expect(
       inHome.workingDirectory('agent-1', 'scout', '~/.local/state/switch/agent-controller/secrets')
@@ -519,6 +604,7 @@ describe('InProcessRuntime', () => {
         log: silentLogger,
         crashBackoffMs: 5,
         box: null,
+        devicePolicy: { current: () => policy },
       });
       await expect(
         linked.workingDirectory('agent-1', 'scout', join(dir, 'data', 'secrets'))
@@ -601,6 +687,7 @@ describe('box mode (InProcessBox)', () => {
       log: silentLogger,
       crashBackoffMs: 5,
       box,
+      devicePolicy: null,
     });
   }
 

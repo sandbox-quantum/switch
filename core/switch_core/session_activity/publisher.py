@@ -107,6 +107,7 @@ from switch_core.logging_context import bind_log_context, log_context
 from switch_core.session_activity.bridge_turns import (
     TurnView,
     shown_turn,
+    shown_turn_view,
     status_state,
     turn_view,
 )
@@ -121,6 +122,7 @@ from switch_core.session_activity.reply_status import (
     asked_at_root,
     latest_reply,
 )
+from switch_core.session_activity.visibility import ActivityViewer, platform_viewer
 from switch_core.sessions.contract import DecidedBy, decided
 from switch_core.sessions.presentation import (
     activity_error_summary,
@@ -187,6 +189,8 @@ class _Target:
     channel_id: str
     thread_ref: str | None
     agent: Agent
+    # What the room's channel may see of its agents' turns (`visibility`).
+    viewer: ActivityViewer
 
     @property
     def agent_name(self) -> str:
@@ -723,6 +727,7 @@ class AgentSessionActivityPublisher:
                 db, key, room.external_channel_id, thread_id
             ),
             agent=agent,
+            viewer=platform_viewer(room.metadata_),
         )
 
     async def _platform_ref(
@@ -1384,15 +1389,18 @@ class AgentSessionActivityPublisher:
             await self._publish_on_posts(key, agent_id, session_id, turn_id)
             return
         async with tenant_session(self._sessions, self._tenant_id) as db:
-            view = turn_view(
-                await self._activity.turn(db, agent_id, session_id, turn_id)
-            )
+            rows = await self._activity.turn(db, agent_id, session_id, turn_id)
+            view = turn_view(rows)
             if view is None or view.row.room_id is None:
                 self._forget_turn(key)
                 return
             room_id = view.row.room_id
             target = await self._target(db, key, agent_id, room_id, view.row.thread_id)
             if target is None:
+                self._forget_turn(key)
+                return
+            view = shown_turn_view(rows, target.viewer)
+            if view is None:
                 self._forget_turn(key)
                 return
             asked_on = (
@@ -1457,6 +1465,7 @@ class AgentSessionActivityPublisher:
             view.items,
             shown_turn(view),
             elapsed,
+            detail_hidden=not target.viewer.full_detail,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
             step_seconds=view.step_seconds(now),
@@ -1547,9 +1556,8 @@ class AgentSessionActivityPublisher:
         posted_during_read: set[str] = set()
         try:
             async with tenant_session(self._sessions, self._tenant_id) as db:
-                view = turn_view(
-                    await self._activity.turn(db, agent_id, session_id, turn_id)
-                )
+                rows = await self._activity.turn(db, agent_id, session_id, turn_id)
+                view = turn_view(rows)
                 if view is None or view.row.room_id is None:
                     self._forget_turn(key)
                     return
@@ -1557,6 +1565,10 @@ class AgentSessionActivityPublisher:
                     db, key, agent_id, view.row.room_id, view.row.thread_id
                 )
                 if target is None:
+                    self._forget_turn(key)
+                    return
+                view = shown_turn_view(rows, target.viewer)
+                if view is None:
                     self._forget_turn(key)
                     return
                 asked_on = (
@@ -1643,6 +1655,7 @@ class AgentSessionActivityPublisher:
             view.items,
             view.turn,
             elapsed,
+            detail_hidden=not target.viewer.full_detail,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
             step_seconds=view.step_seconds(now),
@@ -2670,6 +2683,20 @@ class AgentSessionActivityPublisher:
             view = found[0] if found is not None else None
             if view is None:
                 view = await self._turn_asked_at(db, channel_id, ref)
+            if view is None or view.row.room_id is None:
+                return None
+            # Read as the channel may see it: never a post in another room,
+            # and nothing at all where the room shows only that agents work.
+            room = await self._rooms.get(db, view.row.room_id)
+            viewer = platform_viewer(room.metadata_ if room is not None else None)
+            if not viewer.full_detail:
+                return None
+            view = shown_turn_view(
+                await self._activity.turn(
+                    db, view.row.agent_id, view.row.session_id, view.row.turn_id
+                ),
+                viewer,
+            )
             if view is None:
                 return None
             now: datetime = (await db.execute(select(func.now()))).scalar_one()

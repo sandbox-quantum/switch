@@ -46,8 +46,9 @@ method and the rule, never the origin, the cookie or the body.
 
 The server's own origins are those config names, built once at start
 (`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, and `gateway_extra_origins` for local development; with none, the server
-doesn't start), and the origin of each URL a plug-in installed in any workspace is
+to, `gateway_extra_origins` for local development, and the server's loopback
+addresses on its own port when it serves the dashboard itself; with none, the
+server doesn't start), and the origin of each URL a plug-in installed in any workspace is
 served at (`plugins/urls.py`), asked only when a request names an origin config
 does not, and as fresh as that cache keeps it.
 """
@@ -139,8 +140,18 @@ def check_extra_origin(entry: str) -> str:
     return origin
 
 
+def loopback_origins(port: int) -> tuple[str, ...]:
+    """The server's own loopback addresses on `port`: where a person on the
+    machine itself opens the dashboard switch-core serves."""
+    return tuple(
+        f"http://{host}:{port}" for host in ("localhost", "127.0.0.1", "[::1]")
+    )
+
+
 def allowed_origins(config: SwitchConfig) -> frozenset[str]:
-    """The server's own origins that config names."""
+    """The server's own origins that config names, and, when it serves the
+    dashboard itself (`gateway_ui_dir`), its loopback addresses on its own
+    port (`loopback_origins`). Never the request's `Host`: anyone can set it."""
     found: list[str | None] = [
         normalise_origin(config.gateway_public_url),
         normalise_origin(config.frontend_base_url),
@@ -148,6 +159,8 @@ def allowed_origins(config: SwitchConfig) -> frozenset[str]:
     if config.gateway_sso_enabled:
         found.append(normalise_origin(config.gateway_oidc_redirect_url))
     found.extend(check_extra_origin(e) for e in config.gateway_extra_origins)
+    if config.gateway_ui_dir is not None:
+        found.extend(normalise_origin(o) for o in loopback_origins(config.server_port))
     return frozenset(o for o in found if o is not None)
 
 

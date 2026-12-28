@@ -1,6 +1,7 @@
 import {
   type RoomAccess,
   roomAccessOf,
+  type RoomAgentActivity,
   type RoomPermissions,
   type RoomSettingsRoom,
 } from '@switch-console/switch-client/contracts/room-settings';
@@ -192,6 +193,74 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
     </div>
   );
 });
+
+const AGENT_ACTIVITY_LABELS: Record<RoomAgentActivity, string> = {
+  all: 'Every step',
+  status: 'Only that an agent is working',
+};
+
+const AGENT_ACTIVITY_HELPERS: Record<RoomAgentActivity, string> = {
+  all: 'Everyone in the room sees each tool an agent runs and what it returned.',
+  status:
+    'People who don’t manage the room see “Working…” with no tool names, tool text or activity buttons, here and on its messaging app. Its owner and room admins still see every step here.',
+};
+
+/**
+ * How much of its agents' work the room shows people who don't manage it (its
+ * `agent_activity`). Saves as soon as it is picked, as Access does; for
+ * someone who may not change the room it is shown as words.
+ */
+export function AgentActivityField({
+  current,
+  canWrite,
+  host,
+}: {
+  current: RoomAgentActivity;
+  canWrite: boolean;
+  host: RoomSettingsHost;
+}) {
+  const [state, setState] = useState<WriteState>({ phase: 'idle' });
+
+  async function choose(next: RoomAgentActivity) {
+    setState({ phase: 'saving' });
+    try {
+      await host.updateRoom({ agentActivity: next });
+      setState({ phase: 'saved' });
+    } catch (cause) {
+      setState({
+        phase: 'failed',
+        message: host.describe(cause, 'Could not change what the room shows of its agents’ work.'),
+      });
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-sm text-foreground-muted">Agent activity</span>
+      {canWrite ? (
+        <Select
+          value={current}
+          onValueChange={(next) => next !== current && void choose(next as RoomAgentActivity)}
+        >
+          <SelectTrigger className="w-full" aria-label="Agent activity">
+            <SelectValue>{AGENT_ACTIVITY_LABELS[current]}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {(['all', 'status'] as const).map((option) => (
+              <SelectItem key={option} value={option}>
+                {AGENT_ACTIVITY_LABELS[option]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : (
+        <span className="text-sm text-foreground">{AGENT_ACTIVITY_LABELS[current]}</span>
+      )}
+      <span className="text-xs text-foreground-muted">{AGENT_ACTIVITY_HELPERS[current]}</span>
+      {state.phase !== 'idle' && <WriteStatus state={state} />}
+    </div>
+  );
+}
 
 /**
  * The room's roles: hats an agent can put on here, each with the instructions

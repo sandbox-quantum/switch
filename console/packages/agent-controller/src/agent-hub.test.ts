@@ -169,7 +169,9 @@ describe('handing events to the watcher', () => {
     expect(seen.gaps).toEqual([]);
   });
 
-  it('starts a later watcher with no cursor at the newest event, as before', async () => {
+  it('starts a later watcher with no cursor where the last one got to, not past what arrived between', async () => {
+    // Outside box mode too: starting it at the newest event would skip event
+    // 2, which arrived while no host ran (a crash, a failed start, a restart).
     hub.streamAttached();
     hub.attach(AGENT, 0, ['room-a']);
     const first = watcher();
@@ -181,8 +183,9 @@ describe('handing events to the watcher', () => {
     const second = watcher();
     second.stream.start();
     hub.ingest(message(3, true));
-    await waitFor(() => second.seen.events.length === 1, 'the event after it started');
-    expect(second.seen.events[0]!.sequence).toBe(3);
+    await waitFor(() => second.seen.events.length === 2, 'what arrived between, and after');
+    expect(second.seen.events.map((event) => event.sequence)).toEqual([2, 3]);
+    expect(second.seen.gaps).toEqual([]);
   });
 
   it('in box mode, starts a later watcher with no cursor where the last one got to, not past what arrived between', async () => {

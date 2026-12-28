@@ -149,11 +149,21 @@ export function unallowedDirectory(
   if (context.policy === null) return null;
   const directory = namedDirectory(entry.definition);
   if (directory === null) return null;
-  const roots = [
+  return outsideRoots(directory, [
     context.workspaces,
     join(context.dataDir, 'workspaces'),
     ...allowedDirectories(context.policy, entry.agent_id),
-  ];
+  ]);
+}
+
+/**
+ * `directory` (absolute and resolved) when it lies outside every one of
+ * `roots` as named, or where its links lead when they lead outside; null when
+ * it lies inside one both ways. A directory not made yet is judged by the
+ * deepest part of it that exists, so a missing folder can be checked before
+ * it is made.
+ */
+export function outsideRoots(directory: string, roots: readonly string[]): string | null {
   if (!roots.some((root) => withinDirectory(root, directory))) return directory;
   const real = realDirectory(directory);
   if (real === null) return directory;

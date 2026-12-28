@@ -252,7 +252,12 @@ export type ToolItem = {
   text: string;
   roomId?: string | null;
   targetRoomId?: string | null;
+  /** Shown only as a step that happened (`ChatActivityItem.blanked`). */
+  blanked?: boolean;
 };
+
+/** What a blanked step reads as, when the server gave it no title. */
+export const BLANKED_TOOL_LABEL = 'Working…';
 
 const CROSS_ROOM_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 'send_attachment']);
 
@@ -263,9 +268,10 @@ const CROSS_ROOM_POST_TOOLS = new Set(['post_message', 'send_targeted_message', 
  * turn's own room is not known.
  */
 export function crossRoomPostTarget(
-  item: Pick<ToolItem, 'title' | 'roomId' | 'targetRoomId'> & { status?: string },
+  item: Pick<ToolItem, 'title' | 'roomId' | 'targetRoomId' | 'blanked'> & { status?: string },
   turnRoomId?: string | null
 ): string | null {
+  if (item.blanked) return null;
   const tool = switchTool(item.title);
   if (!tool || !CROSS_ROOM_POST_TOOLS.has(tool)) return null;
   const origin = turnRoomId ?? item.roomId ?? null;
@@ -288,6 +294,16 @@ export function presentTool(
   targetRoomName?: string | null,
   turnRoomId?: string | null
 ): ToolPresentation {
+  // Nothing about the call is the viewer's to see, whatever the host knows of it.
+  if (item.blanked)
+    return {
+      kind: 'other',
+      verb: item.title || BLANKED_TOOL_LABEL,
+      subject: null,
+      code: false,
+      details: null,
+      truncated: false,
+    };
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
   const name = detail?.toolName ?? titled.name;

@@ -25,6 +25,7 @@
     "typecheck": "tsgo --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "js-yaml": "5.3.0",
     "mobx": "^7.1.8",
     "zod": "^4.6.7"
   },

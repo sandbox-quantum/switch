@@ -537,8 +537,9 @@ describe('reconcile', () => {
   it('refuses a directory outside the workspaces folder until the device allows it, and stops it once it no longer does', async () => {
     const entry = agent({}, { directory: '/srv/repos/app' });
     await reconcile(assignment(entry), deps());
+    // Its own reason, so Switch can say it waits for its owner rather than that it failed.
     expect(store.agent('agent-1')?.failure).toMatchObject({
-      reason: 'definition_invalid',
+      reason: 'not_allowed_on_device',
       detail: expect.stringContaining('this device has not allowed that'),
     });
     expect(runtime.launches('agent-1')).toHaveLength(0);
@@ -551,7 +552,7 @@ describe('reconcile', () => {
     policy = disallowInPolicy(policy, 'agent-1', 'all');
     await reconcile(assignment(entry), deps());
     expect(runtime.calls.at(-1)).toEqual({ kind: 'stop', agentId: 'agent-1', wait: false });
-    expect(store.agent('agent-1')?.failure?.reason).toBe('definition_invalid');
+    expect(store.agent('agent-1')?.failure?.reason).toBe('not_allowed_on_device');
   });
 
   it('never lets the device policy open the data directory', async () => {

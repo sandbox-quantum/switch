@@ -1,8 +1,19 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ownerJudgeModule from './owner-judge';
 import { CHILD_STOP_GRACE_MS, superviseSharedHost } from './supervisor';
+
+/**
+ * Whether saved ids are judged as on Linux outside a box (`ownerJudge`). Off,
+ * they are not, as on macOS, whatever this runs on.
+ */
+const judging = vi.hoisted(() => ({ on: false }));
+vi.mock('./owner-judge', async (importOriginal) => {
+  const actual = await importOriginal<typeof ownerJudgeModule>();
+  return { ...actual, ownerJudge: () => actual.ownerJudge(judging.on ? 'linux' : 'darwin') };
+});
 
 // Each worker exit is fenced on Windows through PowerShell, which takes seconds to start.
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
@@ -211,3 +222,95 @@ it('kills a worker that will not stop when asked, and everything it started', as
     )
     .toBe(false);
 }, 30_000);
+
+describe.skipIf(process.platform === 'win32')(
+  'records an earlier run left, on Linux outside a box',
+  () => {
+    beforeEach(() => {
+      judging.on = true;
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      judging.on = false;
+      vi.restoreAllMocks();
+    });
+    const fourDaysAgo = () => new Date(Date.now() - 4 * 24 * 3600 * 1000);
+
+    async function withRecord(name: string, record: object, written?: Date): Promise<string> {
+      const root = await fixture();
+      await mkdir(join(root, 'supervisor'), { recursive: true });
+      const path = join(root, name);
+      await writeFile(path, JSON.stringify(record));
+      if (written) await utimes(path, written, written);
+      return root;
+    }
+
+    /** Supervises a worker that marks `root` and exits cleanly. */
+    function supervise(root: string): Promise<void> {
+      return superviseSharedHost({
+        root,
+        executable: process.execPath,
+        args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'ran'))}, '1')`],
+        env: process.env,
+        signal: new AbortController().signal,
+        build: 'test-bundle.mjs',
+        links: null,
+      });
+    }
+
+    it('starts over a supervisor record older than the process now holding its id, leaving that process alone', async () => {
+      const root = await withRecord(
+        join('supervisor', 'owner.json'),
+        { pid: process.ppid, token: 'left-before', build: 'b' },
+        fourDaysAgo()
+      );
+      await supervise(root);
+      expect(await readFile(join(root, 'ran'), 'utf8')).toBe('1');
+      expect(() => process.kill(process.ppid, 0)).not.toThrow();
+    });
+
+    it('starts over a supervisor record naming this process under a token it never wrote', async () => {
+      const root = await withRecord(join('supervisor', 'owner.json'), {
+        pid: process.pid,
+        token: 'an-earlier-process',
+        build: 'b',
+      });
+      await supervise(root);
+      expect(await readFile(join(root, 'ran'), 'utf8')).toBe('1');
+    });
+
+    it('still refuses while the supervisor a current record names runs', async () => {
+      const root = await withRecord(join('supervisor', 'owner.json'), {
+        pid: process.ppid,
+        token: 'the-parent-holds-it',
+        build: 'b',
+      });
+      await expect(supervise(root)).rejects.toThrow(
+        'The shared host supervisor is already running.'
+      );
+    });
+
+    it('starts a worker rather than adopt a lock older than the process now holding its id', async () => {
+      const root = await withRecord(
+        'shared-owner.lock',
+        { pid: process.ppid, group: process.ppid, token: 'left-before' },
+        fourDaysAgo()
+      );
+      await supervise(root);
+      expect(await readFile(join(root, 'ran'), 'utf8')).toBe('1');
+      expect(() => process.kill(process.ppid, 0)).not.toThrow();
+    });
+
+    it('without the judge, as on macOS, an old record naming a live process still refuses', async () => {
+      judging.on = false;
+      const root = await withRecord(
+        join('supervisor', 'owner.json'),
+        { pid: process.ppid, token: 'left-before', build: 'b' },
+        fourDaysAgo()
+      );
+      await expect(supervise(root)).rejects.toThrow(
+        'The shared host supervisor is already running.'
+      );
+    });
+  }
+);

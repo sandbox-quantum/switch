@@ -212,6 +212,7 @@ async def env(session_factory: async_sessionmaker[AsyncSession]):
         decisions=None,
         client_lifecycle=fake_protocol.client_lifecycle,
         telemetry=fake_protocol.telemetry,
+        bridge_connected=None,
     )
 
     async with session_factory() as session:

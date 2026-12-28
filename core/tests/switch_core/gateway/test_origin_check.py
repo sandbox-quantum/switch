@@ -5,6 +5,7 @@ middleware stands in for the gateway."""
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -84,6 +85,8 @@ def _config(**overrides: object) -> SimpleNamespace:
         "gateway_sso_enabled": False,
         "gateway_oidc_redirect_url": None,
         "gateway_extra_origins": [],
+        "gateway_ui_dir": None,
+        "server_port": 8000,
     }
     return SimpleNamespace(**{**base, **overrides})
 
@@ -104,6 +107,64 @@ def test_the_allowed_set_comes_from_config_only() -> None:
     }
     off = _config(gateway_oidc_redirect_url="https://login.example.com/cb")
     assert allowed_origins(off) == frozenset()  # type: ignore[arg-type]
+
+
+def test_serving_the_dashboard_adds_its_own_loopback_addresses_on_its_port() -> None:
+    serving = _config(gateway_ui_dir=Path("/srv/dashboard"), server_port=8000)
+    assert allowed_origins(serving) == {  # type: ignore[arg-type]
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://[::1]:8000",
+    }
+    # Enough to start with nothing else set.
+    check_origin_setup(serving, allowed_origins(serving))  # type: ignore[arg-type]
+    on_80 = _config(gateway_ui_dir=Path("/srv/dashboard"), server_port=80)
+    assert "http://localhost" in allowed_origins(on_80)  # type: ignore[arg-type]
+    # Without the dashboard, a loopback address is allowed only when named.
+    assert allowed_origins(_config(server_port=8000)) == frozenset()  # type: ignore[arg-type]
+
+
+def _local_dashboard() -> tuple[TestClient, list]:
+    """The check as a server that serves the dashboard on :8000, with no
+    origin configured, runs it."""
+    app, calls = _app(allowed_origins(_config(gateway_ui_dir=Path("/srv/ui"))))  # type: ignore[arg-type]
+    return TestClient(app, base_url="http://localhost:8000"), calls
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://[::1]:8000",
+        "http://LOCALHOST:8000/",
+    ],
+)
+def test_the_local_dashboard_may_make_changes(origin: str) -> None:
+    client, calls = _local_dashboard()
+    response = client.post("/change", headers={**COOKIE, "origin": origin})
+    assert response.status_code == 200
+    assert calls == ["change"]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:9999",
+        "http://127.0.0.1:8001",
+        "https://localhost:8000",
+        "http://0.0.0.0:8000",
+        "http://evil.example:8000",
+    ],
+)
+def test_other_local_ports_and_hosts_stay_refused(origin: str) -> None:
+    client, calls = _local_dashboard()
+    # The Host header names the server's own address: it's never trusted.
+    response = client.post(
+        "/change", headers={**COOKIE, "host": "localhost:8000", "origin": origin}
+    )
+    assert _refused(response)
+    assert calls == []
 
 
 @pytest.mark.parametrize(

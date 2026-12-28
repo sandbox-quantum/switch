@@ -28,6 +28,7 @@ from sqlalchemy import delete, func, select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.agent_runs import TRACE_OPENING
+from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
@@ -2586,6 +2587,72 @@ async def test_a_kickoff_reads_back_as_the_agent_that_ran_the_template(
     }
 
 
+async def test_a_scheduled_post_reads_back_naming_whom_it_speaks_for(
+    chats: _Harness,
+) -> None:
+    """A room schedule's post is the platform's message on behalf of the agent
+    or person who set the schedule up. The chat names them, as the bridges do
+    ("On behalf of …"), and the mention spans still point at the mentions.
+    A thread reply, and a text that already names them, get no byline."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    posts = {
+        "by-agent": "@helper Daily check-in: anything blocked?",
+        "by-person": "@helper Standup notes, please.",
+        "names-them": "@helper alice let this run continue.",
+        "reply": "@helper In the thread.",
+    }
+    sent_ids = {}
+    for txn, text in posts.items():
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        sent_ids[txn] = sent.json()["messages"][0]["messageId"]
+    by_agent = {"user_id": chats.alice.id, "name": "helper", "agent_id": agent.id}
+    by_person = {"user_id": chats.alice.id, "name": "alice"}
+    spoken_for = {
+        "by-agent": by_agent,
+        "by-person": by_person,
+        "names-them": by_person,
+        "reply": by_person,
+    }
+    async with chats.factory() as session:
+        for txn, message_id in sent_ids.items():
+            row = (
+                await session.execute(
+                    select(Message).where(Message.transport_event_id == message_id)
+                )
+            ).scalar_one()
+            row.sender_client_id = None
+            row.content = {
+                "com.switch.platform": {"on_behalf_of": spoken_for[txn]},
+                "com.switch.mentions": {
+                    "spans": [
+                        {"kind": "agent", "id": agent.id, "offset": 0, "length": 7}
+                    ]
+                },
+            }
+            if txn == "reply":
+                row.thread_root_event_id = sent_ids["by-person"]
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    by_id = {m["messageId"]: m for m in page.json()["messages"]}
+    got = {txn: by_id[message_id] for txn, message_id in sent_ids.items()}
+    assert got["by-agent"]["sender"]["kind"] == "system"
+    assert got["by-agent"]["body"] == f"On behalf of helper:\n\n{posts['by-agent']}"
+    assert got["by-person"]["body"] == f"On behalf of alice:\n\n{posts['by-person']}"
+    shift = len("On behalf of helper:\n\n")
+    assert got["by-agent"]["mentions"] == [
+        {"kind": "agent", "id": agent.id, "offset": shift, "length": 7}
+    ]
+    assert got["by-agent"]["body"][shift : shift + 7] == "@helper"
+    assert got["names-them"]["body"] == posts["names-them"]
+    assert got["reply"]["body"] == posts["reply"]
+    assert got["reply"]["mentions"][0]["offset"] == 0
+
+
 async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
     chats: _Harness,
 ) -> None:
@@ -2644,6 +2711,7 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
         "nonce": "n-1",
         "text": change["text"],
         "ownerName": "alice",
+        "ownerId": chats.alice.id,
         "expiresAt": 1_800_000_600,
     }
     assert shown_notice["agentChangeSettled"] is None
@@ -2828,6 +2896,128 @@ async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:
         "@helper @h",
         "alice",
     )
+
+
+async def test_a_press_on_an_agent_change_notice_reads_as_what_it_did(
+    chats: _Harness,
+) -> None:
+    """The notice's Approve, Drop and Ask again send `!agent-change <agent>
+    <action> <nonce>`, which Switch runs as the typed command. The chat shows
+    the press as the person's, saying what it did, without the nonce. Typed
+    without one, the command reads as it was typed."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    shown = {}
+    for txn, text in (
+        ("s1", "!agent-change builder confirm 3f9c2a"),
+        ("s2", "!agent-change builder drop 3f9c2a"),
+        ("s3", "!agent-change builder again 3f9c2a"),
+        ("s4", "!agent-change builder confirm"),
+    ):
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        [shown[txn]] = sent.json()["messages"]
+
+    assert {txn: message["body"] for txn, message in shown.items()} == {
+        "s1": "Approved the change to builder",
+        "s2": "Dropped the change to builder",
+        "s3": "Asked again for the change to builder",
+        "s4": "!agent-change builder confirm",
+    }
+    assert all(message["sender"]["kind"] == "human" for message in shown.values())
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    assert "3f9c2a" not in page.text
+    async with chats.factory() as session:
+        row = (
+            await session.execute(
+                select(Message).where(
+                    Message.transport_event_id == shown["s1"]["messageId"]
+                )
+            )
+        ).scalar_one()
+    # Still the command Switch checks, nonce and all.
+    assert (row.event_type, row.content["command"], row.content["args"]) == (
+        "com.switch.command",
+        CONFIRM_COMMAND,
+        "builder confirm 3f9c2a",
+    )
+
+
+async def test_only_the_owner_may_press_an_agent_change_notice(
+    chats: _Harness,
+) -> None:
+    """A press on the notice's buttons by anyone but the owner it names is
+    refused privately, as a press on a card naming its pressers is: nothing
+    is posted, so the nonce never shows in the room. The owner's press goes
+    through, and a nonce no notice here carries is left to the command."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    invited = await chats.invite(chats.alice, room_id, chats.bob)
+    assert invited.status_code == 200, invited.text
+    sent = await chats.send(chats.alice, room_id, "n1", "notice")
+    assert sent.status_code == 200, sent.text
+    notice_id = sent.json()["messages"][0]["messageId"]
+    async with chats.factory() as session:
+        row = (
+            await session.execute(
+                select(Message).where(Message.transport_event_id == notice_id)
+            )
+        ).scalar_one()
+        # As Switch posts it: the admin marker, and the request's owner.
+        row.sender_client_id = None
+        row.content = {
+            ADMIN_MARKER: {"type": "agent_change"},
+            AGENT_CHANGE_KEY: {
+                "agent": "builder",
+                "nonce": "3f9c2a",
+                "owner_id": chats.alice.id,
+                "owner": "alice",
+                "text": "helper wants to change builder\n\nOnly alice can approve",
+                "expires_at": 1_800_000_600,
+            },
+        }
+        await session.commit()
+
+    async def row_count() -> int:
+        async with chats.factory() as session:
+            return int(
+                await session.scalar(
+                    select(func.count()).where(Message.room_id == room_id)
+                )
+                or 0
+            )
+
+    before = await row_count()
+
+    for txn, action in (("b1", "confirm"), ("b2", "drop"), ("b3", "again")):
+        pressed = await chats.send(
+            chats.bob, room_id, txn, f"!agent-change builder {action} 3f9c2a"
+        )
+        assert pressed.status_code == 403, pressed.text
+        assert _code(pressed) == "CARD_PRESSER_NOT_ALLOWED"
+    assert pressed.json()["detail"]["message"] == "Only alice can ask again for this."
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    assert "3f9c2a" not in json.dumps(
+        [m for m in page.json()["messages"] if m["messageId"] != notice_id]
+    )
+    assert await row_count() == before
+    [shown] = [m for m in page.json()["messages"] if m["messageId"] == notice_id]
+    assert shown["agentChange"]["ownerId"] == chats.alice.id
+
+    owner = await chats.send(
+        chats.alice, room_id, "a1", "!agent-change builder confirm 3f9c2a"
+    )
+    assert owner.status_code == 200, owner.text
+    assert owner.json()["messages"][0]["body"] == "Approved the change to builder"
+    stale = await chats.send(
+        chats.bob, room_id, "b4", "!agent-change builder confirm other"
+    )
+    assert stale.status_code == 200, stale.text
 
 
 async def test_a_message_that_only_starts_with_a_bang_stays_a_message(

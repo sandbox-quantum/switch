@@ -36,6 +36,10 @@ UI_ACTION_PREFIX = "switch.ui:"
 UI_POSITION_PREFIX = f"{UI_ACTION_PREFIX}#"
 # The room message a press becomes carries what was pressed under this key.
 UI_PRESS_KEY = "com.switch.ui_press"
+# A card whose buttons name who may press them carries, under this key, the
+# Switch user ids those names resolved to when it was posted, by button id
+# (`button_pressers`). Switch writes it; a press is checked against it.
+UI_PRESSERS_KEY = "com.switch.ui_pressers"
 
 MAX_BLOCKS = 50
 # A card is settled with a line naming who answered it; the name is cut to this
@@ -52,6 +56,10 @@ ACTIONS_PER_BLOCK = 25
 BUTTON_LABEL_MAX = 75
 # Slack allows 2000; the rest is kept for the routing Switch adds to the value.
 BUTTON_VALUE_MAX = 1500
+# Who may press an Actions' or a Button's buttons: at most this many names,
+# each at most this long.
+PRESSERS_MAX = 20
+PRESSER_NAME_MAX = 100
 ACTION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
 URL_MAX = 3000
 IMAGE_ALT_MAX = 2000
@@ -88,6 +96,10 @@ HttpsUrl = Annotated[str, Field(max_length=URL_MAX), AfterValidator(_https)]
 FiniteNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 ChartLabel = Annotated[str, Field(min_length=1, max_length=CHART_LABEL_MAX)]
 AxisLabel = Annotated[str, Field(min_length=1, max_length=CHART_AXIS_LABEL_MAX)]
+Pressers = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=PRESSER_NAME_MAX)]],
+    Field(min_length=1, max_length=PRESSERS_MAX),
+]
 
 
 class _Props(BaseModel):
@@ -169,7 +181,9 @@ class ImageProps(_Props):
 
 
 class ActionsProps(_Props):
-    pass
+    # The room members who may press its Buttons, by name; None: anyone who
+    # may address the agent. A Button's own list replaces it.
+    pressers: Pressers | None = None
 
 
 class ButtonProps(_Props):
@@ -177,6 +191,8 @@ class ButtonProps(_Props):
     label: Annotated[str, Field(min_length=1, max_length=BUTTON_LABEL_MAX)]
     style: Literal["primary", "danger", "default"] | None = None
     value: Annotated[str, Field(max_length=BUTTON_VALUE_MAX)] | None = None
+    # The room members who may press it, by name, in place of its Actions'.
+    pressers: Pressers | None = None
 
 
 class LinkButtonProps(_Props):
@@ -579,6 +595,49 @@ def card_buttons(spec: UISpec) -> list[ButtonProps]:
         return own + [b for child in element.children for b in walk(child)]
 
     return walk(spec.root)
+
+
+def button_pressers(spec: UISpec) -> dict[str, list[str]]:
+    """The names of who may press each Button that names any, by button id:
+    the Button's own `pressers`, or else its Actions'. A Button in neither
+    list is left out: anyone who may address the agent may press it."""
+    out: dict[str, list[str]] = {}
+
+    def walk(key: str, inherited: list[str] | None) -> None:
+        element = spec.elements[key]
+        p = element.props
+        if isinstance(p, ActionsProps):
+            inherited = p.pressers
+        elif isinstance(p, ButtonProps):
+            names = p.pressers if p.pressers is not None else inherited
+            if names is not None:
+                out[p.id] = list(names)
+        for child in element.children:
+            walk(child, inherited)
+
+    walk(spec.root, None)
+    return out
+
+
+def allowed_pressers(
+    spec: UISpec, content: dict[str, object], button: ButtonProps
+) -> set[str] | None:
+    """The Switch user ids that may press `button` on the card posted as
+    `content`, or None when its card names nobody for it. A button that names
+    pressers but whose resolved ids are missing or malformed allows nobody,
+    so a card that cannot be checked is not answered."""
+    if button.id not in button_pressers(spec):
+        return None
+    resolved = content.get(UI_PRESSERS_KEY)
+    ids = resolved.get(button.id) if isinstance(resolved, dict) else None
+    if not isinstance(ids, list):
+        return set()
+    return {i for i in ids if isinstance(i, str)}
+
+
+def presser_names(spec: UISpec, button: ButtonProps) -> list[str]:
+    """The names a refused presser is told may answer `button`."""
+    return button_pressers(spec).get(button.id, [])
 
 
 def card_link_buttons(spec: UISpec) -> list[LinkButtonProps]:

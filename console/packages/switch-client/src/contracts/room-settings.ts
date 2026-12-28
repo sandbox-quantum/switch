@@ -29,6 +29,13 @@ export function roomAccessOf(read: RoomVisibility): RoomAccess {
   return read === 'private' ? 'private' : 'public';
 }
 
+/**
+ * What people who don't manage a room see of its agents' work (the room's
+ * `agent_activity`): `all`, every step; `status`, only that an agent is
+ * working, with no tool names, tool text or activity buttons.
+ */
+export type RoomAgentActivity = 'all' | 'status';
+
 /** What deleting a room does to its platform channel when asked to retire it (the gateway's `ChannelRetirement`). */
 export type ChannelRetirement = 'archived' | 'deleted' | 'left' | 'kept';
 
@@ -161,6 +168,8 @@ export type RoomSettingsRoom = {
   roles: RoomRole[];
   /** Undefined from a server that predates one routing mode per room. */
   routing?: RoomRouting;
+  /** Undefined from a server that predates the setting. */
+  agentActivity?: RoomAgentActivity;
 };
 
 /** A room as the gateway answers for it, with what the signed-in person may do there. */
@@ -172,6 +181,7 @@ export type RoomChanges = {
   description?: string;
   instructions?: string;
   readVisibility?: RoomVisibility;
+  agentActivity?: RoomAgentActivity;
 };
 
 /** A message Switch posts to some of a room's agents on a timer (the gateway's `RoomScheduleDetail`). */

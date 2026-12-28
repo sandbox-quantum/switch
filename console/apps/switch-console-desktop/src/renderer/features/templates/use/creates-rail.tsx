@@ -1,5 +1,10 @@
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { Switch } from '@switch-console/chat-ui/primitives/switch';
+import {
+  hasPlaceholder,
+  interpolate,
+  type Values,
+} from '@switch-console/switch-client/model/template-params';
 import { Check, ChevronRight, DoorOpen, Loader2, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import type { ParsedAgentEntry } from '@main/core/agent-templates/template-document';
@@ -10,7 +15,6 @@ import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
 import { cn } from '@renderer/utils/utils';
 import type { AgentReach } from './agent-permissions';
 import type { ConnectionState } from './managed-run';
-import { hasPlaceholder, interpolate, type Values } from './use-template-model';
 
 export type SlotStatus = 'idle' | 'creating' | 'created' | 'failed';
 

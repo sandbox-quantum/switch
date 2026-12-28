@@ -148,6 +148,18 @@ describe('ChatTimelineView mentions', () => {
   it('shows the agent when the message names no person', () => {
     expect(render([], ['a3'])).toContain('data-mention="agent"');
   });
+
+  it('draws a person so they stand out from the message bubble they sit in', () => {
+    const html = render(['u2'], []);
+    const fill = (classes: string) => classes.split(' ').filter((c) => c.startsWith('bg-'));
+    const badge = /<mark data-mention="person" class="([^"]*)"/.exec(html)?.[1] ?? '';
+    const bubble =
+      /class="([^"]*rounded-2xl[^"]*)"><mark data-mention="person"/.exec(html)?.[1] ?? '';
+
+    expect(fill(bubble)).toEqual(['bg-background-1']);
+    expect(fill(badge)).toEqual(['bg-background']);
+    expect(badge.split(' ')).toEqual(expect.arrayContaining(['ring-1', 'ring-border']));
+  });
 });
 
 describe('ChatTimelineView mentions of people no longer in the chat', () => {
@@ -217,6 +229,98 @@ describe('ChatTimelineView mentions from the server’s spans', () => {
       'agent',
       'person',
     ]);
+  });
+});
+
+describe('ChatTimelineView owner-approval notices', () => {
+  const ada = { userId: 'u-ada', name: 'Ada Lovelace' };
+  const system = {
+    clientId: 'admin',
+    name: '',
+    kind: 'system' as const,
+    agentId: null,
+    userId: null,
+  };
+  const render = (built: ChatMessage) => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply(built);
+    return renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [ada, { userId: 'u-ben', name: 'Ben' }],
+          activities: [],
+          onReply: () => {},
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+  };
+  const waiting = (namedUserIds: string[]): ChatMessage => ({
+    ...message(1, '', ''),
+    sender: system,
+    source: 'switch',
+    body: '🛠️ **builder** wants to change its own settings everywhere\n\n@Ada Lovelace can reply',
+    namedUserIds,
+    agentChange: {
+      agentName: 'builder',
+      nonce: 'n-1',
+      text: [
+        '🛠️ **builder** wants to change its own settings everywhere',
+        '',
+        '- instructions: 1 line added, 0 removed',
+        '- added `ask @Ada Lovelace first`',
+        '',
+        'Only @Ada Lovelace can approve',
+      ].join('\n'),
+      ownerName: 'Ada Lovelace',
+      ownerId: ada.userId,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    },
+  });
+  const badges = (html: string) =>
+    [...html.matchAll(/<mark data-mention="(\w+)"[^>]*>([^<]*)<\/mark>/g)].map((m) => [m[1], m[2]]);
+
+  it('badges the owner the notice names, in its Markdown', () => {
+    const html = render(waiting([ada.userId]));
+
+    expect(badges(html)).toEqual([['person', '@Ada Lovelace']]);
+    expect(html).toContain('<strong');
+  });
+
+  it('draws the badge so it stands out from the notice it sits in', () => {
+    const html = render(waiting([ada.userId]));
+    const fill = (classes: string) => classes.split(' ').filter((c) => c.startsWith('bg-'));
+    const notice = /data-testid="structured-system-notice" class="([^"]*)"/.exec(html)?.[1] ?? '';
+    const badge = /<mark data-mention="person" class="([^"]*)"/.exec(html)?.[1] ?? '';
+
+    expect(fill(notice)).toEqual(['bg-background-1']);
+    expect(fill(badge)).toEqual(['bg-background']);
+    // A border too, so it also shows on a one-line notice, which sits on the chat's own fill.
+    expect(badge.split(' ')).toEqual(expect.arrayContaining(['ring-1', 'ring-border']));
+  });
+
+  it('leaves a name an agent quoted in code as written', () => {
+    expect(render(waiting([ada.userId]))).toMatch(/<code[^>]*>ask @Ada Lovelace first<\/code>/);
+  });
+
+  it('badges nobody on a notice that names nobody, as from an older server', () => {
+    expect(badges(render(waiting([])))).toEqual([]);
+  });
+
+  it('badges the owner on a one-line notice too', () => {
+    const html = render({
+      ...message(1, '', ''),
+      sender: system,
+      source: 'switch',
+      body: '🗑️ **helper** asks to delete **builder**. @Ada Lovelace, its owner, can confirm.',
+      namedUserIds: [ada.userId],
+    });
+
+    expect(badges(html)).toEqual([['person', '@Ada Lovelace']]);
   });
 });
 

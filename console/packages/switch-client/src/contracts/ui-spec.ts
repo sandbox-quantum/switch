@@ -81,13 +81,25 @@ const imageElement = z.object({
   children,
 });
 
-const actionsElement = z.object({ type: z.literal('Actions'), props: z.object({}), children });
+/**
+ * The room members who may press an Actions' Buttons, or one Button, by name;
+ * a Button's own list replaces its Actions'. Switch checks every press against
+ * them, so a client has nothing to enforce.
+ */
+const pressers = z.array(z.string()).optional();
+
+const actionsElement = z.object({
+  type: z.literal('Actions'),
+  props: z.object({ pressers }),
+  children,
+});
 
 export const uiButtonSchema = z.object({
   id: z.string(),
   label: z.string(),
   style: z.enum(['primary', 'danger', 'default']).optional(),
   value: z.string().optional(),
+  pressers,
 });
 export type UIButton = z.infer<typeof uiButtonSchema>;
 

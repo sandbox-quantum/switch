@@ -84,3 +84,37 @@ describe('ToolRow cross-room room name lookup', () => {
     expect(screen.getByText('Switch: posted in town-square')).toBeTruthy();
   });
 });
+
+describe('ToolRow in a room that shows only status', () => {
+  afterEach(cleanup);
+
+  it('reads Working…, whatever the host knows of the call, and names no other room', () => {
+    const host = stubChatHost({
+      chats: { chat: () => undefined } as never,
+      roomName: () => 'deal-desk',
+    });
+    const item = { ...crossRoomItem('room-internal'), title: 'Working…', blanked: true };
+    const { container } = render(
+      <ChatHostProvider host={host}>
+        <ToolRow
+          item={item}
+          state="done"
+          detail={{
+            itemId: 'item-1',
+            toolName: 'mcp__salesforce__sf',
+            type: 'mcp_tool_call',
+            input: { query: 'open deals' },
+            output: '3 open opportunities',
+            exitCode: null,
+            truncated: false,
+          }}
+          serverId="srv-1"
+        />
+      </ChatHostProvider>
+    );
+    expect(screen.getByText('Working…')).toBeTruthy();
+    expect(container.textContent).not.toContain('salesforce');
+    expect(container.textContent).not.toContain('deal-desk');
+    expect(container.querySelector('button')).toBeNull();
+  });
+});

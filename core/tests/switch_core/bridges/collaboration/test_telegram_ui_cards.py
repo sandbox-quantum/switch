@@ -290,4 +290,4 @@ async def test_a_card_at_the_length_limit_still_fits_once_answered() -> None:
 
     [edit] = _bot(adapter).edits
     assert len(edit["text"]) <= MAX_MESSAGE
-    assert edit["text"].endswith(" chose " + "G&amp;" * 37)
+    assert edit["text"].endswith(" pressed " + "G&amp;" * 37)

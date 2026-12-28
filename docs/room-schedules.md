@@ -27,13 +27,16 @@ interval with that in mind.
 ## Who it speaks for
 
 A schedule's message is posted on behalf of its author: whoever last set what
-it says, to which agents, or when. Each agent answers it as it would answer that
+it says or to which agents. Each agent answers it as it would answer that
 person, under its own addressing policy, the same way a template's kickoff
 works. An agent that only answers its owner will not act on a schedule someone
 else wrote.
 
-Editing a schedule makes you its author, so nobody can make a schedule speak
-for someone else. Deleting an account deletes the schedules it is the author
+Changing what a schedule says, or which agents it addresses, makes you its
+author, so nobody can make a schedule speak for someone else. Moving only when
+it runs (its time, rule or timezone) keeps its author, so moving an agent's
+schedule still posts it as that agent. Each run checks again that its author
+may still manage the room. Deleting an account deletes the schedules it is the author
 of.
 
 ## Who can change them
@@ -62,7 +65,8 @@ differences:
 - The agent has to be in the room, and its owner has to be allowed to manage
   it. An agent nobody owns cannot set up schedules.
 - An agent can change only the schedules it set up itself. A person who
-  manages the room can change any schedule; editing an agent's makes it theirs.
+  manages the room can change any schedule; changing what an agent's says or
+  to whom makes it theirs, while moving its time leaves it the agent's.
 - If the agent leaves the room, its schedules there are paused and the room is
   told. Deleting the agent deletes them.
 
@@ -95,7 +99,7 @@ All under `/gateway`, with a signed-in session.
 | --- | --- | --- |
 | `GET /rooms/{room_id}/schedules` | read the room | The room's schedules, oldest first |
 | `POST /rooms/{room_id}/schedules` | manage the room | Add one. Body: `agent_ids`, `text`, and either `cron` or `run_at` (with its offset), plus `timezone` |
-| `PUT /rooms/{room_id}/schedules/{schedule_id}` | manage the room | Replace what it says, to whom and when; you become its author |
+| `PUT /rooms/{room_id}/schedules/{schedule_id}` | manage the room | Replace what it says, to whom and when; you become its author if what it says or to whom changes |
 | `PUT /rooms/{room_id}/schedules/{schedule_id}/paused` | manage the room | `{"paused": true}` or `false` |
 | `DELETE /rooms/{room_id}/schedules/{schedule_id}` | manage the room | Delete it |
 

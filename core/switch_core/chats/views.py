@@ -26,6 +26,7 @@ from switch_core.clients.admin_messages import (
     APPROVER_MENTION_KEY,
     SECRET_REQUEST_KEY,
     SECRET_REQUEST_STATE_KEY,
+    named_as_a_word,
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
@@ -168,14 +169,16 @@ class ChatKickoff(CamelModel):
 class ChatAgentChange(CamelModel):
     """On Switch's notice asking an owner to confirm a change an agent asked
     for: what its buttons send, `!agent-change <agent_name> confirm|drop|again
-    <nonce>`, the notice as drawn with buttons (`text`), who may answer it,
-    and when it expires (epoch seconds)."""
+    <nonce>`, the notice as drawn with buttons (`text`), who may answer it
+    (`owner_name`, and their Switch user id), and when it expires (epoch
+    seconds)."""
 
     agent_name: str
     nonce: str
     text: str
     owner_name: str
     expires_at: int
+    owner_id: str | None = None
 
 
 class ChatAgentChangeSettled(CamelModel):
@@ -452,6 +455,74 @@ _COMMAND_LINES = {
 }
 
 
+# The command an agent-change notice's buttons send, `!agent-change <agent>
+# <action> <nonce>` (`agent_change_requests.CONFIRM_COMMAND`, which imports this
+# module), and how a press of each reads: the nonce is the notice's own, for
+# Switch to check, not for a person to read. Typed without one, it reads as typed.
+_AGENT_CHANGE_COMMAND = "agent-change"
+_AGENT_CHANGE_PRESSES = {
+    "confirm": "Approved the change to {agent}",
+    "drop": "Dropped the change to {agent}",
+    "again": "Asked again for the change to {agent}",
+}
+
+
+def _agent_change_press(message: Message) -> str | None:
+    """How a person's press of a button under an agent-change notice reads, or
+    None for any other row. It stays theirs, as the command they typed would."""
+    content = message.content or {}
+    args = content.get("args")
+    parts = args.split() if isinstance(args, str) else []
+    if (
+        message.event_type != COMMAND_EVENT_TYPE
+        or content.get("command") != _AGENT_CHANGE_COMMAND
+        or len(parts) != 3
+    ):
+        return None
+    line = _AGENT_CHANGE_PRESSES.get(parts[1].lower())
+    return None if line is None else line.format(agent=parts[0].lstrip("@"))
+
+
+# What a press asks to do, for the refusal a press by anyone but the owner gets.
+_AGENT_CHANGE_REFUSED = {
+    "confirm": "approve",
+    "drop": "drop",
+    "again": "ask again for",
+}
+
+
+async def agent_change_press_refusal(
+    session: AsyncSession, room_id: str, user_id: str, command: str, args: str
+) -> str | None:
+    """Why `user_id` may not press a button on an agent-change notice in the
+    room, which is a typed `!agent-change <agent> <action> <nonce>`: only the
+    owner the notice names may, as only the people a card names may press
+    it. None for anything else, the owner's press, or a nonce no notice here
+    carries, which the command itself answers."""
+    parts = args.split()
+    if command != _AGENT_CHANGE_COMMAND or len(parts) != 3:
+        return None
+    what = _AGENT_CHANGE_REFUSED.get(parts[1].lower())
+    if what is None:
+        return None
+    notice = await session.scalar(
+        select(Message.content)
+        .where(
+            Message.room_id == room_id,
+            Message.content[AGENT_CHANGE_KEY]["nonce"].astext == parts[2],
+            Message.content.has_key(ADMIN_MARKER),
+        )
+        .order_by(Message.seq.desc())
+        .limit(1)
+    )
+    change = (notice or {}).get(AGENT_CHANGE_KEY)
+    if not isinstance(change, dict) or change.get("owner_id") in (None, user_id):
+        return None
+    owner = change.get("owner")
+    named = owner if isinstance(owner, str) and owner else "the agent's owner"
+    return f"Only {named} can {what} this."
+
+
 def _command_text(message: Message) -> str:
     if message.event_type != COMMAND_EVENT_TYPE:
         return ""
@@ -564,9 +635,21 @@ async def chat_messages(
         body = message.body or _command_text(message)
         if kind == "system":
             body = _approver_named(body, message)
+        elif kind == "human":
+            body = _agent_change_press(message) or body
         kickoff = kickoffs.get(message.id) if kind == "system" else None
         if kickoff is not None and kickoff.agent_note is not None:
             body = body.split(TRACE_OPENING, 1)[0].rstrip()
+        mentions = _mentions(message)
+        if kind == "system" and kickoff is None:
+            byline = _byline(body, message)
+            if byline:
+                body = f"{byline}{body}"
+                shift = _utf16_length(byline)
+                mentions = [
+                    span.model_copy(update={"offset": span.offset + shift})
+                    for span in mentions
+                ]
         out.append(
             ChatMessage(
                 message_id=message.transport_event_id,
@@ -602,7 +685,7 @@ async def chat_messages(
                     addressable_text(message.body or "", message.content),
                 ),
                 named_user_ids=_named_user_ids(message),
-                mentions=_mentions(message),
+                mentions=mentions,
                 thread_reply_count=thread[0] if thread is not None else 0,
                 thread_last_reply_seq=thread[1] if thread is not None else None,
                 kickoff=kickoff,
@@ -716,12 +799,14 @@ def _agent_change(message: Message) -> ChatAgentChange | None:
         or not isinstance(expires_at, int)
     ):
         return None
+    owner_id = change.get("owner_id")
     return ChatAgentChange(
         agent_name=agent_name,
         nonce=nonce,
         text=_approver_named(text, message),
         owner_name=owner,
         expires_at=expires_at,
+        owner_id=owner_id if isinstance(owner_id, str) else None,
     )
 
 
@@ -736,6 +821,27 @@ def _approver_named(text: str, message: Message) -> str:
     if not isinstance(handle, str) or not handle or not isinstance(name, str):
         return text
     return mention_regex(handle).sub(lambda _match: name, text)
+
+
+def _byline(text: str, message: Message) -> str:
+    """What heads a platform message sent for someone (a room schedule's post,
+    say), so the chat shows whom it speaks for as the bridges do: "On behalf
+    of" the agent or person, by their Switch name. Nothing for a message for
+    no one, a thread reply (its root said it), or a text that names them
+    already (a template kickoff's headline)."""
+    person = platform_on_behalf_of(message.content or {})
+    if (
+        person is None
+        or message.thread_root_event_id is not None
+        or named_as_a_word(person.label, text) is not None
+    ):
+        return ""
+    return f"On behalf of {person.label}:\n\n"
+
+
+def _utf16_length(text: str) -> int:
+    """How long `text` is as JavaScript counts, the unit `ChatMention` uses."""
+    return len(text.encode("utf-16-le")) // 2
 
 
 def _agent_change_settled(message: Message) -> ChatAgentChangeSettled | None:

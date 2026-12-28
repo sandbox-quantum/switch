@@ -139,8 +139,9 @@ class ActivityReport(BaseModel):
     # On a tool call: the name of the tool the agent called ("Bash",
     # "mcp__switch__post_message"). Hosts that predate it do not send it.
     tool: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
-    # On a Switch posting tool call: the target room_id the agent passed.
-    # Hosts that predate it do not send it.
+    # On a Switch tool call: the room_id the agent passed (hosts before the
+    # agent_activity work sent it for posting calls only). Hosts that predate
+    # it do not send it.
     target_room_id: _Id | None = None
     # On the turn's own row: tokens written so far. Hosts that predate it do
     # not send it.

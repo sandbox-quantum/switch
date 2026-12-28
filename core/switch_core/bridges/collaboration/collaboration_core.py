@@ -110,6 +110,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
+from switch_core.card_pressers import only_they_can_answer
 from switch_core.chat_account_links import (
     ACCOUNT_COMMANDS,
     CODE_REFUSED,
@@ -135,6 +136,7 @@ from switch_core.clients.admin_messages import (
     SENDER_IS_APP_MARKER,
     AdminMessageType,
     OnBehalfOf,
+    named_as_a_word,
     platform_on_behalf_of,
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
@@ -268,9 +270,11 @@ from switch_core.ui_spec import (
     ButtonProps,
     UISpec,
     UISpecError,
+    allowed_pressers,
     answerer_name,
     parse_ui_spec,
     pressed_button,
+    presser_names,
 )
 
 if TYPE_CHECKING:
@@ -477,13 +481,6 @@ BUDDY_CHAT_REFUSAL = (
 def _is_thread_reply(content: Mapping[str, object]) -> bool:
     relates = content.get("m.relates_to")
     return isinstance(relates, dict) and relates.get("rel_type") == "m.thread"
-
-
-def _named_as_a_word(label: str, body: str) -> re.Match[str] | None:
-    """Where `body` first names someone called `label` on its own: not as
-    part of a longer word, a handle or an address (an agent called "MaxBot"
-    beside a person called "Max")."""
-    return re.search(rf"(?<![\w@.]){re.escape(label)}(?![\w])", body)
 
 
 def _said_by_switch(content: Mapping[str, object]) -> bool:
@@ -5787,7 +5784,10 @@ class CollaborationCore:
         presser's message to the agent, in the card's thread, through the path
         a typed message takes, so it gets the same identity and Switch Trust
         checks, once the presser is shown to be someone who may address the
-        author (the check a stop press takes). It addresses the card's author and no one else: what the
+        author (the check a stop press takes), and, where the card names who
+        may press the button, to be one of them through a linked Switch
+        account (`card_pressers`); anyone else is told privately and nothing
+        is recorded. It addresses the card's author and no one else: what the
         button says is made inert, and goes structured under `UI_PRESS_KEY`
         unless Switch Trust changed or flagged it.
         A card takes one answer, recorded on the bridge's mapping of the
@@ -5901,6 +5901,22 @@ class CollaborationCore:
                 "answer was not sent."
             )
             return
+        allowed = allowed_pressers(spec, card.content, button)
+        if allowed is not None:
+            claimants = await self._member_claimants(interaction.sender_id)
+            if not allowed.intersection(claimants):
+                logger.warning(
+                    "Refused a card press on %s from %s: the card names who may "
+                    "press %s",
+                    card_event_id,
+                    interaction.sender_id,
+                    button.id,
+                )
+                await tell(
+                    only_they_can_answer(presser_names(spec, button))
+                    + ("" if claimants else f" {LINK_YOUR_ACCOUNT}")
+                )
+                return
         agent_name = _inert(author.display_name or author.name)
         try:
             await self._session_activity_service.authorize_room_control(
@@ -7371,7 +7387,7 @@ class CollaborationCore:
             person = platform_on_behalf_of(event_content)
             if person is not None and not _is_thread_reply(event_content):
                 named = await self._named_here(person)
-                said = _named_as_a_word(person.label, body)
+                said = named_as_a_word(person.label, body)
                 if said is not None:
                     # A body that names them already (a template kickoff's
                     # headline) names them as this bridge knows them.

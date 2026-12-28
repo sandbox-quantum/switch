@@ -50,6 +50,7 @@ from switch_core.bridges.resource.registry import validate_reference_value
 from switch_core.chats import require_room_kind
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
+from switch_core.clients.room_meta import room_greetings_on
 from switch_core.db.models import User, require_tenant_id
 from switch_core.decision.room import AutoRouteRefused, room_agent, set_room_routing
 from switch_core.decision.routing import RoutingMode
@@ -60,6 +61,7 @@ from switch_core.room_invites import (
 )
 from switch_core.room_policy import visible_from_outside
 from switch_core.room_service import ROOM_AGENTS_MAX, RoleSpec, RoomCreateConfig
+from switch_core.session_activity.visibility import AgentActivity
 from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.template_yaml import load_template_yaml
 
@@ -68,7 +70,7 @@ if TYPE_CHECKING:
 
     from switch_core.bridges.resource.service import ResourceService
     from switch_core.clients.client_lifecycle_service import ClientLifecycleService
-    from switch_core.db.models import Room
+    from switch_core.db.models import CollaborationBridge, Room
     from switch_core.db.stores.agent_store import AgentStore
     from switch_core.db.stores.collaboration_bridge_store import (
         CollaborationBridgeStore,
@@ -618,6 +620,9 @@ class RoomSpec(BaseModel):
     docs: list[DocSpec] = []
     # Agent name to the alias it can be addressed by in this room.
     aliases: dict[str, str] | None = None
+    # False: the agents post no greeting as they join (`AGENT_GREETINGS_KEY`),
+    # so the kickoff is the room's first message.
+    agent_greetings: bool = True
     # Used only for a room inside a group's ``rooms:`` list, where each room
     # has its own kickoff. A single-room document puts ``kickoff:`` at the
     # top level, next to ``room:``.
@@ -628,18 +633,37 @@ class RoomSpec(BaseModel):
     # Applied once the room's agents are in it. Without it a room of a kind
     # starts in Mentions only, and any other room follows its workspace.
     routing: RoutingSpec | None = None
+    # What people who don't manage the room see of its agents' work
+    # (`session_activity.visibility`): "all" (every step) or "status" (only
+    # that an agent is working). Set with the room, before any agent is in it.
+    agent_activity: AgentActivity | None = None
     # Placed once the room exists; only by a plug-in's action, from its store.
     items: list[ItemSpec] = Field(default=[], max_length=ROOM_ITEMS_MAX)
     # Members of the workspace, by user id, put in a Switch Console room as
     # its creator is.
     people: list[str] = Field(default=[], max_length=ROOM_USERS_MAX)
     # Each of `people` may address the room's agents that whoever runs the
-    # template owns, in this room ("this person, in this room").
-    let_people_in: bool = False
+    # template owns, in this room ("this person, in this room"): true for
+    # every one of them, or a list of those it opens, by name, the rest left
+    # as their own addressing says (a keeper that acts with its owner's
+    # rights only while nobody else may address it, say).
+    let_people_in: bool | list[str] = False
     # The room's first message, posted as the person who runs the template
     # once the room is set up; empty for none. When an agent runs it, it is
     # posted as a kickoff is, with the agent's authority.
     brief: str | None = None
+
+    @model_validator(mode="after")
+    def _people_let_in_to_its_own_agents(self) -> RoomSpec:
+        if isinstance(self.let_people_in, list):
+            strangers = [a for a in self.let_people_in if a not in self.agents]
+            if strangers:
+                raise ValueError(
+                    f"let_people_in names {', '.join(strangers)}, which "
+                    f"{'is' if len(strangers) == 1 else 'are'} not among the "
+                    "room's agents."
+                )
+        return self
 
 
 # ── Group document models ────────────────────────────────────────────────
@@ -858,6 +882,31 @@ def _refuse_console_users(spec: RoomSpec, creator: str) -> None:
         )
 
 
+def group_name_taken_message(name: str, parsed: ParsedTemplate) -> str:
+    """What a run is told when the group it would create has the name of one
+    that exists: the group, and the inputs whose values its name is made of,
+    by their labels, when the document still declares them. A run that
+    creates agents provisions a document with the values already written in
+    (`agent_templates.room_document`), so it is told less."""
+    inputs = [
+        repr(spec.label or param)
+        for param, spec in parsed.params.items()
+        if isinstance(value := parsed.values.get(param), str)
+        and value.strip()
+        and value.strip().casefold() in name.casefold()
+    ]
+    change = (
+        f"Change {' or '.join(inputs)} to make a new group"
+        if inputs
+        else "Give the group another name, through the inputs its name is made "
+        "of or in the template"
+    )
+    return (
+        f"A room group named {name!r} already exists, so nothing was created. "
+        f"{change}, or rename or delete the existing group first."
+    )
+
+
 class RoomYamlService:
     """Parse / provision / export rooms as YAML. Free of HTTP concerns so it
     is unit-testable and reusable for future MCP / CLI surfaces."""
@@ -879,6 +928,7 @@ class RoomYamlService:
         decisions: DecisionAvailability | None,
         client_lifecycle: ClientLifecycleService | None = None,
         telemetry: TelemetryService | None,
+        bridge_connected: Callable[[str], bool] | None,
     ) -> None:
         self._rooms = room_service
         self._room_items = room_items
@@ -894,6 +944,7 @@ class RoomYamlService:
         self._session_factory = session_factory
         self._client_lifecycle = client_lifecycle
         self._console_rooms = console_rooms
+        self._bridge_connected = bridge_connected
 
     # ── Parse ─────────────────────────────────────────────────────────────
 
@@ -1123,9 +1174,9 @@ class RoomYamlService:
                             f"param {param!r}: no agent named {value!r} here"
                         )
             if "bridge" in wanted:
-                bridges = {
-                    b.display_name: b for b in await self._bridge_store.get_all(session)
-                }
+                every = await self._bridge_store.get_all(session)
+                bridges = {b.display_name: b for b in every}
+                running = {b.id for b in self._running_bridges(every)}
                 for param, value in wanted["bridge"]:
                     if is_console_room(value):
                         try:
@@ -1138,7 +1189,7 @@ class RoomYamlService:
                         raise ValueError(
                             f"param {param!r}: no messaging app named {value!r} here"
                         )
-                    if bridge.status != "active":
+                    if bridge.status != "active" or bridge.id not in running:
                         raise ValueError(
                             f"param {param!r}: messaging app {value!r} is not running"
                         )
@@ -1240,11 +1291,7 @@ class RoomYamlService:
     ) -> list[str]:
         """What the server has of one entity type, the ``$first`` one first."""
         if param_type == "bridge":
-            active = [
-                b
-                for b in await self._bridge_store.get_all(session)
-                if b.status == "active"
-            ]
+            active = self._running_bridges(await self._bridge_store.get_all(session))
             names = sorted(
                 (b.display_name for b in active),
                 key=lambda n: (
@@ -1257,6 +1304,19 @@ class RoomYamlService:
         if param_type == "agent":
             return sorted(a.name for a in await self._agent_store.get_all(session))
         return sorted(await self._readable_room_names(session, reader))
+
+    def _running_bridges(
+        self, bridges: list[CollaborationBridge]
+    ) -> list[CollaborationBridge]:
+        """The bridges a run may put a room on: the active ones whose
+        connection is up in this process. When none of them is up here, they
+        run in another process, whose connections this one cannot see, and
+        every active one counts."""
+        active = [b for b in bridges if b.status == "active"]
+        if self._bridge_connected is None:
+            return active
+        connected = [b for b in active if self._bridge_connected(b.id)]
+        return connected or active
 
     async def _readable_room_names(
         self, session: AsyncSession, reader: RoomReader
@@ -1494,8 +1554,10 @@ class RoomYamlService:
             reference_ids=attached_ref_ids or None,
             package_ids=attached_package_ids or None,
             aliases=spec.aliases,
+            agent_greetings=spec.agent_greetings,
             room_kind=spec.kind,
             follow_ups_off=spec.kind is not None,
+            agent_activity=spec.agent_activity,
         )
         result = await self._rooms.create_room(config)
         room_id = result.room.id
@@ -1627,7 +1689,14 @@ class RoomYamlService:
                 created_by=user_id,
             )
         if spec.let_people_in and people:
-            await self._let_people_in(room, [p.id for p in people], owner_id=user_id)
+            await self._let_people_in(
+                room,
+                [p.id for p in people],
+                owner_id=user_id,
+                only=spec.let_people_in
+                if isinstance(spec.let_people_in, list)
+                else None,
+            )
 
     async def _set_routing(self, room: Room, routing: RoutingSpec) -> None:
         decisions = self._require_decisions()
@@ -1653,14 +1722,22 @@ class RoomYamlService:
             await session.commit()
 
     async def _let_people_in(
-        self, room: Room, user_ids: list[str], *, owner_id: str
+        self,
+        room: Room,
+        user_ids: list[str],
+        *,
+        owner_id: str,
+        only: list[str] | None,
     ) -> None:
         """Each person may address each of the room's agents `owner_id` owns,
-        in this room; another person's agent is left as its owner set it."""
+        in this room, or only those named in `only`; another person's agent,
+        and one `only` leaves out, is left as its own addressing says."""
         async with self._session_factory() as session:
             for agent_id in await self._room_store.get_agent_ids(session, room.id):
                 agent = await self._agent_store.get(session, agent_id)
                 if agent is None or agent.owner_id != owner_id:
+                    continue
+                if only is not None and agent.name not in only:
                     continue
                 before = parse_policy(agent.addressing_policy)
                 policy = before
@@ -1802,6 +1879,22 @@ class RoomYamlService:
                     "it is on no messaging app: none is set up here. Leave "
                     "users out, or make them depend on a bridge."
                 )
+
+    async def check_group_name(self, parsed: ParsedTemplate) -> None:
+        """A group the run would create must not take a name in use, checked
+        before anything is created: a run that creates agents first would
+        otherwise find out only once they exist. Raises ``ValueError`` naming
+        the group and the inputs its name is made of. Creating the group
+        refuses a taken name again (`RoomGroupStore.create`), for two runs
+        that race."""
+        if not isinstance(parsed.spec, GroupSpec):
+            return
+        name = parsed.spec.group.name
+        async with self._session_factory() as session:
+            taken = await self._room_groups.top_level_named(session, name)
+        if taken is None:
+            return
+        raise ValueError(group_name_taken_message(taken.name, parsed))
 
     async def check_invites(
         self, parsed: ParsedTemplate, *, user_id: str, agent_id: str | None
@@ -2223,6 +2316,8 @@ class RoomYamlService:
                 data["bridge"] = bridge_display_name
             data["channel_type"] = room.channel_type
             data["read_visibility"] = room.read_visibility
+            if not room_greetings_on(room.metadata_):
+                data["agent_greetings"] = False
 
             if agents:
                 agent_ids = await self._room_store.get_agent_ids(session, room.id)

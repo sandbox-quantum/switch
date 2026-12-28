@@ -806,6 +806,167 @@ it('turns a room message it was handed into a fenced prompt, once', async () => 
   }
 });
 
+/** The records of the session's room inbox, as written to disk. */
+async function roomInbox(root: string): Promise<{ type: string; messageId?: string }[]> {
+  return (await readFile(join(root, 'room-inbox.jsonl'), 'utf8').catch(() => ''))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** What the host asked its parent to post in a room. */
+function roomReplies(host: Harness) {
+  return host.parent.sent
+    .filter((message) => message.kind === 'ask' && message.ask?.type === 'room-reply')
+    .map(
+      (message) =>
+        message.ask as { type: string; roomId: string; threadId: string | null; body: string }
+    );
+}
+
+/** The status the host recorded for each command, as its parent reads it. */
+async function commandStatuses(host: Harness): Promise<Snapshot['commandStatuses']> {
+  const snapshot = await host.parent.ask({ type: 'snapshot' });
+  return (snapshot.value as Snapshot).commandStatuses;
+}
+
+/** The session's status, as its parent reads it. */
+async function sessionStatus(host: Harness): Promise<string> {
+  const snapshot = await host.parent.ask({ type: 'snapshot' });
+  return (snapshot.value as Snapshot).session.status;
+}
+
+it('keeps a room message that arrives while the session is starting, and runs it once it is ready', async () => {
+  const host = await start({ rooms: true });
+  try {
+    host.emit({ type: 'session.state.changed', status: 'starting' });
+    await poll(async () => expect(await sessionStatus(host)).toBe('starting'));
+    expect(
+      await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Kick off') })
+    ).toMatchObject({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Neither run, nor refused, nor acknowledged: held for when it can run.
+    expect(host.turns).toHaveLength(0);
+    expect((await roomInbox(host.root)).filter((record) => record.type === 'ack')).toEqual([]);
+    expect(await commandStatuses(host)).toEqual([]);
+
+    host.emit({ type: 'session.state.changed', status: 'ready' });
+    await until(() => expect(host.turns).toHaveLength(1));
+    expect(host.turns[0]!.text).toContain('Kick off');
+    await poll(async () =>
+      expect((await roomInbox(host.root)).filter((record) => record.type === 'ack')).toHaveLength(1)
+    );
+    // The same message handed over again, as a reconnect would, runs no second time.
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Kick off') });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(host.turns).toHaveLength(1);
+    expect((await commandStatuses(host)).some((entry) => entry.status === 'rejected')).toBe(false);
+    expect(roomReplies(host)).toEqual([]);
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
+it('keeps a room message the session turned away as not ready while it was being admitted, and runs it once', async () => {
+  const host = await start({ rooms: true });
+  // Ready when the message comes up, starting again by the time it is handed
+  // to the session: asking for the room's instructions is where it waits.
+  const send = host.parent.port.send;
+  let interposed = false;
+  host.parent.port.send = (message: unknown) => {
+    const asked = message as { kind: string; ask?: { type: string } };
+    if (!interposed && asked.kind === 'ask' && asked.ask?.type === 'room-instructions') {
+      interposed = true;
+      host.emit({ type: 'session.state.changed', status: 'starting' });
+      setTimeout(() => send(message), 300);
+      return true;
+    }
+    return send(message);
+  };
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Kick off') });
+    await poll(() => expect(interposed).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(host.turns).toHaveLength(0);
+    expect(await commandStatuses(host)).toEqual([]);
+    expect((await roomInbox(host.root)).filter((record) => record.type === 'ack')).toEqual([]);
+
+    host.emit({ type: 'session.state.changed', status: 'ready' });
+    await until(() => expect(host.turns).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(host.turns).toHaveLength(1);
+    expect((await commandStatuses(host)).map((entry) => entry.status)).not.toContain('rejected');
+    expect((await roomInbox(host.root)).filter((record) => record.type === 'ack')).toHaveLength(1);
+    expect(roomReplies(host)).toEqual([]);
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
+it('tells the message’s thread, once, when the session refuses a room message for good', async () => {
+  const host = await start({ rooms: true });
+  const message = roomMessage(1, 'x'.repeat(70 * 1024));
+  const tooLarge = {
+    ...message,
+    event: { ...message.event, payload: { ...message.event.payload, thread_id: 'thread-1' } },
+  };
+  try {
+    await host.parent.ask({ type: 'room', handoff: tooLarge });
+    await until(() => expect(roomReplies(host)).toHaveLength(1));
+    expect(roomReplies(host)[0]).toMatchObject({ roomId: 'room', threadId: 'thread-1' });
+    expect(roomReplies(host)[0]!.body).toContain("I couldn't take that message: PAYLOAD_TOO_LARGE");
+    await poll(async () =>
+      expect((await roomInbox(host.root)).filter((record) => record.type === 'ack')).toHaveLength(1)
+    );
+    await host.parent.ask({ type: 'room', handoff: tooLarge });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(roomReplies(host)).toHaveLength(1);
+    expect(host.turns).toHaveLength(0);
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
+it('never runs a room message twice when its host stopped after taking it and before acknowledging it', async () => {
+  const first = await start({ rooms: true });
+  await first.parent.ask({ type: 'room', handoff: roomMessage(1, 'Run once') });
+  await until(() => expect(first.turns).toHaveLength(1));
+  first.emit({
+    type: 'turn.completed',
+    turnId: first.turns[0]!.turnId,
+    outcome: 'completed',
+    usage: [],
+  });
+  await poll(async () =>
+    expect((await roomInbox(first.root)).filter((record) => record.type === 'ack')).toHaveLength(1)
+  );
+  expect(await first.stop()).toBeNull();
+  // Each host is its own process, whose exit frees its ownership for the next.
+  await rm(join(first.root, 'shared-owner.lock'));
+  // The acknowledgement never reached the disk: the stop came between the two.
+  const records = (await readFile(join(first.root, 'room-inbox.jsonl'), 'utf8'))
+    .split('\n')
+    .filter((line) => line && JSON.parse(line).type !== 'ack');
+  await writeFile(
+    join(first.root, 'room-inbox.jsonl'),
+    records.map((line) => `${line}\n`).join('')
+  );
+
+  const again = await start({ rooms: true, base: first.base });
+  try {
+    await poll(async () =>
+      expect((await roomInbox(again.root)).filter((record) => record.type === 'ack')).toHaveLength(
+        1
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(again.turns).toHaveLength(0);
+    expect(roomReplies(again)).toEqual([]);
+  } finally {
+    expect(await again.stop()).toBeNull();
+  }
+});
+
 it('starts a continued conversation as new here: its instructions are not news, and its first room message opens it', async () => {
   const host = await start({
     rooms: true,
