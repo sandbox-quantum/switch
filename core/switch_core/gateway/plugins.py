@@ -46,7 +46,7 @@ A plug-in whose screens Switch hosts is uploaded as a package, in versions
   those the caller manages.
 - `GET /plugins/{slug}/versions` for a manager: its versions, newest first,
   and which is live; also for a slug with no plug-in installed yet.
-- `POST /plugins/{slug}/versions/{n}/live` for an admin: installs the plug-in
+- `POST /plugins/{slug}/versions/{n}/live` for a manager: installs the plug-in
   from that version's manifest, or changes it to it, and serves that
   version. Answers as an install does, the secret shown where this made one.
 - `DELETE /plugins/{slug}/versions/{n}` for a manager: a version that is not
@@ -944,7 +944,7 @@ async def make_version_live(
 ) -> InstalledPlugin:
     """Serve this version: install the plug-in from its manifest, or change
     the installed one to it. Going back to an older version is this too."""
-    _require_admin(is_admin)
+    await _require_manager(session, packages, slug, user, is_admin)
     installed = await packages.make_live(session, slug, version, changed_by=user.id)
     return await _installed(session, installed, plugins, packages, user, is_admin)
 

@@ -104,7 +104,7 @@ describe("the Apps pages", () => {
     expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
   });
 
-  it("gives its maker the versions, and leaves making one live to an admin", async () => {
+  it("gives its maker the versions and lets them make one live", async () => {
     signedInAs("member");
     answer({
       "GET /plugins/drafts": [200, { drafts: [DRAFT] }],
@@ -115,7 +115,7 @@ describe("the Apps pages", () => {
 
     expect(await screen.findByRole("button", { name: "Upload a version" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Delete" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Make live" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Make live" }).length).toBeGreaterThan(0);
   });
 
   it("does not open an address that is not http or https", async () => {

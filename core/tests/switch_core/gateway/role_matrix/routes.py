@@ -1940,7 +1940,7 @@ ROUTES: dict[str, Case] = {
     "POST /gateway/plugins/{slug}/versions/{version}/live": post(
         f"{G}/plugins/no-such-plugin/versions/1/live",
         admins(ok=404),
-        why="Only an admin makes a version live; there is no such version here.",
+        why="An admin or its maker makes a version live; there is no such version here.",
     ),
     "DELETE /gateway/plugins/{slug}/versions/{version}": delete(
         f"{G}/plugins/no-such-plugin/versions/1",

@@ -424,7 +424,7 @@ async def test_someone_elses_plugin_is_not_a_members_to_work_on(world: World) ->
     assert [(ask.status_code, _code(ask)) for ask in asks] == [
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
-        (403, "NOT_AN_ADMIN"),
+        (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
@@ -434,10 +434,11 @@ async def test_someone_elses_plugin_is_not_a_members_to_work_on(world: World) ->
     assert await _counts(world.factory) == (1, 2, 2)
 
 
-async def test_a_member_starts_a_plugin_and_an_admin_makes_it_live(
+async def test_a_member_starts_a_plugin_and_makes_it_live(
     world: World,
 ) -> None:
     alice = world.as_user(world.alice)
+    bob = world.as_user(world.bob)
     uploaded = await _upload(world, package(), user=world.alice)
     assert uploaded.status_code == 201, uploaded.text
 
@@ -445,14 +446,15 @@ async def test_a_member_starts_a_plugin_and_an_admin_makes_it_live(
     assert [(d["slug"], d["madeBy"]["id"]) for d in mine] == [
         ("studio", world.alice.id)
     ]
-    bobs = await world.client.get("/plugins/drafts", headers=world.as_user(world.bob))
+    bobs = await world.client.get("/plugins/drafts", headers=bob)
     assert bobs.json() == {"drafts": []}
     versions = await world.client.get("/plugins/studio/versions", headers=alice)
     assert [v["version"] for v in versions.json()["versions"]] == [1]
 
-    refused = await world.client.post("/plugins/studio/versions/1/live", headers=alice)
-    assert (refused.status_code, _code(refused)) == (403, "NOT_AN_ADMIN")
-    assert (await _make_live(world, 1)).status_code == 200
+    refused_bob = await world.client.post("/plugins/studio/versions/1/live", headers=bob)
+    assert (refused_bob.status_code, _code(refused_bob)) == (403, "NOT_A_MANAGER")
+    made_live = await world.client.post("/plugins/studio/versions/1/live", headers=alice)
+    assert made_live.status_code == 200, made_live.text
 
     listed = (await world.client.get("/plugins", headers=alice)).json()["plugins"]
     studio = next(p for p in listed if p["slug"] == "studio")
