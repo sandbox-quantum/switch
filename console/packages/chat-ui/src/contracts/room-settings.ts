@@ -48,6 +48,8 @@ export type RoomSettingsHost = {
   updateRoom: (changes: RoomChanges) => Promise<RoomSettingsRoom>;
   /** Names the room after its linked channel. */
   syncRoomName: () => Promise<RoomSettingsRoom>;
+  /** Claims ownership of an ownerless room as a workspace admin. */
+  claimOwnership?: () => Promise<RoomSettingsRoom>;
   /** Replaces what an agent runs with in this room; empty settings clear them. */
   setAgentRoomSettings: (agentId: string, settings: RoomAgentSettings) => Promise<RoomSettingsRoom>;
   setGroup: (groupId: string | null) => Promise<RoomSettingsRoom>;

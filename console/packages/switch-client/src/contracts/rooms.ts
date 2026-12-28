@@ -63,6 +63,7 @@ export const roomSummarySchema = z.object({
   can_remove_members: z.boolean(),
   can_unlink: z.boolean(),
   can_transfer: z.boolean(),
+  can_claim_ownership: z.boolean().optional(),
 });
 export type RoomSummary = z.infer<typeof roomSummarySchema>;
 

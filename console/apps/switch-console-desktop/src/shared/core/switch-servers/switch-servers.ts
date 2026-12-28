@@ -534,6 +534,8 @@ export type RemoteRoomSummary = {
     /** Choosing the room's room admins: the room's owner or the platform operator. */
     canManageAdmins: boolean;
     canUnlink: boolean;
+    /** Claiming ownership while the room has no owner: a workspace admin. */
+    canClaimOwnership?: boolean;
   };
   /** The messaging app connection it is on, when the server says (the list does). Unlike
    * the display name, it tells two connections to the same platform apart. */
@@ -707,6 +709,7 @@ export type RetireOutcome = {
  * an empty string clears the field rather than leaving it. */
 /** Name a room after the channel it is linked to. */
 export type SyncRoomNameParams = { workspaceId: string; roomId: string };
+export type ClaimRoomOwnershipParams = { workspaceId: string; roomId: string };
 export type SetRoomAgentSettingsParams = {
   workspaceId: string;
   roomId: string;

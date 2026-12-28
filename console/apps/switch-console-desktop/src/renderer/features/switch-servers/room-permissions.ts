@@ -27,6 +27,7 @@ export type RoomPermissions = {
   canArchive: boolean;
   canManageAdmins: boolean;
   canUnlink: boolean;
+  canClaimOwnership?: boolean;
 };
 
 /**

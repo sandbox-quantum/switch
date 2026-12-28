@@ -22,6 +22,7 @@ from switch_core.accounts.transfer import (
     TransferRefused,
     agent_transfer_facts,
     agent_transfer_refusal,
+    claim_room_ownership,
     transfer_ownership,
 )
 from switch_core.authz import Principal
@@ -852,3 +853,134 @@ async def test_the_transfer_facts_of_many_agents_are_read_together(
             child.id: replace(_TIED_BY_NOTHING_ELSE, in_family=True),
             oauth.id: replace(_TIED_BY_NOTHING_ELSE, has_oauth_client=True),
         }
+
+
+def _ownerless_room(
+    *,
+    read_visibility: str = "public",
+    channel_type: str = "channel_public",
+    metadata: dict[str, object] | None = None,
+) -> Room:
+    return Room(
+        transport_room_id=f"!room-{uuid.uuid4().hex[:8]}:test",
+        name=f"room-{uuid.uuid4().hex[:6]}",
+        description="Auto-bridged test room",
+        channel_type=channel_type,
+        owner_id=None,
+        read_visibility=read_visibility,
+        write_visibility="private",
+        metadata_=metadata,
+    )
+
+
+class TestClaimRoomOwnership:
+    async def test_workspace_admin_claims_an_ownerless_open_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            _owner, _member, admin = await _people(session)
+            room = _ownerless_room()
+            session.add(room)
+            await session.commit()
+
+            done = await claim_room_ownership(
+                session,
+                tenant_id=TENANT_ZERO_ID,
+                room_id=room.id,
+                caller=Principal(admin.id, is_admin=True, is_operator=False),
+            )
+            await session.commit()
+
+            assert done.previous_owner_id is None
+            assert done.new_owner_id == admin.id
+            assert (
+                await session.scalar(select(Room.owner_id).where(Room.id == room.id))
+            ) == admin.id
+            event = await session.scalar(
+                select(AuditEvent).where(AuditEvent.target_id == room.id)
+            )
+            assert event is not None
+            assert event.action == "ownership.transferred"
+            assert event.actor_user_id == admin.id
+            assert event.details == {
+                "from": None,
+                "to": admin.id,
+                "reason": "claimed_ownerless_room",
+                "agent_key_reissued": False,
+            }
+
+    async def test_member_cannot_claim_an_ownerless_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            _owner, member, _admin = await _people(session)
+            room = _ownerless_room()
+            session.add(room)
+            await session.commit()
+
+            with pytest.raises(TransferRefused) as refused:
+                await claim_room_ownership(
+                    session,
+                    tenant_id=TENANT_ZERO_ID,
+                    room_id=room.id,
+                    caller=Principal(member.id, is_admin=False, is_operator=False),
+                )
+            assert refused.value.status == 403
+
+    async def test_workspace_admin_cannot_claim_a_room_that_already_has_an_owner(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            owner, _member, admin = await _people(session)
+            room = _ownerless_room()
+            room.owner_id = owner.id
+            session.add(room)
+            await session.commit()
+
+            with pytest.raises(TransferRefused) as refused:
+                await claim_room_ownership(
+                    session,
+                    tenant_id=TENANT_ZERO_ID,
+                    room_id=room.id,
+                    caller=Principal(admin.id, is_admin=True, is_operator=False),
+                )
+            assert refused.value.status == 409
+            assert "already has an owner" in str(refused.value)
+
+    async def test_workspace_admin_cannot_discover_or_claim_a_private_ownerless_room_they_cannot_see(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            _owner, _member, admin = await _people(session)
+            room = _ownerless_room(
+                read_visibility="private", channel_type="channel_private"
+            )
+            session.add(room)
+            await session.commit()
+
+            with pytest.raises(TransferRefused) as refused:
+                await claim_room_ownership(
+                    session,
+                    tenant_id=TENANT_ZERO_ID,
+                    room_id=room.id,
+                    caller=Principal(admin.id, is_admin=True, is_operator=False),
+                )
+            assert refused.value.status == 404
+
+    async def test_claiming_a_chat_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            _owner, _member, admin = await _people(session)
+            room = _ownerless_room(metadata={"chat_operation_id": "op-1"})
+            session.add(room)
+            await session.commit()
+
+            with pytest.raises(TransferRefused) as refused:
+                await claim_room_ownership(
+                    session,
+                    tenant_id=TENANT_ZERO_ID,
+                    room_id=room.id,
+                    caller=Principal(admin.id, is_admin=True, is_operator=False),
+                )
+            assert refused.value.status == 409

@@ -158,6 +158,7 @@ class RoomSummary(BaseModel):
     can_change_members: bool
     can_unlink: bool
     can_transfer: bool
+    can_claim_ownership: bool
 
 
 class RoomAutoRoute(BaseModel):

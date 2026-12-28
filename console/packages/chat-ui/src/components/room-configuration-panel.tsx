@@ -147,11 +147,14 @@ export function RoomConfiguration({
               This room is archived, so it is hidden from room lists. Everything in it is kept.
             </Notice>
           )}
-          {!permissions.canWrite && (
-            <Notice icon={<Lock className="size-3.5" />}>
-              Only {room.ownerName ?? 'the room’s owner'} or a room admin can change this room’s
-              settings.
-            </Notice>
+          {(!permissions.canWrite ||
+            (permissions.canClaimOwnership && Boolean(host.claimOwnership))) && (
+            <ReadOnlyNotice
+              key={`read-only-${room.id}`}
+              ownerName={room.ownerName}
+              canClaimOwnership={Boolean(permissions.canClaimOwnership)}
+              host={host}
+            />
           )}
           {/* Keyed on the room so the drafts below belong to the room on screen:
               switching rooms starts a fresh form rather than carrying half-typed
@@ -217,6 +220,72 @@ function Notice({ icon, children }: { icon: ReactNode; children: ReactNode }) {
       {icon}
       <span>{children}</span>
     </div>
+  );
+}
+
+function ReadOnlyNotice({
+  ownerName,
+  canClaimOwnership,
+  host,
+}: {
+  ownerName: string | null;
+  canClaimOwnership: boolean;
+  host: RoomSettingsHost;
+}) {
+  const [claiming, setClaiming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (canClaimOwnership && host.claimOwnership) {
+    const claim = host.claimOwnership;
+    async function handleClaim() {
+      setClaiming(true);
+      setError(null);
+      try {
+        await claim();
+      } catch (cause) {
+        setError(host.describe(cause, 'Could not claim room ownership.'));
+      } finally {
+        setClaiming(false);
+      }
+    }
+    return (
+      <div className="flex flex-col gap-2 rounded-md bg-background-secondary px-3 py-2.5 text-xs text-foreground-muted">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Lock className="size-3.5 shrink-0" />
+            <span>
+              This room has no owner. As a workspace admin, you can claim ownership to manage its
+              settings.
+            </span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            disabled={claiming}
+            onClick={() => void handleClaim()}
+          >
+            {claiming ? 'Claiming…' : 'Claim ownership'}
+          </Button>
+        </div>
+        {error && <p className="text-red-500">{error}</p>}
+      </div>
+    );
+  }
+
+  if (ownerName === null) {
+    return (
+      <Notice icon={<Lock className="size-3.5" />}>
+        This room has no owner. Ask a workspace admin to claim ownership so its settings can be
+        changed.
+      </Notice>
+    );
+  }
+
+  return (
+    <Notice icon={<Lock className="size-3.5" />}>
+      Only {ownerName} or a room admin can change this room’s settings.
+    </Notice>
   );
 }
 

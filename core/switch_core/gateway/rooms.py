@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -11,7 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import room_admins, room_policy
-from switch_core.accounts.transfer import kind_refusal
+from switch_core.accounts.transfer import (
+    TransferRefused,
+    claim_room_ownership,
+    kind_refusal,
+)
 from switch_core.agent_templates import plan_template
 from switch_core.authz import Principal, owns
 from switch_core.bridges.agent.operations.agent_management import management_port
@@ -454,9 +458,24 @@ async def _agent_settings_fields(
     }
 
 
+class _RoomFlags(TypedDict):
+    can_write: bool
+    can_manage: bool
+    can_archive: bool
+    can_manage_admins: bool
+    can_attach: bool
+    can_invite_agents: bool
+    can_add_people: bool
+    can_remove_members: bool
+    can_change_members: bool
+    can_unlink: bool
+    can_transfer: bool
+    can_claim_ownership: bool
+
+
 def _room_flags(
     principal: Principal, room: Room, *, in_room: bool, room_admin: bool
-) -> dict[str, bool]:
+) -> _RoomFlags:
     """The `RoomSummary` permission flags: the room policy's answers for
     `principal`, who is or is not in the room, and is or is not one of its
     room admins."""
@@ -477,6 +496,7 @@ def _room_flags(
         "can_change_members": may("remove_member"),
         "can_unlink": may("unlink"),
         "can_transfer": _can_transfer(principal, room),
+        "can_claim_ownership": _can_claim_ownership(principal, room),
     }
 
 
@@ -484,6 +504,17 @@ def _can_transfer(principal: Principal, room: Room) -> bool:
     """Whether `principal` may hand `room` to another member, as
     `POST /ownership/transfer` decides it."""
     return is_room_owner(principal, room) and kind_refusal(room) is None
+
+
+def _can_claim_ownership(principal: Principal, room: Room) -> bool:
+    """Whether `principal` may claim `room` while it has no owner, as
+    `POST /rooms/{id}/claim-ownership` decides it."""
+    return (
+        principal.is_admin
+        and principal.id is not None
+        and room.owner_id is None
+        and kind_refusal(room) is None
+    )
 
 
 def _auto_route_detail(state: AutoRouteState) -> RoomAutoRoute:
@@ -2116,6 +2147,53 @@ async def sync_room_name(
         room.id, f"{bridge.display_name}: {channel_name}", channel_name
     )
     await session.refresh(room)
+    return await _build_room_detail(
+        session,
+        room,
+        room_store,
+        bridge_store,
+        external_user_store,
+        protocol,
+        principal,
+        decisions,
+    )
+
+
+@router.post("/{room_id}/claim-ownership")
+async def claim_room_ownership_route(
+    room_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    external_user_store: Annotated[ExternalUserStore, Depends(get_external_user_store)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    decisions: Annotated[DecisionAvailability, Depends(get_decision_availability)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> RoomDetail:
+    """Claim ownership of an ownerless room that the caller can see.
+
+    Workspace admins (including organization admins and the operator) only;
+    never transfers a room that already has an owner.
+    """
+    tenant_id = require_tenant_id()
+    principal = caller_principal(user, is_admin)
+    try:
+        await claim_room_ownership(
+            session,
+            tenant_id=tenant_id,
+            room_id=room_id,
+            caller=principal,
+        )
+    except TransferRefused as refused:
+        await session.rollback()
+        raise HTTPException(status_code=refused.status, detail=str(refused)) from None
+    await session.commit()
+    room_service.room_changed(tenant_id, room_id)
+    room = await room_store.get(session, room_id)
+    if room is None:
+        raise HTTPException(status_code=404, detail="No such room in this workspace.")
     return await _build_room_detail(
         session,
         room,

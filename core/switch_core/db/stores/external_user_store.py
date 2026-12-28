@@ -27,12 +27,16 @@ from switch_core.account_links import (
     new_link_code,
     normalise_link_code,
 )
+from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Client,
     ClientRoom,
     ExternalUser,
     ExternalUserClaim,
     ExternalUserLinkRequest,
+    Room,
+    RoomAdmin,
+    User,
     require_tenant_id,
 )
 from switch_core.db.stores.user_store import UserStore
@@ -789,6 +793,89 @@ class ExternalUserStore:
         )
         await session.delete(request)
         await session.flush()
+        await self.assign_ownerless_rooms_for_external_user(
+            session,
+            tenant_id=request.tenant_id,
+            external_user_record_id=request.external_user_id,
+        )
+
+    async def assign_ownerless_rooms_for_external_user(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        external_user_record_id: str,
+    ) -> list[str]:
+        """Assign ownership of ownerless rooms bridged by this external account
+        when exactly one active workspace member has a verified claim on it."""
+        account = await session.get(ExternalUser, external_user_record_id)
+        if account is None or account.tenant_id != tenant_id:
+            return []
+        verified_claimants = list(
+            await session.scalars(
+                select(ExternalUserClaim.user_id).where(
+                    ExternalUserClaim.tenant_id == tenant_id,
+                    ExternalUserClaim.external_user_id == account.id,
+                    ExternalUserClaim.verified_at.is_not(None),
+                )
+            )
+        )
+        users = UserStore()
+        active_claimants: list[str] = []
+        for user_id in dict.fromkeys(verified_claimants):
+            if await users.effective_tenant_role(session, tenant_id, user_id) is None:
+                continue
+            user = await session.get(User, user_id)
+            if user is None or user.suspended_at is not None:
+                continue
+            active_claimants.append(user_id)
+        if len(active_claimants) != 1:
+            return []
+
+        sole_owner_id = active_claimants[0]
+        rooms = list(
+            await session.scalars(
+                select(Room)
+                .where(
+                    Room.tenant_id == tenant_id,
+                    Room.bridge_id == account.bridge_id,
+                    Room.created_by_external_user_id == account.external_user_id,
+                    Room.owner_id.is_(None),
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        assigned: list[str] = []
+        for room in rooms:
+            if "chat_operation_id" in (room.metadata_ or {}):
+                continue
+            room.owner_id = sole_owner_id
+            await session.execute(
+                delete(RoomAdmin).where(
+                    RoomAdmin.tenant_id == tenant_id,
+                    RoomAdmin.room_id == room.id,
+                    RoomAdmin.user_id == sole_owner_id,
+                )
+            )
+            await record_audit_event(
+                session,
+                tenant_id=tenant_id,
+                actor_user_id=sole_owner_id,
+                action=AuditAction.OWNERSHIP_TRANSFERRED,
+                target_type="room",
+                target_id=room.id,
+                details={
+                    "from": None,
+                    "to": sole_owner_id,
+                    "reason": "external_user_linked",
+                    "agent_key_reissued": False,
+                },
+            )
+            assigned.append(room.id)
+        if assigned:
+            await session.flush()
+        return assigned
 
     async def carry_claims(
         self,
@@ -831,6 +918,12 @@ class ExternalUserStore:
         )
         carried = list(result.scalars().all())
         await session.flush()
+        if carried:
+            await self.assign_ownerless_rooms_for_external_user(
+                session,
+                tenant_id=tenant_id,
+                external_user_record_id=to_external_user_id,
+            )
         return carried
 
     async def delete(self, session: AsyncSession, user_id: str) -> None:

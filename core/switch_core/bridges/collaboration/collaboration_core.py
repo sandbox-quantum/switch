@@ -5039,8 +5039,9 @@ class CollaborationCore:
             created_by_kind="system",
             # Whoever added Switch to the channel owns its room, when the
             # platform says who and they have linked their account; otherwise
-            # nobody does, and only the operator changes it.
+            # nobody does until they confirm their link or an admin claims it.
             owner_id=owner_id,
+            created_by_external_user_id=added_by_external_user_id,
             named_after_channel=(
                 channel_name if channel_type != "direct" and channel_name else None
             ),
