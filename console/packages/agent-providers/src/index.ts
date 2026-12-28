@@ -199,6 +199,26 @@ export {
 export { hostStartSources, type HostStartSource } from './host/session-start';
 export { machineCap, type MachineCap } from './host/session-room';
 export {
+  FLIGHT_RECORDER_CODE_LIMIT,
+  FLIGHT_RECORDER_DIFF_LIMIT,
+  FLIGHT_RECORDER_ENV,
+  FLIGHT_RECORDER_FILE,
+  FLIGHT_RECORDER_MAX_BYTES,
+  FLIGHT_RECORDER_OUTPUT_HEAD,
+  FLIGHT_RECORDER_OUTPUT_TAIL,
+  FLIGHT_RECORDER_SCHEMA_VERSION,
+  FlightRecorder,
+  parseSwitchReviewFindings,
+  resolveFlightRecorderOptions,
+  type CommandKind,
+  type DiffSource,
+  type FlightRecorderConfig,
+  type FlightRecorderEvent,
+  type FlightRecorderOptions,
+  type HumanInterventionKind,
+  type ReviewFindingDraft,
+} from './host/flight-recorder';
+export {
   type AgentEventStream,
   type AgentStreamDeps,
   type OpenAgentStream,
