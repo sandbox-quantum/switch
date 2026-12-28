@@ -451,9 +451,13 @@ async def test_a_member_starts_a_plugin_and_makes_it_live(
     versions = await world.client.get("/plugins/studio/versions", headers=alice)
     assert [v["version"] for v in versions.json()["versions"]] == [1]
 
-    refused_bob = await world.client.post("/plugins/studio/versions/1/live", headers=bob)
+    refused_bob = await world.client.post(
+        "/plugins/studio/versions/1/live", headers=bob
+    )
     assert (refused_bob.status_code, _code(refused_bob)) == (403, "NOT_A_MANAGER")
-    made_live = await world.client.post("/plugins/studio/versions/1/live", headers=alice)
+    made_live = await world.client.post(
+        "/plugins/studio/versions/1/live", headers=alice
+    )
     assert made_live.status_code == 200, made_live.text
 
     listed = (await world.client.get("/plugins", headers=alice)).json()["plugins"]
@@ -1219,7 +1223,9 @@ async def test_package_source_is_stored_in_object_store_and_exported_without_ser
     assert source_key.startswith(f"env/{TENANT}/packages/studio/")
 
     # Before live: non-manager cannot export draft v2, admin can
-    assert (await world.client.get("/plugins/studio/export", headers=alice)).status_code == 403
+    assert (
+        await world.client.get("/plugins/studio/export", headers=alice)
+    ).status_code == 403
     assert (
         await world.client.get("/plugins/studio/versions/2/export", headers=alice)
     ).status_code == 403
@@ -1279,7 +1285,9 @@ async def test_package_source_falls_back_to_plugin_blobs_without_object_store(
     assert up.status_code == 201, up.text
     assert up.json()["hasSource"] is True
 
-    exported = await world.client.get("/plugins/studio/versions/1/export", headers=admin)
+    exported = await world.client.get(
+        "/plugins/studio/versions/1/export", headers=admin
+    )
     assert exported.status_code == 200, exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
         assert archive.read("source/src/main.ts") == b"console.log(1)\n"

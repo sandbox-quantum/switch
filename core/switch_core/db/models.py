@@ -7623,6 +7623,7 @@ class PluginVersion(TenantScoped, Base):
     @property
     def has_source(self) -> bool:
         return self.source_object_key is not None or self.source_sha256 is not None
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
