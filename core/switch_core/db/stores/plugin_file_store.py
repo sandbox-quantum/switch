@@ -316,7 +316,9 @@ class PluginFileStore:
                 "AND NOT EXISTS (SELECT 1 FROM plugin_item_files f "
                 "WHERE f.tenant_id = b.tenant_id AND f.sha256 = b.sha256) "
                 "AND NOT EXISTS (SELECT 1 FROM plugin_uploads f "
-                "WHERE f.tenant_id = b.tenant_id AND f.sha256 = b.sha256)"
+                "WHERE f.tenant_id = b.tenant_id AND f.sha256 = b.sha256) "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_versions v "
+                "WHERE v.tenant_id = b.tenant_id AND v.source_sha256 = b.sha256)"
             ),
             tenant,
         )
@@ -425,24 +427,41 @@ class PluginVersionStore:
         return count or 0
 
     async def delete(self, session: AsyncSession, slug: str, version: int) -> bool:
-        """Delete the version's row; False where there was none."""
-        deleted = await session.scalar(
-            delete(PluginVersion)
-            .where(
-                PluginVersion.tenant_id == require_tenant_id(),
-                PluginVersion.slug == slug,
-                PluginVersion.version == version,
+        """Delete the version's row, queueing any source object for deletion;
+        False where there was none."""
+        row = (
+            await session.execute(
+                delete(PluginVersion)
+                .where(
+                    PluginVersion.tenant_id == require_tenant_id(),
+                    PluginVersion.slug == slug,
+                    PluginVersion.version == version,
+                )
+                .returning(PluginVersion.version, PluginVersion.source_object_key)
             )
-            .returning(PluginVersion.version)
-        )
-        return deleted is not None
+        ).one_or_none()
+        if row is None:
+            return False
+        _, object_key = row
+        if object_key is not None:
+            await session.execute(
+                text(
+                    "INSERT INTO plugin_object_deletions (tenant_id, object_key) "
+                    "VALUES (:tenant, :key) ON CONFLICT DO NOTHING"
+                ),
+                {"tenant": require_tenant_id(), "key": object_key},
+            )
+        return True
 
     async def delete_slug(self, session: AsyncSession, slug: str) -> None:
         await session.execute(
-            delete(PluginVersion).where(
-                PluginVersion.tenant_id == require_tenant_id(),
-                PluginVersion.slug == slug,
-            )
+            text(
+                "WITH gone AS ("
+                "DELETE FROM plugin_versions "
+                "WHERE tenant_id = :tenant AND slug = :slug "
+                "RETURNING source_object_key AS object_key) " + _QUEUE_GONE
+            ),
+            {"tenant": require_tenant_id(), "slug": slug},
         )
 
 

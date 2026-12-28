@@ -1026,6 +1026,13 @@
       ]
     },
     {
+      "route": "GET /gateway/plugins/{slug}/export",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
       "route": "GET /gateway/plugins/{slug}/manifest",
       "auth": "session",
       "flags": [
@@ -1034,6 +1041,13 @@
     },
     {
       "route": "GET /gateway/plugins/{slug}/versions",
+      "auth": "session",
+      "flags": [
+        "plugins"
+      ]
+    },
+    {
+      "route": "GET /gateway/plugins/{slug}/versions/{version}/export",
       "auth": "session",
       "flags": [
         "plugins"

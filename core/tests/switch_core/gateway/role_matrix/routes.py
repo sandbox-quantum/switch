@@ -1866,6 +1866,16 @@ ROUTES: dict[str, Case] = {
         admins(ok=404),
         why="A plug-in not installed shows its cover to an admin or its maker; there is no such plug-in here.",
     ),
+    "GET /gateway/plugins/{slug}/export": get(
+        f"{G}/plugins/no-such-plugin/export",
+        admins(ok=404),
+        why="A plug-in not installed exports its source only to an admin or its maker; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/versions/{version}/export": get(
+        f"{G}/plugins/no-such-plugin/versions/1/export",
+        admins(ok=404),
+        why="A non-live version exports its source only to an admin or its maker; there is no such plug-in here.",
+    ),
     "PATCH /gateway/plugins/{slug}": patch(
         f"{G}/plugins/no-such-plugin",
         admins(ok=404),
@@ -1930,7 +1940,7 @@ ROUTES: dict[str, Case] = {
     "POST /gateway/plugins/{slug}/versions/{version}/live": post(
         f"{G}/plugins/no-such-plugin/versions/1/live",
         admins(ok=404),
-        why="Only an admin makes a version live; there is no such version here.",
+        why="An admin or its maker makes a version live; there is no such version here.",
     ),
     "DELETE /gateway/plugins/{slug}/versions/{version}": delete(
         f"{G}/plugins/no-such-plugin/versions/1",

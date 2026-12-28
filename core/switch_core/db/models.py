@@ -7580,10 +7580,25 @@ class PluginVersion(TenantScoped, Base):
     __tablename__ = "plugin_versions"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "slug", "version"),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_sha256"],
+            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
+            name="fk_plugin_versions_source_blob",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_plugin_versions_source_blob", "tenant_id", "source_sha256"),
         CheckConstraint("version >= 1", name="ck_plugin_versions_version"),
         CheckConstraint(
             "published_by_kind IN ('user', 'agent')",
             name="ck_plugin_versions_published_by_kind",
+        ),
+        CheckConstraint(
+            "NOT (source_sha256 IS NOT NULL AND source_object_key IS NOT NULL)",
+            name="ck_plugin_versions_source_storage",
+        ),
+        CheckConstraint(
+            "source_bytes IS NULL OR source_bytes >= 0",
+            name="ck_plugin_versions_source_bytes",
         ),
     )
 
@@ -7595,9 +7610,20 @@ class PluginVersion(TenantScoped, Base):
     manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     files: Mapped[int] = mapped_column(Integer, nullable=False)
     bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Optional source archive of this version, kept in the object store under
+    # `source_object_key` when a bucket is set, or in `plugin_blobs` by
+    # `source_sha256` otherwise. Never served under `ui/`.
+    source_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     published_by_kind: Mapped[str] = mapped_column(Text, nullable=False)
     published_by_id: Mapped[str] = mapped_column(Text, nullable=False)
     published_by_name: Mapped[str] = mapped_column(Text, nullable=False)
+
+    @property
+    def has_source(self) -> bool:
+        return self.source_object_key is not None or self.source_sha256 is not None
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

@@ -1719,6 +1719,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         keyring=config.keyring,
         apps_url=config.plugin_apps_url,
         max_bytes=config.plugin_relay_max_bytes,
+        object_store=plugin_object_store,
     )
     gateway_app.state.plugin_packages = plugin_packages
     protocol.plugins = plugins

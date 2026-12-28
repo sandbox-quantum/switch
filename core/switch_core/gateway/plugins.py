@@ -46,7 +46,7 @@ A plug-in whose screens Switch hosts is uploaded as a package, in versions
   those the caller manages.
 - `GET /plugins/{slug}/versions` for a manager: its versions, newest first,
   and which is live; also for a slug with no plug-in installed yet.
-- `POST /plugins/{slug}/versions/{n}/live` for an admin: installs the plug-in
+- `POST /plugins/{slug}/versions/{n}/live` for a manager: installs the plug-in
   from that version's manifest, or changes it to it, and serves that
   version. Answers as an install does, the secret shown where this made one.
 - `DELETE /plugins/{slug}/versions/{n}` for a manager: a version that is not
@@ -245,14 +245,16 @@ def _made_by(first: PluginVersion | None) -> PublisherView | None:
     )
 
 
-def _manages(user: User, is_admin: bool, first: PluginVersion | None) -> bool:
+async def _manages(
+    session: AsyncSession,
+    packages: PluginPackages,
+    user: User,
+    is_admin: bool,
+    first: PluginVersion | None,
+) -> bool:
     """Whether `user` is a manager of the plug-in whose oldest version is
-    `first`: an admin, or the person who uploaded it."""
-    return is_admin or (
-        first is not None
-        and first.published_by_kind == "user"
-        and first.published_by_id == user.id
-    )
+    `first`: an admin, or the person who made it."""
+    return is_admin or await packages.made_by(session, first, user.id)
 
 
 class PluginView(CamelModel):
@@ -276,6 +278,8 @@ class PluginView(CamelModel):
     # with `{version}` for its number (null with no apps address).
     hosted: bool
     live_version: int | None
+    # True when the live version carries saved source that can be exported.
+    has_source: bool
     preview_url_template: str | None
     about: AboutView
     # What it asks the workspace to fill in, and how many required ones are
@@ -297,6 +301,7 @@ class PluginView(CamelModel):
         first: PluginVersion | None,
         look: PluginLook | None,
         can_manage: bool,
+        has_source: bool = False,
     ) -> PluginView:
         look_now = shown(
             name=plugin.name,
@@ -341,6 +346,7 @@ class PluginView(CamelModel):
             declared=False,
             hosted=plugin.hosted,
             live_version=plugin.live_version,
+            has_source=has_source,
             preview_url_template=plugins.preview_url_template(plugin),
             about=AboutView.of(look_now),
             setup=SetupView.of(plugin.setup, plugin.settings),
@@ -372,6 +378,7 @@ class VersionView(CamelModel):
     published_by: PublisherView
     created_at: str
     live: bool
+    has_source: bool
     # Where this version's screens are served, live or not; null with no
     # apps address.
     preview_url: str | None
@@ -393,6 +400,7 @@ class VersionView(CamelModel):
             ),
             created_at=version.created_at.isoformat(),
             live=live == version.version,
+            has_source=version.has_source,
             preview_url=packages.ticketed_preview_url(version),
         )
 
@@ -489,7 +497,8 @@ async def _require_manager(
     user: User,
     is_admin: bool,
 ) -> None:
-    if not _manages(user, is_admin, await packages.first_version(session, slug)):
+    first = await packages.first_version(session, slug)
+    if not await _manages(session, packages, user, is_admin, first):
         raise PluginError(
             403,
             "NOT_A_MANAGER",
@@ -506,12 +515,18 @@ async def _view(
     is_admin: bool,
 ) -> PluginView:
     first = await packages.first_version(session, plugin.slug)
+    live = (
+        await packages.version(session, plugin.slug, plugin.live_version)
+        if plugin.live_version is not None
+        else None
+    )
     return PluginView.of(
         plugin,
         plugins,
         first=first,
         look=await packages.look(session, plugin.slug),
-        can_manage=_manages(user, is_admin, first),
+        can_manage=await _manages(session, packages, user, is_admin, first),
+        has_source=live.has_source if live is not None else False,
     )
 
 
@@ -592,7 +607,7 @@ async def list_drafts(
     looks = await packages.looks(session)
     for draft in await packages.drafts(session):
         first = await packages.first_version(session, draft.slug)
-        if _manages(user, is_admin, first):
+        if await _manages(session, packages, user, is_admin, first):
             setup, settings = await packages.setup_of(session, draft.slug)
             drafts.append(
                 DraftView.of(
@@ -629,7 +644,6 @@ async def publish_package(
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
-    plugins: PluginsService,
     packages: Packages,
 ) -> VersionView:
     """Keep the package as the next version of the plug-in its manifest
@@ -645,16 +659,11 @@ async def publish_package(
     live = await packages.live_version(session, version.slug)
     if not is_admin:
         # Nothing is committed yet, so a refusal here keeps nothing.
-        installed = await plugins.find(session, version.slug)
-        if version.version == 1 and installed is not None:
-            raise PluginError(
-                403,
-                "NOT_A_MANAGER",
-                f"There is already a plug-in {version.slug!r} in this "
-                "workspace, which only a workspace admin can give a package. "
-                "Pick another slug for yours.",
-            )
-        await _require_manager(session, packages, version.slug, user, is_admin)
+        try:
+            await packages.require_maker(session, version, user.id)
+        except PluginError:
+            await packages.cleanup_uncommitted_source(version)
+            raise
     await session.commit()
     await session.refresh(version)
     return VersionView.of(version, packages, live)
@@ -935,15 +944,69 @@ async def make_version_live(
 ) -> InstalledPlugin:
     """Serve this version: install the plug-in from its manifest, or change
     the installed one to it. Going back to an older version is this too."""
-    _require_admin(is_admin)
+    await _require_manager(session, packages, slug, user, is_admin)
     installed = await packages.make_live(session, slug, version, changed_by=user.id)
     return await _installed(session, installed, plugins, packages, user, is_admin)
+
+
+@router.get("/{slug}/export", response_model=None)
+async def export_plugin_source(
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
+) -> Response:
+    """Export the plug-in's live (or latest draft) version with its saved
+    source as a studio-ready zip. One not installed yet is restricted to its
+    managers."""
+    if await plugins.find(session, slug) is None:
+        await _require_manager(session, packages, slug, user, is_admin)
+    ver, archive = await packages.export_source(session, slug)
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-v{ver.version}.zip"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{slug}/versions/{version}/export", response_model=None)
+async def export_version_source(
+    slug: str,
+    version: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+    packages: Packages,
+) -> Response:
+    """Export a specific version of a hosted plug-in with its saved source as
+    a studio-ready zip. Non-live versions are restricted to managers."""
+    installed = await plugins.find(session, slug)
+    if installed is None or installed.live_version != version:
+        await _require_manager(session, packages, slug, user, is_admin)
+    ver, archive = await packages.export_source(session, slug, version)
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-v{ver.version}.zip"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.delete("/{slug}/versions/{version}", status_code=204)
 async def delete_version(
     slug: str,
     version: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    request: Request,
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
@@ -952,6 +1015,7 @@ async def delete_version(
     await _require_manager(session, packages, slug, user, is_admin)
     await packages.delete_version(session, slug, version)
     await session.commit()
+    await get_item_files(request).delete_queued_objects(require_tenant_id())
     return Response(status_code=204)
 
 

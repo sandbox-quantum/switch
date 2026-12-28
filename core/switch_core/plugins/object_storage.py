@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 _BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 _PREFIX = re.compile(r"^[A-Za-z0-9._/-]+$")
 _ITEM_ID = re.compile(r"^[0-9a-f-]{32,36}$")
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _DELETE_BATCH = 1000
 _WORKERS = 8
 _CONNECT_TIMEOUT_SECONDS = 2
@@ -108,16 +109,30 @@ def _canonical_tenant(tenant_id: str) -> str:
     return tenant_id
 
 
-def tenant_prefix(prefix: str, tenant_id: str) -> str:
-    """The prefix every object of workspace `tenant_id` is under."""
+def workspace_prefix(prefix: str, tenant_id: str) -> str:
+    """The prefix every plug-in object of workspace `tenant_id` is under."""
     base = f"{prefix.rstrip('/')}/" if prefix else ""
-    return f"{base}{_canonical_tenant(tenant_id)}/items/"
+    return f"{base}{_canonical_tenant(tenant_id)}/"
+
+
+def tenant_prefix(prefix: str, tenant_id: str) -> str:
+    """The prefix every item-file object of workspace `tenant_id` is under."""
+    return f"{workspace_prefix(prefix, tenant_id)}items/"
 
 
 def new_object_key(prefix: str, tenant_id: str, item_id: str) -> str:
     if not _ITEM_ID.fullmatch(item_id):
         raise ValueError(f"Item id {item_id!r} cannot be part of an object key.")
     return f"{tenant_prefix(prefix, tenant_id)}{item_id}/{secrets.token_hex(16)}"
+
+
+def new_package_source_key(prefix: str, tenant_id: str, slug: str) -> str:
+    if not _SLUG.fullmatch(slug):
+        raise ValueError(f"Plug-in slug {slug!r} cannot be part of an object key.")
+    return (
+        f"{workspace_prefix(prefix, tenant_id)}packages/{slug}/"
+        f"{secrets.token_hex(16)}.zip"
+    )
 
 
 @dataclass(frozen=True)
@@ -143,6 +158,10 @@ class ObjectStore(Protocol):
     async def size_of(self, key: str) -> int | None:
         """The object's size; None where there is no such object."""
         ...
+
+    async def put_bytes(self, key: str, data: bytes, *, content_type: str) -> None: ...
+
+    async def get_bytes(self, key: str) -> bytes | None: ...
 
     async def delete_many(self, keys: list[str]) -> list[str]:
         """Delete `keys`; the ones that could not be deleted. A key naming no
@@ -182,6 +201,13 @@ class InMemoryObjectStore:
     async def size_of(self, key: str) -> int | None:
         data = self.objects.get(key)
         return None if data is None else len(data)
+
+    async def put_bytes(self, key: str, data: bytes, *, content_type: str) -> None:
+        del content_type
+        self.objects[key] = data
+
+    async def get_bytes(self, key: str) -> bytes | None:
+        return self.objects.get(key)
 
     async def delete_many(self, keys: list[str]) -> list[str]:
         for key in keys:
@@ -300,6 +326,42 @@ class S3ObjectStore:
         size: int | None = await self._run("look at an object", head)
         return size
 
+    async def put_bytes(self, key: str, data: bytes, *, content_type: str) -> None:
+        def put() -> None:
+            self._client.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=data,
+                ContentType=content_type,
+                **self._encryption(),
+            )
+
+        await self._run("store an object", put)
+
+    async def get_bytes(self, key: str) -> bytes | None:
+        from botocore.exceptions import ClientError  # type: ignore[import-untyped]
+
+        def get() -> bytes | None:
+            try:
+                answer = self._client.get_object(Bucket=self.bucket, Key=key)
+            except ClientError as error:
+                if error.response.get("Error", {}).get("Code") in (
+                    "404",
+                    "NoSuchKey",
+                    "NotFound",
+                ):
+                    return None
+                raise
+            body = answer["Body"]
+            try:
+                raw: bytes = body.read()
+                return raw
+            finally:
+                body.close()
+
+        data: bytes | None = await self._run("read an object", get)
+        return data
+
     async def delete_many(self, keys: list[str]) -> list[str]:
         def delete() -> list[str]:
             failed: list[str] = []
@@ -361,7 +423,7 @@ async def best_effort_delete_workspace_objects(tenant_id: str) -> None:
     if _active is None:
         return
     try:
-        keys = await _active.keys_under(tenant_prefix(_active.prefix, tenant_id))
+        keys = await _active.keys_under(workspace_prefix(_active.prefix, tenant_id))
         failed = await _active.delete_many(keys)
     except (ObjectStoreError, ValueError) as error:
         logger.warning(

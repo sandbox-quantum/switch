@@ -322,7 +322,6 @@ function AboutTab({ app, canSetUp }: { app: AppEntry; canSetUp: boolean }) {
 }
 
 function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
-  const admin = useAuth().capabilities.administersWorkspace;
   const [reloadKey, setReloadKey] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploaded, setUploaded] = useState<PluginVersion | null>(null);
@@ -345,7 +344,7 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
         slug={app.slug}
         name={app.name}
         reloadKey={reloadKey}
-        canMakeLive={admin}
+        canMakeLive={app.canManage}
         onUpload={() => setUploading(true)}
         onMakeLive={(version, live) => setGoingLive({ version, liveVersion: live })}
         onDeleted={changed}
@@ -366,7 +365,7 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           version={uploaded}
           name={app.name}
           liveVersion={liveVersion}
-          onMakeLive={admin ? () => setGoingLive({ version: uploaded, liveVersion }) : null}
+          onMakeLive={app.canManage ? () => setGoingLive({ version: uploaded, liveVersion }) : null}
           onClose={() => setUploaded(null)}
         />
       )}

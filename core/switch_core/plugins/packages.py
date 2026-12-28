@@ -19,11 +19,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from switch_core.db.models import PluginLook, PluginVersion, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    PluginLook,
+    PluginVersion,
+    require_tenant_id,
+)
 from switch_core.db.stores.plugin_file_store import (
     NewFile,
     PluginFileStore,
@@ -47,8 +53,14 @@ from switch_core.plugins.files import (
     refused,
     unzip,
     without_top_folder,
+    zipped,
 )
 from switch_core.plugins.manifest import PluginError, require_name
+from switch_core.plugins.object_storage import (
+    ObjectStore,
+    ObjectStoreError,
+    new_package_source_key,
+)
 from switch_core.plugins.preview_tickets import (
     PREVIEW_TICKET_SECONDS,
     TICKET_PARAM,
@@ -67,8 +79,11 @@ if TYPE_CHECKING:
 MANIFEST_FILE = "plugin.json"
 UI_FOLDER = "ui/"
 UI_INDEX = "ui/index.html"
+SOURCE_FOLDER = "source/"
 NOTE_MAX_CHARS = 500
 _INT32_MAX = 2_147_483_647
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -255,11 +270,13 @@ class PluginPackages:
         keyring: Keyring,
         apps_url: str | None,
         max_bytes: int,
+        object_store: ObjectStore | None = None,
     ):
         self._plugins = plugins
         self._keyring = keyring
         self._apps_url = apps_url
         self._max_bytes = max_bytes
+        self._object_store = object_store
         self._installed = PluginStore()
         self._versions = PluginVersionStore()
         self._files = PluginFileStore()
@@ -326,14 +343,17 @@ class PluginPackages:
             (
                 file.path
                 for file in files
-                if file.path != MANIFEST_FILE and not file.path.startswith(UI_FOLDER)
+                if file.path != MANIFEST_FILE
+                and not file.path.startswith(UI_FOLDER)
+                and not file.path.startswith(SOURCE_FOLDER)
             ),
             None,
         )
         if stray is not None:
             raise refused(
                 f"The package holds {stray!r}: beside {MANIFEST_FILE} it holds "
-                f"only the built app, under {UI_FOLDER}."
+                f"only the built app under {UI_FOLDER} and optionally its "
+                f"source under {SOURCE_FOLDER}."
             )
         if all(file.path != UI_INDEX for file in files):
             raise refused(f"The package has no {UI_INDEX}.")
@@ -352,24 +372,150 @@ class PluginPackages:
             for file in files
             if file.path.startswith(UI_FOLDER)
         ]
+        source_files = [
+            PackedFile(path=file.path[len(SOURCE_FOLDER) :], data=file.data)
+            for file in files
+            if file.path.startswith(SOURCE_FOLDER)
+        ]
+        tenant_id = require_tenant_id()
+        source_object_key: str | None = None
+        source_sha256: str | None = None
+        source_bytes: int | None = None
+        source_zip: bytes | None = (
+            await asyncio.to_thread(zipped, source_files) if source_files else None
+        )
+        if source_zip is not None:
+            source_bytes = len(source_zip)
+            if self._object_store is not None:
+                source_object_key = new_package_source_key(
+                    self._object_store.prefix, tenant_id, checked.slug
+                )
+                try:
+                    await self._object_store.put_bytes(
+                        source_object_key,
+                        source_zip,
+                        content_type="application/zip",
+                    )
+                except ObjectStoreError as error:
+                    raise PluginError(
+                        503,
+                        "OBJECT_STORE_UNAVAILABLE",
+                        f"Could not store the package's source: {error}",
+                    ) from error
         await self._files.lock(session)
+        if source_zip is not None and source_object_key is None:
+            source_sha256 = await self._files.put_blob(session, source_zip)
         number = await self._versions.next_version(session, checked.slug)
         await self._files.put_version(session, ui_owner(checked.slug), number, ui)
         return await self._versions.create(
             session,
             PluginVersion(
-                tenant_id=require_tenant_id(),
+                tenant_id=tenant_id,
                 slug=checked.slug,
                 version=number,
                 note=note,
                 manifest=raw,
                 files=len(ui),
                 bytes=sum(len(file.data) for file in ui),
+                source_object_key=source_object_key,
+                source_sha256=source_sha256,
+                source_bytes=source_bytes,
                 published_by_kind=publisher.kind,
                 published_by_id=publisher.id,
                 published_by_name=publisher.name,
             ),
         )
+
+    async def cleanup_uncommitted_source(self, version: PluginVersion) -> None:
+        """Best-effort delete of an object uploaded for a version whose
+        transaction was refused before commit."""
+        if self._object_store is None or version.source_object_key is None:
+            return
+        try:
+            await self._object_store.delete_many([version.source_object_key])
+        except ObjectStoreError as error:
+            logger.warning(
+                "Could not remove uncommitted source object %s: %s",
+                version.source_object_key,
+                error,
+            )
+
+    async def version(
+        self, session: AsyncSession, slug: str, version: int
+    ) -> PluginVersion | None:
+        return await self._versions.get(session, slug, version)
+
+    async def export_source(
+        self, session: AsyncSession, slug: str, version: int | None = None
+    ) -> tuple[PluginVersion, bytes]:
+        """Return `(version, archive)` — a studio-ready zip with the version's
+        built `ui/*` files at root and its saved `source/*` files under
+        `source/`. When `version` is None, uses the installed plug-in's live
+        version or else the newest uploaded version."""
+        target: PluginVersion | None
+        if version is not None:
+            target = await self._versions.get(session, slug, version)
+            if target is None:
+                raise no_such_version(slug, version)
+        else:
+            installed = await self._installed.get_by_slug(session, slug)
+            if installed is not None and installed.live_version is not None:
+                target = await self._versions.get(session, slug, installed.live_version)
+            else:
+                listed = await self._versions.list_for_slug(session, slug)
+                target = listed[0] if listed else None
+            if target is None:
+                raise no_such_plugin(slug)
+        if not target.has_source:
+            raise PluginError(
+                404,
+                "NO_SOURCE",
+                f"Version {target.version} of plug-in {slug!r} was uploaded without source.",
+            )
+        source_zip: bytes | None = None
+        if target.source_object_key is not None:
+            if self._object_store is None:
+                raise PluginError(
+                    503,
+                    "OBJECT_STORE_UNAVAILABLE",
+                    "This version's source is in an object store, which is not configured.",
+                )
+            try:
+                source_zip = await self._object_store.get_bytes(
+                    target.source_object_key
+                )
+            except ObjectStoreError as error:
+                raise PluginError(
+                    503,
+                    "OBJECT_STORE_UNAVAILABLE",
+                    f"Could not read the package's source: {error}",
+                ) from error
+        elif target.source_sha256 is not None:
+            source_zip = await self._files.blob(session, target.source_sha256)
+        if source_zip is None:
+            raise PluginError(
+                404,
+                "NO_SOURCE",
+                f"Source for version {target.version} of plug-in {slug!r} could not be found.",
+            )
+        ui_files = await self._files.all_of_version(
+            session, ui_owner(slug), target.version
+        )
+        source_entries = await asyncio.to_thread(unzip, source_zip, self._max_bytes)
+        packed: list[PackedFile] = []
+        seen: set[str] = set()
+        for ui_file in ui_files:
+            if ui_file.path.startswith(SOURCE_FOLDER) or ui_file.path in seen:
+                continue
+            seen.add(ui_file.path)
+            packed.append(PackedFile(path=ui_file.path, data=ui_file.data))
+        for entry in source_entries:
+            path = f"{SOURCE_FOLDER}{entry.path}"
+            if path in seen:
+                continue
+            seen.add(path)
+            packed.append(PackedFile(path=path, data=entry.data))
+        return target, await asyncio.to_thread(zipped, packed)
 
     async def versions(self, session: AsyncSession, slug: str) -> list[PluginVersion]:
         """The versions uploaded for `slug`, newest first; none is no error,
@@ -382,6 +528,42 @@ class PluginPackages:
         """The oldest version of `slug`, whose publisher made the plug-in;
         None for a plug-in with no package."""
         return await self._versions.first_for_slug(session, slug)
+
+    async def made_by(
+        self, session: AsyncSession, first: PluginVersion | None, user_id: str
+    ) -> bool:
+        """Whether the person `user_id` made the plug-in whose oldest version
+        is `first`: they uploaded it, or an agent they own did."""
+        if first is None:
+            return False
+        if first.published_by_kind == "user":
+            return first.published_by_id == user_id
+        agent = await session.get(Agent, first.published_by_id)
+        return agent is not None and agent.owner_id == user_id
+
+    async def require_maker(
+        self, session: AsyncSession, version: PluginVersion, user_id: str
+    ) -> None:
+        """Refuse `version`, just kept and not yet committed, unless the
+        person `user_id`, who is no admin, may give its slug a package: a
+        slug nobody has used, or a plug-in they made."""
+        installed = await self._installed.get_by_slug(session, version.slug)
+        if version.version == 1 and installed is not None:
+            raise PluginError(
+                403,
+                "NOT_A_MANAGER",
+                f"There is already a plug-in {version.slug!r} in this "
+                "workspace, which only a workspace admin can give a package. "
+                "Pick another slug for yours.",
+            )
+        first = await self.first_version(session, version.slug)
+        if not await self.made_by(session, first, user_id):
+            raise PluginError(
+                403,
+                "NOT_A_MANAGER",
+                "Only a workspace admin or the person who made this plug-in "
+                "can do this.",
+            )
 
     async def cover(self, session: AsyncSession, slug: str) -> StoredFile | None:
         """The cover image of `slug`: the one the workspace gave it, else the
@@ -570,6 +752,9 @@ class PluginPackages:
         await self._looks.delete(session, slug)
         await self._files.delete_owner(session, ui_owner(slug))
         await self._files.delete_owner(session, look_owner(slug))
+
+    async def is_installed(self, session: AsyncSession, slug: str) -> bool:
+        return await self._installed.get_by_slug(session, slug) is not None
 
     async def live_version(self, session: AsyncSession, slug: str) -> int | None:
         plugin = await self._installed.get_by_slug(session, slug)
