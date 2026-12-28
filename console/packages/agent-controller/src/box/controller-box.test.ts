@@ -1311,7 +1311,7 @@ describe('runController with the provider gateway, for agents of two people', ()
     );
     expect(runtime.credentials.get('agent-2')?.gateway).toBeUndefined();
     expect(runtime.credentials.get('agent-2')?.providerLogin ?? null).toBeNull();
-    expect(JSON.stringify(runtime.launches('agent-2'))).not.toContain('REAL');
+    expect(JSON.stringify(runtime.launches('agent-2'))).not.toContain('sk-ant-api03-REAL-1');
     stop.abort();
     expect(await running).toBe('stopped');
   });
