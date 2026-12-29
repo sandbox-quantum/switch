@@ -598,6 +598,7 @@ ROUTING_MODES: dict[str, RoutingMode] = {
     "mentions_only": RoutingMode.MENTIONS_ONLY,
     "follow_ups": RoutingMode.FOLLOW_UPS,
     "auto": RoutingMode.AUTO_ROUTE,
+    "auto_route": RoutingMode.AUTO_ROUTE,
 }
 
 
@@ -607,7 +608,7 @@ class RoutingSpec(BaseModel):
     other mode names one."""
 
     model_config = {"extra": "forbid"}
-    mode: Literal["one_agent", "mentions_only", "follow_ups", "auto"]
+    mode: Literal["one_agent", "mentions_only", "follow_ups", "auto", "auto_route"]
     agent: str | None = None
 
     @model_validator(mode="after")
