@@ -45,6 +45,7 @@ from switch_core.db.models import (
     RoomGroup,
     RoomLink,
     RoomRole,
+    Skill,
     User,
     room_agents,
     room_packages,
@@ -61,6 +62,7 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway.rooms import create_room_from_yaml
 from switch_core.room_invites import InviteRefused, not_addressable_refusal
 from switch_core.room_policy import visibility_for_channel
@@ -3272,3 +3274,268 @@ async def test_a_switch_console_room_its_runner_cannot_join_is_deleted(env):
 
     assert len(env["rooms"].configs) == 1
     assert len(env["rooms"].deleted) == 1
+
+
+# ── Room skills ──────────────────────────────────────────────────────────────
+
+
+async def _seed_skill(
+    factory: async_sessionmaker[AsyncSession],
+    owner_id: str,
+    slug: str,
+    *,
+    shared: bool = False,
+    files: dict[str, str] | None = None,
+    kept_from: str | None = None,
+) -> Skill:
+    store = SkillStore()
+    async with factory() as session:
+        skill = (
+            await store.create_with_files(
+                session,
+                Skill(
+                    owner_id=owner_id,
+                    slug=slug,
+                    title=slug,
+                    description=f"About {slug}.",
+                    kept_from_skill_id=kept_from,
+                ),
+                content=f"# {slug}\n",
+                files=files,
+            )
+        ).skill
+        if shared:
+            await store.set_read_visibility(session, skill, "public")
+        await session.commit()
+        return skill
+
+
+async def _seed_user(factory: async_sessionmaker[AsyncSession], name: str) -> User:
+    async with factory() as session:
+        user = User(name=name, email=f"{name}@example.com", role="member")
+        session.add(user)
+        await session.commit()
+        return user
+
+
+@pytest.mark.asyncio
+async def test_provision_attaches_own_and_shared_skills_and_exports_visible(env):
+    bob = await _seed_user(env["session_factory"], "bob-skills")
+    own_skill = await _seed_skill(env["session_factory"], env["user_id"], "my-guide")
+    bob_same_name = await _seed_skill(
+        env["session_factory"], bob.id, "my-guide", shared=True
+    )
+    bob_shared = await _seed_skill(
+        env["session_factory"],
+        bob.id,
+        "workspace-plugin",
+        shared=True,
+        files={"starter/unpack.py": "print('hi')\n"},
+    )
+    bob_private = await _seed_skill(
+        env["session_factory"], bob.id, "secret-guide", shared=False
+    )
+
+    spec, _ = _svc(env).parse(
+        f"""
+room:
+  name: studio-room
+  description: d
+  skills:
+    - name: my-guide
+    - id: {own_skill.id}
+    - name: workspace-plugin
+"""
+    )
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+    # Own skill wins over bob's shared skill of the same name, duplicates collapse,
+    # and a human deployer may attach another member's shared skill with files.
+    assert result.attached_skill_ids == [own_skill.id, bob_shared.id]
+    assert bob_same_name.id not in result.attached_skill_ids
+    assert result.failed_attachments == []
+
+    async with env["session_factory"]() as session:
+        attachments = await SkillStore().list_room_attachments(
+            session, [result.room_id]
+        )
+        assert {a.skill.id for a in attachments} == {own_skill.id, bob_shared.id}
+        # Attach bob's private skill directly so we can verify export hides it from alice.
+        await SkillStore().attach_to_room(
+            session, result.room_id, bob_private.id, bob.id
+        )
+        await session.commit()
+
+    exported = yaml.safe_load(
+        await _svc(env).export(result.room_id, viewer_id=env["user_id"])
+    )
+    assert {entry["id"] for entry in exported["room"]["skills"]} == {
+        own_skill.id,
+        bob_shared.id,
+    }
+
+    exported_no_skills = yaml.safe_load(
+        await _svc(env).export(result.room_id, skills=False, viewer_id=env["user_id"])
+    )
+    assert "skills" not in exported_no_skills["room"]
+
+
+@pytest.mark.asyncio
+async def test_provision_missing_required_or_ambiguous_skill_refuses_before_create(env):
+    bob = await _seed_user(env["session_factory"], "bob-ambig")
+    carol = await _seed_user(env["session_factory"], "carol-ambig")
+    await _seed_skill(env["session_factory"], bob.id, "shared-dup", shared=True)
+    await _seed_skill(env["session_factory"], carol.id, "shared-dup", shared=True)
+    bob_private = await _seed_skill(
+        env["session_factory"], bob.id, "bobs-private", shared=False
+    )
+    kept = await _seed_skill(
+        env["session_factory"],
+        env["user_id"],
+        "kept-copy",
+        kept_from=bob_private.id,
+    )
+
+    for doc, pattern in (
+        (
+            "room:\n  name: r1\n  description: d\n  skills:\n    - name: missing\n",
+            "No skill named 'missing'",
+        ),
+        (
+            f"room:\n  name: r2\n  description: d\n  skills:\n    - id: {bob_private.id}\n",
+            "is accessible",
+        ),
+        (
+            f"room:\n  name: r3\n  description: d\n  skills:\n    - id: {kept.id}\n",
+            "kept",
+        ),
+        (
+            "room:\n  name: r4\n  description: d\n  skills:\n    - name: shared-dup\n",
+            "Ambiguous skill name 'shared-dup'",
+        ),
+    ):
+        spec, _ = _svc(env).parse(doc)
+        with pytest.raises(ValueError, match=pattern):
+            await _svc(env).provision(
+                spec, user_id=env["user_id"], is_admin=False, is_operator=False
+            )
+    assert env["rooms"].configs == []
+
+
+@pytest.mark.asyncio
+async def test_provision_optional_skill_skips_when_missing_or_skills_disabled(env):
+    spec, _ = _svc(env).parse(
+        """
+room:
+  name: studio-optional
+  description: d
+  skills:
+    - name: switch-workspace-plugin
+      optional: true
+"""
+    )
+    result = await _svc(env).provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+    assert result.attached_skill_ids == []
+    assert result.failed_attachments == []
+
+    disabled = RoomYamlService(
+        room_service=env["rooms"],
+        resource_service=env["resource_service"],
+        room_store=RoomStore(),
+        agent_store=AgentStore(),
+        bridge_store=CollaborationBridgeStore(),
+        external_user_store=ExternalUserStore(),
+        room_role_store=RoomRoleStore(),
+        session_factory=env["session_factory"],
+        room_group_store=RoomGroupStore(),
+        telemetry=None,
+        console_rooms=env["console"].wiring(),
+        room_items=None,
+        decisions=None,
+        skills_enabled=False,
+    )
+    opt_result = await disabled.provision(
+        spec, user_id=env["user_id"], is_admin=False, is_operator=False
+    )
+    assert opt_result.attached_skill_ids == []
+
+    req_spec, _ = disabled.parse(
+        "room:\n  name: req-off\n  description: d\n  skills:\n    - name: any\n"
+    )
+    with pytest.raises(ValueError, match="Skills are not enabled"):
+        await disabled.provision(
+            req_spec, user_id=env["user_id"], is_admin=False, is_operator=False
+        )
+
+
+@pytest.mark.asyncio
+async def test_provision_agent_run_blocks_others_shared_skill_with_files(env):
+    bob = await _seed_user(env["session_factory"], "bob-files")
+    own_with_files = await _seed_skill(
+        env["session_factory"],
+        env["user_id"],
+        "own-scripts",
+        files={"run.py": "print(1)\n"},
+    )
+    bob_plain = await _seed_skill(
+        env["session_factory"], bob.id, "bob-plain", shared=True
+    )
+    bob_with_files = await _seed_skill(
+        env["session_factory"],
+        bob.id,
+        "bob-scripts",
+        shared=True,
+        files={"run.py": "print(2)\n"},
+    )
+    origin = AgentOrigin(
+        agent_id="agent-1",
+        agent_name="builder",
+        owner_id=env["user_id"],
+        owner_name="alice",
+        parent_room_id=None,
+        run_id="run-1",
+    )
+
+    # Required shared skill with companion files is refused for an agent run.
+    req_spec, _ = _svc(env).parse(
+        "room:\n  name: r-agent-req\n  description: d\n  skills:\n    - name: bob-scripts\n"
+    )
+    with pytest.raises(PermissionError, match="files of its own"):
+        await _svc(env).provision(
+            req_spec,
+            user_id=env["user_id"],
+            is_admin=False,
+            is_operator=False,
+            origin=origin,
+        )
+    assert env["rooms"].configs == []
+
+    # Optional shared skill with files is skipped (recorded in failed_attachments),
+    # while own skill with files and another member's plain shared skill attach cleanly.
+    opt_spec, _ = _svc(env).parse(
+        """
+room:
+  name: r-agent-opt
+  description: d
+  skills:
+    - name: own-scripts
+    - name: bob-plain
+    - name: bob-scripts
+      optional: true
+"""
+    )
+    res = await _svc(env).provision(
+        opt_spec,
+        user_id=env["user_id"],
+        is_admin=False,
+        is_operator=False,
+        origin=origin,
+    )
+    assert res.attached_skill_ids == [own_with_files.id, bob_plain.id]
+    assert len(res.failed_attachments) == 1
+    assert res.failed_attachments[0]["kind"] == "skill"
+    assert res.failed_attachments[0]["id"] == "bob-scripts"
+    assert bob_with_files.id not in res.attached_skill_ids

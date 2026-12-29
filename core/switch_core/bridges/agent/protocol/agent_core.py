@@ -4049,6 +4049,7 @@ class AgentCore:
             decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
+            skills_enabled=skills_enabled(self.config.feature_flags),
         )
 
     async def _resolve_acting_identity(
