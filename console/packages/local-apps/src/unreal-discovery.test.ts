@@ -37,7 +37,7 @@ describe('unreal-discovery', () => {
     expect(before.pluginEnabledInUproject).toBe(false);
 
     const here = dirname(fileURLToPath(import.meta.url));
-    const sourcePluginDir = join(here, 'unreal-plugin', UNREAL_PLUGIN_NAME);
+    const sourcePluginDir = join(here, '..', 'plugins', 'unreal-plugin', UNREAL_PLUGIN_NAME);
 
     const installed = await installUnrealPlugin({
       sourcePluginDir,

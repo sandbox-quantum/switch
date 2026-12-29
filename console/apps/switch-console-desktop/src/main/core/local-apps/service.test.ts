@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { BLENDER_BRIDGE_PLUGIN_VERSION, LOCAL_BROKER_PROTOCOL_VERSION } from './protocol';
+import {
+  BLENDER_BRIDGE_PLUGIN_VERSION,
+  LOCAL_BROKER_PROTOCOL_VERSION,
+} from '@switch-console/local-apps';
 
 const state = vi.hoisted(() => ({
   userData: '',

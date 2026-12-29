@@ -248,7 +248,7 @@ describe('LocalAppBroker', () => {
   it('interoperates end-to-end with the pure-stdlib Python ws_client.py', async () => {
     const { broker, discoveryFilePath } = await makeBroker();
     const here = dirname(fileURLToPath(import.meta.url));
-    const wsClientDir = join(here, 'blender-addon', 'switch_blender_bridge');
+    const wsClientDir = join(here, '..', 'plugins', 'blender-addon', 'switch_blender_bridge');
 
     const pyScript = `
 import os, sys, time

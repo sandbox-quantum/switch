@@ -59,6 +59,7 @@
     "@switch-console/agent-providers": "workspace:*",
     "@switch-console/chat-ui": "workspace:*",
     "@switch-console/core": "workspace:*",
+    "@switch-console/local-apps": "workspace:*",
     "@switch-console/plugins": "workspace:*",
     "@switch-console/shared": "workspace:*",
     "@switch-console/switch-client": "workspace:*",
