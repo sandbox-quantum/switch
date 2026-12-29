@@ -15,7 +15,10 @@
 #include "Engine/Selection.h"
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
+#include "HAL/PlatformProcess.h"
 #include "IContentBrowserSingleton.h"
+#include "IImageWrapper.h"
+#include "IImageWrapperModule.h"
 #include "IPythonScriptPlugin.h"
 #include "ImageUtils.h"
 #include "LevelEditor.h"
@@ -23,6 +26,7 @@
 #include "Misc/EngineVersion.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
 #include "ScopedTransaction.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -987,15 +991,209 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     USceneCaptureComponent2D* CaptureComponent = CaptureActor->GetCaptureComponent2D();
     CaptureComponent->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
     ApplyViewMode(ViewMode, true, CaptureComponent->ShowFlags);
-    UTextureRenderTarget2D* RenderTarget = NewObject<UTextureRenderTarget2D>(CaptureActor);
-    RenderTarget->InitCustomFormat(
-        static_cast<uint32>(Width), static_cast<uint32>(Height), PF_B8G8R8A8, false);
-    CaptureComponent->TextureTarget = RenderTarget;
-    CaptureComponent->CaptureScene();
+    FString CaptureMode = TEXT("single");
+    Args->TryGetStringField(TEXT("mode"), CaptureMode);
 
-    FTextureRenderTargetResource* Resource = RenderTarget->GameThread_GetRenderTargetResource();
+    const FString Dir = ArtifactDir.IsEmpty() ? FPaths::ScreenShotDir() : ArtifactDir;
+    IFileManager::Get().MakeDirectory(*Dir, true);
+
+    auto CaptureFrame = [&](EViewModeIndex ModeToUse, const FVector& CamLoc, const FRotator& CamRot, int32 CapW, int32 CapH, TArray<FColor>& OutPixels) -> bool
+    {
+        CaptureActor->SetActorLocationAndRotation(CamLoc, CamRot);
+        ApplyViewMode(ModeToUse, true, CaptureComponent->ShowFlags);
+        UTextureRenderTarget2D* RT = NewObject<UTextureRenderTarget2D>(CaptureActor);
+        RT->InitCustomFormat(static_cast<uint32>(CapW), static_cast<uint32>(CapH), PF_B8G8R8A8, false);
+        CaptureComponent->TextureTarget = RT;
+        CaptureComponent->CaptureScene();
+        FTextureRenderTargetResource* Res = RT->GameThread_GetRenderTargetResource();
+        const bool bOk = Res && Res->ReadPixels(OutPixels, FReadSurfaceDataFlags());
+        if (bOk)
+        {
+            for (FColor& P : OutPixels)
+            {
+                P.A = 255;
+            }
+        }
+        return bOk;
+    };
+
+    if (CaptureMode.Equals(TEXT("contact_sheet"), ESearchCase::IgnoreCase))
+    {
+        const int32 TileW = FMath::Max(128, Width / 2);
+        const int32 TileH = FMath::Max(128, Height / 2);
+        const EViewModeIndex Modes[4] = { VMI_Lit, VMI_Unlit, VMI_Wireframe, VMI_CollisionVisibility };
+        TArray<FColor> Sheet;
+        Sheet.SetNumZeroed((TileW * 2) * (TileH * 2));
+        for (int32 Idx = 0; Idx < 4; ++Idx)
+        {
+            TArray<FColor> Tile;
+            if (!CaptureFrame(Modes[Idx], CameraLocation, CameraRotation, TileW, TileH, Tile))
+            {
+                World->DestroyActor(CaptureActor, false, true);
+                if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+                return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to capture contact sheet tile."));
+            }
+            const int32 Col = Idx % 2;
+            const int32 Row = Idx / 2;
+            for (int32 Y = 0; Y < TileH; ++Y)
+            {
+                const int32 DstRow = (Row * TileH + Y) * (TileW * 2) + (Col * TileW);
+                const int32 SrcRow = Y * TileW;
+                FMemory::Memcpy(&Sheet[DstRow], &Tile[SrcRow], TileW * sizeof(FColor));
+            }
+        }
+        World->DestroyActor(CaptureActor, false, true);
+        if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+
+        TArray64<uint8> PngBytes;
+        FImageUtils::PNGCompressImageArray(TileW * 2, TileH * 2, Sheet, PngBytes);
+        const FString SheetPath = FPaths::Combine(Dir, TEXT("contact_sheet.png"));
+        if (!FFileHelper::SaveArrayToFile(PngBytes, *SheetPath))
+        {
+            return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to write contact_sheet.png."));
+        }
+        TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("path"), SheetPath);
+        Data->SetStringField(TEXT("mode"), TEXT("contact_sheet"));
+        Data->SetNumberField(TEXT("width"), TileW * 2);
+        Data->SetNumberField(TEXT("height"), TileH * 2);
+        TSharedRef<FJsonObject> Artifact = MakeShared<FJsonObject>();
+        Artifact->SetStringField(TEXT("kind"), TEXT("image/png"));
+        Artifact->SetStringField(TEXT("path"), SheetPath);
+        Artifact->SetStringField(TEXT("label"), TEXT("Unreal Contact Sheet (Lit, Unlit, Wireframe, Collision)"));
+        TSharedRef<FJsonObject> Result = MakeOk(Data);
+        Result->SetArrayField(TEXT("artifacts"), { MakeShared<FJsonValueObject>(Artifact) });
+        return Result;
+    }
+
+    if (CaptureMode.Equals(TEXT("before_after"), ESearchCase::IgnoreCase))
+    {
+        FString BeforePath;
+        if (!Args->TryGetStringField(TEXT("beforeImagePath"), BeforePath) || !FPaths::FileExists(BeforePath))
+        {
+            World->DestroyActor(CaptureActor, false, true);
+            if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+            return MakeError(TEXT("INVALID_PARAMS"), TEXT("before_after mode requires an existing beforeImagePath PNG."));
+        }
+        TArray<FColor> AfterPixels;
+        const bool bAfterOk = CaptureFrame(ViewMode, CameraLocation, CameraRotation, Width, Height, AfterPixels);
+        World->DestroyActor(CaptureActor, false, true);
+        if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+        if (!bAfterOk)
+        {
+            return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to capture after-edit frame."));
+        }
+        TArray<uint8> BeforeFileBytes;
+        if (!FFileHelper::LoadFileToArray(BeforeFileBytes, *BeforePath))
+        {
+            return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to read beforeImagePath PNG."));
+        }
+        IImageWrapperModule& ImageWrapperModule = FModuleManager::LoadModuleChecked<IImageWrapperModule>(FName("ImageWrapper"));
+        TSharedPtr<IImageWrapper> PngWrapper = ImageWrapperModule.CreateImageWrapper(EImageFormat::PNG);
+        TArray<uint8> RawBefore;
+        if (!PngWrapper.IsValid() || !PngWrapper->SetCompressed(BeforeFileBytes.GetData(), BeforeFileBytes.Num()) || !PngWrapper->GetRaw(ERGBFormat::BGRA, 8, RawBefore))
+        {
+            return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to decode beforeImagePath PNG."));
+        }
+        const int32 BeforeW = PngWrapper->GetWidth();
+        const int32 BeforeH = PngWrapper->GetHeight();
+        const int32 OutW = Width * 2;
+        const int32 OutH = Height;
+        TArray<FColor> SideBySide;
+        SideBySide.SetNumZeroed(OutW * OutH);
+        const int32 CopyW = FMath::Min(BeforeW, Width);
+        const int32 CopyH = FMath::Min(BeforeH, Height);
+        for (int32 Y = 0; Y < CopyH; ++Y)
+        {
+            FMemory::Memcpy(&SideBySide[Y * OutW], &RawBefore[(Y * BeforeW) * 4], CopyW * sizeof(FColor));
+        }
+        for (int32 Y = 0; Y < Height; ++Y)
+        {
+            FMemory::Memcpy(&SideBySide[Y * OutW + Width], &AfterPixels[Y * Width], Width * sizeof(FColor));
+        }
+        TArray64<uint8> DiffPng;
+        FImageUtils::PNGCompressImageArray(OutW, OutH, SideBySide, DiffPng);
+        const FString DiffPath = FPaths::Combine(Dir, TEXT("before_after.png"));
+        if (!FFileHelper::SaveArrayToFile(DiffPng, *DiffPath))
+        {
+            return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to write before_after.png."));
+        }
+        TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("path"), DiffPath);
+        Data->SetStringField(TEXT("mode"), TEXT("before_after"));
+        Data->SetNumberField(TEXT("width"), OutW);
+        Data->SetNumberField(TEXT("height"), OutH);
+        TSharedRef<FJsonObject> Artifact = MakeShared<FJsonObject>();
+        Artifact->SetStringField(TEXT("kind"), TEXT("image/png"));
+        Artifact->SetStringField(TEXT("path"), DiffPath);
+        Artifact->SetStringField(TEXT("label"), TEXT("Unreal Before / After Comparison"));
+        TSharedRef<FJsonObject> Result = MakeOk(Data);
+        Result->SetArrayField(TEXT("artifacts"), { MakeShared<FJsonValueObject>(Artifact) });
+        return Result;
+    }
+
+    if (CaptureMode.Equals(TEXT("turntable"), ESearchCase::IgnoreCase))
+    {
+        int32 Frames = 20;
+        Args->TryGetNumberField(TEXT("frames"), Frames);
+        Frames = FMath::Clamp(Frames, 8, 48);
+        FString Fmt = TEXT("mp4");
+        Args->TryGetStringField(TEXT("format"), Fmt);
+        Fmt = Fmt.Equals(TEXT("gif"), ESearchCase::IgnoreCase) ? TEXT("gif") : TEXT("mp4");
+
+        const FVector OrbitCenter = CameraLocation + CameraRotation.Vector() * 400.0;
+        const FVector OrbitOffset = CameraLocation - OrbitCenter;
+        for (int32 i = 0; i < Frames; ++i)
+        {
+            const float YawDeg = (360.0f * static_cast<float>(i)) / static_cast<float>(Frames);
+            const FVector Pos = OrbitCenter + OrbitOffset.RotateAngleAxis(YawDeg, FVector::UpVector);
+            const FRotator Rot = (OrbitCenter - Pos).Rotation();
+            TArray<FColor> FramePixels;
+            if (!CaptureFrame(ViewMode, Pos, Rot, Width, Height, FramePixels))
+            {
+                World->DestroyActor(CaptureActor, false, true);
+                if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+                return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to capture turntable frame."));
+            }
+            TArray64<uint8> FramePng;
+            FImageUtils::PNGCompressImageArray(Width, Height, FramePixels, FramePng);
+            const FString FramePath = FPaths::Combine(Dir, FString::Printf(TEXT("frame_%03d.png"), i));
+            FFileHelper::SaveArrayToFile(FramePng, *FramePath);
+        }
+        World->DestroyActor(CaptureActor, false, true);
+        if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+
+        const FString OutMedia = FPaths::Combine(Dir, FString::Printf(TEXT("turntable.%s"), *Fmt));
+        const FString Pattern = FPaths::Combine(Dir, TEXT("frame_%03d.png"));
+        const FString FfmpegArgs = Fmt.Equals(TEXT("gif"))
+            ? FString::Printf(TEXT("-y -framerate 12 -i \"%s\" -vf \"fps=12,scale=640:-1:flags=lanczos\" \"%s\""), *Pattern, *OutMedia)
+            : FString::Printf(TEXT("-y -framerate 12 -i \"%s\" -c:v libx264 -pix_fmt yuv420p -movflags +faststart \"%s\""), *Pattern, *OutMedia);
+        int32 ReturnCode = -1;
+        FString StdOut;
+        FString StdErr;
+        const bool bRan = FPlatformProcess::ExecProcess(TEXT("ffmpeg"), *FfmpegArgs, &ReturnCode, &StdOut, &StdErr);
+        if (!bRan || ReturnCode != 0)
+        {
+            return MakeError(
+                TEXT("EXECUTION_ERROR"),
+                FString::Printf(TEXT("ffmpeg is required on PATH for turntable captures and failed (exit %d): %s"), ReturnCode, *StdErr));
+        }
+        TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
+        Data->SetStringField(TEXT("path"), OutMedia);
+        Data->SetStringField(TEXT("mode"), TEXT("turntable"));
+        Data->SetNumberField(TEXT("frames"), Frames);
+        Data->SetStringField(TEXT("format"), Fmt);
+        TSharedRef<FJsonObject> Artifact = MakeShared<FJsonObject>();
+        Artifact->SetStringField(TEXT("kind"), Fmt.Equals(TEXT("gif")) ? TEXT("image/gif") : TEXT("video/mp4"));
+        Artifact->SetStringField(TEXT("path"), OutMedia);
+        Artifact->SetStringField(TEXT("label"), FString::Printf(TEXT("Unreal Turntable (%d frames, %s)"), Frames, *Fmt.ToUpper()));
+        TSharedRef<FJsonObject> Result = MakeOk(Data);
+        Result->SetArrayField(TEXT("artifacts"), { MakeShared<FJsonValueObject>(Artifact) });
+        return Result;
+    }
+
     TArray<FColor> Pixels;
-    const bool bReadOk = Resource && Resource->ReadPixels(Pixels, FReadSurfaceDataFlags());
+    const bool bReadOk = CaptureFrame(ViewMode, CameraLocation, CameraRotation, Width, Height, Pixels);
     World->DestroyActor(CaptureActor, false, true);
 
     if (bChangedViewMode && ViewportClient)
@@ -1006,16 +1204,10 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     {
         return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to read pixels from the scene capture."));
     }
-    for (FColor& Pixel : Pixels)
-    {
-        Pixel.A = 255;
-    }
 
     TArray64<uint8> PngBytes;
     FImageUtils::PNGCompressImageArray(Width, Height, Pixels, PngBytes);
 
-    const FString Dir = ArtifactDir.IsEmpty() ? FPaths::ScreenShotDir() : ArtifactDir;
-    IFileManager::Get().MakeDirectory(*Dir, true);
     const FString OutPath = FPaths::Combine(Dir, TEXT("viewport.png"));
     if (!FFileHelper::SaveArrayToFile(PngBytes, *OutPath))
     {
@@ -1024,6 +1216,7 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
 
     TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
     Data->SetStringField(TEXT("path"), OutPath);
+    Data->SetStringField(TEXT("mode"), TEXT("single"));
     Data->SetNumberField(TEXT("width"), Width);
     Data->SetNumberField(TEXT("height"), Height);
     if (FramedLabels.Num() > 0)

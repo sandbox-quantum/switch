@@ -196,6 +196,7 @@ const TOP_LEVEL_PATH_ARGS = [
   'outputPath',
   'sourcePath',
   'checkpointPath',
+  'beforeImagePath',
   'filePath',
   'blendPath',
 ] as const;
