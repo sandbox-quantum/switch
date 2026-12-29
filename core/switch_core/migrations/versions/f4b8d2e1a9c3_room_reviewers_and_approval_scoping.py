@@ -25,10 +25,15 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
 
+REQUIRE_TENANT_FUNCTION_NAME = "require_tenant_id"
+POLICY_NAME = "tenant_isolation"
+TABLE = "room_reviewers"
+_PREDICATE = f'"tenant_id" = (SELECT {REQUIRE_TENANT_FUNCTION_NAME}())'
+
 
 def upgrade() -> None:
     op.create_table(
-        "room_reviewers",
+        TABLE,
         sa.Column("tenant_id", sa.Text(), nullable=False),
         sa.Column("room_id", sa.Text(), nullable=False),
         sa.Column("role_name", sa.Text(), nullable=False),
@@ -41,6 +46,9 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("tenant_id", "room_id", "role_name", "user_id"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id"], ["tenants.id"], name="fk_room_reviewers_tenant"
+        ),
         sa.ForeignKeyConstraint(
             ["tenant_id", "room_id"],
             ["rooms.tenant_id", "rooms.id"],
@@ -62,8 +70,15 @@ def upgrade() -> None:
     )
     op.create_index(
         "ix_room_reviewers_room_role",
-        "room_reviewers",
+        TABLE,
         ["tenant_id", "room_id", "role_name"],
+    )
+    op.execute(f'ALTER TABLE "{TABLE}" ENABLE ROW LEVEL SECURITY')
+    op.execute(
+        f'CREATE POLICY {POLICY_NAME} ON "{TABLE}"\n'
+        f"    FOR ALL\n"
+        f"    USING ({_PREDICATE})\n"
+        f"    WITH CHECK ({_PREDICATE})"
     )
 
     op.add_column(
@@ -98,5 +113,6 @@ def downgrade() -> None:
     op.drop_column("approval_requests", "exclude_requester")
     op.drop_column("approval_requests", "allowed_approver_ids")
     op.drop_column("approval_requests", "approver_role")
-    op.drop_index("ix_room_reviewers_room_role", table_name="room_reviewers")
-    op.drop_table("room_reviewers")
+    op.execute(f'DROP POLICY IF EXISTS {POLICY_NAME} ON "{TABLE}"')
+    op.drop_index("ix_room_reviewers_room_role", table_name=TABLE)
+    op.drop_table(TABLE)

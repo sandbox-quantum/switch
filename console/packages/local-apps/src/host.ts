@@ -70,6 +70,8 @@ export interface LocalAppsHostOptions {
   pluginsDir?: string;
   /** Optional non-provider approval fallback handler. */
   onApprovalRequired?: Parameters<LocalAppBroker['createAgentMcpServers']>[0]['onApprovalRequired'];
+  /** Optional supplier of active turn/requester context for MCP tool calls. */
+  getTurnContext?: Parameters<LocalAppBroker['createAgentMcpServers']>[0]['getTurnContext'];
   /** When true, always apply the stricter `remote` policy profile (unattended GPU host). */
   unattended?: boolean;
   /** Allowed project/workspace roots for path-bearing tool arguments. */
@@ -96,6 +98,9 @@ export class LocalAppsHost {
   private readonly onApprovalRequired?: Parameters<
     LocalAppBroker['createAgentMcpServers']
   >[0]['onApprovalRequired'];
+  private readonly getTurnContext?: Parameters<
+    LocalAppBroker['createAgentMcpServers']
+  >[0]['getTurnContext'];
   private readonly unattended: boolean;
   private readonly allowedRoots: string[];
   private readonly logger: LocalAppsLogger;
@@ -126,6 +131,7 @@ export class LocalAppsHost {
     this.managedDiscoveryPath = options.managedDiscoveryPath ?? null;
     this.pluginsDir = options.pluginsDir ?? defaultBundledPluginsDir();
     this.onApprovalRequired = options.onApprovalRequired;
+    this.getTurnContext = options.getTurnContext;
     this.unattended = options.unattended ?? false;
     this.allowedRoots = options.allowedRoots ? [...options.allowedRoots] : [];
     this.onInstancesChanged = options.onInstancesChanged ?? null;
@@ -186,7 +192,8 @@ export class LocalAppsHost {
       policyStore: this.policyStore,
       unattended: this.unattended,
       allowedRoots: this.allowedRoots,
-      onSocketError: (err) => this.logger.warn('LocalAppBroker socket error', { error: err.message }),
+      onSocketError: (err) =>
+        this.logger.warn('LocalAppBroker socket error', { error: err.message }),
     });
     this.broker.loadPinnedInstances(this.persistedPins);
 
@@ -276,6 +283,7 @@ export class LocalAppsHost {
       workingDir: options.workingDir,
       runtimeMode: options.runtimeMode,
       livePolicy: true,
+      getTurnContext: this.getTurnContext,
       onApprovalRequired: this.onApprovalRequired,
     });
     this.sessionBundles.set(options.sessionId, bundle);
@@ -579,6 +587,7 @@ export class LocalAppsHost {
       const parsed = JSON.parse(raw) as LocalAppsPolicyConfig;
       this.policyStore = new LocalAppsPolicyStore({
         global: { ...createDefaultLocalAppsPolicy().global, ...(parsed.global ?? {}) },
+        remote: parsed.remote,
         byApp: parsed.byApp ?? {},
         byAgent: parsed.byAgent ?? {},
       });

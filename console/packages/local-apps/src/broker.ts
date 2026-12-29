@@ -465,7 +465,11 @@ export class LocalAppBroker extends EventEmitter {
       };
     }
 
-    if (isRemote && this.busyInstances.has(connection.instance.instanceId) && safetyClass !== 'read') {
+    if (
+      isRemote &&
+      this.busyInstances.has(connection.instance.instanceId) &&
+      safetyClass !== 'read'
+    ) {
       return {
         ok: false,
         errorCode: 'EDITOR_BUSY',
@@ -489,7 +493,8 @@ export class LocalAppBroker extends EventEmitter {
       const jailCheck = validateToolPathArgs(
         args,
         effectiveRoots,
-        context.workingDir ?? (connection.instance.projectPath ? dirname(connection.instance.projectPath) : undefined)
+        context.workingDir ??
+          (connection.instance.projectPath ? dirname(connection.instance.projectPath) : undefined)
       );
       if (!jailCheck.ok) {
         return {
@@ -633,6 +638,10 @@ export class LocalAppBroker extends EventEmitter {
     neverPreApprove?: boolean;
     /** When true, every tool call reads the live policy from policyStore instead of a start-time snapshot. */
     livePolicy?: boolean;
+    /** Optional supplier returning active turn/requester context for each MCP tool call. */
+    getTurnContext?: () =>
+      | { turnId?: string; requester?: string; remoteCaller?: boolean }
+      | undefined;
     onApprovalRequired?: ToolCallContext['onApprovalRequired'];
   }): Promise<AgentMcpBundle> {
     const mcpServers: Record<string, HttpMcpServerSpec> = {};
@@ -666,9 +675,13 @@ export class LocalAppBroker extends EventEmitter {
               content: [{ type: 'text', text: `Tool ${name} is not exposed on ${serverName}.` }],
             };
           }
+          const turnCtx = options.getTurnContext?.();
           const result = await this.callTool(name, rawArgs, {
             agentId: options.agentId,
             workingDir: options.workingDir,
+            ...(turnCtx?.turnId ? { turnId: turnCtx.turnId } : {}),
+            ...(turnCtx?.requester ? { requester: turnCtx.requester } : {}),
+            ...(turnCtx?.remoteCaller !== undefined ? { remoteCaller: turnCtx.remoteCaller } : {}),
             ...(options.livePolicy ? {} : { policyOverride: policySnapshot }),
             approved: guarded && providerEnforcesApproval,
             onApprovalRequired: options.onApprovalRequired,
@@ -691,7 +704,9 @@ export class LocalAppBroker extends EventEmitter {
 
     for (const app of options.apps) {
       const appTools = app === 'blender' ? BLENDER_TOOL_SPECS : UNREAL_TOOL_SPECS;
-      const policySnapshot = this.policyStore.resolve(app, options.agentId);
+      const policySnapshot = this.policyStore.resolve(app, options.agentId, {
+        unattended: this.unattended,
+      });
       const { autoTools, guardedTools } = partitionToolsByPolicy(appTools, policySnapshot);
 
       await spawnToolServer(`switch_${app}`, autoTools, false, policySnapshot);

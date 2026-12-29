@@ -1158,7 +1158,12 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
             TArray64<uint8> FramePng;
             FImageUtils::PNGCompressImageArray(Width, Height, FramePixels, FramePng);
             const FString FramePath = FPaths::Combine(Dir, FString::Printf(TEXT("frame_%03d.png"), i));
-            FFileHelper::SaveArrayToFile(FramePng, *FramePath);
+            if (!FFileHelper::SaveArrayToFile(FramePng, *FramePath))
+            {
+                World->DestroyActor(CaptureActor, false, true);
+                if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
+                return MakeError(TEXT("EXECUTION_ERROR"), FString::Printf(TEXT("Failed to write turntable frame %s."), *FramePath));
+            }
         }
         World->DestroyActor(CaptureActor, false, true);
         if (bChangedViewMode && ViewportClient) ViewportClient->SetViewMode(PreviousViewMode);
@@ -1171,7 +1176,12 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
         int32 ReturnCode = -1;
         FString StdOut;
         FString StdErr;
+#if PLATFORM_WINDOWS
         const bool bRan = FPlatformProcess::ExecProcess(TEXT("ffmpeg"), *FfmpegArgs, &ReturnCode, &StdOut, &StdErr);
+#else
+        const FString EnvArgs = FString::Printf(TEXT("ffmpeg %s"), *FfmpegArgs);
+        const bool bRan = FPlatformProcess::ExecProcess(TEXT("/usr/bin/env"), *EnvArgs, &ReturnCode, &StdOut, &StdErr);
+#endif
         if (!bRan || ReturnCode != 0)
         {
             return MakeError(

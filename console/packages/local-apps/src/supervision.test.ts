@@ -94,4 +94,30 @@ describe('SupervisedUnrealEditorManager', () => {
       vi.useRealTimers();
     }
   });
+
+  it('handles spawn error events without crashing and cleans up stale entries', () => {
+    const errors: unknown[] = [];
+    const blenderProc = new FakeProc(301);
+    const blenderMgr = new HeadlessBlenderWorkerManager({ spawner: () => blenderProc });
+    blenderMgr.on('worker_error', (e) => errors.push(e));
+    blenderMgr.ensureWorker({
+      blenderExecutable: '/missing/blender',
+      blendPath: '/proj/missing.blend',
+      bootstrapScriptPath: '/bootstrap.py',
+    });
+    blenderProc.emit('error', new Error('ENOENT'));
+    expect(blenderMgr.activeBlendPaths()).toEqual([]);
+    expect(errors).toHaveLength(1);
+
+    const ueProc = new FakeProc(302);
+    const ueMgr = new SupervisedUnrealEditorManager({ spawner: () => ueProc });
+    ueMgr.on('editor_error', (e) => errors.push(e));
+    ueMgr.startProject({
+      editorExecutable: '/missing/UnrealEditor',
+      uprojectPath: '/proj/Missing.uproject',
+    });
+    ueProc.emit('error', new Error('ENOENT'));
+    expect(ueMgr.isManaged('/proj/Missing.uproject')).toBe(false);
+    expect(errors).toHaveLength(2);
+  });
 });

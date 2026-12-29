@@ -72,6 +72,15 @@ export class HeadlessBlenderWorkerManager extends EventEmitter {
     };
     this.workers.set(spec.blendPath, entry);
 
+    proc.on('error', (error) => {
+      const cur = this.workers.get(spec.blendPath);
+      if (cur && cur.proc === proc) {
+        clearTimeout(cur.idleTimer);
+        this.workers.delete(spec.blendPath);
+      }
+      this.emit('worker_error', { blendPath: spec.blendPath, error });
+    });
+
     proc.on('exit', (code, signal) => {
       const cur = this.workers.get(spec.blendPath);
       if (cur && cur.proc === proc) {
@@ -165,6 +174,18 @@ export class SupervisedUnrealEditorManager extends EventEmitter {
       uprojectPath: entry.spec.uprojectPath,
       pid: proc.pid,
       restarts: entry.restarts,
+    });
+
+    proc.on('error', (error) => {
+      if (entry.proc === proc) {
+        entry.proc = null;
+      }
+      if (entry.restartTimer) {
+        clearTimeout(entry.restartTimer);
+        entry.restartTimer = null;
+      }
+      this.entries.delete(entry.spec.uprojectPath);
+      this.emit('editor_error', { uprojectPath: entry.spec.uprojectPath, error });
     });
 
     proc.on('exit', (code, signal) => {

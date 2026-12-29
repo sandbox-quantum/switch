@@ -206,6 +206,10 @@ class ApprovalOpen(BaseModel):
     room_id: _Id | None
     thread_id: _Id | None
     expires_at: datetime | None
+    approver_role: str | None = Field(default=None, max_length=128)
+    allowed_approver_ids: list[_Id] | None = None
+    exclude_requester: bool = False
+    requester_user_id: _Id | None = None
 
 
 class _Response(BaseModel):
@@ -393,6 +397,10 @@ async def open_approval(
         room_id=body.room_id,
         thread_id=body.thread_id,
         expires_at=body.expires_at,
+        approver_role=body.approver_role,
+        allowed_approver_ids=body.allowed_approver_ids,
+        exclude_requester=body.exclude_requester,
+        requester_user_id=body.requester_user_id,
     )
     return ApprovalView.of(row)
 

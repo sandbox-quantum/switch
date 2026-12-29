@@ -792,6 +792,7 @@ class AgentSessionActivityService:
         answered_by = answerer.recorded_as
         tenant_id = require_tenant_id()
         closed_as: str | None = None
+        reviewer_error: SessionError | None = None
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
             row = await self._require_request(db, agent_id, session_id, request_id)
             unfit: SessionError | None = None
@@ -809,12 +810,17 @@ class AgentSessionActivityService:
             await self._require_may_address(
                 db, row.agent_id, row.room_id, answerer, doing="answer it"
             )
-            await self._require_reviewer_eligible(db, row, answerer)
             expired_now = row.state == "open" and _past(row.expires_at)
             if expired_now:
                 # Kept even though the answer is refused: the agent is owed the expiry.
                 row.state = "expired"
-            if row.state != "open":
+            try:
+                await self._require_reviewer_eligible(db, row, answerer)
+            except SessionError as error:
+                reviewer_error = error
+            if reviewer_error is not None:
+                pass
+            elif row.state != "open":
                 closed_as = row.state
             elif unfit is not None:
                 raise unfit
@@ -824,9 +830,11 @@ class AgentSessionActivityService:
                 row.answers = given
                 row.answered_by = answered_by
                 row.answered_at = datetime.now(UTC)
+        if expired_now:
+            await self._report_expired(tenant_id, row)
+        if reviewer_error is not None:
+            raise reviewer_error
         if closed_as is not None:
-            if expired_now:
-                await self._report_expired(tenant_id, row)
             raise SessionError(
                 "REQUEST_CLOSED", f"Request {request_id} is {closed_as}."
             )
@@ -1007,7 +1015,9 @@ class AgentSessionActivityService:
             caller_user_ids = {answerer.user_id}
         else:
             principal = await self._addressing.resolve_sender(db, answerer.mxid)
-            caller_user_ids = set(principal.user_ids) if principal is not None else set()
+            caller_user_ids = (
+                set(principal.user_ids) if principal is not None else set()
+            )
 
         if not caller_user_ids:
             raise SessionError(
@@ -1033,7 +1043,7 @@ class AgentSessionActivityService:
             caller_user_ids & set(row.allowed_approver_ids)
         ):
             allowed = True
-        elif row.approver_role is not None and row.room_id is not None:
+        if not allowed and row.approver_role is not None and row.room_id is not None:
             allowed = await RoomReviewerStore().has_role(
                 db,
                 room_id=row.room_id,

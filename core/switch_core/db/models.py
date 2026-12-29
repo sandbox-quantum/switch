@@ -5328,7 +5328,9 @@ class RoomReviewer(TenantScoped, Base):
     )
     granted_by: Mapped[str | None] = mapped_column(
         Text,
-        ForeignKey("users.id", ondelete="SET NULL", name="fk_room_reviewers_granted_by"),
+        ForeignKey(
+            "users.id", ondelete="SET NULL", name="fk_room_reviewers_granted_by"
+        ),
         nullable=True,
     )
     granted_at: Mapped[datetime] = mapped_column(

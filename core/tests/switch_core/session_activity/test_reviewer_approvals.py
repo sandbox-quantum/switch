@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 
 from switch_core.addressing import AddressingPolicy
 from switch_core.approver_mention import role_approvers_in
-from switch_core.db.models import User
+from switch_core.db.models import ApprovalRequest, User
 from switch_core.db.stores.room_reviewer_store import RoomReviewerStore
 from switch_core.session_activity.service import (
     ApprovalOption,
@@ -122,3 +124,99 @@ async def test_room_reviewer_role_enforced_and_requester_cannot_self_approve(
     async with session_factory() as db:
         approvers = await role_approvers_in(db, room_id, "art-lead", bridge_id=None)
         assert len(approvers) == 2
+
+
+@pytest.mark.asyncio
+async def test_role_holder_allowed_when_allowed_approver_ids_also_set(
+    service, session_factory
+):
+    agent_id = f"agent-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as db, db.begin():
+        await make_agent(db, agent_id, policy=AddressingPolicy(mode="anyone"))
+        room_id = await make_room(db, member=agent_id)
+        listed_user = await _make_user(db, "listed")
+        role_user = await _make_user(db, "roleholder")
+        await RoomReviewerStore().add(
+            db, room_id=room_id, role_name="art-lead", user_id=role_user
+        )
+
+    await service.open_approval(
+        agent_id,
+        "sess-or",
+        request_id="req-or",
+        turn_id="turn-or",
+        kind="approval",
+        title="Approve export",
+        detail=None,
+        options=OPTIONS,
+        questions=[],
+        room_id=room_id,
+        thread_id=None,
+        expires_at=None,
+        approver_role="art-lead",
+        allowed_approver_ids=[listed_user],
+        exclude_requester=False,
+        requester_user_id=None,
+    )
+
+    settled = await service.answer_approval(
+        agent_id,
+        "sess-or",
+        "req-or",
+        answer=pick("approve"),
+        answerer=SwitchUser(user_id=role_user),
+    )
+    assert settled.state == "answered"
+    assert settled.answer == "approve"
+
+
+@pytest.mark.asyncio
+async def test_non_reviewer_answering_expired_request_still_records_expiry(
+    service, session_factory
+):
+    agent_id = f"agent-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as db, db.begin():
+        await make_agent(db, agent_id, policy=AddressingPolicy(mode="anyone"))
+        room_id = await make_room(db, member=agent_id)
+        bystander_id = await _make_user(db, "bystander")
+
+    await service.open_approval(
+        agent_id,
+        "sess-exp",
+        request_id="req-exp",
+        turn_id="turn-exp",
+        kind="approval",
+        title="Expired save",
+        detail=None,
+        options=OPTIONS,
+        questions=[],
+        room_id=room_id,
+        thread_id=None,
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        approver_role="art-lead",
+        exclude_requester=False,
+        requester_user_id=None,
+    )
+    async with session_factory() as db, db.begin():
+        await db.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.request_id == "req-exp")
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=10))
+        )
+
+    with pytest.raises(SessionError) as exc:
+        await service.answer_approval(
+            agent_id,
+            "sess-exp",
+            "req-exp",
+            answer=pick("approve"),
+            answerer=SwitchUser(user_id=bystander_id),
+        )
+    assert exc.value.code == "NOT_AUTHORIZED"
+
+    async with session_factory() as db:
+        row = await service._approvals.get(
+            db, agent_id, "sess-exp", "req-exp", for_update=False
+        )
+        assert row is not None
+        assert row.state == "expired"

@@ -343,7 +343,8 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
         format: {
           type: 'string',
           enum: ['png', 'gif', 'mp4'],
-          description: 'Output format (png for single/contact_sheet/before_after; mp4 or gif for turntable).',
+          description:
+            'Output format (png for single/contact_sheet/before_after; mp4 or gif for turntable).',
         },
         width: { type: 'integer', minimum: 128, maximum: 2048, default: 1024 },
         height: { type: 'integer', minimum: 128, maximum: 2048, default: 768 },

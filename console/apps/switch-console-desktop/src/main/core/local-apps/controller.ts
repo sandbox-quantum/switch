@@ -1,14 +1,14 @@
-import { err, ok } from '@switch-console/shared';
-import { dialog } from 'electron';
-import { getMainWindow } from '@main/app/window';
-import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
-import { createRPCController } from '@shared/lib/ipc/rpc';
 import type {
   ApprovalMode,
   LocalAppKind,
   SafetyClass,
   SafetyClassPolicy,
 } from '@switch-console/local-apps';
+import { err, ok } from '@switch-console/shared';
+import { dialog } from 'electron';
+import { getMainWindow } from '@main/app/window';
+import { featureFlagsService } from '@main/core/feature-flags/feature-flags';
+import { createRPCController } from '@shared/lib/ipc/rpc';
 import { localAppsService } from './service';
 
 export const LOCAL_APPS_DISABLED_ERROR =

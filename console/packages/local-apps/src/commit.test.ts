@@ -78,6 +78,25 @@ describe('DiskSaveCommit', () => {
     });
     expect(rev.revertedTo).toBe(cp);
     expect(await readFile(blend, 'utf8')).toBe('clean-checkpoint');
+    expect(callTool).toHaveBeenCalledWith(
+      'blender_exec_python',
+      expect.objectContaining({ instanceId: 'blender-1' }),
+      expect.objectContaining({ approved: true })
+    );
+
+    // Unreal revert fails loudly instead of faking success.
+    await expect(
+      action.revert({
+        instanceId: 'ue-1',
+        app: 'unreal',
+        projectPath: '/studio/Game.uproject',
+        checkpointRef: 'baseline-1',
+        requestedBy: 'designer-b',
+        approvedBy: 'tech-art-lead',
+        summary: 'Discard',
+        artifacts: [],
+      })
+    ).rejects.toThrow(/not supported/i);
   });
 
   it('enforces platform visual size limits', async () => {

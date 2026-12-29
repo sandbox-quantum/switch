@@ -65,6 +65,8 @@ export async function maybeStartControllerLocalApps(options: {
   log: Logger;
   env?: NodeJS.ProcessEnv;
   onInstancesChanged?: () => void;
+  onApprovalRequired?: ConstructorParameters<typeof LocalAppsHost>[0]['onApprovalRequired'];
+  getTurnContext?: ConstructorParameters<typeof LocalAppsHost>[0]['getTurnContext'];
 }): Promise<ControllerLocalAppsHandle | null> {
   const env = options.env ?? process.env;
   let config: HeadlessLocalAppsConfig | null;
@@ -78,12 +80,21 @@ export async function maybeStartControllerLocalApps(options: {
   }
   if (!config) return null;
 
+  if (!options.onApprovalRequired) {
+    options.log.warn(
+      'Headless local-apps host started without a room approval handler; Ask-class tools (file_io/destructive) will be denied until wired to Switch approval requests.',
+      { reviewerRole: config.reviewerRole ?? null }
+    );
+  }
+
   const runtimeDir = config.runtimeDir ?? join(options.dataDir, 'local-apps');
   const host = new LocalAppsHost({
     runtimeDir,
     artifactsDir: config.artifactsDir,
     unattended: config.unattended ?? true,
     allowedRoots: config.allowedRoots,
+    onApprovalRequired: options.onApprovalRequired,
+    getTurnContext: options.getTurnContext,
     onInstancesChanged: options.onInstancesChanged,
     logger: {
       info: (msg, meta) => options.log.info(msg, meta),

@@ -155,6 +155,7 @@ EXPORTED: dict[str, Scope] = {
     "rooms": "workspace",
     "room_groups": "workspace",
     "room_admins": "workspace",
+    "room_reviewers": "workspace",
     "room_agents": "workspace",
     "room_links": "workspace",
     "room_roles": "workspace",

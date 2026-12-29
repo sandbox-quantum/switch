@@ -326,7 +326,63 @@ def handle_capture_viewport(
 
         shading = args.get("shading", "MATERIAL")
 
-        def _capture_to(dest: Path, view_shading: str, view_axis: str | None = None) -> None:
+        def _target_bounds() -> tuple[tuple[float, float, float], float]:
+            objs = (
+                [bpy.data.objects.get(n) for n in target_names]
+                if target_names
+                else [o for o in bpy.data.objects if o.type == "MESH"]
+            )
+            objs = [o for o in objs if o is not None]
+            if not objs:
+                return (0.0, 0.0, 0.0), 3.0
+            xs: list[float] = []
+            ys: list[float] = []
+            zs: list[float] = []
+            for obj in objs:
+                for corner in obj.bound_box:
+                    w = obj.matrix_world @ obj.matrix_world.to_translation().__class__(
+                        corner
+                    )
+                    xs.append(float(w[0]))
+                    ys.append(float(w[1]))
+                    zs.append(float(w[2]))
+            cx = (min(xs) + max(xs)) / 2.0
+            cy = (min(ys) + max(ys)) / 2.0
+            cz = (min(zs) + max(zs)) / 2.0
+            radius = max(
+                0.5,
+                math.sqrt(
+                    ((max(xs) - min(xs)) / 2.0) ** 2
+                    + ((max(ys) - min(ys)) / 2.0) ** 2
+                    + ((max(zs) - min(zs)) / 2.0) ** 2
+                ),
+            )
+            return (cx, cy, cz), radius
+
+        def _position_bg_camera(
+            cam_obj: Any,
+            center: tuple[float, float, float],
+            distance: float,
+            azimuth_rad: float,
+            elevation_rad: float,
+        ) -> None:
+            from mathutils import Vector  # type: ignore[import-not-found]
+
+            cx, cy, cz = center
+            px = cx + distance * math.cos(elevation_rad) * math.cos(azimuth_rad)
+            py = cy + distance * math.cos(elevation_rad) * math.sin(azimuth_rad)
+            pz = cz + distance * math.sin(elevation_rad)
+            cam_obj.location = Vector((px, py, pz))
+            direction = Vector((cx - px, cy - py, cz - pz))
+            cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+
+        def _capture_to(
+            dest: Path,
+            view_shading: str,
+            view_axis: str | None = None,
+            bg_camera: Any = None,
+            bg_angle: tuple[float, float] | None = None,
+        ) -> None:
             scene.render.filepath = str(dest)
             if area_3d is not None and space_3d is not None:
                 space_3d.shading.type = view_shading
@@ -344,7 +400,23 @@ def handle_capture_viewport(
                     bpy.ops.render.opengl(write_still=True)
             else:
                 scene.render.use_compositing = False
-                bpy.ops.render.render(write_still=True)
+                prev_cam = scene.camera
+                prev_engine = scene.render.engine
+                try:
+                    if bg_camera is not None and bg_angle is not None:
+                        center, radius = _target_bounds()
+                        _position_bg_camera(
+                            bg_camera, center, radius * 2.8, bg_angle[0], bg_angle[1]
+                        )
+                        scene.camera = bg_camera
+                    if view_shading == "WIREFRAME":
+                        scene.render.engine = "BLENDER_WORKBENCH"
+                        if hasattr(scene.display, "shading"):
+                            scene.display.shading.light = "FLAT"
+                    bpy.ops.render.render(write_still=True)
+                finally:
+                    scene.camera = prev_cam
+                    scene.render.engine = prev_engine
 
         if mode == "contact_sheet":
             tile_w = max(128, int(args.get("width", 1024)) // 2)
@@ -352,21 +424,48 @@ def handle_capture_viewport(
             scene.render.resolution_x = tile_w
             scene.render.resolution_y = tile_h
             views = [
-                ("three_quarter", shading, None),
-                ("front", shading, "FRONT"),
-                ("side", shading, "RIGHT"),
-                ("wireframe", "WIREFRAME", None),
+                (
+                    "three_quarter",
+                    shading,
+                    None,
+                    (math.radians(45.0), math.radians(25.0)),
+                ),
+                ("front", shading, "FRONT", (math.radians(-90.0), 0.0)),
+                ("side", shading, "RIGHT", (0.0, 0.0)),
+                (
+                    "wireframe",
+                    "WIREFRAME",
+                    None,
+                    (math.radians(135.0), math.radians(25.0)),
+                ),
             ]
-            tiles: list[Path] = []
-            for label, v_shading, v_axis in views:
-                tile_path = artifact_dir / f"tile_{label}.png"
-                _capture_to(tile_path, v_shading, v_axis)
-                tiles.append(tile_path)
+            bg_cam_data = None
+            bg_cam_obj = None
+            if area_3d is None:
+                bg_cam_data = bpy.data.cameras.new("SwitchBgCam")
+                bg_cam_obj = bpy.data.objects.new("SwitchBgCam", bg_cam_data)
+                scene.collection.objects.link(bg_cam_obj)
+            try:
+                tiles: list[Path] = []
+                for label, v_shading, v_axis, bg_angle in views:
+                    tile_path = artifact_dir / f"tile_{label}.png"
+                    _capture_to(tile_path, v_shading, v_axis, bg_cam_obj, bg_angle)
+                    tiles.append(tile_path)
+            finally:
+                if bg_cam_obj is not None:
+                    bpy.data.objects.remove(bg_cam_obj, do_unlink=True)
+                if bg_cam_data is not None:
+                    bpy.data.cameras.remove(bg_cam_data)
             sheet_path = artifact_dir / "contact_sheet.png"
             out_w, out_h = _composite_grid_png(tiles, sheet_path, cols=2, rows=2)
             return {
                 "ok": True,
-                "data": {"path": str(sheet_path), "mode": mode, "width": out_w, "height": out_h},
+                "data": {
+                    "path": str(sheet_path),
+                    "mode": mode,
+                    "width": out_w,
+                    "height": out_h,
+                },
                 "artifacts": [
                     {
                         "kind": "image/png",
@@ -392,7 +491,12 @@ def handle_capture_viewport(
             )
             return {
                 "ok": True,
-                "data": {"path": str(diff_path), "mode": mode, "width": out_w, "height": out_h},
+                "data": {
+                    "path": str(diff_path),
+                    "mode": mode,
+                    "width": out_w,
+                    "height": out_h,
+                },
                 "artifacts": [
                     {
                         "kind": "image/png",
@@ -414,19 +518,40 @@ def handle_capture_viewport(
                     "errorMessage": "ffmpeg is required on PATH to encode turntable captures, but was not found.",
                 }
             step_rad = (2.0 * math.pi) / frames
-            for i in range(frames):
-                frame_path = artifact_dir / f"frame_{i:03d}.png"
-                if region_3d is not None:
-                    try:
-                        from mathutils import Euler  # type: ignore[import-not-found]
+            bg_cam_data = None
+            bg_cam_obj = None
+            if area_3d is None:
+                bg_cam_data = bpy.data.cameras.new("SwitchBgTurntableCam")
+                bg_cam_obj = bpy.data.objects.new("SwitchBgTurntableCam", bg_cam_data)
+                scene.collection.objects.link(bg_cam_obj)
+            try:
+                for i in range(frames):
+                    frame_path = artifact_dir / f"frame_{i:03d}.png"
+                    if region_3d is not None:
+                        try:
+                            from mathutils import Euler  # type: ignore[import-not-found]
 
-                        rot = Euler((0.0, 0.0, step_rad), "XYZ").to_quaternion()
-                        region_3d.view_rotation = rot @ region_3d.view_rotation
-                    except Exception:
-                        pass
-                _capture_to(frame_path, shading)
+                            rot = Euler((0.0, 0.0, step_rad), "XYZ").to_quaternion()
+                            region_3d.view_rotation = rot @ region_3d.view_rotation
+                        except Exception:
+                            pass
+                        _capture_to(frame_path, shading)
+                    else:
+                        _capture_to(
+                            frame_path,
+                            shading,
+                            bg_camera=bg_cam_obj,
+                            bg_angle=(i * step_rad, math.radians(20.0)),
+                        )
+            finally:
+                if bg_cam_obj is not None:
+                    bpy.data.objects.remove(bg_cam_obj, do_unlink=True)
+                if bg_cam_data is not None:
+                    bpy.data.cameras.remove(bg_cam_data)
             turntable_path = artifact_dir / f"turntable.{fmt}"
-            _encode_turntable_ffmpeg(artifact_dir / "frame_%03d.png", turntable_path, fmt)
+            _encode_turntable_ffmpeg(
+                artifact_dir / "frame_%03d.png", turntable_path, fmt
+            )
             mime = "image/gif" if fmt == "gif" else "video/mp4"
             return {
                 "ok": True,

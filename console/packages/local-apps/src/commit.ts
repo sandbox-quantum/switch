@@ -102,10 +102,33 @@ export class DiskSaveCommit implements CommitAction {
   }
 
   async revert(ctx: CommitContext): Promise<RevertResult> {
-    if (ctx.app === 'blender' && ctx.checkpointRef) {
+    if (!ctx.checkpointRef) {
+      throw new Error('Cannot revert without a checkpointRef.');
+    }
+    if (ctx.app === 'blender') {
       await copyFile(ctx.checkpointRef, ctx.projectPath);
+      const reloadRes = await this.broker.callTool(
+        'blender_exec_python',
+        {
+          instanceId: ctx.instanceId,
+          code: `import bpy; bpy.ops.wm.open_mainfile(filepath=${JSON.stringify(ctx.projectPath)})`,
+        },
+        {
+          agentId: ctx.agentId,
+          workingDir: ctx.workingDir,
+          requester: ctx.requestedBy,
+          approved: true,
+        }
+      );
+      if (!reloadRes.ok) {
+        throw new Error(
+          `Restored ${ctx.projectPath} on disk, but failed reloading in Blender: [${reloadRes.errorCode ?? 'EXECUTION_ERROR'}] ${reloadRes.errorMessage ?? 'unknown error'}`
+        );
+      }
       return { revertedTo: ctx.checkpointRef };
     }
-    return { revertedTo: ctx.checkpointRef || ctx.projectPath };
+    throw new Error(
+      'Automatic revert is not supported for Unreal Editor instances yet; discard dirty packages or reload the level in Unreal Editor.'
+    );
   }
 }

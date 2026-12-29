@@ -201,12 +201,7 @@ const TOP_LEVEL_PATH_ARGS = [
   'blendPath',
 ] as const;
 
-const TEXTURE_PATH_ARGS = [
-  'baseColorPath',
-  'normalPath',
-  'roughnessPath',
-  'metallicPath',
-] as const;
+const TEXTURE_PATH_ARGS = ['baseColorPath', 'normalPath', 'roughnessPath', 'metallicPath'] as const;
 
 /**
  * Validate every path-bearing argument in a tool call against `allowedRoots`.

@@ -1,12 +1,12 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WebSocket } from 'ws';
 import {
   BLENDER_BRIDGE_PLUGIN_VERSION,
   LOCAL_BROKER_PROTOCOL_VERSION,
 } from '@switch-console/local-apps';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 
 const state = vi.hoisted(() => ({
   userData: '',
@@ -168,8 +168,8 @@ describe('LocalAppsService', () => {
     };
     expect(body.result?.isError).toBe(true);
     expect(body.result?.structuredContent?.errorCode).toBe('USER_DENIED');
-    // Blocking Electron modal approvals are removed so unattended hosts never deadlock.
-    expect(state.dialogCalls).toHaveLength(0);
+    expect(state.dialogCalls).toHaveLength(1);
+    expect(state.dialogCalls[0]?.message).toContain('@agent-1');
 
     // Releasing closes the server so subsequent calls fail.
     await svc.releaseSessionMcpServers('watcher-agent-1');
