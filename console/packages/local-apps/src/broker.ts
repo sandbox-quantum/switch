@@ -10,6 +10,7 @@ import {
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import type { HttpMcpServerSpec, RuntimeMode } from '@switch-console/agent-providers';
 import { type WebSocket, WebSocketServer } from 'ws';
+import { InstanceLeaseManager, type LeaseQueueUpdate } from './lease';
 import {
   LocalAppsPolicyStore,
   partitionToolsByPolicy,
@@ -76,8 +77,10 @@ export interface ToolCallContext {
   requester?: string;
   /** True when the caller is remote (not the host machine's local owner). */
   remoteCaller?: boolean;
-  /** Turn identifier used to allow `<workingDir>/.switch-inbox/<turnId>/`. */
+  /** Turn identifier used for per-instance turn leasing and `<workingDir>/.switch-inbox/<turnId>/`. */
   turnId?: string;
+  /** Optional callback notified when this turn waits in the per-instance lease queue. */
+  onQueueUpdate?: (update: LeaseQueueUpdate) => void;
   /** Optional policy snapshot captured when a session started. */
   policyOverride?: SafetyClassPolicy;
   /** True only when the provider itself is guaranteed to have prompted the user. */
@@ -176,6 +179,7 @@ export class LocalAppBroker extends EventEmitter {
   private readonly allowedRoots: string[];
   private readonly onSocketError?: (error: Error) => void;
   readonly policyStore: LocalAppsPolicyStore;
+  readonly leases = new InstanceLeaseManager();
 
   private wss: WebSocketServer | null = null;
   private token: string | null = null;
@@ -185,6 +189,7 @@ export class LocalAppBroker extends EventEmitter {
   private readonly socketToInstanceId = new Map<WebSocket, string>();
   private readonly pendingRequests = new Map<string, PendingRequest>();
   private readonly pinnedInstances = new Map<string, string>();
+  private readonly busyInstances = new Set<string>();
   private readonly activeMcpServers = new Set<HttpMcpServer>();
 
   constructor(options: LocalAppBrokerOptions) {
@@ -291,6 +296,8 @@ export class LocalAppBroker extends EventEmitter {
     }
     this.connections.clear();
     this.socketToInstanceId.clear();
+    this.busyInstances.clear();
+    this.leases.dispose();
 
     if (this.wss) {
       const server = this.wss;
@@ -306,6 +313,19 @@ export class LocalAppBroker extends EventEmitter {
   listInstances(app?: LocalAppKind): ConnectedLocalAppInstance[] {
     const all = Array.from(this.connections.values(), (c) => ({ ...c.instance }));
     return app ? all.filter((i) => i.app === app) : all;
+  }
+
+  /** Toggle workstation Busy / Read-only mode for a GUI instance so remote mutating calls receive EDITOR_BUSY. */
+  setInstanceBusy(instanceId: string, busy: boolean): void {
+    if (busy) {
+      this.busyInstances.add(instanceId);
+    } else {
+      this.busyInstances.delete(instanceId);
+    }
+  }
+
+  isInstanceBusy(instanceId: string): boolean {
+    return this.busyInstances.has(instanceId);
   }
 
   pinInstance(agentId: string, app: LocalAppKind, instanceId: string | null): void {
@@ -445,6 +465,14 @@ export class LocalAppBroker extends EventEmitter {
       };
     }
 
+    if (isRemote && this.busyInstances.has(connection.instance.instanceId) && safetyClass !== 'read') {
+      return {
+        ok: false,
+        errorCode: 'EDITOR_BUSY',
+        errorMessage: `${spec.app} instance "${connection.instance.instanceId}" is marked Busy / Read-only by the workstation owner.`,
+      };
+    }
+
     const configuredRoots = this.allowedRoots;
     if (configuredRoots.length > 0 || isRemote) {
       const effectiveRoots = [...configuredRoots];
@@ -498,6 +526,20 @@ export class LocalAppBroker extends EventEmitter {
     }
 
     const requestId = `req-${randomUUID().slice(0, 8)}`;
+    const isMutating = safetyClass !== 'read' && safetyClass !== 'visual';
+    const leaseHandle = isMutating
+      ? await this.leases.acquire(connection.instance.instanceId, {
+          turnId: context.turnId ?? requestId,
+          holderLabel: context.requester ?? context.agentId ?? 'agent',
+          onQueueUpdate: context.onQueueUpdate,
+        })
+      : null;
+    const releaseSingleCallLease = () => {
+      if (leaseHandle && !context.turnId) {
+        leaseHandle.release();
+      }
+    };
+
     const timeoutMs = spec.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     const artifactDir = safetyClass === 'visual' ? join(this.artifactsDir, requestId) : undefined;
     if (artifactDir) {
@@ -526,9 +568,13 @@ export class LocalAppBroker extends EventEmitter {
     };
 
     return new Promise<BridgeToolResult>((resolveResult) => {
+      const finish = (result: BridgeToolResult) => {
+        releaseSingleCallLease();
+        resolveResult(result);
+      };
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
-        resolveResult({
+        finish({
           ok: false,
           errorCode: 'MAIN_THREAD_TIMEOUT',
           errorMessage: `${toolName} timed out after ${timeoutMs}ms waiting for ${spec.app}.`,
@@ -539,7 +585,7 @@ export class LocalAppBroker extends EventEmitter {
         instanceId: connection.instance.instanceId,
         socket: connection.socket,
         toolName,
-        resolve: resolveResult,
+        resolve: finish,
         timer,
         onProgress: context.onProgress,
       });
@@ -555,7 +601,7 @@ export class LocalAppBroker extends EventEmitter {
         if (err) {
           clearTimeout(timer);
           this.pendingRequests.delete(requestId);
-          resolveResult({
+          finish({
             ok: false,
             errorCode: 'NO_ACTIVE_INSTANCE',
             errorMessage: `Failed to send ${toolName} to ${spec.app}: ${err.message}`,
@@ -696,6 +742,8 @@ export class LocalAppBroker extends EventEmitter {
         const existing = this.connections.get(instanceId);
         if (existing && existing.socket === socket) {
           this.connections.delete(instanceId);
+          this.busyInstances.delete(instanceId);
+          this.leases.releaseAllForInstance(instanceId);
           this.emit('instance_disconnected', existing.instance);
         }
       }

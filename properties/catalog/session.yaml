@@ -84,5 +84,5 @@ properties:
     notes: >
       `session_activity/service.py` (`AgentSessionActivityService.answer_approval`
       and `_require_reviewer_eligible`) and `db/stores/room_reviewer_store.py`.
-      Checked by `core/tests/switch_core/session_activity/test_reviewer_approvals.py`
+      Checked by `core/tests/switch_core/properties/test_reviewer_approval_authz.py`
       over real Postgres across generated principal orderings.

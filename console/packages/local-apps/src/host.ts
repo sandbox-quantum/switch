@@ -435,7 +435,12 @@ export class LocalAppsHost {
     return this.broker !== null;
   }
 
-  getStatus(): ReturnType<LocalAppBroker['getStatus']> {
+  getStatus(): {
+    running: boolean;
+    port: number | null;
+    discoveryFilePath: string | null;
+    instanceCount: number;
+  } {
     if (!this.broker) {
       return {
         running: false,
@@ -450,6 +455,14 @@ export class LocalAppsHost {
   listInstances(appKind?: LocalAppKind): ConnectedLocalAppInstance[] {
     if (!this.broker) return [];
     return this.broker.listInstances(appKind);
+  }
+
+  setInstanceBusy(instanceId: string, busy: boolean): void {
+    this.getBroker().setInstanceBusy(instanceId, busy);
+  }
+
+  isInstanceBusy(instanceId: string): boolean {
+    return this.broker ? this.broker.isInstanceBusy(instanceId) : false;
   }
 
   async pinInstance(
