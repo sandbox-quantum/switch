@@ -70,6 +70,10 @@ export interface LocalAppsHostOptions {
   pluginsDir?: string;
   /** Optional non-provider approval fallback handler. */
   onApprovalRequired?: Parameters<LocalAppBroker['createAgentMcpServers']>[0]['onApprovalRequired'];
+  /** When true, always apply the stricter `remote` policy profile (unattended GPU host). */
+  unattended?: boolean;
+  /** Allowed project/workspace roots for path-bearing tool arguments. */
+  allowedRoots?: string[];
   /** Called whenever connected apps or agent app configs change. */
   onInstancesChanged?: (reason: { agentIds?: readonly string[] }) => Promise<void> | void;
   logger?: LocalAppsLogger;
@@ -92,6 +96,8 @@ export class LocalAppsHost {
   private readonly onApprovalRequired?: Parameters<
     LocalAppBroker['createAgentMcpServers']
   >[0]['onApprovalRequired'];
+  private readonly unattended: boolean;
+  private readonly allowedRoots: string[];
   private readonly logger: LocalAppsLogger;
   private onInstancesChanged:
     | ((reason: { agentIds?: readonly string[] }) => Promise<void> | void)
@@ -120,6 +126,8 @@ export class LocalAppsHost {
     this.managedDiscoveryPath = options.managedDiscoveryPath ?? null;
     this.pluginsDir = options.pluginsDir ?? defaultBundledPluginsDir();
     this.onApprovalRequired = options.onApprovalRequired;
+    this.unattended = options.unattended ?? false;
+    this.allowedRoots = options.allowedRoots ? [...options.allowedRoots] : [];
     this.onInstancesChanged = options.onInstancesChanged ?? null;
     this.logger = options.logger ?? noopLogger;
     this.policyPath = join(this.runtimeDir, POLICY_FILENAME);
@@ -176,6 +184,8 @@ export class LocalAppsHost {
       runtimeDir: this.runtimeDir,
       artifactsDir: this.artifactsDir,
       policyStore: this.policyStore,
+      unattended: this.unattended,
+      allowedRoots: this.allowedRoots,
       onSocketError: (err) => this.logger.warn('LocalAppBroker socket error', { error: err.message }),
     });
     this.broker.loadPinnedInstances(this.persistedPins);

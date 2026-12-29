@@ -168,8 +168,8 @@ describe('LocalAppsService', () => {
     };
     expect(body.result?.isError).toBe(true);
     expect(body.result?.structuredContent?.errorCode).toBe('USER_DENIED');
-    expect(state.dialogCalls).toHaveLength(1);
-    expect(state.dialogCalls[0]?.message).toContain('@agent-1');
+    // Blocking Electron modal approvals are removed so unattended hosts never deadlock.
+    expect(state.dialogCalls).toHaveLength(0);
 
     // Releasing closes the server so subsequent calls fail.
     await svc.releaseSessionMcpServers('watcher-agent-1');

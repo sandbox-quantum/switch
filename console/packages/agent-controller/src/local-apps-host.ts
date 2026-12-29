@@ -82,6 +82,8 @@ export async function maybeStartControllerLocalApps(options: {
   const host = new LocalAppsHost({
     runtimeDir,
     artifactsDir: config.artifactsDir,
+    unattended: config.unattended ?? true,
+    allowedRoots: config.allowedRoots,
     onInstancesChanged: options.onInstancesChanged,
     logger: {
       info: (msg, meta) => options.log.info(msg, meta),

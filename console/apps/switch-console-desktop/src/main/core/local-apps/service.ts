@@ -15,8 +15,7 @@ import {
   type SafetyClass,
   type SafetyClassPolicy,
 } from '@switch-console/local-apps';
-import { app, dialog } from 'electron';
-import { getMainWindow } from '@main/app/window';
+import { app } from 'electron';
 import { log } from '@main/lib/logger';
 
 const MANAGED_MCP_DISCOVERY_DIRNAME = 'agent-controller';
@@ -91,46 +90,6 @@ function resolveDesktopPluginsDir(): string {
   return defaultBundledPluginsDir();
 }
 
-async function promptLocalAppApproval(req: {
-  agentId?: string;
-  toolName: string;
-  safetyClass: SafetyClass;
-  args: Record<string, unknown>;
-  instance: { app: LocalAppKind; projectName: string | null; projectPath: string | null };
-}): Promise<boolean> {
-  const formatted = formatApprovalDialogContent(req);
-  const win = getMainWindow();
-  const show = (options: Electron.MessageBoxOptions) =>
-    win && !win.isDestroyed()
-      ? dialog.showMessageBox(win, options)
-      : dialog.showMessageBox(options);
-
-  const first = await show({
-    type: 'question',
-    buttons: formatted.truncated ? ['Approve', 'Deny', 'Show full details'] : ['Approve', 'Deny'],
-    defaultId: 1,
-    cancelId: 1,
-    title: 'Local App Tool Approval',
-    message: formatted.message,
-    detail: formatted.detail,
-  });
-
-  if (formatted.truncated && first.response === 2) {
-    const second = await show({
-      type: 'question',
-      buttons: ['Approve', 'Deny'],
-      defaultId: 1,
-      cancelId: 1,
-      title: 'Local App Tool Approval (Full Details)',
-      message: formatted.message,
-      detail: formatted.fullDetail,
-    });
-    return second.response === 0;
-  }
-
-  return first.response === 0;
-}
-
 /**
  * Thin Electron desktop adapter around `@switch-console/local-apps`'s
  * `LocalAppsHost`, binding `userData` paths, packaged resource discovery,
@@ -155,7 +114,6 @@ export class LocalAppsService {
         MANAGED_MCP_DISCOVERY_FILENAME
       ),
       pluginsDir: resolveDesktopPluginsDir(),
-      onApprovalRequired: promptLocalAppApproval,
       onInstancesChanged: this.onLocalWatchersNeedRefresh ?? undefined,
       logger: {
         info: (msg, meta) => log.info(msg, meta),

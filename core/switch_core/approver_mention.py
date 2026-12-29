@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.clients.admin_messages import APPROVER_MENTION_KEY
+from switch_core.db.models import RoomReviewer, User, require_tenant_id
 from switch_core.db.stores.external_user_store import (
     ExternalUserStore,
     claimed_handle,
@@ -48,3 +50,30 @@ async def approver_in(
         return Approver(name=name, handle=None)
     claimed = await ExternalUserStore().get_verified_by_user(session, user_id)
     return Approver(name=name, handle=claimed_handle(claimed, bridge_id))
+
+
+async def role_approvers_in(
+    session: AsyncSession, room_id: str, role_name: str, bridge_id: str | None
+) -> list[Approver]:
+    """Every person assigned the room-level reviewer role `role_name` in
+    `room_id`, resolved to their verified handle on `bridge_id` when linked."""
+    tenant_id = require_tenant_id()
+    stmt = (
+        select(User.id, User.name)
+        .join(
+            RoomReviewer,
+            RoomReviewer.user_id == User.id,
+        )
+        .where(
+            RoomReviewer.tenant_id == tenant_id,
+            RoomReviewer.room_id == room_id,
+            RoomReviewer.role_name == role_name,
+        )
+        .order_by(RoomReviewer.granted_at.asc(), User.id.asc())
+    )
+    rows = (await session.execute(stmt)).all()
+    approvers: list[Approver] = []
+    for user_id, name in rows:
+        label = name or user_id
+        approvers.append(await approver_in(session, user_id, label, bridge_id))
+    return approvers
