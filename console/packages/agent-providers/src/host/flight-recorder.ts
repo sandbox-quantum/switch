@@ -1114,17 +1114,18 @@ export class FlightRecorder {
     this.enqueueTask(async () => {
       let diffText = input.rawDiff;
       let diffSource = input.diffSource;
-      if (
-        !diffText &&
-        this.gitDiffFallback &&
-        this.cwd &&
-        input.filePath &&
-        !input.filePath.startsWith('-')
-      ) {
-        const gitOut = await this.gitCommand(['diff', '--', input.filePath]);
-        if (gitOut) {
-          diffText = gitOut;
-          diffSource = 'git_fallback';
+      if (this.gitDiffFallback && this.cwd && input.filePath && !input.filePath.startsWith('-')) {
+        if (!diffText) {
+          const gitOut = await this.gitCommand(['diff', '--', input.filePath]);
+          if (gitOut) {
+            diffText = gitOut;
+            diffSource = 'git_fallback';
+          }
+        } else if (extractDiffHunks(diffText).length === 0) {
+          const gitOut = await this.gitCommand(['diff', '--', input.filePath]);
+          if (gitOut && extractDiffHunks(gitOut).length > 0) {
+            diffText = gitOut;
+          }
         }
       }
       const clipped = clipDiff(diffText);
