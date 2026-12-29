@@ -137,6 +137,8 @@ existing agent may stand in for it.
   aliases: {agent key or name: alias}   # @alias addresses it in this room
   packages: [{id: package id} or {name: package name}]   # packages that
                                  # exist, attached as they are
+  skills: [{id: skill id} or {name: skill slug}, optional: true | false]
+                                 # Library skills attached to the room
   kickoff: text                  # posted once the room exists
   group: <group key>             # when the template has a group
   people: [user ids]             # Switch Console rooms: members put in it
@@ -199,8 +201,10 @@ needs one (make them depend on it: [{if: "{bridge}", value: [...]},
 {value: []}]). bridge "Switch Console" makes a room on no messaging app
 with the deployer in it (an agent's owner, when an agent runs the
 template), one of their Switch Console chats; it names no users. A bridge
-param offers it last, and $first never picks it. Several rooms go in one group. packages must be ones the
-deployer can attach by hand; a missing or ambiguous one stops the run.
+param offers it last, and $first never picks it. Several rooms go in one group. packages must be ones the deployer can attach by hand; a missing or ambiguous
+one stops the run. skills attaches Library skills (the deployer's own first,
+then workspace-shared skills) to the room before kickoff or brief; optional:
+true skips a skill that is missing or unavailable rather than failing the run.
 
 ## A group (type: group)
 
