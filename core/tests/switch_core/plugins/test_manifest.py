@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from switch_core.decision.routing import RoutingMode
 from switch_core.plugins.bundle import (
     HOW_IT_WORKS_STEP_MAX_CHARS,
     check_basics,
@@ -23,6 +24,7 @@ from switch_core.plugins.manifest import (
     require_ref,
     require_summary,
 )
+from switch_core.rooms_yaml import ROUTING_MODES, RoutingSpec
 
 REGISTER_SCRIPT = (
     Path(__file__).resolve().parents[4] / "scripts" / "plugins" / "register.py"
@@ -271,3 +273,11 @@ def test_how_it_works_step_accepts_up_to_cap_and_refuses_longer() -> None:
             )
         )
     assert refused.value.code == "INVALID_PLUGIN"
+
+
+def test_routing_spec_accepts_auto_route_alias() -> None:
+    spec = RoutingSpec.model_validate({"mode": "auto_route"})
+    assert spec.mode == "auto_route"
+    assert ROUTING_MODES[spec.mode] is RoutingMode.AUTO_ROUTE
+    with pytest.raises(ValueError, match="one_agent"):
+        RoutingSpec.model_validate({"mode": "auto_route", "agent": "helper"})
