@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The security log says when a member was added to a room that was being
+  made.** `security.room.member_added` carries
+  `security_details.room_just_created`: true when the person or agent who
+  made the room adds to it within two minutes of making it, false for an
+  addition to a room that already existed. A monitor counting one actor's
+  additions can leave the true ones out, so making rooms from a template or
+  an import no longer looks like someone being put into many existing rooms.
 - **A message delivered to an agent names the messaging app its room is
   on** (`platform` on the message, such as "Zulip" or "Microsoft Teams";
   none for a room on no app), so an agent can follow that app's ways without

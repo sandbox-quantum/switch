@@ -3,16 +3,20 @@ change: memberships, archiving, and an agent registering."""
 
 from __future__ import annotations
 
+import logging
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import AuditAction
-from switch_core.db.models import Agent, AuditEvent, Client
-from switch_core.db.stores.room_store import RoomStore
-from switch_core.logging_context import log_context
+from switch_core.db.models import Agent, AuditEvent, Client, Room
+from switch_core.db.stores.room_store import ROOM_CREATION_WINDOW_SECONDS, RoomStore
+from switch_core.logging_context import log_context, structured_fields
 from switch_core.room_service import RoomService
+from switch_core.security_events import LOGGER_NAME
 from tests.switch_core.bridges.agent.protocol.test_room_roster_authz import (
     _PROFILE,
     _make_public_room,
@@ -85,11 +89,13 @@ class TestMembership:
             "client_id": client_id,
             "agent_id": agent_id,
             "agent_name": "joiner",
+            "room_just_created": False,
         }
         [removed] = await _events(session_factory, AuditAction.ROOM_MEMBER_REMOVED)
         assert removed.actor_user_id is None
         assert removed.details is not None
         assert removed.details["agent_id"] == agent_id
+        assert "room_just_created" not in removed.details
 
     async def test_a_person_in_console_is_recorded_and_a_bridge_is_not(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -110,6 +116,7 @@ class TestMembership:
             "client_type": "member",
             "client_id": member,
             "user_id": person,
+            "room_just_created": True,
         }
 
     async def test_a_membership_that_rolls_back_leaves_no_event(
@@ -125,6 +132,202 @@ class TestMembership:
             await session.rollback()
 
         assert await _events(session_factory, AuditAction.ROOM_MEMBER_ADDED) == []
+
+
+async def _room_made_by(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    created_by: str | None,
+    created_by_agent_id: str | None = None,
+    seconds_ago: float = 0,
+) -> str:
+    """A room whose row says who made it, and how long ago by the database's
+    clock."""
+    async with session_factory() as session:
+        room = Room(
+            transport_room_id="!made:test",
+            name="made",
+            description="",
+            created_by=created_by,
+            created_by_agent_id=created_by_agent_id,
+            owner_id=created_by,
+        )
+        session.add(room)
+        await session.flush()
+        if seconds_ago:
+            await session.execute(
+                update(Room)
+                .where(Room.id == room.id)
+                .values(created_at=func.now() - timedelta(seconds=seconds_ago))
+            )
+        await session.commit()
+        return room.id
+
+
+async def _added_as(
+    session_factory: async_sessionmaker[AsyncSession],
+    room_id: str,
+    *,
+    user_id: str | None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Add a new person to the room as the request of `user_id` (and of
+    `agent_id`, when an agent is calling), and return the event's details."""
+    newcomer = await _make_user(session_factory, "newcomer")
+    member = await _client(session_factory, "member", user_id=newcomer)
+    async with session_factory() as session:
+        with log_context(user_id=user_id, agent_id=agent_id):
+            assert await RoomStore().add_client(session, member, room_id)
+        await session.commit()
+    [added] = await _events(session_factory, AuditAction.ROOM_MEMBER_ADDED)
+    assert added.details is not None
+    return added.details
+
+
+class TestAddedWhileTheRoomIsMade:
+    """`room_just_created` on an addition: true only when whoever made the
+    room adds to it within `ROOM_CREATION_WINDOW_SECONDS` of making it."""
+
+    async def test_the_person_who_just_made_the_room_filling_it(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        maker = await _make_user(session_factory, "maker")
+        room_id = await _room_made_by(session_factory, created_by=maker)
+
+        details = await _added_as(session_factory, room_id, user_id=maker)
+
+        assert details["room_just_created"] is True
+
+    async def test_the_same_person_adding_ten_minutes_later_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        maker = await _make_user(session_factory, "maker")
+        room_id = await _room_made_by(
+            session_factory, created_by=maker, seconds_ago=600
+        )
+
+        details = await _added_as(session_factory, room_id, user_id=maker)
+
+        assert details["room_just_created"] is False
+
+    async def test_an_addition_just_past_the_window_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        maker = await _make_user(session_factory, "maker")
+        room_id = await _room_made_by(
+            session_factory,
+            created_by=maker,
+            seconds_ago=ROOM_CREATION_WINDOW_SECONDS + 5,
+        )
+
+        details = await _added_as(session_factory, room_id, user_id=maker)
+
+        assert details["room_just_created"] is False
+
+    async def test_someone_else_adding_to_a_room_just_made_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        maker = await _make_user(session_factory, "maker")
+        other = await _make_user(session_factory, "other")
+        room_id = await _room_made_by(session_factory, created_by=maker)
+
+        details = await _added_as(session_factory, room_id, user_id=other)
+
+        assert details["room_just_created"] is False
+
+    async def test_the_agent_that_just_made_the_room_filling_it(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await _make_user(session_factory, "owner")
+        lead = await _register(_service(session_factory), "lead", owner)
+        room_id = await _room_made_by(
+            session_factory, created_by=owner, created_by_agent_id=lead
+        )
+
+        details = await _added_as(
+            session_factory, room_id, user_id=owner, agent_id=lead
+        )
+
+        assert details["room_just_created"] is True
+        assert details["acting_agent_id"] == lead
+
+    async def test_an_agent_calling_with_its_own_key_binds_no_person(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await _make_user(session_factory, "owner")
+        lead = await _register(_service(session_factory), "lead", owner)
+        room_id = await _room_made_by(
+            session_factory, created_by=owner, created_by_agent_id=lead
+        )
+
+        details = await _added_as(session_factory, room_id, user_id=None, agent_id=lead)
+
+        assert details["room_just_created"] is True
+
+    async def test_a_person_adding_to_a_room_their_agent_just_made_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await _make_user(session_factory, "owner")
+        lead = await _register(_service(session_factory), "lead", owner)
+        room_id = await _room_made_by(
+            session_factory, created_by=owner, created_by_agent_id=lead
+        )
+
+        details = await _added_as(session_factory, room_id, user_id=owner)
+
+        assert details["room_just_created"] is False
+
+    async def test_another_agent_of_the_same_owner_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await _make_user(session_factory, "owner")
+        svc = _service(session_factory)
+        lead = await _register(svc, "lead", owner)
+        other = await _register(svc, "other-agent", owner)
+        room_id = await _room_made_by(
+            session_factory, created_by=owner, created_by_agent_id=lead
+        )
+
+        details = await _added_as(
+            session_factory, room_id, user_id=owner, agent_id=other
+        )
+
+        assert details["room_just_created"] is False
+
+    async def test_an_agent_adding_to_a_room_its_owner_just_made_is_not(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        owner = await _make_user(session_factory, "owner")
+        agent = await _register(_service(session_factory), "helper", owner)
+        room_id = await _room_made_by(session_factory, created_by=owner)
+
+        details = await _added_as(
+            session_factory, room_id, user_id=owner, agent_id=agent
+        )
+
+        assert details["room_just_created"] is False
+
+    async def test_the_log_line_carries_it(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+        maker = await _make_user(session_factory, "maker")
+        room_id = await _room_made_by(session_factory, created_by=maker)
+
+        await _added_as(session_factory, room_id, user_id=maker)
+
+        [line] = [
+            fields
+            for record in caplog.records
+            if record.name == LOGGER_NAME
+            and (fields := structured_fields(record))["switch"]["action"]
+            == AuditAction.ROOM_MEMBER_ADDED.value
+        ]
+        assert line["switch"]["actor_user_id"] == maker
+        assert line["switch"]["room_id"] == room_id
+        assert line["security_details"]["room_just_created"] is True
 
 
 class _Listeners:
