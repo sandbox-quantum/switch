@@ -1602,6 +1602,110 @@ it('applies a model option saved under the key an aliases hook names', async () 
   ).toEqual({ sessionId: 'native', configId: 'effort', value: 'high' });
 });
 
+/** A session with two models and a reasoning effort for the current one. */
+const withEffort = {
+  configOptions: [
+    {
+      id: 'model',
+      type: 'select',
+      currentValue: 'deep',
+      options: [
+        { value: 'deep', name: 'Deep' },
+        { value: 'fast', name: 'Fast' },
+      ],
+    },
+    {
+      id: 'effort',
+      type: 'select',
+      category: 'thought_level',
+      currentValue: 'default',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ],
+};
+const configSet = (server: FakeAppServer) =>
+  server.received.filter((m) => m.method === 'session/set_config_option').map((m) => m.params);
+
+it('hands the agent’s advanced settings to the launch hook', async () => {
+  const launch = vi.fn(dummy.launch);
+  await start({ ...dummy, launch }, { settings: { sandbox: 'true' } });
+  expect(launch.mock.calls[0]?.[0].settings).toEqual({ sandbox: 'true' });
+  await start({ ...dummy, launch });
+  expect(launch.mock.calls[1]?.[0]).not.toHaveProperty('settings');
+});
+
+it('applies the settings a provider names as model options when a session starts, and no others', async () => {
+  agent.session = withEffort;
+  const hooks = { ...dummy, modelOptionSettings: ['effort'] };
+  const onItsModel = await start(hooks, { settings: { effort: 'high', sandbox: 'true' } });
+  expect(configSet(onItsModel.server)).toEqual([
+    { sessionId: 'native', configId: 'effort', value: 'high' },
+  ]);
+  const onAModel = await start(hooks, { model: { id: 'fast' }, settings: { effort: 'low' } });
+  expect(configSet(onAModel.server)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'fast' },
+    { sessionId: 'native', configId: 'effort', value: 'low' },
+  ]);
+  const unnamed = await start(dummy, { settings: { effort: 'high' } });
+  expect(configSet(unnamed.server)).toEqual([]);
+});
+
+it('sets an option the model was chosen with rather than the setting for it, once', async () => {
+  agent.session = withEffort;
+  const { adapter, server } = await start(
+    { ...dummy, modelOptionAliases: { level: 'effort' }, modelOptionSettings: ['level'] },
+    { model: { id: 'deep', options: { effort: 'low' } }, settings: { level: 'high' } }
+  );
+  expect(configSet(server)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'deep' },
+    { sessionId: 'native', configId: 'effort', value: 'low' },
+  ]);
+  await adapter.setModel('s', { id: 'fast' });
+  expect(configSet(server).slice(2)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'fast' },
+  ]);
+});
+
+it('does not start a session whose model takes no option the agent’s settings set', async () => {
+  agent.session = { configOptions: [withEffort.configOptions[0]] };
+  const hooks = { ...dummy, modelOptionSettings: ['effort'] };
+  await expect(start(hooks, { settings: { effort: 'high' } })).rejects.toThrow(
+    "Dummy ACP offers no 'effort' option for deep. Clear the agent's effort setting, or choose a model that takes it."
+  );
+  await expect(
+    start(hooks, { model: { id: 'fast' }, settings: { effort: 'high' } })
+  ).rejects.toThrow(
+    "Dummy ACP offers no 'effort' option for fast. Clear the agent's effort setting"
+  );
+});
+
+it('selects a model as its provider says the session takes it, with the options that come with it', async () => {
+  agent.session = withEffort;
+  const hooks: AcpProviderHooks = {
+    ...dummy,
+    modelSelection: (model, offered) =>
+      model === 'deep-high' && offered.some((choice) => choice.id === 'deep')
+        ? { id: 'deep', options: { effort: 'high' } }
+        : undefined,
+  };
+  const { adapter, server } = await start(hooks, { model: { id: 'deep-high' } });
+  expect(configSet(server)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'deep' },
+    { sessionId: 'native', configId: 'effort', value: 'high' },
+  ]);
+  await adapter.setModel('s', { id: 'deep-high', options: { effort: 'low' } });
+  expect(configSet(server).slice(2)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'deep' },
+    { sessionId: 'native', configId: 'effort', value: 'low' },
+  ]);
+  await expect(adapter.setModel('s', { id: 'fast-high' })).rejects.toThrow(
+    'Unavailable model: fast-high'
+  );
+});
+
 it('fails a turn whose closing reply is the error the agent wrote in place of failing', async () => {
   const { adapter, server, events } = await start({ ...dummy, failedReply: cursorAcp.failedReply });
   await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });

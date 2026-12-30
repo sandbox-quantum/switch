@@ -58,6 +58,11 @@ export interface AcpLaunchInput {
    * a sign-in check.
    */
   skillsDir?: string;
+  /**
+   * The agent's advanced settings its provider applies as the session starts
+   * (`ProviderSessionStartInput.settings`). None for a sign-in check.
+   */
+  settings?: Record<string, string>;
 }
 
 /**
@@ -220,10 +225,31 @@ export interface AcpProviderHooks {
    */
   thoughtTokensSeparate?: boolean;
   /**
-   * Model option keys saved by an earlier release of the CLI, each mapped to
-   * the session config option that now takes its value.
+   * The selection `model` amounts to in the session, where the agent offers
+   * it another way: agy lists `gemini-4-neon-high` but selects it as the model
+   * `gemini-4-neon` at the reasoning effort `high`. The options it returns are
+   * keyed as a selection's own are, which win over them. Undefined keeps
+   * `model` as it is.
+   */
+  modelSelection?(
+    model: string,
+    offered: readonly ModelChoice[],
+    env: Record<string, string>
+  ): { id: string; options: Record<string, string> } | undefined;
+  /**
+   * Model option keys the session's config options go by another id for, each
+   * mapped to that id: a key saved by an earlier release of the CLI, or the
+   * name Switch has for a setting (agy's reasoning effort is its
+   * `thought_level` option).
    */
   modelOptionAliases?: Record<string, string>;
+  /**
+   * The advanced settings (`ProviderSessionStartInput.settings`) that are
+   * model options: each is applied as the session starts, as an option of
+   * whichever model it runs, unless the model chosen for it names that option
+   * itself.
+   */
+  modelOptionSettings?: readonly string[];
   /** The command a person runs on the execution machine to sign the CLI in. */
   loginCommand: string;
   /**

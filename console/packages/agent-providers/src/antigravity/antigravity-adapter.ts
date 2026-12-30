@@ -1,3 +1,4 @@
+import type { ModelChoice } from '@switch-console/shared/session-v1';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/elicitation';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
@@ -88,6 +89,35 @@ export const ANTIGRAVITY_GATEWAY_MODEL_GONE = `On this box Antigravity runs on V
 
 /** What a session says when the model it was asked for isn't among those it offers. */
 const MODEL_GONE = /Unavailable model|Unknown model ID/i;
+
+/** Why an agent's reasoning effort cannot be applied where Antigravity runs on a box's gateway. */
+export const ANTIGRAVITY_GATEWAY_NO_EFFORT =
+  "On this box Antigravity runs on Vertex AI through Switch's gateway, where it takes no reasoning effort yet. Clear the agent's effort setting.";
+
+/** Switch's own words for a session that has no reasoning effort to set. */
+const NO_EFFORT = /offers no 'effort' option/;
+
+/** The reasoning efforts agy names its models' variants by (`gemini-4-neon-high`). */
+const EFFORT_VARIANT = /^(.+)-(low|medium|high|xhigh)$/;
+
+/**
+ * How a session selects `model` where agy lists it as a variant of another: a
+ * signed-in agy names `gemini-4-neon-high` among its models, yet offers only
+ * `gemini-4-neon` to select, at a reasoning effort of its own (checked live
+ * with agy 1.5.21 and 1.6.6). Undefined for a model the session offers as it
+ * is, and on a box's gateway, where a session has no reasoning effort and
+ * such a model is one the gateway does not have.
+ */
+export function antigravityModelSelection(
+  model: string,
+  offered: readonly ModelChoice[],
+  env: Record<string, string>
+): { id: string; options: Record<string, string> } | undefined {
+  if (onAntigravityGateway(env) || offered.some((choice) => choice.id === model)) return undefined;
+  const [, base, effort] = EFFORT_VARIANT.exec(model) ?? [];
+  if (!base || !effort || !offered.some((choice) => choice.id === base)) return undefined;
+  return { id: base, options: { effort } };
+}
 
 /** What the sign-in check adds when agy runs on its built-in model list. */
 const BUILT_IN_MODELS =
@@ -247,9 +277,18 @@ export const antigravityAcp: AcpProviderHooks = {
   // anywhere else may not be on that list.
   explainFailure: (message, env) => {
     if (onAntigravityGateway(env))
-      return MODEL_GONE.test(message) ? ANTIGRAVITY_GATEWAY_MODEL_GONE : undefined;
+      return MODEL_GONE.test(message)
+        ? ANTIGRAVITY_GATEWAY_MODEL_GONE
+        : NO_EFFORT.test(message)
+          ? ANTIGRAVITY_GATEWAY_NO_EFFORT
+          : undefined;
     return NO_MODELS.test(message) ? ANTIGRAVITY_VERTEX_NO_MODELS : undefined;
   },
+  // agy's reasoning effort is its `thought_level` session option, which the
+  // agent's `effort` setting sets.
+  modelSelection: antigravityModelSelection,
+  modelOptionAliases: { effort: 'thought_level' },
+  modelOptionSettings: ['effort'],
   launch: antigravityLaunch,
   nativeSkillsDir: true,
   nativeSkillsLiveChecked: true,

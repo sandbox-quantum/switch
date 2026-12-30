@@ -1737,6 +1737,43 @@ it("runs a session in a room where its agent has settings of its own under that 
   });
 });
 
+it("gives a session the settings its provider's adapter applies, as the agent's definition has them in its room", () => {
+  const root = '/state';
+  const template = watchable(root);
+  template.start.input.settings = { effort: 'high', sandbox: 'true' };
+  template.rooms = {
+    'room-low': {
+      settings: { effort: 'low', sandbox: 'true' },
+      codexConfig: '',
+      skill: template.execution!.skill,
+      context: template.execution!.context,
+    },
+    'room-plain': {
+      codexConfig: '',
+      skill: template.execution!.skill,
+      context: template.execution!.context,
+    },
+  };
+  const saved = watchable(root);
+  saved.start.input.settings = { effort: 'medium' };
+
+  expect(withDefinitionOf(saved, template, null).start.input.settings).toEqual({
+    effort: 'high',
+    sandbox: 'true',
+  });
+  expect(withDefinitionOf(saved, template, 'room-low').start.input.settings).toEqual({
+    effort: 'low',
+    sandbox: 'true',
+  });
+  expect(withDefinitionOf(saved, template, 'room-plain').start.input).not.toHaveProperty(
+    'settings'
+  );
+  expect(definitionChanged(saved, template, null)).toBe(true);
+  // The agent's settings cleared, its sessions carry none.
+  delete template.start.input.settings;
+  expect(withDefinitionOf(saved, template, null).start.input).not.toHaveProperty('settings');
+});
+
 it('takes the model, approval mode, instructions and advanced configuration from the template', () => {
   const root = '/state';
   const edited = watchable(root);

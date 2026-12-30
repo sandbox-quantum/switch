@@ -123,6 +123,19 @@ export function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
   return launchAntigravity(input, loggedModelCatalogReports(input.env));
 }
 
+/**
+ * `agy acp`'s arguments for an agent's terminal sandbox setting, `"true"` or
+ * `"false"`: `--sandbox` or `--sandbox=false` (agy 1.5.21 and 1.6.6 start
+ * with either), and nothing when it is unset, which leaves agy's own settings
+ * to decide.
+ */
+function sandboxArgs(sandbox: string | undefined): string[] {
+  if (sandbox === undefined) return [];
+  if (sandbox === 'true') return ['--sandbox'];
+  if (sandbox === 'false') return ['--sandbox=false'];
+  throw new Error(`Antigravity's terminal sandbox setting is '${sandbox}', not true or false.`);
+}
+
 /** `antigravityLaunch`, with the model catalog relay reporting to `reports`. */
 export async function launchAntigravity(
   input: AcpLaunchInput,
@@ -139,6 +152,7 @@ export async function launchAntigravity(
     const args = [
       'acp',
       ...(input.skillsDir ? ['--add-dir', dirname(dirname(input.skillsDir))] : []),
+      ...sandboxArgs(input.settings?.sandbox),
     ];
     if (!signsInWithAdc(input.env) || BAIC_URL_VARIABLES.some((name) => input.env[name]))
       return { command: input.binaryPath, args, env };
@@ -161,6 +175,10 @@ export async function launchAntigravity(
       cleanup: relay.close,
     };
   }
+  if (input.settings?.sandbox)
+    throw new Error(
+      'The agent sets Antigravity’s terminal sandbox, which only Google’s agy CLI takes. Install agy, or clear the setting.'
+    );
   const profile = antigravityProfile(input.env);
   // Antigravity ACP up to 1.1 reads its settings at the profile's root; 1.3
   // reads them beside its token, in `antigravity-acp/`. Without the auth type

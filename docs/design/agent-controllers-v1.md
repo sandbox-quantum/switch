@@ -222,7 +222,7 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
 - `POST   /gateway/management/operations` and `GET /gateway/management/operations?controller_id=`.
 - `GET    /gateway/management/advanced-config` returns each provider's advanced-configuration
   schema, `{"providers": {"claude": {"fields": [...]}, "codex": ..., "opencode": ...,
-  "cursor": {"fields": []}, "antigravity": {"fields": []}}}` (see Advanced configuration below),
+  "antigravity": ..., "cursor": {"fields": []}}}` (see Advanced configuration below),
   and `GET /gateway/management/providers` the providers in order, each with its label and the
   same fields. These two are served whether or not agent management is on: Switch Console
   builds the advanced-configuration form of the agents it runs itself from them too.
@@ -287,8 +287,10 @@ apply, rather than starting the agent without it.
   `background`, `isolation` (Claude's git worktree, unrelated to the definition's own
   `isolation`), `effort`, `memory`. Codex: `effort`, `verbosity`, `reasoningSummary`,
   `webSearch` (`"true"`/`"false"`). OpenCode: `variant`, `temperature`, `topP`,
-  `maxSteps`, `webSearch`, `smallModel`. Cursor and Antigravity: none. `model` and the
-  instructions stay top-level definition fields.
+  `maxSteps`, `webSearch`, `smallModel`. Antigravity: `effort` (the model's thinking level;
+  a session whose model does not take the level set does not start, and says which it
+  takes) and `sandbox` (`"true"`/`"false"`, agy's terminal sandbox). Cursor: none. `model`
+  and the instructions stay top-level definition fields.
 - An unset field is left out, never null, `""` or `[]`. At most 32 keys, strings at most
   4096 characters, lists at most 64 items of 1 to 256 characters. An unknown key, a wrong
   type or a value outside a select's options is refused as `422 validation_error`, the

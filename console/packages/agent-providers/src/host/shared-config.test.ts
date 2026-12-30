@@ -523,6 +523,18 @@ describe('agent definitions in the launch spec', () => {
     });
   });
 
+  it('carries the settings the provider’s adapter applies, for the agent and for a room of its own', () => {
+    const config = sharedConfigSchema.parse({
+      ...base({ settings: { effort: 'high', sandbox: 'true' } }),
+      rooms: {
+        room: { settings: { effort: 'low' }, codexConfig: '', skill: '', context: '' },
+      },
+    });
+    expect(config.start.input.settings).toEqual({ effort: 'high', sandbox: 'true' });
+    expect(config.rooms?.room?.settings).toEqual({ effort: 'low' });
+    expect(() => sharedConfigSchema.parse(base({ settings: { sandbox: true } }))).toThrow();
+  });
+
   it('still reads a session saved by a Console that named a definition file', () => {
     // Sessions relaunch from the spec they were saved with, so the old shape has
     // to keep parsing after the host is upgraded.

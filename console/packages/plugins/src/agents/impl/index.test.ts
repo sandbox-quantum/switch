@@ -151,6 +151,16 @@ describe('pluginRegistry', () => {
     expect(muse.behavior.mcp?.launchProfileSettings?.()).toEqual({});
   });
 
+  it('antigravity names the settings its adapter applies at session start', () => {
+    const antigravity = pluginRegistry.get('antigravity')!;
+    expect(antigravity.behavior.repoAgents).toBeUndefined();
+    expect(antigravity.behavior.mcp?.launchProfile).toBeUndefined();
+    expect(antigravity.behavior.mcp?.launchProfileSettings?.()).toEqual({
+      effort: 'text',
+      sandbox: 'text',
+    });
+  });
+
   it('each entry has a behavior.prompt.buildCommand function', () => {
     for (const p of pluginRegistry.getAll()) {
       expect(typeof p.behavior.prompt?.buildCommand).toBe('function');

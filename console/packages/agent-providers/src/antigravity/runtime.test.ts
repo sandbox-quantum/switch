@@ -44,6 +44,34 @@ it('adds the folder holding the session skills, at `.agents/skills` inside it, t
   expect(launch.args).toEqual(['acp', '--add-dir', join('/session', 'switch-skills')]);
 });
 
+it('turns agy’s terminal sandbox on or off as the agent’s setting says, and leaves it to agy when unset', async () => {
+  const launch = (settings?: Record<string, string>) =>
+    antigravityLaunch({
+      binaryPath: 'agy',
+      cwd: '/work',
+      env: {},
+      ...(settings ? { settings } : {}),
+    });
+  expect((await launch({ sandbox: 'true' })).args).toEqual(['acp', '--sandbox']);
+  expect((await launch({ sandbox: 'false' })).args).toEqual(['acp', '--sandbox=false']);
+  expect((await launch({ effort: 'high' })).args).toEqual(['acp']);
+  expect((await launch()).args).toEqual(['acp']);
+  await expect(launch({ sandbox: 'on' })).rejects.toThrow(
+    "Antigravity's terminal sandbox setting is 'on', not true or false."
+  );
+});
+
+it('refuses a terminal sandbox setting on the legacy runtime, which has no such flag', async () => {
+  await expect(
+    antigravityLaunch({
+      binaryPath: '/home/u/.local/bin/antigravity-acp',
+      cwd: '/work',
+      env: { HOME: '/home/u' },
+      settings: { sandbox: 'false' },
+    })
+  ).rejects.toThrow('which only Google’s agy CLI takes. Install agy, or clear the setting.');
+});
+
 it('sends a Vertex AI agy’s model catalog calls through a relay that lives as long as the process', async () => {
   const env = {
     HOME: '/home/u',

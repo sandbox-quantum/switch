@@ -540,6 +540,7 @@ export async function buildSharedHostConfig(
             }
           : {}),
         ...(sessionLaunch.model ? { model: sessionLaunch.model } : {}),
+        ...(sessionLaunch.settings ? { settings: sessionLaunch.settings } : {}),
       },
     },
     ...(session.cliConversation ? { importHistory: true } : {}),

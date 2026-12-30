@@ -139,10 +139,35 @@ function launchSpecialization(
   return Object.keys(specialization).length > 0 ? specialization : undefined;
 }
 
+/**
+ * The advanced settings of `specialization` that the provider's adapter
+ * applies: those of a provider that declares its settings beside its MCP
+ * behavior and has no launch profile to render them into.
+ */
+function adapterSettings(
+  provider: string,
+  specialization: SwitchLaunchSpecialization
+): Record<string, string> {
+  const behavior = pluginFor(provider).behavior;
+  if (behavior.repoAgents || behavior.mcp?.launchProfile) return {};
+  const settings: Record<string, string> = {};
+  for (const key of Object.keys(behavior.mcp?.launchProfileSettings?.() ?? {})) {
+    const value = specialization[key];
+    if (value) settings[key] = value;
+  }
+  return settings;
+}
+
 /** The provider-specific part of a session's configuration. */
 export type SessionLaunch = {
   /** The model the session runs, with the provider's option for it; undefined for the provider's default. */
   model: { id: string; options?: Record<string, string> } | undefined;
+  /**
+   * The advanced settings the provider's adapter applies itself as the session
+   * starts, by key; undefined when it has none. Only a provider that keeps its
+   * settings neither in an agent definition nor in a launch profile has any.
+   */
+  settings: Record<string, string> | undefined;
   /** The named agent the session runs as, with its definition; undefined to run the provider as it is. */
   agent: { name: string; definition: RepoAgentLaunchDefinition } | undefined;
   /** The Codex profile's TOML; empty for other providers and for a Codex agent on its defaults. */
@@ -178,6 +203,7 @@ export function sessionLaunchFrom(input: {
       : undefined;
   const optionKey = provider === 'opencode' ? 'variant' : 'effort';
   const optionValue = specialization[optionKey];
+  const settings = adapterSettings(provider, specialization);
   return {
     model: specialization.model
       ? {
@@ -185,6 +211,7 @@ export function sessionLaunchFrom(input: {
           ...(optionValue ? { options: { [optionKey]: optionValue } } : {}),
         }
       : undefined,
+    settings: Object.keys(settings).length > 0 ? settings : undefined,
     agent: input.sources.definition
       ? { name: slug, definition: input.sources.definition }
       : undefined,

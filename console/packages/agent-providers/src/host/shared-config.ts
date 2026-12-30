@@ -44,6 +44,7 @@ import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './sk
  */
 export const roomDefinitionSchema = z.strictObject({
   model: startSchema.shape.input.shape.model,
+  settings: startSchema.shape.input.shape.settings,
   agentName: z.string().optional(),
   agentDefinition: startSchema.shape.input.shape.agentDefinition,
   codexConfig: z.string(),

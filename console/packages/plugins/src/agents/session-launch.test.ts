@@ -132,6 +132,39 @@ describe('sessionLaunchConfig', () => {
     }
   );
 
+  it('hands Antigravity’s advanced settings to its adapter, the effort with the model too', () => {
+    const launch = sessionLaunchConfig({
+      ...BASE,
+      provider: 'antigravity',
+      model: 'gemini-4-neon',
+      advancedConfig: { effort: 'high', sandbox: 'false' },
+    });
+    expect(launch.model).toEqual({ id: 'gemini-4-neon', options: { effort: 'high' } });
+    expect(launch.settings).toEqual({ effort: 'high', sandbox: 'false' });
+  });
+
+  it('hands Antigravity’s settings to its adapter when no model is chosen', () => {
+    const launch = sessionLaunchConfig({
+      ...BASE,
+      provider: 'antigravity',
+      model: null,
+      advancedConfig: { effort: 'low' },
+    });
+    expect(launch.model).toBeUndefined();
+    expect(launch.settings).toEqual({ effort: 'low' });
+  });
+
+  it.each([
+    ['claude', { effort: 'high' }],
+    ['codex', { effort: 'high', webSearch: 'false' }],
+    ['opencode', { variant: 'max' }],
+    ['antigravity', {}],
+  ])('leaves %s no settings for its adapter to apply', (provider, advancedConfig) => {
+    expect(
+      sessionLaunchConfig({ ...BASE, provider, model: 'some-model', advancedConfig }).settings
+    ).toBeUndefined();
+  });
+
   it('leaves the model’s option out when no model is chosen', () => {
     expect(
       sessionLaunchConfig({
@@ -191,7 +224,7 @@ describe('advancedSettings', () => {
     });
     expect(advancedSettings('cursor')).toEqual({});
     expect(advancedSettings('muse')).toEqual({});
-    expect(advancedSettings('antigravity')).toEqual({});
+    expect(advancedSettings('antigravity')).toEqual({ effort: 'text', sandbox: 'text' });
     expect(advancedSettings('droid')).toEqual({});
   });
 });
@@ -209,7 +242,7 @@ describe('advancedConfigProblem', () => {
   });
 
   it('accepts an empty configuration for a provider that applies no settings', () => {
-    expect(advancedConfigProblem('antigravity', {})).toBeNull();
+    expect(advancedConfigProblem('muse', {})).toBeNull();
     expect(advancedConfigProblem('cursor', {})).toBeNull();
     expect(advancedConfigProblem('droid', {})).toBeNull();
   });
@@ -219,8 +252,13 @@ describe('advancedConfigProblem', () => {
       "The advanced configuration field 'sandbox' is not one this build applies for codex."
     );
     expect(advancedConfigProblem('cursor', { effort: 'high' })).toMatch(/'effort'/);
-    expect(advancedConfigProblem('antigravity', { effort: 'high' })).toMatch(/'effort'/);
+    expect(advancedConfigProblem('antigravity', { verbosity: 'low' })).toMatch(/'verbosity'/);
     expect(advancedConfigProblem('droid', { effort: 'high' })).toMatch(/'effort'/);
+  });
+
+  it('accepts the settings Antigravity’s adapter applies', () => {
+    expect(advancedConfigProblem('antigravity', { effort: 'high', sandbox: 'true' })).toBeNull();
+    expect(advancedConfigProblem('antigravity', { sandbox: true })).toMatch(/'sandbox'.*text/);
   });
 
   it('names a field whose value is not of the shape it is applied as', () => {
