@@ -12,7 +12,7 @@ import asyncio
 import logging
 import socket
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -78,6 +78,10 @@ HEALTH_REFRESH_INTERVAL_SECONDS = 10.0
 # read by someone looking at an incident now.
 LOG_EXPORT_INTERVAL_SECONDS = 5.0
 
+# The most the report sent as this process releases its work may hold up the
+# shutdown. A post normally takes a fraction of this.
+RELEASED_REPORT_SECONDS = 2.0
+
 
 @dataclass(frozen=True)
 class RuntimeProbes:
@@ -119,6 +123,33 @@ class Observability:
     _http_client: httpx.AsyncClient | None
     _log_handler: OtlpLogHandler | None
     _gc_pauses: GcPauses | None
+    _exporter: MetricsExporter | None = None
+    _released: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def report_released(self) -> None:
+        """Report that this process holds no agents any more, now.
+
+        Called at shutdown once this process has released its work, when every
+        other process already reads its agents offline. Datadog draws a series
+        that stops at its last value for five more minutes, so a pod that
+        exited without this was counted with all its agents beside the pods
+        they had reconnected to. The last thing it reports must be zero, and
+        the lifespan's teardown is not the place to send it: the process is
+        often killed before that runs. Never raises, and gives up after
+        `RELEASED_REPORT_SECONDS`.
+        """
+        self._released.set()
+        if self._exporter is None:
+            return
+        try:
+            async with asyncio.timeout(RELEASED_REPORT_SECONDS):
+                await self._exporter.flush_once()
+        except Exception:
+            logger.warning(
+                "Could not report this process's agents as released; "
+                "dashboards count them for up to five minutes more.",
+                exc_info=True,
+            )
 
     async def aclose(self) -> None:
         # Detached first, so shutdown logging is not queued for an exporter
@@ -141,7 +172,9 @@ class Observability:
         uninstall()
 
 
-def _state_readings(probes: RuntimeProbes) -> Callable[[], Iterator[GaugeReading]]:
+def _state_readings(
+    probes: RuntimeProbes, released: Callable[[], bool] = lambda: False
+) -> Callable[[], Iterator[GaugeReading]]:
     # Every (transport, client) pair reported so far: one that empties out is
     # reported as 0, or the dashboard would keep showing its last count.
     seen: set[tuple[str, str]] = {("websocket", "unknown")}
@@ -151,7 +184,10 @@ def _state_readings(probes: RuntimeProbes) -> Callable[[], Iterator[GaugeReading
     crashed_seen: set[tuple[str, str]] = set()
 
     def readings() -> Iterator[GaugeReading]:
-        connected = probes.agents_connected()
+        # None once this process has released its work: the registry still
+        # holds its connections as detached, and the other processes already
+        # count the agents that reconnected to them.
+        connected = {} if released() else probes.agents_connected()
         seen.update(connected)
         for transport, client in sorted(seen):
             yield GaugeReading(
@@ -259,7 +295,8 @@ def start_observability(
     gc_pauses.install()
     RuntimeMetrics(lag, gc_pauses).install(registry)
     tasks.append(asyncio.create_task(watch_event_loop(lag), name="event-loop-probe"))
-    registry.register_observer(_state_readings(probes))
+    released = asyncio.Event()
+    registry.register_observer(_state_readings(probes, released.is_set))
     log_unreadable_sources()
 
     http_client = httpx.AsyncClient()
@@ -281,6 +318,7 @@ def start_observability(
         flint_env=flint_env(config.environment),
     )
 
+    exporter: MetricsExporter | None = None
     if config.otlp_metrics_enabled:
         exporter = MetricsExporter(
             registry=registry,
@@ -357,4 +395,6 @@ def start_observability(
         _http_client=http_client,
         _log_handler=log_handler,
         _gc_pauses=gc_pauses,
+        _exporter=exporter,
+        _released=released,
     )

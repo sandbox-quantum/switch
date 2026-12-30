@@ -600,6 +600,11 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **`switch.agents.connected` counts each agent once during a release.** A
+  process shutting down now reports zero as soon as it has released its
+  agents. Before, its last count stayed on the dashboards for about five
+  minutes after it exited, added to the processes its agents had reconnected
+  to, so the total doubled on every release.
 - **Connecting Linear works again.** Linear renamed its MCP tools, and every
   connect failed after sign-in with "the server lists no single tool with the
   catalog's name". Switch now reads the account from Linear's

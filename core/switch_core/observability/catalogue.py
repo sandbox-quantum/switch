@@ -654,9 +654,10 @@ AGENTS_CONNECTED = _spec(
     "switch.agents.connected",
     "gauge",
     "{agent}",
-    "Agents holding a live protocol connection, by transport and client. An "
-    "agent connected more than one way counts once under each, so summing "
-    "across the attributes can exceed the number of agents.",
+    "Agents holding a live protocol connection to this process, by transport "
+    "and client. An agent connected more than one way counts once under each, "
+    "so summing across the attributes can exceed the number of agents. A "
+    "process shutting down reports zero once it has released its agents.",
     "transport",
     "client",
 )

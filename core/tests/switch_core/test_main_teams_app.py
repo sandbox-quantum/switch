@@ -89,6 +89,9 @@ async def test_the_apps_client_is_closed_only_after_the_bridges_stop(
         # over, then its connections and its lease.
         calls.append("owned work handed over")
 
+    async def report_released() -> None:
+        calls.append("agents reported released")
+
     class _Exited(Exception):
         pass
 
@@ -114,12 +117,20 @@ async def test_the_apps_client_is_closed_only_after_the_bridges_stop(
             provisioning=_Stoppable("provisioning"),  # type: ignore[arg-type]
             discord_gateway=None,
             teams_app=_TeamsApp(),  # type: ignore[arg-type]
+            report_released=report_released,
         )
 
     assert calls.index("bridges stopped") < calls.index("teams app closed")
     # The work this process owns is handed over before anything it runs is
     # stopped, so the other processes take it over at once.
     assert calls.index("owned work handed over") < calls.index("bridges stopped")
+    # And it reports its agents as gone right then, while it can still post:
+    # the rest of the shutdown may be cut short.
+    assert (
+        calls.index("owned work handed over")
+        < calls.index("agents reported released")
+        < calls.index("bridges stopped")
+    )
     assert server.should_exit is True
 
 

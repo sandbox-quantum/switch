@@ -173,9 +173,13 @@ def _probes(agents_connected: Any) -> RuntimeProbes:
 
 
 def _connected_readings(probes: RuntimeProbes) -> dict[tuple, float]:
+    return _connected_readings_of(_state_readings(probes))
+
+
+def _connected_readings_of(readings: Any) -> dict[tuple, float]:
     return {
         tuple(sorted(reading.attributes.items())): reading.value
-        for reading in _state_readings(probes)()
+        for reading in readings()
         if reading.spec.name == "switch.agents.connected"
     }
 
@@ -190,6 +194,57 @@ def test_the_gauge_carries_transport_and_client_but_never_the_version() -> None:
     # The zero baseline is always there; no series carries a version.
     assert readings == {
         (("client", "agent-runtime"), ("transport", "websocket")): 2.0,
+        (("client", "unknown"), ("transport", "websocket")): 0.0,
+    }
+
+
+def test_an_agent_handed_from_a_stopping_process_to_another_counts_once() -> None:
+    """A release replaces a process while its agents reconnect to another. The
+    stopping process still holds each connection, detached, for its heartbeat
+    window, and Datadog draws the last value a process reported for five
+    minutes after it exits. So once it has released its work it reports zero,
+    and the sum across the two processes is the agents, once each."""
+    stopping = AgentConnectionRegistry()
+    taking_over = AgentConnectionRegistry()
+    released = False
+    stopping_readings = _state_readings(
+        _probes(stopping.live_agents_by_transport), lambda: released
+    )
+    taking_over_readings = _state_readings(
+        _probes(taking_over.live_agents_by_transport)
+    )
+
+    def total() -> float:
+        return sum(
+            reading.value
+            for readings in (stopping_readings, taking_over_readings)
+            for reading in readings()
+            if reading.spec.name == "switch.agents.connected"
+        )
+
+    old = [
+        _open(stopping, agent_id, f"old-{agent_id}", "agent-runtime")
+        for agent_id in ("a1", "a2")
+    ]
+    assert total() == 2.0
+
+    # The stopping process closes its sockets and both agents reconnect to
+    # the other one, which now counts them too.
+    for conn in old:
+        stopping.detach_stream(conn, conn.stream_generation)
+    for agent_id in ("a1", "a2"):
+        _open(taking_over, agent_id, f"new-{agent_id}", "agent-runtime")
+    assert stopping.live_agents_by_transport() == {("detached", "agent-runtime"): 2}
+    assert total() == 4.0
+
+    released = True
+
+    assert total() == 2.0
+    # Zero for every kind it ever reported, not silence: a series that just
+    # stops is drawn at its last count.
+    assert _connected_readings_of(stopping_readings) == {
+        (("client", "agent-runtime"), ("transport", "websocket")): 0.0,
+        (("client", "agent-runtime"), ("transport", "detached")): 0.0,
         (("client", "unknown"), ("transport", "websocket")): 0.0,
     }
 
