@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ModelChoice } from '@switch-console/shared/session-v1';
 import type {
@@ -26,6 +26,7 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { noAskSkillsDir } from '../host/managed-skills';
 import {
   loginCommandOf,
@@ -143,6 +144,7 @@ interface PendingQuestion {
 interface State {
   id: string;
   cwd: string;
+  attachmentRoots: string[];
   /** The environment the session's agent runs with, which `explainFailure` reads. */
   env: Record<string, string>;
   nativeId: string;
@@ -268,16 +270,33 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function fold(path: string): string {
-  const resolved = resolve(path);
-  return process.platform === 'darwin' || process.platform === 'win32'
-    ? resolved.toLowerCase()
-    : resolved;
-}
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
 
-function withinDirectory(root: string, path: string): boolean {
-  const rest = relative(fold(root), fold(path));
-  return rest === '' || (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
 }
 
 type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
@@ -340,6 +359,9 @@ export class AcpAdapter implements ProviderAdapter {
     if (this.hasSession(input.sessionId))
       throw new ProviderSessionError(hooks.provider, input.sessionId, 'session already started');
     const cwd = await realpath(input.cwd);
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
     const skillsDir = await noAskSkillsDir(input.skillsDir);
     const prefix = hooks.nativeSessionIdPrefix;
     if (input.resume && prefix && !input.resume.nativeSessionId.startsWith(prefix.prefix))
@@ -376,6 +398,7 @@ export class AcpAdapter implements ProviderAdapter {
     const state: State = {
       id: input.sessionId,
       cwd,
+      attachmentRoots,
       env: input.env,
       nativeId: '',
       client,
@@ -868,28 +891,23 @@ export class AcpAdapter implements ProviderAdapter {
         `Invalid attachment path: ${String(attachmentPath)}`
       );
     }
-    const target = resolve(state.cwd, attachmentPath);
-    if (!withinDirectory(state.cwd, target)) {
-      throw new ProviderSessionError(
-        this.provider,
-        state.id,
-        `Attachment path '${attachmentPath}' is outside the session workspace.`
-      );
-    }
     let real: string;
     try {
-      real = await realpath(target);
+      real = await realpathOfNearest(resolve(state.cwd, attachmentPath));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return target;
-      }
-      throw error;
-    }
-    if (!withinDirectory(state.cwd, real)) {
+      if (!(error instanceof DanglingLinkError)) throw error;
       throw new ProviderSessionError(
         this.provider,
         state.id,
-        `Attachment path '${attachmentPath}' is outside the session workspace.`
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!state.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        state.id,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
       );
     }
     return real;
