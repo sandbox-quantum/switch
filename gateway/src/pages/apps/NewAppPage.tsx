@@ -512,7 +512,6 @@ export default function NewAppPage() {
         <Box component="p" sx={{ color: INK_2, maxWidth: "62ch", m: "10px 0 22px" }}>
           It appears on everyone's Apps page and they can start rooms in it. You can go back to an earlier version, or
           remove the app, at any time.
-          {!admin && " Making an app live is a workspace admin's to do: ask one, and it stays your draft until then."}
         </Box>
         <Box sx={{ width: 260 }}>{card("How it will look on the Apps page")}</Box>
       </>
@@ -522,12 +521,10 @@ export default function NewAppPage() {
         <AppButton disabled={busy} onClick={() => setStep(3)}>
           Back
         </AppButton>
-        {admin && (
-          <AppButton tone="primary" disabled={busy} onClick={() => void makeLive()}>
-            {busy ? "Making it live…" : "Make live"}
-          </AppButton>
-        )}
-        <AppButton component={RouterLink} to={`/apps/${draft.version.slug}`} tone={admin ? "ghost" : "primary"}>
+        <AppButton tone="primary" disabled={busy} onClick={() => void makeLive()}>
+          {busy ? "Making it live…" : "Make live"}
+        </AppButton>
+        <AppButton component={RouterLink} to={`/apps/${draft.version.slug}`} tone="ghost">
           Keep as draft
         </AppButton>
       </>

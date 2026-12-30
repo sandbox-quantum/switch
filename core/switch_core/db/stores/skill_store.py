@@ -585,6 +585,13 @@ class SkillStore:
         )
         return list(rows.scalars().all())
 
+    async def has_companion_files(self, session: AsyncSession, skill_id: str) -> bool:
+        """Whether ``skill_id`` carries any file beside ``SKILL.md``."""
+        return any(
+            entry.path != SKILL_MAIN_PATH
+            for entry in await self._manifest(session, skill_id)
+        )
+
     async def duplicate(
         self,
         session: AsyncSession,

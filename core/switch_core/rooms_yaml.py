@@ -51,6 +51,7 @@ from switch_core.chats import require_room_kind
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.db.models import User, require_tenant_id
+from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.decision.room import AutoRouteRefused, room_agent, set_room_routing
 from switch_core.decision.routing import RoutingMode
 from switch_core.names import Name
@@ -60,6 +61,14 @@ from switch_core.room_invites import (
 )
 from switch_core.room_policy import visible_from_outside
 from switch_core.room_service import ROOM_AGENTS_MAX, RoleSpec, RoomCreateConfig
+from switch_core.skill_access import can_read_skill
+from switch_core.skill_limits import get_skill_limits
+from switch_core.skills_service import (
+    SkillAttachConflictError,
+    SkillAttachLimitError,
+    SkillNotReadable,
+    attach_skill_to_room,
+)
 from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.template_yaml import load_template_yaml
 
@@ -542,6 +551,33 @@ class ExistingPackageByName(BaseModel):
 PackageEntry = ExistingPackageById | ExistingPackageByName
 
 
+# A Library skill in a room spec is always one that exists: a template attaches
+# Library skills to a room (the deployer's own first, then workspace-shared),
+# never defines or changes one inline. `optional: true` skips a missing or
+# unavailable skill rather than failing the run (useful for plug-in actions
+# installed in workspaces that may not carry the skill).
+
+
+class ExistingSkillById(BaseModel):
+    """Attach an existing Library skill by id (exact, unambiguous)."""
+
+    model_config = {"extra": "forbid"}
+    id: str
+    optional: bool = False
+
+
+class ExistingSkillByName(BaseModel):
+    """Attach an existing Library skill by short name (slug), resolved over
+    the deployer's own Library first, then workspace-shared skills."""
+
+    model_config = {"extra": "forbid"}
+    name: str
+    optional: bool = False
+
+
+SkillEntry = ExistingSkillById | ExistingSkillByName
+
+
 class DocSpec(BaseModel):
     name: str
     description: str
@@ -562,6 +598,7 @@ ROUTING_MODES: dict[str, RoutingMode] = {
     "mentions_only": RoutingMode.MENTIONS_ONLY,
     "follow_ups": RoutingMode.FOLLOW_UPS,
     "auto": RoutingMode.AUTO_ROUTE,
+    "auto_route": RoutingMode.AUTO_ROUTE,
 }
 
 
@@ -571,7 +608,7 @@ class RoutingSpec(BaseModel):
     other mode names one."""
 
     model_config = {"extra": "forbid"}
-    mode: Literal["one_agent", "mentions_only", "follow_ups", "auto"]
+    mode: Literal["one_agent", "mentions_only", "follow_ups", "auto", "auto_route"]
     agent: str | None = None
 
     @model_validator(mode="after")
@@ -615,6 +652,7 @@ class RoomSpec(BaseModel):
     roles: list[RoleSpec] = []
     references: list[ExternalReferenceEntry] = []
     packages: list[PackageEntry] = []
+    skills: list[SkillEntry] = []
     docs: list[DocSpec] = []
     # Agent name to the alias it can be addressed by in this room.
     aliases: dict[str, str] | None = None
@@ -709,6 +747,7 @@ class ProvisionResult(BaseModel):
     room_name: str
     attached_reference_ids: list[str] = []
     attached_package_ids: list[str] = []
+    attached_skill_ids: list[str] = []
     created_reference_ids: list[str] = []
     created_document_ids: list[str] = []
     role_names: list[str] = []
@@ -879,6 +918,8 @@ class RoomYamlService:
         decisions: DecisionAvailability | None,
         client_lifecycle: ClientLifecycleService | None = None,
         telemetry: TelemetryService | None,
+        skill_store: SkillStore | None = None,
+        skills_enabled: bool = True,
     ) -> None:
         self._rooms = room_service
         self._room_items = room_items
@@ -894,6 +935,8 @@ class RoomYamlService:
         self._session_factory = session_factory
         self._client_lifecycle = client_lifecycle
         self._console_rooms = console_rooms
+        self._skills = skill_store or SkillStore()
+        self._skills_enabled = skills_enabled
 
     # ── Parse ─────────────────────────────────────────────────────────────
 
@@ -1465,6 +1508,12 @@ class RoomYamlService:
         attached_package_ids = await self._resolve_packages(
             spec.packages, acting=acting
         )
+        resolved_skills, skill_failures = await self._resolve_skills(
+            spec.skills,
+            user_id=user_id,
+            room_name=spec.name,
+            by_agent=origin is not None,
+        )
 
         config = RoomCreateConfig(
             name=spec.name,
@@ -1507,8 +1556,15 @@ class RoomYamlService:
         if on_room_made is not None:
             await on_room_made(result.room.name, room_id)
         try:
-            await self._set_up(
-                result.room, spec, user_id=user_id, owner=owner, people=people
+            attached_skill_ids = await self._set_up(
+                result.room,
+                spec,
+                user_id=user_id,
+                owner=owner,
+                people=people,
+                skills=resolved_skills,
+                by_agent=origin is not None,
+                skill_failures=skill_failures,
             )
         except Exception as e:
             await self._rooms.delete_room(room_id, retire_channel=False)
@@ -1517,6 +1573,7 @@ class RoomYamlService:
                 f"{getattr(e, 'message', e)}"
             ) from e
         failures: list[dict[str, Any]] = list(result.failed_attachments)
+        failures.extend(skill_failures)
 
         created_ref_ids = await self._create_inline_references(
             room_id,
@@ -1566,6 +1623,7 @@ class RoomYamlService:
             room_name=result.room.name,
             attached_reference_ids=attached_ref_ids,
             attached_package_ids=attached_package_ids,
+            attached_skill_ids=attached_skill_ids,
             created_reference_ids=created_ref_ids,
             created_document_ids=created_doc_ids,
             role_names=[r.name for r in spec.roles],
@@ -1603,10 +1661,13 @@ class RoomYamlService:
         user_id: str,
         owner: User | None,
         people: list[User],
-    ) -> None:
+        skills: list[tuple[str, bool]],
+        by_agent: bool,
+        skill_failures: list[dict[str, Any]],
+    ) -> list[str]:
         """What a room is set up with once it exists: its people, its routing,
-        its items, and the rule letting its people in on the agents `user_id`
-        owns."""
+        its items, its Library skills, and the rule letting its people in on
+        the agents `user_id` owns."""
         if people:
             assert owner is not None and self._console_rooms is not None
             for person in people:
@@ -1626,8 +1687,42 @@ class RoomYamlService:
                 summary={},
                 created_by=user_id,
             )
+        attached_skill_ids: list[str] = []
+        if skills:
+            attached_by_kind: Literal["user", "agent"] = "agent" if by_agent else "user"
+            async with self._session_factory() as session:
+                for skill_id, optional in skills:
+                    try:
+                        skill, _added = await attach_skill_to_room(
+                            session,
+                            user_id=user_id,
+                            room_id=room.id,
+                            skill_id=skill_id,
+                            attached_by_kind=attached_by_kind,
+                            telemetry=self._telemetry,
+                            store=self._skills,
+                        )
+                    except (
+                        SkillNotReadable,
+                        KeptCopyNotAttachable,
+                        SkillAttachConflictError,
+                        SkillAttachLimitError,
+                    ) as exc:
+                        if optional:
+                            skill_failures.append(
+                                {
+                                    "kind": "skill",
+                                    "id": skill_id,
+                                    "error": str(exc),
+                                }
+                            )
+                            continue
+                        raise ValueError(str(exc)) from exc
+                    attached_skill_ids.append(skill.id)
+                await session.commit()
         if spec.let_people_in and people:
             await self._let_people_in(room, [p.id for p in people], owner_id=user_id)
+        return attached_skill_ids
 
     async def _set_routing(self, room: Room, routing: RoutingSpec) -> None:
         decisions = self._require_decisions()
@@ -1996,6 +2091,120 @@ class RoomYamlService:
         # A package named twice (by id and by name, say) is attached once.
         return list(dict.fromkeys(attached_ids))
 
+    async def _resolve_skills(
+        self,
+        entries: list[SkillEntry],
+        *,
+        user_id: str,
+        room_name: str,
+        by_agent: bool,
+    ) -> tuple[list[tuple[str, bool]], list[dict[str, Any]]]:
+        """Resolve Library skills up front, failing loud on a missing,
+        ambiguous, unreadable or forbidden required skill before the room is
+        created. Entries marked `optional: true` skip cleanly when unavailable
+        (reporting ambiguity or agent-guard skips in `failures`)."""
+        if not entries:
+            return [], []
+        if not self._skills_enabled:
+            if all(entry.optional for entry in entries):
+                return [], []
+            raise ValueError("Skills are not enabled in this workspace")
+
+        resolved: list[tuple[str, bool]] = []
+        failures: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        seen_slugs: set[str] = set()
+
+        async with self._session_factory() as session:
+            sharing_on = await self._skills.sharing_on(session)
+            readable = (
+                await self._skills.list_readable(
+                    session, user_id, include_shared=sharing_on, include_kept=False
+                )
+                if any(isinstance(e, ExistingSkillByName) for e in entries)
+                else []
+            )
+            for entry in entries:
+                if isinstance(entry, ExistingSkillById):
+                    skill = await self._skills.get(session, entry.id)
+                    if skill is None or not can_read_skill(
+                        skill, user_id, sharing_on=sharing_on
+                    ):
+                        if entry.optional:
+                            continue
+                        raise ValueError(f"No skill with id {entry.id!r} is accessible")
+                    if skill.is_kept_copy:
+                        if entry.optional:
+                            continue
+                        raise ValueError(str(KeptCopyNotAttachable()))
+                else:
+                    own = [
+                        s
+                        for s in readable
+                        if s.owner_id == user_id and s.slug == entry.name
+                    ]
+                    if own:
+                        skill = own[0]
+                    else:
+                        shared = [
+                            s
+                            for s in readable
+                            if s.owner_id != user_id and s.slug == entry.name
+                        ]
+                        if not shared:
+                            if entry.optional:
+                                continue
+                            raise ValueError(
+                                f"No skill named {entry.name!r} is accessible"
+                            )
+                        if len(shared) > 1:
+                            msg = (
+                                f"Ambiguous skill name {entry.name!r}: "
+                                f"{len(shared)} shared skills match; attach by 'id' instead"
+                            )
+                            if entry.optional:
+                                failures.append(
+                                    {"kind": "skill", "id": entry.name, "error": msg}
+                                )
+                                continue
+                            raise ValueError(msg)
+                        skill = shared[0]
+
+                if by_agent and skill.owner_id != user_id:
+                    if await self._skills.has_companion_files(session, skill.id):
+                        msg = (
+                            f"{skill.slug!r} is another member's shared skill with "
+                            "files of its own (scripts, say), and an agent can't put "
+                            "one of those on a room. Your owner can, from the room's "
+                            "Resources tab in Switch."
+                        )
+                        if entry.optional:
+                            failures.append(
+                                {"kind": "skill", "id": skill.slug, "error": msg}
+                            )
+                            continue
+                        raise PermissionError(msg)
+
+                if skill.id in seen_ids:
+                    continue
+                if skill.slug in seen_slugs:
+                    if entry.optional:
+                        continue
+                    raise ValueError(
+                        f"Room {room_name!r} attaches two skills named {skill.slug!r}"
+                    )
+                seen_ids.add(skill.id)
+                seen_slugs.add(skill.slug)
+                resolved.append((skill.id, entry.optional))
+
+        limit = get_skill_limits().max_skills_per_room
+        if len(resolved) > limit:
+            raise ValueError(
+                f"Room {room_name!r} attaches {len(resolved)} skills; "
+                f"a room can have at most {limit}"
+            )
+        return resolved, failures
+
     async def _create_inline_references(
         self,
         room_id: str,
@@ -2189,6 +2398,8 @@ class RoomYamlService:
         packages: bool = True,
         docs: bool = True,
         roles: bool = True,
+        skills: bool = True,
+        viewer_id: str | None = None,
     ) -> str:
         """Read a live room back into the import surface and dump it to YAML.
 
@@ -2276,6 +2487,24 @@ class RoomYamlService:
                 pkgs = await self._resources.list_room_packages(session, room.id)
                 if pkgs:
                     data["packages"] = [{"id": p.id} for p in pkgs]
+
+            if skills and self._skills_enabled:
+                sharing_on = await self._skills.sharing_on(session)
+                attachments = await self._skills.list_room_attachments(
+                    session, [room.id]
+                )
+                visible_skills = [
+                    a.skill
+                    for a in attachments
+                    if not a.skill.is_kept_copy
+                    and (
+                        can_read_skill(a.skill, viewer_id, sharing_on=sharing_on)
+                        if viewer_id is not None
+                        else (a.skill.read_visibility == "public" and sharing_on)
+                    )
+                ]
+                if visible_skills:
+                    data["skills"] = [{"id": s.id} for s in visible_skills]
 
             if docs:
                 room_docs = await self._resources.list_room_documents(session, room.id)

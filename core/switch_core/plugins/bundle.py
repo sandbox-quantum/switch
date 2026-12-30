@@ -82,7 +82,7 @@ SETUP_MAX = 12
 SETUP_OPTIONS_MAX = 10
 SETUP_VALUE_MAX_CHARS = 500
 SETUP_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
-HOW_IT_WORKS_STEP_MAX_CHARS = 120
+HOW_IT_WORKS_STEP_MAX_CHARS = 1000
 COVER_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.(?:png|jpe?g|webp)")
 # What `plugins.base_url` holds for a plug-in whose items Switch keeps: no
 # address, and never shown as one.

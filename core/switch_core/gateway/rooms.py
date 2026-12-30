@@ -1289,6 +1289,7 @@ async def export_room_yaml(
     packages: Annotated[bool, Query()] = True,
     docs: Annotated[bool, Query()] = True,
     roles: Annotated[bool, Query()] = True,
+    skills: Annotated[bool, Query()] = True,
 ) -> Response:
     """Export a room to YAML in the same surface ``/rooms/from-yaml`` accepts.
     Each section can be dropped via its boolean toggle (default included)."""
@@ -1302,6 +1303,8 @@ async def export_room_yaml(
         packages=packages,
         docs=docs,
         roles=roles,
+        skills=skills,
+        viewer_id=user.id,
     )
     return Response(
         content=yaml_text,
