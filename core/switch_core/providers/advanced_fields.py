@@ -262,3 +262,20 @@ OPENCODE_FIELDS: tuple[AdvancedField, ...] = (
 )
 
 PI_FIELDS: tuple[AdvancedField, ...] = (_COMPACT_AT_TOKENS,)
+
+ANTIGRAVITY_FIELDS: tuple[AdvancedField, ...] = (
+    _select(
+        "effort",
+        "Reasoning effort",
+        "Default",
+        ["low", "medium", "high", "xhigh"],
+        help="How hard the model thinks before answering. Which levels a model takes is the model's own business: a session whose model does not take the one set here does not start, and says which it takes.",
+    ),
+    _select(
+        "sandbox",
+        "Terminal sandbox",
+        "Default",
+        _ON_OFF,
+        help="Whether agy runs this agent in its sandbox, which restricts the commands it may run in the terminal. Default leaves it to agy's own settings on the machine.",
+    ),
+)

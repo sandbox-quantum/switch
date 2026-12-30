@@ -34,6 +34,7 @@ from pydantic import AfterValidator
 from switch_core.bridges.agent.protocol.types import ToolSpec
 from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
 from switch_core.providers.advanced_fields import (
+    ANTIGRAVITY_FIELDS,
     CLAUDE_FIELDS,
     CODEX_FIELDS,
     OPENCODE_FIELDS,
@@ -470,6 +471,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flagged_login_kinds=("api-key",),
         local_sign_in=True,
         connector_type="Antigravity CLI",
+        advanced_fields=ANTIGRAVITY_FIELDS,
         tools=(
             ToolSpec(name="run_command", description="Executes shell commands"),
             ToolSpec(name="write_to_file", description="Writes files"),
