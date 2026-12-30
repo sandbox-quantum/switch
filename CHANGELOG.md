@@ -600,6 +600,11 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A request with a header that is not valid UTF-8 is refused, not answered
+  with a 500.** An `Authorization` header carrying bytes that are not UTF-8
+  raised an error in the agent API before any credential was checked, so the
+  caller got a 500 and the server logged an unhandled error. It is now
+  refused with 401 like any other bad credential, without a lookup.
 - **Connecting Linear works again.** Linear renamed its MCP tools, and every
   connect failed after sign-in with "the server lists no single tool with the
   catalog's name". Switch now reads the account from Linear's
