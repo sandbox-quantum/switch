@@ -10,6 +10,12 @@ from typing import Any
 
 import pytest
 
+from switch_core.decision.routing import RoutingMode
+from switch_core.plugins.bundle import (
+    HOW_IT_WORKS_STEP_MAX_CHARS,
+    check_basics,
+    manifest_of,
+)
 from switch_core.plugins.manifest import (
     SUMMARY_MAX_BYTES,
     PluginError,
@@ -18,6 +24,7 @@ from switch_core.plugins.manifest import (
     require_ref,
     require_summary,
 )
+from switch_core.rooms_yaml import ROUTING_MODES, RoutingSpec
 
 REGISTER_SCRIPT = (
     Path(__file__).resolve().parents[4] / "scripts" / "plugins" / "register.py"
@@ -237,3 +244,40 @@ def test_register_refuses_an_instructions_file_outside_the_manifest_folder(
     assert module.main() == 2
     assert calls == []
     assert "instructionsFile" in capsys.readouterr().err
+
+
+def test_how_it_works_step_accepts_up_to_cap_and_refuses_longer() -> None:
+    step_at_cap = "x" * HOW_IT_WORKS_STEP_MAX_CHARS
+    basics = check_basics(
+        manifest_of(
+            {
+                "slug": "studio",
+                "name": "Studio",
+                "screens": {"hosted": True},
+                "about": {"howItWorks": [step_at_cap]},
+            }
+        )
+    )
+    assert HOW_IT_WORKS_STEP_MAX_CHARS >= 500
+    assert basics.about["howItWorks"] == [step_at_cap]
+
+    with pytest.raises(PluginError, match=str(HOW_IT_WORKS_STEP_MAX_CHARS)) as refused:
+        check_basics(
+            manifest_of(
+                {
+                    "slug": "studio",
+                    "name": "Studio",
+                    "screens": {"hosted": True},
+                    "about": {"howItWorks": ["x" * (HOW_IT_WORKS_STEP_MAX_CHARS + 1)]},
+                }
+            )
+        )
+    assert refused.value.code == "INVALID_PLUGIN"
+
+
+def test_routing_spec_accepts_auto_route_alias() -> None:
+    spec = RoutingSpec.model_validate({"mode": "auto_route"})
+    assert spec.mode == "auto_route"
+    assert ROUTING_MODES[spec.mode] is RoutingMode.AUTO_ROUTE
+    with pytest.raises(ValueError, match="one_agent"):
+        RoutingSpec.model_validate({"mode": "auto_route", "agent": "helper"})
