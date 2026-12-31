@@ -37,7 +37,7 @@ export const roomRename: FastScenario = {
     expect(await roomName()).toBe(long);
     log('the channel took the name the agent gave the room');
 
-    const byPerson = names.name('by-a-person');
+    const byPerson = names.name('person');
     await mm.renameChannel(channel.id, byPerson);
     for (let attempt = 0; attempt < 30; attempt++) {
       if ((await roomName()) === byPerson) break;
