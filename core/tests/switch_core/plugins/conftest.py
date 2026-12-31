@@ -268,6 +268,7 @@ async def world(
         service_broker=None,
         plugins=plugins,
         room_items=items,
+        item_files=item_files,
         decisions=DecisionAvailability.from_config(settings),
         _member_adder=chats.admit_member,
         _member_join_check=chats.require_can_join,

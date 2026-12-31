@@ -148,6 +148,12 @@ from switch_core.events import (
 )
 from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
+from switch_core.plugins.item_tools import (
+    delete_kept_item_file,
+    list_kept_item_files,
+    read_kept_item_file,
+    write_kept_item_files,
+)
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
 from switch_core.plugins.relay import kept_store_url, relay_url
 from switch_core.plugins.service import kind_refusal
@@ -243,6 +249,7 @@ if TYPE_CHECKING:
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
+    from switch_core.plugins.item_files import ItemFiles
     from switch_core.plugins.items import RoomItems
     from switch_core.plugins.packages import PluginPackages
     from switch_core.plugins.service import Plugins
@@ -527,6 +534,9 @@ class AgentCore:
     # Places rooms' items (`plugins/items.py`), set by the process wiring;
     # None where nothing set it, and a template's items are refused.
     room_items: RoomItems | None = None
+    # Keeps files for Switch-kept items (`plugins/item_files.py`), set by the
+    # process wiring beside `room_items`.
+    item_files: ItemFiles | None = None
     # How a room's routing is checked and set (`decision/settings.py`), set by
     # the process wiring; None where nothing set it, and a template's routing
     # is refused.
@@ -4548,6 +4558,97 @@ class AgentCore:
             "url": issued.url,
             "expires_at": issued.expires_at.isoformat(),
         }
+
+    async def _require_kept_item_services(
+        self, agent_id: str, item_id: str
+    ) -> tuple[RoomItems, ItemFiles, Any, Any]:
+        if self.room_items is None or self.item_files is None:
+            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+        async with self._bound_session() as session:
+            found = await _ROOM_ITEMS.get(session, item_id)
+        if found is None:
+            raise ValueError(f"There is no item {item_id!r}.")
+        item, plugin = found
+        await self.require_room_member(agent_id, item.room_id)
+        return self.room_items, self.item_files, item, plugin
+
+    async def list_item_files(
+        self, agent_id: str, item_id: str, *, version: int | None = None
+    ) -> dict[str, Any]:
+        """List files in a room item kept by Switch (`page` or `files` kind)."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await list_kept_item_files(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            version=version,
+        )
+
+    async def read_item_file(
+        self,
+        agent_id: str,
+        item_id: str,
+        path: str,
+        *,
+        version: int | None = None,
+    ) -> dict[str, Any]:
+        """Read one UTF-8 text file from a room item kept by Switch."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await read_kept_item_file(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            path=path,
+            version=version,
+        )
+
+    async def write_item_files(
+        self,
+        agent_id: str,
+        item_id: str,
+        files: dict[str, str],
+        *,
+        replace: bool = False,
+        delete: list[str] | None = None,
+        labels: dict[str, dict[str, str]] | None = None,
+        content_types: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Write or update UTF-8 text files in a room item kept by Switch."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await write_kept_item_files(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            files=files,
+            replace=replace,
+            delete=delete,
+            labels=labels,
+            content_types=content_types,
+        )
+
+    async def delete_item_file(
+        self, agent_id: str, item_id: str, path: str
+    ) -> dict[str, Any]:
+        """Delete one file from a room item kept by Switch."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await delete_kept_item_file(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            path=path,
+        )
 
     async def plugin_maker(self, agent_id: str, doing: str) -> tuple[Agent, User, bool]:
         """The agent, the person it makes plug-ins for and whether that

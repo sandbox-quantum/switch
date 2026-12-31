@@ -54,6 +54,14 @@ def look_owner(slug: str) -> str:
 
 
 @dataclass(frozen=True)
+class FileMeta:
+    path: str
+    sha256: str
+    size: int
+    content_type: str
+
+
+@dataclass(frozen=True)
 class StoredFile:
     path: str
     sha256: str
@@ -163,6 +171,50 @@ class PluginFileStore:
             )
         )
         return latest
+
+    async def list_version(
+        self, session: AsyncSession, owner: str, version: int
+    ) -> list[FileMeta]:
+        """Metadata for every file of `owner`'s `version`, without reading blob bytes."""
+        rows = await session.scalars(
+            select(PluginFile)
+            .where(
+                PluginFile.tenant_id == require_tenant_id(),
+                PluginFile.owner == owner,
+                PluginFile.version == version,
+            )
+            .order_by(PluginFile.path)
+        )
+        return [
+            FileMeta(
+                path=file.path,
+                sha256=file.sha256,
+                size=file.size,
+                content_type=file.content_type,
+            )
+            for file in rows
+        ]
+
+    async def get_meta(
+        self, session: AsyncSession, owner: str, version: int, path: str
+    ) -> FileMeta | None:
+        """Metadata for one file of `owner`'s `version`, without reading blob bytes."""
+        file: PluginFile | None = await session.scalar(
+            select(PluginFile).where(
+                PluginFile.tenant_id == require_tenant_id(),
+                PluginFile.owner == owner,
+                PluginFile.version == version,
+                PluginFile.path == path,
+            )
+        )
+        if file is None:
+            return None
+        return FileMeta(
+            path=file.path,
+            sha256=file.sha256,
+            size=file.size,
+            content_type=file.content_type,
+        )
 
     async def get(
         self, session: AsyncSession, owner: str, version: int, path: str

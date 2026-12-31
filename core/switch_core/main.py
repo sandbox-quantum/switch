@@ -1706,6 +1706,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         ),
     )
     gateway_app.state.item_files = item_files
+    protocol.item_files = item_files
     protocol.decisions = DecisionAvailability.from_config(config)
     plugins = Plugins(
         session_factory=session_factory,

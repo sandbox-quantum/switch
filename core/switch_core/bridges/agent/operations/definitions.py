@@ -675,6 +675,13 @@ async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
     it. You must be in the item's room; any participant of the room may have
     a pass for any access the item's type lists.
 
+    For small UTF-8 text files (JSON state, configs, notes, small pages) in
+    items Switch keeps, prefer `list_item_files`, `read_item_file`,
+    `write_item_files`, and `delete_item_file` directly — they need no pass,
+    shell, or direct HTTP access. Use `get_item_pass` with the HTTP store
+    endpoint (`publish.py` / `files.py`) for large builds, binary files, or
+    outside-store plug-ins.
+
     Args:
         item_id: The item's `item_id` from `list_room_items` (or the `items`
             of `connect_to_room` / `get_room_detail`).
@@ -685,14 +692,135 @@ async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
         {pass, url, expires_at}. `url` is where you reach the plug-in's store
         (through Switch, at the address you reach Switch at) and `pass` the
         token to present there, as the item type's `instructions` describe.
-        The pass lasts five minutes (`expires_at`, ISO 8601); ask for a new
-        one rather than keeping it.
+        The pass is scoped to this one item, room, and access level, and lasts
+        five minutes (`expires_at`, ISO 8601); reuse it for further requests
+        to the same item until it is close to expiring or refused as expired.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.get_item_pass(
         agent_id, item_id, access, switch_url=caller_switch_url()
     )
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def list_item_files(item_id: str, version: int | None = None) -> dict[str, Any]:
+    """List the files inside a room item kept by Switch (both `page` and
+    `files` item kinds). You must be in the item's room. For plug-ins whose
+    items live in an outside store, use `get_item_pass` instead.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items` (or the `items`
+            of `connect_to_room` / `get_room_detail`).
+        version: Optional version number (`1..revision`) for a `page` item;
+            omit for the latest version. Must be omitted for `files` items.
+
+    Returns:
+        For a `files` item: `{item_id, kind: "files", revision, files}` where
+        each file has `{path, size, content_type, labels, updated_at}`.
+        For a `page` item: `{item_id, kind: "page", revision, version, files}`
+        where each file has `{path, size, content_type}` (`version` is 0 and
+        `files` is empty when nothing is published yet).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.list_item_files(agent_id, item_id, version=version)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def read_item_file(
+    item_id: str, path: str, version: int | None = None
+) -> dict[str, Any]:
+    """Read one UTF-8 text file directly from a room item kept by Switch (up
+    to 256 KiB). Works without a pass, shell, or HTTP access. For larger
+    files, binary files (images, video, PDFs), or outside-store plug-ins, use
+    `get_item_pass` and the HTTP store endpoint.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items`.
+        path: Relative file path inside the item (e.g. `"state.json"` or
+            `"src/app.js"`).
+        version: Optional version number (`1..revision`) for a `page` item;
+            omit for the latest version. Must be omitted for `files` items.
+
+    Returns:
+        `{item_id, kind, path, content, size, content_type, revision, ...}`
+        (with `labels` and `updated_at` for `files` items, or `version` for
+        `page` items).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.read_item_file(agent_id, item_id, path, version=version)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def write_item_files(
+    item_id: str,
+    files: dict[str, str],
+    replace: bool = False,
+    delete: list[str] | None = None,
+    labels: dict[str, dict[str, str]] | None = None,
+    content_types: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Write or update one or more UTF-8 text files in a room item kept by
+    Switch, in a single atomic revision bump that notifies the room. Works
+    without a pass, shell, or HTTP access — ideal for JSON state, configs,
+    notes, small pages, and targeted file edits (up to 256 KiB per file and
+    1 MiB total per call). For large builds, binary uploads, or outside-store
+    plug-ins, use `get_item_pass` and the HTTP store endpoint.
+
+    For `page` items, `replace=False` (the default) overlays `files` onto the
+    latest version, keeping all untouched sibling files (including
+    `index.html`). The resulting version must always include `index.html`.
+    For `files` items, `replace=False` puts/replaces only the named paths.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items`.
+        files: Mapping of relative file path to UTF-8 text content, e.g.
+            `{"state.json": "{\\"step\\": 2}"}`.
+        replace: If True, replace all existing files in the item with `files`
+            (removes every file not listed in `files`). Defaults to False.
+        delete: Optional list of existing relative paths to remove in the same
+            atomic update (cannot be combined with `replace=True`).
+        labels: Optional per-path label maps (`{path: {name: value}}`), for
+            `files` items only.
+        content_types: Optional per-path media types (`{path: "text/csv"}`),
+            for `files` items only.
+
+    Returns:
+        `{item_id, kind, revision, files, bytes, written, deleted}` (plus
+        `version` for `page` items).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.write_item_files(
+        agent_id,
+        item_id,
+        files,
+        replace=replace,
+        delete=delete,
+        labels=labels,
+        content_types=content_types,
+    )
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def delete_item_file(item_id: str, path: str) -> dict[str, Any]:
+    """Delete one file from a room item kept by Switch and notify the room.
+    For a `page` item, publishes a new version without that file (`index.html`
+    cannot be deleted). For an outside-store plug-in, use `get_item_pass`.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items`.
+        path: Relative file path inside the item to remove.
+
+    Returns:
+        `{item_id, kind, deleted, revision, files, bytes}` (plus `version`
+        for `page` items).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.delete_item_file(agent_id, item_id, path)
 
 
 @operation

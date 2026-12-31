@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "tool_count": 91,
+  "tool_count": 95,
   "tools": [
     {
       "description": "Add a new item to a room: one more of a type a plugin keeps there, such\nas another page of a design. Switch makes the pointer and the room's\npeople see it at once; its content is empty until you write it through\nthe plugin with a pass from `get_item_pass`.\n\nArgs:\n    plugin: The plugin's slug, as `list_room_items` names it.\n    type: The item's type, one the plugin keeps.\n    title: What people see the item called, such as the page's name.\n    room_id: The Switch room id (UUID string). Omit for the room this\n        session is connected to. You must be in the room.\n\nReturns:\n    The new item, shaped like an entry of `list_room_items`'s `items`,\n    with `revision` 0.",
@@ -866,6 +866,28 @@
       }
     },
     {
+      "description": "Delete one file from a room item kept by Switch and notify the room.\nFor a `page` item, publishes a new version without that file (`index.html`\ncannot be deleted). For an outside-store plug-in, use `get_item_pass`.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items`.\n    path: Relative file path inside the item to remove.\n\nReturns:\n    `{item_id, kind, deleted, revision, files, bytes}` (plus `version`\n    for `page` items).",
+      "name": "delete_item_file",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Delete a role from the connected room (and any lease on it).\n\nYour owner must be the room's owner or a room admin.",
       "name": "delete_role",
       "parameters": {
@@ -1089,7 +1111,7 @@
       }
     },
     {
-      "description": "Get a pass to one of a room's items, to hand to the plugin that keeps\nit. You must be in the item's room; any participant of the room may have\na pass for any access the item's type lists.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items` (or the `items`\n        of `connect_to_room` / `get_room_detail`).\n    access: What the pass allows, one of the type's `accesses`: \"read\" to\n        look at the item, \"write\" to change it.\n\nReturns:\n    {pass, url, expires_at}. `url` is where you reach the plug-in's store\n    (through Switch, at the address you reach Switch at) and `pass` the\n    token to present there, as the item type's `instructions` describe.\n    The pass lasts five minutes (`expires_at`, ISO 8601); ask for a new\n    one rather than keeping it.",
+      "description": "Get a pass to one of a room's items, to hand to the plugin that keeps\nit. You must be in the item's room; any participant of the room may have\na pass for any access the item's type lists.\n\nFor small UTF-8 text files (JSON state, configs, notes, small pages) in\nitems Switch keeps, prefer `list_item_files`, `read_item_file`,\n`write_item_files`, and `delete_item_file` directly — they need no pass,\nshell, or direct HTTP access. Use `get_item_pass` with the HTTP store\nendpoint (`publish.py` / `files.py`) for large builds, binary files, or\noutside-store plug-ins.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items` (or the `items`\n        of `connect_to_room` / `get_room_detail`).\n    access: What the pass allows, one of the type's `accesses`: \"read\" to\n        look at the item, \"write\" to change it.\n\nReturns:\n    {pass, url, expires_at}. `url` is where you reach the plug-in's store\n    (through Switch, at the address you reach Switch at) and `pass` the\n    token to present there, as the item type's `instructions` describe.\n    The pass is scoped to this one item, room, and access level, and lasts\n    five minutes (`expires_at`, ISO 8601); reuse it for further requests\n    to the same item until it is close to expiring or refused as expired.",
       "name": "get_item_pass",
       "parameters": {
         "additionalProperties": false,
@@ -1470,6 +1492,35 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "List the files inside a room item kept by Switch (both `page` and\n`files` item kinds). You must be in the item's room. For plug-ins whose\nitems live in an outside store, use `get_item_pass` instead.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items` (or the `items`\n        of `connect_to_room` / `get_room_detail`).\n    version: Optional version number (`1..revision`) for a `page` item;\n        omit for the latest version. Must be omitted for `files` items.\n\nReturns:\n    For a `files` item: `{item_id, kind: \"files\", revision, files}` where\n    each file has `{path, size, content_type, labels, updated_at}`.\n    For a `page` item: `{item_id, kind: \"page\", revision, version, files}`\n    where each file has `{path, size, content_type}` (`version` is 0 and\n    `files` is empty when nothing is published yet).",
+      "name": "list_item_files",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Version"
+          }
+        },
+        "required": [
+          "item_id"
+        ],
         "type": "object"
       }
     },
@@ -1878,6 +1929,40 @@
             "title": "Since"
           }
         },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Read one UTF-8 text file directly from a room item kept by Switch (up\nto 256 KiB). Works without a pass, shell, or HTTP access. For larger\nfiles, binary files (images, video, PDFs), or outside-store plug-ins, use\n`get_item_pass` and the HTTP store endpoint.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items`.\n    path: Relative file path inside the item (e.g. `\"state.json\"` or\n        `\"src/app.js\"`).\n    version: Optional version number (`1..revision`) for a `page` item;\n        omit for the latest version. Must be omitted for `files` items.\n\nReturns:\n    `{item_id, kind, path, content, size, content_type, revision, ...}`\n    (with `labels` and `updated_at` for `files` items, or `version` for\n    `page` items).",
+      "name": "read_item_file",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Version"
+          }
+        },
+        "required": [
+          "item_id",
+          "path"
+        ],
         "type": "object"
       }
     },
@@ -3336,6 +3421,84 @@
         },
         "required": [
           "template_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Write or update one or more UTF-8 text files in a room item kept by\nSwitch, in a single atomic revision bump that notifies the room. Works\nwithout a pass, shell, or HTTP access — ideal for JSON state, configs,\nnotes, small pages, and targeted file edits (up to 256 KiB per file and\n1 MiB total per call). For large builds, binary uploads, or outside-store\nplug-ins, use `get_item_pass` and the HTTP store endpoint.\n\nFor `page` items, `replace=False` (the default) overlays `files` onto the\nlatest version, keeping all untouched sibling files (including\n`index.html`). The resulting version must always include `index.html`.\nFor `files` items, `replace=False` puts/replaces only the named paths.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items`.\n    files: Mapping of relative file path to UTF-8 text content, e.g.\n        `{\"state.json\": \"{\\\"step\\\": 2}\"}`.\n    replace: If True, replace all existing files in the item with `files`\n        (removes every file not listed in `files`). Defaults to False.\n    delete: Optional list of existing relative paths to remove in the same\n        atomic update (cannot be combined with `replace=True`).\n    labels: Optional per-path label maps (`{path: {name: value}}`), for\n        `files` items only.\n    content_types: Optional per-path media types (`{path: \"text/csv\"}`),\n        for `files` items only.\n\nReturns:\n    `{item_id, kind, revision, files, bytes, written, deleted}` (plus\n    `version` for `page` items).",
+      "name": "write_item_files",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "content_types": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Types"
+          },
+          "delete": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delete"
+          },
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "object"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Labels"
+          },
+          "replace": {
+            "default": false,
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "item_id",
+          "files"
         ],
         "type": "object"
       }

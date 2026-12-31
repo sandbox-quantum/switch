@@ -17,6 +17,7 @@
     "create_room_group",
     "create_room_schedule",
     "define_role",
+    "delete_item_file",
     "delete_role",
     "delete_room_document",
     "delete_room_schedule",
@@ -42,6 +43,7 @@
     "list_all_references",
     "list_all_rooms",
     "list_bridges",
+    "list_item_files",
     "list_linked_rooms",
     "list_machines",
     "list_managed_agents",
@@ -63,6 +65,7 @@
     "pause_room_schedule",
     "post_message",
     "read_context",
+    "read_item_file",
     "read_skill",
     "release_role",
     "remove_agent_from_room",
@@ -91,7 +94,8 @@
     "update_room",
     "update_room_document",
     "update_room_schedule",
-    "update_template"
+    "update_template",
+    "write_item_files"
   ],
   "gatewayRoutes": [
     {

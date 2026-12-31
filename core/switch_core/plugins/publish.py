@@ -2,14 +2,14 @@
 """Publish a design: zip a folder holding a built page and upload it to the
 design store as the item's next version.
 
-    python3 publish.py --url <url> <folder>
+    python3 publish.py --url <url> [--pass-file <file>] <folder>
 
 `url` is what Switch's `get_item_pass` answers for the room's design item
-with access "write"; the pass itself is read from `<folder>/.publish-pass`,
-written there with a file-writing tool, so it never appears in a command
-everyone in the room can see. The pass file is never uploaded and is deleted
-once read. The folder must have an index.html at its top. Standard library
-only.
+with access "write". Give the pass with `--pass-file <file>` (reused across
+publishes while the five-minute pass is still valid, never deleted) or write
+it to `<folder>/.publish-pass` (never uploaded and deleted once read), using a
+file-writing tool so it never appears in a command everyone in the room can
+see. The folder must have an index.html at its top. Standard library only.
 """
 
 import argparse
@@ -84,12 +84,21 @@ def main() -> None:
         description="Publish a design to the design store."
     )
     parser.add_argument("--url", required=True, help="the url get_item_pass answered")
+    parser.add_argument(
+        "--pass-file",
+        type=Path,
+        default=None,
+        help=(
+            "a file holding the write pass (kept for reuse until it expires); "
+            f"defaults to <folder>/{PASS_FILE}, which is deleted once read"
+        ),
+    )
     parser.add_argument("folder", type=Path, help="the folder with the built page")
     if any(arg == "--pass" or arg.startswith("--pass=") for arg in sys.argv[1:]):
         sys.exit(
             "Never put a pass on the command line: everyone in the room sees your commands. "
-            f"Write it to <folder>/{PASS_FILE} with your file-writing tool, then run "
-            "publish.py --url <url> <folder>."
+            "Write it to a file with your file-writing tool and pass --pass-file <file> "
+            f"(or write <folder>/{PASS_FILE}), then run publish.py --url <url> <folder>."
         )
     args = parser.parse_args()
     if not over_tls_or_local(args.url):
@@ -97,14 +106,16 @@ def main() -> None:
             f"{args.url} is not an https address: a pass is never sent in the clear. "
             "Use the url get_item_pass answered; if that one is not https, say so in the room."
         )
-    pass_file = args.folder / PASS_FILE
+    explicit_pass_file = args.pass_file is not None
+    pass_file = args.pass_file if explicit_pass_file else args.folder / PASS_FILE
     if not pass_file.is_file():
         sys.exit(
             f'No pass: write the pass from get_item_pass (access "write") to {pass_file} '
             "with your file-writing tool, then run this again."
         )
     token = pass_file.read_text().strip()
-    pass_file.unlink()
+    if not explicit_pass_file:
+        pass_file.unlink()
     body = zipped(args.folder)
     request = urllib.request.Request(
         f"{args.url.rstrip('/')}/items/{item_ref(token)}/versions",
