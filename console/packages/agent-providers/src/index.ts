@@ -225,6 +225,13 @@ export {
   type ReviewFindingDraft,
 } from './host/flight-recorder';
 export {
+  MAX_PARSED_CHECK_FAILURES,
+  detectCommandTools,
+  parseCheckFailures,
+  type ParsedCheckFailure,
+  type ParsedCheckResult,
+} from './host/flight-recorder-parsers';
+export {
   type AgentEventStream,
   type AgentStreamDeps,
   type OpenAgentStream,
