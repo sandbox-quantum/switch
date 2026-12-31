@@ -211,6 +211,8 @@ export {
   FlightRecorder,
   classifyHumanIntervention,
   detectFileLanguage,
+  detectGitPublishAction,
+  extractPullRequestUrl,
   isHumanOrigin,
   normalizeGitRemoteUrl,
   parseSwitchReviewFindings,
@@ -226,6 +228,23 @@ export {
   type HumanInterventionKind,
   type ReviewFindingDraft,
 } from './host/flight-recorder';
+export {
+  collectPostSessionOutcomes,
+  createGhCliDataSource,
+  extractSessionJoinKeys,
+  parseHumanPreMergeDiff,
+  scanFlightRecorderFileForSecrets,
+  scanTextForSecrets,
+  type PostSessionCiFailure,
+  type PostSessionDataSource,
+  type PostSessionHumanEdit,
+  type PostSessionOutcome,
+  type PostSessionPrInfo,
+  type PostSessionReviewComment,
+  type SecretScanFinding,
+  type SecretScanReport,
+  type SessionJoinKeys,
+} from './host/flight-recorder-collector';
 export {
   MAX_PARSED_CHECK_FAILURES,
   detectCommandTools,

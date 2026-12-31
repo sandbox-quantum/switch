@@ -367,6 +367,17 @@ export type FlightRecorderEvent = EventEnvelope &
         item_ids: string[];
         error_snippet: string;
       }
+    | {
+        event_type: 'git_commit_event';
+        turn_id: string;
+        step_index: number;
+        item_id: string;
+        action: 'commit' | 'pr_create';
+        commit_sha: string | null;
+        branch: string | null;
+        pr_url: string | null;
+        pr_number: number | null;
+      }
   );
 
 type HunkRange = {
@@ -557,6 +568,47 @@ export function classifyHumanIntervention(text: string): HumanInterventionCatego
   if (CORRECTION_RE.test(normalized)) return 'correction';
   if (NEW_REQUIREMENT_RE.test(normalized)) return 'new_requirement';
   return 'uncertain';
+}
+
+const PUBLISH_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=.*$/;
+const PUBLISH_SEGMENT_SPLIT_RE = /\s*(?:&&|\|\||;|\|)\s*/;
+const PR_URL_RE = /(https:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/(\d+))/;
+
+/** Detects a `git commit` or `gh pr create` invocation from shell segment executable heads. */
+export function detectGitPublishAction(command: string): 'commit' | 'pr_create' | null {
+  let detected: 'commit' | 'pr_create' | null = null;
+  for (const segment of command.split(PUBLISH_SEGMENT_SPLIT_RE)) {
+    const tokens: string[] = [];
+    const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(segment)) !== null) {
+      tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
+    }
+    let idx = 0;
+    while (idx < tokens.length && PUBLISH_ENV_ASSIGN_RE.test(tokens[idx] ?? '')) idx += 1;
+    const exe = (tokens[idx] ?? '').split('/').at(-1);
+    if (exe === 'gh' && tokens[idx + 1] === 'pr' && tokens[idx + 2] === 'create') {
+      return 'pr_create';
+    }
+    if (exe === 'git') {
+      let j = idx + 1;
+      while (j < tokens.length && (tokens[j] ?? '').startsWith('-')) {
+        const flag = tokens[j] ?? '';
+        j += flag === '-C' || flag === '-c' ? 2 : 1;
+      }
+      if (tokens[j] === 'commit') detected = 'commit';
+    }
+  }
+  return detected;
+}
+
+/** Extracts a GitHub-style pull request URL and number from command output. */
+export function extractPullRequestUrl(text: string): { url: string; number: number } | null {
+  const match = PR_URL_RE.exec(text);
+  if (!match?.[1] || !match[2]) return null;
+  const num = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return { url: match[1], number: num };
 }
 
 /** True when a command's origin represents a human sender rather than an agent or system. */
@@ -1946,6 +1998,35 @@ export class FlightRecorder {
           errorSignatureInput,
         });
       });
+
+      if (!isError) {
+        const gitAction = detectGitPublishAction(command);
+        if (gitAction) {
+          const prInfo = gitAction === 'pr_create' ? extractPullRequestUrl(item.text) : null;
+          this.enqueueTask(async () => {
+            let commitSha: string | null = null;
+            let branch: string | null = null;
+            if (this.cwd) {
+              [commitSha, branch] = await Promise.all([
+                this.gitCommand(['rev-parse', 'HEAD'], [128]),
+                this.gitCommand(['rev-parse', '--abbrev-ref', 'HEAD'], [128]),
+              ]);
+            }
+            await this.writeLine({
+              ...verifyEnvelope,
+              event_type: 'git_commit_event',
+              turn_id: event.turnId,
+              step_index: item.stepIndex,
+              item_id: event.item.id,
+              action: gitAction,
+              commit_sha: commitSha,
+              branch,
+              pr_url: prInfo?.url ?? null,
+              pr_number: prInfo?.number ?? null,
+            });
+          });
+        }
+      }
 
       const inline = detectInlineScript(command);
       if (inline) {

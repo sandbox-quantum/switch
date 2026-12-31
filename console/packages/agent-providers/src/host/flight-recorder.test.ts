@@ -15,6 +15,8 @@ import {
   type FlightRecorderEvent,
   classifyHumanIntervention,
   detectFileLanguage,
+  detectGitPublishAction,
+  extractPullRequestUrl,
   isHumanOrigin,
   normalizeGitRemoteUrl,
   parseSwitchReviewFindings,
@@ -1868,5 +1870,98 @@ describe('FlightRecorder', () => {
       { kind: 'steer', category: 'question' },
       { kind: 'approval_decline', category: 'uncertain' },
     ]);
+  });
+
+  it('records git_commit_event for successful git commit and gh pr create only', async () => {
+    expect(detectGitPublishAction('git commit -m "msg"')).toBe('commit');
+    expect(detectGitPublishAction('git add . && git -C /repo commit -m "msg"')).toBe('commit');
+    expect(detectGitPublishAction('gh pr create --title "x"')).toBe('pr_create');
+    expect(detectGitPublishAction('echo "git commit"')).toBeNull();
+    expect(detectGitPublishAction('grep "gh pr create" README.md')).toBeNull();
+    expect(extractPullRequestUrl('Created https://github.com/org/repo/pull/42\n')).toEqual({
+      url: 'https://github.com/org/repo/pull/42',
+      number: 42,
+    });
+
+    const repo = await makeTempDir();
+    const logDir = await makeTempDir();
+    const logPath = join(logDir, FLIGHT_RECORDER_FILE);
+    initGitRepo(repo);
+    await writeFile(join(repo, 'file.py'), 'x = 1\n');
+    execFileSync('git', ['add', 'file.py'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: repo,
+      encoding: 'utf8',
+    }).trim();
+
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-p4-git',
+      provider: 'claude',
+      cwd: repo,
+      gitDiffFallback: false,
+    });
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'c-fail',
+        type: 'command_execution',
+        status: 'failed',
+        payload: { command: 'git commit -m "fail"', exitCode: 1 },
+        text: 'nothing to commit',
+      }),
+      'ep-1'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'c-echo',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'echo "git commit"', exitCode: 0 },
+        text: 'git commit',
+      }),
+      'ep-1'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'c-commit',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'git commit -m "init"', exitCode: 0 },
+        text: '[main abc] init',
+      }),
+      'ep-1'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'c-pr',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'gh pr create --fill', exitCode: 0 },
+        text: 'https://github.com/acme/switch/pull/123\n',
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+
+    const commits = (await readEvents(logPath)).filter((e) => e.event_type === 'git_commit_event');
+    expect(commits).toHaveLength(2);
+    expect(commits[0]).toMatchObject({
+      item_id: 'c-commit',
+      action: 'commit',
+      commit_sha: sha,
+      branch,
+      pr_url: null,
+      pr_number: null,
+    });
+    expect(commits[1]).toMatchObject({
+      item_id: 'c-pr',
+      action: 'pr_create',
+      commit_sha: sha,
+      branch,
+      pr_url: 'https://github.com/acme/switch/pull/123',
+      pr_number: 123,
+    });
   });
 });
