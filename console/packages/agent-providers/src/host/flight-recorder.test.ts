@@ -13,6 +13,7 @@ import {
   FOLLOW_UP_WINDOW_MS,
   FlightRecorder,
   type FlightRecorderEvent,
+  classifyHumanIntervention,
   detectFileLanguage,
   isHumanOrigin,
   normalizeGitRemoteUrl,
@@ -1783,5 +1784,74 @@ describe('FlightRecorder', () => {
 
     const pairs = (await readEvents(logPath)).filter((e) => e.event_type === 'failure_fix_pair');
     expect(pairs).toHaveLength(0);
+  });
+
+  it('classifies human interventions conservatively and records category_heuristic', async () => {
+    expect(classifyHumanIntervention('Please revert that last change')).toBe('revert_request');
+    expect(classifyHumanIntervention('Undo the edit to router.py')).toBe('revert_request');
+    expect(classifyHumanIntervention("That's wrong, don't remove the timeout")).toBe('correction');
+    expect(classifyHumanIntervention('Still failing after your fix')).toBe('correction');
+    expect(classifyHumanIntervention('Why did that test fail?')).toBe('question');
+    expect(classifyHumanIntervention('Can you also add a regression test?')).toBe(
+      'new_requirement'
+    );
+    expect(classifyHumanIntervention('Now implement the export helper')).toBe('new_requirement');
+    expect(classifyHumanIntervention('ok')).toBe('uncertain');
+    expect(classifyHumanIntervention('continue')).toBe('uncertain');
+    expect(classifyHumanIntervention('   ')).toBe('uncertain');
+
+    const dir = await makeTempDir();
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-p3-cat',
+      provider: 'claude',
+      gitDiffFallback: false,
+    });
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'e1',
+        type: 'file_change',
+        payload: { file_path: 'a.ts', old_string: '1', new_string: '2' },
+      }),
+      'ep-1'
+    );
+    recorder.recordHumanIntervention({
+      turnId: 't2',
+      kind: 'follow_up_after_edit',
+      userText: 'Please revert that change',
+      origin: humanOrigin,
+      ts: '2026-12-28T17:01:00Z',
+    });
+    recorder.recordHumanIntervention({
+      turnId: 't2',
+      kind: 'steer',
+      userText: 'Why did that break?',
+      origin: humanOrigin,
+    });
+    recorder.ingest(
+      {
+        ...base,
+        type: 'request.opened',
+        turnId: 't2',
+        requestId: 'req-1',
+        requestType: 'command_execution_approval',
+        title: 'rm -rf dist',
+        options: [{ decision: 'decline', label: 'Decline' }],
+      },
+      'ep-1'
+    );
+    recorder.ingest(
+      { ...base, type: 'request.resolved', requestId: 'req-1', decision: 'decline' },
+      'ep-1'
+    );
+    await recorder.flush();
+
+    const humans = (await readEvents(logPath)).filter((e) => e.event_type === 'human_intervention');
+    expect(humans.map((h) => ({ kind: h.kind, category: h.category_heuristic }))).toEqual([
+      { kind: 'follow_up_after_edit', category: 'revert_request' },
+      { kind: 'steer', category: 'question' },
+      { kind: 'approval_decline', category: 'uncertain' },
+    ]);
   });
 });
