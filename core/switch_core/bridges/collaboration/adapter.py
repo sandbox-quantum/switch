@@ -906,6 +906,11 @@ class PlatformAdapter(ABC):
     #: Meaningless where `supports_channel_creation` is False.
     supports_private_channels: ClassVar[bool] = True
 
+    #: Whether an agent that renames its room renames the channel too
+    #: (`set_channel_title`). Declared on the class so that the answer is
+    #: there while the connection is stopped.
+    supports_channel_titles: ClassVar[bool] = False
+
     #: Whether a private channel here has to be created with a person as its
     #: owner. True on Teams, where Microsoft refuses a private channel an app
     #: creates unless the request names a user to own it. Switch names the
@@ -2910,6 +2915,11 @@ class PlatformAdapter(ABC):
         of leaving the agent renamed in Switch and stranded on the platform.
         Default: nothing to check."""
         return None
+
+    async def set_channel_title(self, channel_id: str, title: str) -> str:
+        """Give a channel this title and return it as the platform now shows
+        it. Only called where `supports_channel_titles` is True."""
+        raise NotImplementedError
 
     async def rename_agent_identity(self, old_name: str, agent: AgentIdentity) -> None:
         """Move the agent's platform handle from ``old_name`` to ``agent.name``.

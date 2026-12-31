@@ -326,6 +326,22 @@ async def test_taking_the_channel_name_back_follows_from_then_on(
         assert room.name == "Slack: payments-guild"
 
 
+async def test_a_room_whose_name_became_its_channels_title_follows_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RoomStore()
+    async with session_factory() as session:
+        room = await _room(session, "Payments", {NAME_SOURCE_KEY: "custom"})
+        name = "Payments " + "e" * 80
+        await store.update_fields(session, room.id, name=name)
+        await store.set_created_channel_name(session, room.id, name[:64])
+        # The platform reports the title Switch just gave: not a rename.
+        assert not await _follow(session, room, "Payments", name[:64])
+        assert room.name == name
+        assert await _follow(session, room, name[:64], "Payments guild")
+        assert room.name == "Payments guild"
+
+
 async def test_a_name_given_in_switch_while_the_rename_waits_wins(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -321,7 +321,6 @@
     "unarchive_room",
     "unlink_rooms",
     "update_agent_detail",
-    "update_room",
     "update_room_document",
     "update_template",
     "DELETE /gateway/agents/by-name/{agent_name}",

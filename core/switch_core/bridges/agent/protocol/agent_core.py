@@ -163,7 +163,12 @@ from switch_core.room_invites import (
     require_agent_may_invite,
     with_subagents,
 )
-from switch_core.room_policy import RoomAction, RoomCaller, RoomPermissionError
+from switch_core.room_policy import (
+    FIXED_MEMBERSHIP,
+    RoomAction,
+    RoomCaller,
+    RoomPermissionError,
+)
 from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_schedules import (
     TEXT_LIMIT,
@@ -5802,6 +5807,8 @@ class AgentCore:
         that is not public is made private. ``bridge_id`` is the
         move trigger — there is no way to remove a bridge through this call.
         """
+        if name is not None and not name.strip():
+            raise ValueError("A room needs a name; nothing was changed.")
         await self.require_room_member(agent_id, room_id)
         async with self.session_factory() as session:
             # Changing a room is its owner's or a room admin's. The one exception is
@@ -5856,6 +5863,9 @@ class AgentCore:
             if aliases is not None:
                 for agent_name, alias in aliases.items():
                     await self._set_room_alias(session, room_id, agent_name, alias)
+            # Last before the commit: a platform that refuses leaves the room as it was.
+            if name and bridge_id is None:
+                await self._title_channel(session, room_id, name)
             await session.commit()
         if settings_by_id:
             await self.room_service.set_join_event_listeners(room_id, settings_by_id)
@@ -5886,6 +5896,39 @@ class AgentCore:
             )
 
         return await self.get_room_detail(agent_id, room_id)
+
+    async def _title_channel(
+        self, session: AsyncSession, room_id: str, name: str
+    ) -> None:
+        """Give the room's channel the room's new name, on a platform where
+        Switch can. The room follows the channel's renames from then on."""
+        room = await self.room_store.get(session, room_id)
+        if (
+            room is None
+            or room.bridge_id is None
+            or room.external_channel_id is None
+            or room.channel_type in FIXED_MEMBERSHIP
+        ):
+            return
+        bridge = await self.bridge_store.get(session, room.bridge_id)
+        platform = bridge and self.collab_lifecycle.adapter_class(bridge.type)
+        if not platform or not platform.supports_channel_titles:
+            return
+        running = self.collab_lifecycle.get(room.bridge_id)
+        if running is None:
+            raise ValueError(
+                "Nothing was changed: the room's messaging app is not connected, "
+                "so its channel cannot take the new name."
+            )
+        try:
+            shown = await running.adapter.set_channel_title(
+                room.external_channel_id, name
+            )
+        except Exception as e:
+            raise ValueError(
+                f"Nothing was changed: the channel did not take the new name: {e}"
+            ) from e
+        await self.room_store.set_created_channel_name(session, room_id, shown)
 
     async def set_room_archived(
         self, agent_id: str, room_id: str, archived: bool

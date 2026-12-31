@@ -216,6 +216,11 @@ export class MattermostClient {
     return this.request<MattermostChannel>('GET', `/channels/${channelId}`);
   }
 
+  /** `PUT /api/v4/channels/{id}/patch` — changes the title people see. */
+  async renameChannel(channelId: string, title: string): Promise<void> {
+    await this.request('PUT', `/channels/${channelId}/patch`, { display_name: title });
+  }
+
   /** `DELETE /api/v4/channels/{id}` — archives the channel (Mattermost soft-delete). */
   async archiveChannel(channelId: string): Promise<void> {
     await this.request('DELETE', `/channels/${channelId}`);

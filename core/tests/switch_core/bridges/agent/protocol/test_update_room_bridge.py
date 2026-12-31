@@ -8,10 +8,15 @@ import pytest
 from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
+from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
+from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 from switch_core.tenant_context import tenant_scope
 
 
 class _FakeSession:
+    committed = False
+
     async def __aenter__(self) -> _FakeSession:
         return self
 
@@ -19,12 +24,24 @@ class _FakeSession:
         return False
 
     async def commit(self) -> None:
-        return None
+        self.committed = True
 
 
 class _FakeRoomStore:
+    def __init__(self) -> None:
+        self.room = SimpleNamespace(bridge_id=None, external_channel_id=None)
+        self.linked: list[str] = []
+
     async def update_fields(self, session: Any, room_id: str, **kwargs: Any) -> None:
         return None
+
+    async def get(self, session: Any, room_id: str) -> Any:
+        return self.room
+
+    async def set_created_channel_name(
+        self, session: Any, room_id: str, channel_name: str
+    ) -> None:
+        self.linked.append(channel_name)
 
 
 class _FakeBridgeStore:
@@ -37,7 +54,7 @@ class _FakeBridgeStore:
             return None
         if self._tenant_id is not None:
             return SimpleNamespace(id=bridge_id, tenant_id=self._tenant_id)
-        return SimpleNamespace(id=bridge_id)
+        return SimpleNamespace(id=bridge_id, type="platform")
 
 
 class _FakeRoomService:
@@ -183,3 +200,93 @@ class TestUpdateRoomBridge:
                 "acting_is_operator": False,
             }
         ]
+
+
+class TestUpdateRoomTitlesItsChannel:
+    def _bridged(
+        self,
+        *,
+        platform: type[PlatformAdapter] = MattermostAdapter,
+        channel_type: str = "channel_private",
+        refusal: Exception | None = None,
+        running: bool = True,
+    ) -> tuple[Any, _FakeSession, list[tuple[str, str]]]:
+        svc: Any = _build_service()[0]
+        svc.room_store.room = SimpleNamespace(
+            bridge_id="bridge-1",
+            external_channel_id="chan-1",
+            channel_type=channel_type,
+        )
+        session = _FakeSession()
+        svc.session_factory = lambda: session
+        titled: list[tuple[str, str]] = []
+
+        async def _title(channel_id: str, title: str) -> str:
+            if refusal is not None:
+                raise refusal
+            titled.append((channel_id, title))
+            return title[:64]
+
+        bridge = SimpleNamespace(adapter=SimpleNamespace(set_channel_title=_title))
+        svc.collab_lifecycle = SimpleNamespace(
+            get=lambda bridge_id: bridge if running else None,
+            adapter_class=lambda bridge_type: platform,
+        )
+        return svc, session, titled
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_a_blank_name_is_refused(self, blank: str) -> None:
+        svc, session, titled = self._bridged()
+
+        with pytest.raises(ValueError, match="A room needs a name"):
+            await svc.update_room("agent-1", "room-1", name=blank)
+
+        assert titled == []
+        assert not session.committed
+
+    async def test_a_new_name_becomes_the_channels_title(self) -> None:
+        svc, session, titled = self._bridged()
+
+        await svc.update_room("agent-1", "room-1", name="n" * 80)
+        await svc.update_room("agent-1", "room-1", description="Not the title")
+
+        assert titled == [("chan-1", "n" * 80)]
+        assert svc.room_store.linked == ["n" * 64]
+        assert session.committed
+
+    @pytest.mark.parametrize(
+        ("setup", "reason"),
+        [
+            ({"refusal": RuntimeError("403")}, "did not take the new name: 403"),
+            ({"running": False}, "is not connected"),
+        ],
+    )
+    async def test_a_title_the_channel_cannot_take_changes_nothing(
+        self, setup: dict[str, Any], reason: str
+    ) -> None:
+        svc, session, _ = self._bridged(**setup)
+
+        with pytest.raises(ValueError, match=f"Nothing was changed: .*{reason}"):
+            await svc.update_room("agent-1", "room-1", name="Release train")
+
+        assert svc.room_store.linked == []
+        assert not session.committed
+
+    @pytest.mark.parametrize(
+        "setup",
+        [
+            {"platform": SlackAdapter, "running": False},
+            {"channel_type": "direct"},
+            {"channel_type": "group"},
+        ],
+    )
+    async def test_elsewhere_only_the_room_is_renamed(
+        self, setup: dict[str, Any]
+    ) -> None:
+        svc, session, titled = self._bridged(**setup)
+
+        await svc.update_room("agent-1", "room-1", name="Release train")
+
+        assert titled == []
+        assert svc.room_store.linked == []
+        assert session.committed
