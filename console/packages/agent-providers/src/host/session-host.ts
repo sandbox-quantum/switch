@@ -40,6 +40,11 @@ import type {
 import type { ProviderRuntimeEvent } from '../events';
 import { ChatProjector, ITEM_PART_CHARACTERS, itemParts } from '../session-v1/chat-projector';
 import { ATTACHMENT_MIME_TYPES } from './attachments';
+import {
+  FlightRecorder,
+  resolveFlightRecorderOptions,
+  type FlightRecorderConfig,
+} from './flight-recorder';
 import { Journal } from './journal';
 import { fitModelCatalog } from './model-catalog';
 import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
@@ -200,6 +205,8 @@ export type HostSessionStart = {
    * request is published, so a notice it raises comes ahead of the card.
    */
   connectorApproval?: (connector: string) => void;
+  /** Opt-in local-only JSONL observer for coding-agent mistake & Code Mode capture. */
+  flightRecorder?: FlightRecorderConfig;
 };
 /** What the host posts for a turn a room message started that ended without the agent posting. */
 export type RoomReply = {
@@ -288,6 +295,8 @@ export class HostedSession {
   private readonly reasoningBuffer = new ReasoningBuffer();
   /** Recent tool input and output, in memory only, under the same rules as reasoning. */
   private readonly toolDetails = new ToolDetailBuffer();
+  /** Opt-in local JSONL flight recorder (null when disabled). */
+  private readonly flightRecorder: FlightRecorder | null;
   private activeTurn: string | null = null;
   private serial: Promise<unknown> = Promise.resolve();
   private eventSerial: Promise<unknown> = Promise.resolve();
@@ -314,8 +323,10 @@ export class HostedSession {
     readonly config: HostSessionStart,
     private readonly adapter: ProviderAdapter,
     private readonly events: Journal<ServerEvent>,
-    private readonly inbox: Journal<RecordEntry>
+    private readonly inbox: Journal<RecordEntry>,
+    flightRecorder: FlightRecorder | null
   ) {
+    this.flightRecorder = flightRecorder;
     // Every host from this one on runs `message.retry`; one built before says nothing, meaning no.
     config.session.capabilities.retry = true;
     // What a message sent mid-turn does follows the provider as it is now, not
@@ -385,6 +396,7 @@ export class HostedSession {
       if (event.sessionId !== config.session.sessionId) return;
       this.reasoningBuffer.ingest(event, this.config.session.epoch, Date.now());
       this.toolDetails.ingest(event, this.config.session.epoch);
+      this.flightRecorder?.ingest(event, this.config.session.epoch);
       // Process cleanup leaves this conversation available for recovery.
       // An explicit session.stop is handled before shutdown and remains terminal.
       if (
@@ -417,7 +429,23 @@ export class HostedSession {
     const inbox = await Journal.load(join(root, 'inbox.jsonl'), (input) =>
       hostInboxRecordSchema.parse(input)
     );
-    const host = new HostedSession(config, adapter, events, inbox);
+    const frOptions = resolveFlightRecorderOptions(root, config.flightRecorder);
+    const flightRecorder = frOptions
+      ? new FlightRecorder({
+          ...frOptions,
+          sessionId: config.session.sessionId,
+          provider: frOptions.provider || config.session.provider,
+          model: frOptions.model ?? config.session.model?.id ?? null,
+          cwd: frOptions.cwd ?? config.input.cwd,
+          runtimeMode: frOptions.runtimeMode ?? config.input.runtimeMode,
+          skillsDir: frOptions.skillsDir ?? config.input.skillsDir ?? null,
+          pluginDirs: frOptions.pluginDirs?.length
+            ? frOptions.pluginDirs
+            : (config.input.pluginDirs ?? []),
+          redactions: config.redactions ?? null,
+        })
+      : null;
+    const host = new HostedSession(config, adapter, events, inbox, flightRecorder);
     host.root = root;
     try {
       if (config.resumeOperationId && !host.resumeOperations.has(config.resumeOperationId)) {
@@ -1813,6 +1841,12 @@ export class HostedSession {
       },
     });
     this.queue.push(command);
+    this.flightRecorder?.recordHumanIntervention({
+      turnId,
+      kind: 'follow_up_after_edit',
+      userText: command.body.text,
+      origin: command.origin,
+    });
   }
 
   /**
@@ -1878,6 +1912,12 @@ export class HostedSession {
     // that turn's: this command is finished here, and is never resent.
     await this.inbox.append({ type: 'finished', commandId: command.commandId });
     this.finished.add(command.commandId);
+    this.flightRecorder?.recordHumanIntervention({
+      turnId: expectedTurnId,
+      kind: 'steer',
+      userText: body.text,
+      origin: command.origin,
+    });
     // The turn now answers this message too: one asked of the agent makes
     // a turn that was only offered to it owe the room a reply.
     if (!this.unaskedTurns.delete(command.commandId)) this.unaskedTurns.delete(expectedTurnId);
@@ -2481,6 +2521,7 @@ export class HostedSession {
     } finally {
       await this.publishing;
       this.unsubscribe();
+      await this.flightRecorder?.flush();
     }
   }
 

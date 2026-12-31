@@ -8,9 +8,11 @@ import {
   type ConversationHistoryTurn,
   ProviderConversationUnavailableError,
   type ProviderAdapter,
+  SteerNotSentError,
 } from '../adapter';
 import type { ProviderRuntimeEvent } from '../events';
 import { abandonWaits, announcing, changed, until } from '../testing/until';
+import { FLIGHT_RECORDER_FILE, type FlightRecorderEvent } from './flight-recorder';
 import { Redactions } from './redaction';
 import { CONNECTOR_APPROVAL_NOTICE, ServiceNotices } from './service-notices';
 import {
@@ -2725,4 +2727,142 @@ describe('retrying a room message', () => {
     await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
     await expect(host.command(retry('busy'))).rejects.toThrow('SESSION_BUSY');
   });
+});
+
+it('writes a redacted flight-recorder.jsonl when flightRecorder is enabled and flushes on shutdown', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(root);
+  const { adapter, config, emit } = setup('claude');
+  adapter.capabilities.steering = true;
+  adapter.sendTurn = vi.fn(async (input) => {
+    if (!input.expectedTurnId) emit({ type: 'turn.started', turnId: input.turnId });
+    return {
+      turnId: input.turnId,
+      ...(input.expectedTurnId ? { steeredInto: input.expectedTurnId } : {}),
+    };
+  });
+  const redactions = new Redactions();
+  redactions.add('tok-secret-999');
+  const host = await startHost(
+    root,
+    { ...config, redactions, flightRecorder: { enabled: true, gitDiffFallback: false } },
+    adapter
+  );
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+  await host.command(message('t1'));
+  await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+  emit({
+    type: 'item.completed',
+    turnId: 't1',
+    item: {
+      id: 'edit-1',
+      type: 'file_change',
+      status: 'completed',
+      title: 'src/a.ts',
+      payload: { file_path: 'src/a.ts', old_string: 'const x = 1;', new_string: 'const x = 2;' },
+    },
+  });
+  await host.command({
+    ...message('steer-1'),
+    body: {
+      type: 'message.send',
+      delivery: 'steer',
+      text: 'fix tok-secret-999 handling',
+      attachments: [],
+    },
+  });
+  emit({ type: 'turn.completed', turnId: 't1', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+  await host.shutdown();
+
+  const raw = await readFile(join(root, FLIGHT_RECORDER_FILE), 'utf8');
+  expect(raw).not.toContain('tok-secret-999');
+  expect(raw).toContain('[REDACTED]');
+  const events = raw
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as FlightRecorderEvent);
+  const types = events.map((event) => event.event_type);
+  expect(types).toContain('session_meta');
+  expect(types).toContain('context_fingerprint');
+  expect(types).toContain('edit_snapshot');
+  expect(types).toContain('turn_summary');
+  const meta = events.find((event) => event.event_type === 'session_meta');
+  expect(meta?.runtime_mode).toBe(config.input.runtimeMode);
+  expect(
+    events.some(
+      (event) =>
+        event.event_type === 'human_intervention' &&
+        event.kind === 'steer' &&
+        event.category_heuristic === 'uncertain'
+    )
+  ).toBe(true);
+});
+
+it('records queued steer fallbacks as follow_up_after_edit rather than steer', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(root);
+  const { adapter, config, emit } = setup('claude');
+  adapter.capabilities.steering = true;
+  adapter.sendTurn = vi.fn(async (input) => {
+    if (input.expectedTurnId) throw new SteerNotSentError('cannot steer right now');
+    emit({ type: 'turn.started', turnId: input.turnId });
+    return { turnId: input.turnId };
+  });
+  const host = await startHost(
+    root,
+    { ...config, flightRecorder: { enabled: true, gitDiffFallback: false } },
+    adapter
+  );
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+
+  // Steer delivery with no running turn and no prior edit falls back to queueMessage and must not log as steer
+  await host.command({
+    ...message('t1'),
+    body: {
+      type: 'message.send',
+      delivery: 'steer',
+      text: 'initial prompt',
+      attachments: [],
+    },
+  });
+  await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+  emit({
+    type: 'item.completed',
+    turnId: 't1',
+    item: {
+      id: 'edit-1',
+      type: 'file_change',
+      status: 'completed',
+      title: 'src/a.ts',
+      payload: { file_path: 'src/a.ts', old_string: 'const x = 1;', new_string: 'const x = 2;' },
+    },
+  });
+  // Steer delivery refused by provider falls back to queueMessage and logs as follow_up_after_edit
+  await host.command({
+    ...message('t2'),
+    body: {
+      type: 'message.send',
+      delivery: 'steer',
+      text: 'change x again',
+      attachments: [],
+    },
+  });
+  emit({ type: 'turn.completed', turnId: 't1', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+  await host.shutdown();
+
+  const raw = await readFile(join(root, FLIGHT_RECORDER_FILE), 'utf8');
+  const humans = raw
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as FlightRecorderEvent)
+    .filter((event) => event.event_type === 'human_intervention');
+  expect(
+    humans.map((event) => ({
+      turn: event.turn_id,
+      kind: event.kind,
+      edits: event.preceding_edit_ids,
+    }))
+  ).toEqual([{ turn: 't2', kind: 'follow_up_after_edit', edits: ['edit-1'] }]);
 });

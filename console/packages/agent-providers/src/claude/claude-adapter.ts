@@ -1080,7 +1080,11 @@ export class ClaudeAdapter implements ProviderAdapter {
         return;
       }
       case 'user':
-        this.handleToolResults(session, message.message.content);
+        this.handleToolResults(
+          session,
+          message.message.content,
+          (message as { tool_use_result?: unknown }).tool_use_result
+        );
         return;
       case 'result':
         this.handleResult(session, message);
@@ -1451,7 +1455,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     });
   }
 
-  private handleToolResults(session: SessionState, content: unknown): void {
+  private handleToolResults(
+    session: SessionState,
+    content: unknown,
+    toolUseResult?: unknown
+  ): void {
     const turnId = session.turn?.turnId;
     if (turnId === undefined || !Array.isArray(content)) return;
 
@@ -1476,11 +1484,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       }
       const status: ItemStatus = block.is_error === true ? 'failed' : 'completed';
       const text = textFromToolResultContent(block.content);
+      const rawPayload =
+        toolUseResult !== undefined ? { ...block, tool_use_result: toolUseResult } : block;
       this.emit(session, {
         type: 'item.completed',
         turnId,
         item: { ...started, status, ...(text !== undefined ? { text } : {}) },
-        raw: { source: 'claude', payload: block },
+        raw: { source: 'claude', payload: rawPayload },
       });
     }
   }
