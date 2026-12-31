@@ -620,9 +620,7 @@ async def _validate_guest_session(
         raise HTTPException(status_code=401, detail="Guest sandbox expired")
     from sqlalchemy import select as sa_select
 
-    plugin = await session.scalar(
-        sa_select(Plugin).where(Plugin.slug == plugin_slug)
-    )
+    plugin = await session.scalar(sa_select(Plugin).where(Plugin.slug == plugin_slug))
     if plugin is None:
         raise HTTPException(status_code=403, detail="Public app is no longer available")
     pub = parse_public_config(plugin.public_config)
