@@ -298,16 +298,27 @@ def caller_key(
     controller_auth: Mapping[str, bytes] | None = None,
 ) -> str:
     """Who a request or socket is counted against: the person its session
-    cookie names, once the signature checks out, else a cloud controller when
-    it carries that controller's exact `Authorization` header (each its own
-    caller, by name), else the address it came from. Any other bearer token
-    counts as its address, so a client can't make itself new callers by
-    sending made-up tokens."""
-    token = HTTPConnection(scope).cookies.get("switch_auth")
+    cookie names, once the signature checks out, else a verified `public_guest`
+    bearer token, else a cloud controller when it carries that controller's
+    exact `Authorization` header (each its own caller, by name), else the
+    address it came from. Any other bearer token counts as its address, so a
+    client can't make itself new callers by sending made-up tokens."""
+    conn = HTTPConnection(scope)
+    token = conn.cookies.get("switch_auth")
     if token:
         subject = session_subject(token, keyring)
         if subject is not None:
             return f"user:{subject}"
+    from switch_core.gateway.public_apps import (
+        decode_guest_token,
+        extract_guest_bearer,
+    )
+
+    guest_token = extract_guest_bearer(conn)
+    if guest_token:
+        guest_claims = decode_guest_token(guest_token, keyring)
+        if guest_claims is not None:
+            return f"guest:{guest_claims['sub']}"
     if controller_auth:
         for name, value in scope.get("headers", []):
             if name != b"authorization":
