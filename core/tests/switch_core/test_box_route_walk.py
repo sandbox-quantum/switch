@@ -209,6 +209,8 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/plugins/{slug}/versions"),
     ("gateway", "POST", "/plugins/{slug}/versions/{version}/live"),
     ("gateway", "DELETE", "/plugins/{slug}/versions/{version}"),
+    ("gateway", "GET", "/plugins/{slug}/export"),
+    ("gateway", "GET", "/plugins/{slug}/versions/{version}/export"),
     ("gateway", "GET", "/chats/{room_id}/items"),
     ("gateway", "POST", "/chats/{room_id}/items"),
     ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),

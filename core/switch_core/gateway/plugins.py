@@ -65,7 +65,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict
 from python_multipart.exceptions import FormParserError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -83,6 +83,7 @@ from switch_core.db.models import (
     Plugin,
     PluginLook,
     PluginVersion,
+    PublicSandbox,
     Room,
     User,
     require_tenant_id,
@@ -91,12 +92,19 @@ from switch_core.gateway.auth import (
     caller_principal,
     get_current_user,
     get_tenant_is_admin,
+    guest_context,
 )
 from switch_core.gateway.dependencies import (
     get_config,
     get_protocol,
     get_room_yaml_service,
     get_session,
+)
+from switch_core.gateway.public_apps import (
+    PublicAppConfig,
+    PublicAppConfigResponse,
+    dump_public_config,
+    parse_public_config,
 )
 from switch_core.gateway.room_items import get_item_files
 from switch_core.gateway.rooms import refused_run, run_as_person
@@ -672,14 +680,80 @@ async def publish_package(
 @router.get("/{slug}", response_model=PluginView)
 async def get_plugin(
     slug: str,
+    request: Request,
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
     plugins: PluginsService,
     packages: Packages,
 ) -> PluginView:
+    if user.sandbox_id is not None:
+        guest = guest_context(request)
+        if guest is None or guest[1] != slug:
+            raise HTTPException(
+                status_code=403,
+                detail="Guest sessions can only access their own public app.",
+            )
     return await _view(
         session, await plugins.get(session, slug), plugins, packages, user, is_admin
+    )
+
+
+@router.get("/{slug}/public", response_model=PublicAppConfigResponse)
+async def get_plugin_public_config(
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+) -> PublicAppConfigResponse:
+    """Read this plug-in's public visitor sandbox configuration (workspace admin)."""
+    _require_admin(is_admin)
+    plugin = await plugins.get(session, slug)
+    pub = parse_public_config(plugin.public_config)
+    return PublicAppConfigResponse(
+        tenant_id=require_tenant_id(),
+        slug=plugin.slug,
+        name=plugin.name,
+        enabled=pub.enabled,
+        allowed_origins=pub.allowed_origins,
+        allowed_agents=pub.allowed_agents,
+        allowed_actions=pub.allowed_actions,
+        max_rooms_per_sandbox=pub.max_rooms_per_sandbox,
+        max_guests_per_sandbox=pub.max_guests_per_sandbox,
+        ttl_hours=pub.ttl_hours,
+    )
+
+
+@router.put("/{slug}/public", response_model=PublicAppConfigResponse)
+async def put_plugin_public_config(
+    slug: str,
+    body: PublicAppConfig,
+    request: Request,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    plugins: PluginsService,
+) -> PublicAppConfigResponse:
+    """Configure public no-login visitor access and sandbox policy for this plug-in."""
+    _require_admin(is_admin)
+    plugin = await plugins.get(session, slug)
+    plugin.public_config = dump_public_config(body)
+    await session.commit()
+    origins_cache = getattr(request.app.state, "public_app_origins", None)
+    if origins_cache is not None:
+        origins_cache.forget()
+    return PublicAppConfigResponse(
+        tenant_id=require_tenant_id(),
+        slug=plugin.slug,
+        name=plugin.name,
+        enabled=body.enabled,
+        allowed_origins=body.allowed_origins,
+        allowed_agents=body.allowed_agents,
+        allowed_actions=body.allowed_actions,
+        max_rooms_per_sandbox=body.max_rooms_per_sandbox,
+        max_guests_per_sandbox=body.max_guests_per_sandbox,
+        ttl_hours=body.ttl_hours,
     )
 
 
@@ -1024,6 +1098,7 @@ async def run_action(
     slug: str,
     name: str,
     body: RunActionRequest,
+    request: Request,
     user: CurrentUser,
     is_admin: IsAdmin,
     session: Session,
@@ -1035,6 +1110,32 @@ async def run_action(
 ) -> RunActionResult | JSONResponse:
     """Run the action as the caller, who is put in every room it makes.
     Answers the rooms made, as `GET /chats` lists them."""
+    if user.sandbox_id is not None:
+        guest = guest_context(request)
+        if guest is None or guest[1] != slug or name not in guest[2].allowed_actions:
+            raise HTTPException(
+                status_code=403,
+                detail="This action is not allowed in guest mode.",
+            )
+        sandbox = await session.get(
+            PublicSandbox, (require_tenant_id(), user.sandbox_id)
+        )
+        if sandbox is None:
+            raise HTTPException(status_code=401, detail="Guest sandbox expired.")
+        active_rooms = int(
+            await session.scalar(
+                select(func.count(Room.id)).where(
+                    Room.sandbox_id == user.sandbox_id,
+                    Room.archived_at.is_(None),
+                )
+            )
+            or 0
+        )
+        if active_rooms >= sandbox.max_rooms:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Sandbox room limit ({sandbox.max_rooms}) reached.",
+            )
     action = await plugins.runnable(session, slug, name)
     await session.commit()
     try:
@@ -1094,6 +1195,10 @@ async def run_action(
         for room in await session.scalars(select(Room).where(Room.id.in_(room_ids)))
     }
     made = [rooms[room_id] for room_id in room_ids if room_id in rooms]
+    if user.sandbox_id is not None and made:
+        for room in made:
+            room.sandbox_id = user.sandbox_id
+        await session.commit()
     return RunActionResult(
         rooms=await chat_summaries(
             session,

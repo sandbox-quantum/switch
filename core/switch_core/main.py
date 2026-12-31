@@ -244,6 +244,7 @@ from switch_core.gateway.cloud_controllers import revoke_machine_controller
 from switch_core.gateway.hosted_sweep import start_hosted_sweep
 from switch_core.gateway.identity_sessions import IdentitySessions, authkit_for
 from switch_core.gateway.invite_mail import SmtpInviteMailer
+from switch_core.gateway.public_apps import PublicAppsCORSMiddleware
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
 from switch_core.logging_config import configure_logging
@@ -1807,6 +1808,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     await shared_connections.start()
 
     agent_bridge_app.mount("/gateway", gateway_app)
+    agent_bridge_app.add_middleware(
+        PublicAppsCORSMiddleware,
+        origins=gateway_app.state.public_app_origins.origins,
+        path_prefixes=("/plugins/v1/kept/",),
+    )
 
     # ── Ensure system clients exist ────────────────────────────────────────
     # Under the boot lock: it checks, then creates, and two processes starting

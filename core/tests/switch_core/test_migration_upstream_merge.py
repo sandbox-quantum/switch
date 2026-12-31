@@ -201,6 +201,7 @@ _TWENTY_SECOND_MERGE = "be7ac84f0b14"
 _TWENTY_THIRD_MERGE = "2ad7638fad12"
 _AFTER_TWENTY_THIRD = (
     "b7d2e9f4a1c8",  # the files an item holds, uploads and object deletions
+    "e3a9c4b1d7f2",  # the source archive a hosted plug-in version may carry
 )
 _HEAD = _AFTER_TWENTY_THIRD[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

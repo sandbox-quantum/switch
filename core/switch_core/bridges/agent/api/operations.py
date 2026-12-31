@@ -50,6 +50,11 @@ from switch_core.bridges.agent.protocol.agent_core import (
     AgentClientNotRunning,
     AgentCore,
 )
+from switch_core.bridges.agent.sandbox_isolation import (
+    enforce_sandbox_before_operation,
+    filter_sandbox_result,
+    resolve_agent_sandbox_scope,
+)
 from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.budgets import BudgetExceeded
@@ -139,6 +144,9 @@ async def call_operation(
     session: CallerSession | None,
     client_txn_id: str | None = None,
     switch_url: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    tenant_id: str | None = None,
+    active_room_id: str | None = None,
 ) -> Any:
     """Run one operation on behalf of an agent.
 
@@ -174,6 +182,30 @@ async def call_operation(
     ]
     if missing:
         raise BadArgumentsError(f"{operation} requires: {', '.join(missing)}")
+
+    sandbox_scope = None
+    if session_factory is not None and tenant_id is not None:
+        effective_room_id = active_room_id or (
+            session.room_id if session is not None else None
+        )
+        target_room_arg = call_args.get("room_id")
+        sandbox_scope = await resolve_agent_sandbox_scope(
+            session_factory=session_factory,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            active_room_id=effective_room_id,
+            target_room_id=target_room_arg
+            if isinstance(target_room_arg, str)
+            else None,
+        )
+        if sandbox_scope is not None:
+            await enforce_sandbox_before_operation(
+                session_factory=session_factory,
+                tenant_id=tenant_id,
+                scope=sandbox_scope,
+                operation=operation,
+                arguments=call_args,
+            )
 
     # The agent bridge's side of `switch.bridge.*`: every operation an agent
     # calls is an event in, timed as a call, and counted as an error when it
@@ -212,6 +244,10 @@ async def call_operation(
         {"bridge": "agent", "platform": "switch", "kind": operation},
         (time.perf_counter() - started) * 1000.0,
     )
+    if sandbox_scope is not None:
+        result = filter_sandbox_result(
+            scope=sandbox_scope, operation=operation, result=result
+        )
     return result
 
 
@@ -481,7 +517,26 @@ async def post_operation(
             host_id=host_id,
             epoch=epoch,
         )
+        if room_id is not None:
+            if (
+                caller is not None
+                and caller.room_id is not None
+                and caller.room_id != room_id
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="X-Switch-Room-Id does not match the calling session's room.",
+                )
+            try:
+                await protocol.require_room_member(agent.id, room_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+    effective_room_id = (
+        caller.room_id if caller is not None and caller.room_id is not None else room_id
+    )
     try:
         result = await call_operation(
             operation=operation,
@@ -491,6 +546,9 @@ async def post_operation(
             session=caller,
             client_txn_id=key,
             switch_url=switch_url_of(request.url.scheme, request.url.netloc),
+            session_factory=factory,
+            tenant_id=agent.tenant_id,
+            active_room_id=effective_room_id,
         )
     except Exception as exc:
         status = refusal_status(exc)

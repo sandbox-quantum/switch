@@ -417,6 +417,11 @@ SUSPENDER_ROLES = ("owner", "admin", "operator")
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
+        Index(
+            "ix_users_sandbox_id",
+            "sandbox_id",
+            postgresql_where=text("sandbox_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "suspended_by_role IN ('admin', 'operator')",
             name="ck_users_suspended_by_role",
@@ -542,6 +547,9 @@ class User(Base):
         nullable=False,
         server_default=text("'{}'"),
     )
+    # Non-null for ephemeral anonymous guest accounts created by a public Switch
+    # app (`PublicSandbox`). Guests are strictly jailed to this sandbox.
+    sandbox_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 # Changing a password or losing the server-admin role ends every session. As
@@ -1702,6 +1710,12 @@ class Agent(TenantScoped, Base):
     suspended_with_owner: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # When True, every Switch operation the agent runs from a sandboxed room is
+    # strictly jailed to that room's `sandbox_id` (cannot read, message, or
+    # discover any other room or visitor sandbox).
+    sandbox_isolated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
 
 
 # ── Tools ──────────────────────────────────────────────────────────────────────
@@ -2178,6 +2192,12 @@ class Room(TenantScoped, Base):
         # A run is listed, checked and stopped by its root on every agent
         # create and every look at Recently used.
         Index("ix_rooms_run_id", "run_id"),
+        Index(
+            "ix_rooms_sandbox_id",
+            "tenant_id",
+            "sandbox_id",
+            postgresql_where=text("sandbox_id IS NOT NULL"),
+        ),
         # One room per Switch Console create request, whichever process or
         # retry gets there first.
         Index(
@@ -2313,6 +2333,9 @@ class Room(TenantScoped, Base):
     messages_purge_after: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Non-null when this room belongs to a public visitor sandbox (`PublicSandbox`).
+    # Guests and sandbox-isolated agents cannot cross sandbox boundaries.
+    sandbox_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 # ── Room Groups ─────────────────────────────────────────────────────────────────
@@ -7365,6 +7388,9 @@ class Plugin(TenantScoped, Base):
     kept: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # Optional public guest access policy (`PublicAppConfig` JSON): allowed
+    # origins, allowed demo agents, allowed room actions, sandbox limits, TTL.
+    public_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("users.id", name="fk_plugins_created_by", ondelete="SET NULL"),
@@ -7378,6 +7404,47 @@ class Plugin(TenantScoped, Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class PublicSandbox(TenantScoped, Base):
+    """A private temporary sandbox grouping rooms and guest user(s) created for
+    an anonymous visitor to a public Switch app."""
+
+    __tablename__ = "public_sandboxes"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint("id", name="uq_public_sandboxes_id"),
+        Index("ix_public_sandboxes_tenant_slug", "tenant_id", "plugin_slug"),
+        Index("ix_public_sandboxes_expires_at", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    plugin_slug: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_public_sandboxes_created_by", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    max_rooms: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("6")
+    )
+    max_guests: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("5")
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
