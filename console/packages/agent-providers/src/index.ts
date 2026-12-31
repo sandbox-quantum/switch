@@ -209,6 +209,7 @@ export {
   FLIGHT_RECORDER_SCHEMA_VERSION,
   FOLLOW_UP_WINDOW_MS,
   FlightRecorder,
+  classifyHumanIntervention,
   detectFileLanguage,
   isHumanOrigin,
   normalizeGitRemoteUrl,
@@ -221,6 +222,7 @@ export {
   type FlightRecorderConfig,
   type FlightRecorderEvent,
   type FlightRecorderOptions,
+  type HumanInterventionCategory,
   type HumanInterventionKind,
   type ReviewFindingDraft,
 } from './host/flight-recorder';

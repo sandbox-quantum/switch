@@ -127,6 +127,13 @@ export type DiffSource =
 
 export type HumanInterventionKind = 'steer' | 'follow_up_after_edit' | 'approval_decline';
 
+export type HumanInterventionCategory =
+  | 'revert_request'
+  | 'correction'
+  | 'question'
+  | 'new_requirement'
+  | 'uncertain';
+
 export type CommandKind = 'edit_script' | 'test' | 'lint' | 'build' | 'search' | 'shell';
 
 export type ContextFileFingerprint = {
@@ -236,6 +243,7 @@ export type FlightRecorderEvent = EventEnvelope &
         event_type: 'human_intervention';
         turn_id: string;
         kind: HumanInterventionKind;
+        category_heuristic: HumanInterventionCategory;
         user_text: string;
         request_type: string | null;
         detail: string | null;
@@ -523,6 +531,32 @@ const NON_HUMAN_ACTOR_RE = /^(?:agent|system|bot):/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const NEGATED_REVERT_RE =
+  /\b(?:don'?t|do\s+not|never|no\s+need\s+to)\s+(?:revert|undo|roll\s*back|rollback|restore|back\s+out|scrap)\b/i;
+const REVERT_REQUEST_RE =
+  /\b(?:revert|undo|roll\s*back|rollback|restore\s+(?:the\s+)?(?:previous|old|original)|go\s+back\s+to|back\s+out\s+(?:that|this|the)|scrap\s+(?:that|this))\b/i;
+const CORRECTION_RE =
+  /\b(?:that's\s+(?:wrong|broken|incorrect)|this\s+is\s+(?:wrong|broken|incorrect)|it's\s+(?:still\s+)?(?:broken|wrong)|wrong\s+(?:file|line|approach|behavior|type|path|branch)|(?:it\s+)?doesn't\s+work|still\s+(?:failing|fails|broken)|not\s+what\s+i\s+(?:asked|meant|wanted)|don't\s+(?:do|use|change|touch|remove|delete|modify|add)|you\s+(?:forgot|missed|broke|removed))\b/i;
+const POLITE_ADDITIVE_RE =
+  /^\s*(?:can|could|would)\s+you\s+(?:also\s+|please\s+)?(?:add|implement|create|build|write|include|update|extend|support|open|start)\b/i;
+const NEW_REQUIREMENT_RE =
+  /^(?:also,?\s+(?:add|update|implement|create|include|write|support|handle|make)\b|now,?\s+(?:add|implement|create|update|let's|start|move\s+on)\b|next[,:]?\s+|please\s+(?:add|implement|create|build|write|include|support|open|start)\b|let's\s+(?:add|implement|create|build|write|open|start)\b|(?:can|could|would)\s+you\s+(?:also\s+|please\s+)?(?:add|implement|create|build|write|include|update|extend|support|open|start)\b)/i;
+
+/**
+ * Conservative, zero-latency heuristic label for a human steer or follow-up.
+ * Defaults to `'uncertain'` rather than guessing on ambiguous messages.
+ */
+export function classifyHumanIntervention(text: string): HumanInterventionCategory {
+  const normalized = text.trim().replaceAll('’', "'").replaceAll('‘', "'");
+  if (!normalized) return 'uncertain';
+  if (normalized.endsWith('?') && !POLITE_ADDITIVE_RE.test(normalized)) return 'question';
+  if (NEGATED_REVERT_RE.test(normalized)) return 'uncertain';
+  if (REVERT_REQUEST_RE.test(normalized)) return 'revert_request';
+  if (CORRECTION_RE.test(normalized)) return 'correction';
+  if (NEW_REQUIREMENT_RE.test(normalized)) return 'new_requirement';
+  return 'uncertain';
 }
 
 /** True when a command's origin represents a human sender rather than an agent or system. */
@@ -1409,6 +1443,7 @@ export class FlightRecorder {
             event_type: 'human_intervention',
             turn_id: req.turnId,
             kind: 'approval_decline',
+            category_heuristic: 'uncertain',
             user_text: '',
             request_type: req.requestType,
             detail: req.detail,
@@ -1519,6 +1554,7 @@ export class FlightRecorder {
         event_type: 'human_intervention',
         turn_id: input.turnId,
         kind: input.kind,
+        category_heuristic: classifyHumanIntervention(input.userText),
         user_text: input.userText,
         request_type: null,
         detail: null,

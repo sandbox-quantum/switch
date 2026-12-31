@@ -2790,7 +2790,12 @@ it('writes a redacted flight-recorder.jsonl when flightRecorder is enabled and f
   const meta = events.find((event) => event.event_type === 'session_meta');
   expect(meta?.runtime_mode).toBe(config.input.runtimeMode);
   expect(
-    events.some((event) => event.event_type === 'human_intervention' && event.kind === 'steer')
+    events.some(
+      (event) =>
+        event.event_type === 'human_intervention' &&
+        event.kind === 'steer' &&
+        event.category_heuristic === 'uncertain'
+    )
   ).toBe(true);
 });
 

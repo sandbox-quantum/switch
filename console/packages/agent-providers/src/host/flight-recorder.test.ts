@@ -13,6 +13,7 @@ import {
   FOLLOW_UP_WINDOW_MS,
   FlightRecorder,
   type FlightRecorderEvent,
+  classifyHumanIntervention,
   detectFileLanguage,
   isHumanOrigin,
   normalizeGitRemoteUrl,
@@ -1783,5 +1784,89 @@ describe('FlightRecorder', () => {
 
     const pairs = (await readEvents(logPath)).filter((e) => e.event_type === 'failure_fix_pair');
     expect(pairs).toHaveLength(0);
+  });
+
+  it.each([
+    ['Please revert that last change', 'revert_request'],
+    ['Undo the edit to router.py', 'revert_request'],
+    ["Don't undo that", 'uncertain'],
+    ["Don't revert the migration", 'uncertain'],
+    ['No need to roll back', 'uncertain'],
+    ["That's wrong, don't remove the timeout", 'correction'],
+    ['That’s wrong, don’t remove the timeout', 'correction'],
+    ['Still failing after your fix', 'correction'],
+    ['The output should be JSON', 'uncertain'],
+    ['Use tabs instead of spaces', 'uncertain'],
+    ['Now fix the bug in parser.ts', 'uncertain'],
+    ['Why did that test fail?', 'question'],
+    ['Why is this broken?', 'question'],
+    ['Should we revert that?', 'question'],
+    ['Can you also add a regression test?', 'new_requirement'],
+    ['Now implement the export helper', 'new_requirement'],
+    ['Let’s add a test', 'new_requirement'],
+    ['Next, add a CLI flag', 'new_requirement'],
+    ['Next: write tests', 'new_requirement'],
+    ['Also, add a test', 'new_requirement'],
+    ['ok', 'uncertain'],
+    ['continue', 'uncertain'],
+    ['   ', 'uncertain'],
+  ] as const)('classifyHumanIntervention(%j) -> %s', (text, expected) => {
+    expect(classifyHumanIntervention(text)).toBe(expected);
+  });
+
+  it('classifies human interventions conservatively and records category_heuristic', async () => {
+    const dir = await makeTempDir();
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-p3-cat',
+      provider: 'claude',
+      gitDiffFallback: false,
+    });
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'e1',
+        type: 'file_change',
+        payload: { file_path: 'a.ts', old_string: '1', new_string: '2' },
+      }),
+      'ep-1'
+    );
+    recorder.recordHumanIntervention({
+      turnId: 't2',
+      kind: 'follow_up_after_edit',
+      userText: 'Please revert that change',
+      origin: humanOrigin,
+      ts: '2026-12-28T17:01:00Z',
+    });
+    recorder.recordHumanIntervention({
+      turnId: 't2',
+      kind: 'steer',
+      userText: 'Why did that break?',
+      origin: humanOrigin,
+    });
+    recorder.ingest(
+      {
+        ...base,
+        type: 'request.opened',
+        turnId: 't2',
+        requestId: 'req-1',
+        requestType: 'command_execution_approval',
+        title: 'rm -rf dist',
+        options: [{ decision: 'decline', label: 'Decline' }],
+      },
+      'ep-1'
+    );
+    recorder.ingest(
+      { ...base, type: 'request.resolved', requestId: 'req-1', decision: 'decline' },
+      'ep-1'
+    );
+    await recorder.flush();
+
+    const humans = (await readEvents(logPath)).filter((e) => e.event_type === 'human_intervention');
+    expect(humans.map((h) => ({ kind: h.kind, category: h.category_heuristic }))).toEqual([
+      { kind: 'follow_up_after_edit', category: 'revert_request' },
+      { kind: 'steer', category: 'question' },
+      { kind: 'approval_decline', category: 'uncertain' },
+    ]);
   });
 });
