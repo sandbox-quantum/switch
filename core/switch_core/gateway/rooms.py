@@ -561,6 +561,30 @@ async def _list_room_role_details(
     return details
 
 
+async def _agents_by_id_or_404(
+    session: AsyncSession, agent_store: AgentStore, agent_ids: list[str]
+) -> list[Agent]:
+    """The agents with these ids, or a 404 naming the ids that are no agent
+    of the caller's workspace.
+
+    `AgentStore.get_many` leaves out an id it finds no agent for, and the
+    lookup is scoped to the caller's workspace, so an agent of another
+    workspace reads as absent too. The room service is then handed the ids as
+    the caller sent them, and an absent one would only be refused by the
+    foreign key from `room_agents` to `agents`, as an unhandled error.
+    """
+    agents = await agent_store.get_many(session, agent_ids)
+    found = {agent.id for agent in agents}
+    missing = [
+        agent_id for agent_id in dict.fromkeys(agent_ids) if agent_id not in found
+    ]
+    if missing:
+        raise HTTPException(
+            status_code=404, detail=f"Agent not found: {', '.join(missing)}"
+        )
+    return agents
+
+
 def _validate_create(req: RoomCreateRequest) -> None:
     valid_internal = ("channel_public", "channel_private")
     valid_bridge_create = ("channel_public", "channel_private", "direct")
@@ -718,7 +742,7 @@ async def create_room(
         require_group_filing_or_403(is_admin)
     # The creator owns the new room, so is in it; the invite rule still asks
     # whether they may address each agent they put in (`room_invites`).
-    named = await agent_store.get_many(session, req.agent_ids or [])
+    named = await _agents_by_id_or_404(session, agent_store, req.agent_ids or [])
     if req.agent_names:
         named += await agent_store.get_by_names(session, req.agent_names)
     targets = await with_subagents(
@@ -1679,7 +1703,7 @@ async def post_room_agents(
             targets=await with_subagents(
                 session,
                 agent_store,
-                await agent_store.get_many(session, req.agent_ids),
+                await _agents_by_id_or_404(session, agent_store, req.agent_ids),
                 req.include_subagents_for,
             ),
             user_id=user.id,
