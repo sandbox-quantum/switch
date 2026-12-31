@@ -277,6 +277,10 @@ describe('FlightRecorder smoke & benchmark', () => {
     }
 
     const events = await readEvents(join(root, FLIGHT_RECORDER_FILE));
+    const meta = events.find((e) => e.event_type === 'session_meta');
+    expect(meta?.runtime_mode).toBe('approval-required');
+    expect(events.some((e) => e.event_type === 'context_fingerprint')).toBe(true);
+
     const edits = events.filter((e) => e.event_type === 'edit_snapshot');
     const modEdit = edits.find((e) => e.file_path === 'mod.py');
     const otherEdit = edits.find((e) => e.file_path === 'other.py');
@@ -286,6 +290,7 @@ describe('FlightRecorder smoke & benchmark', () => {
     expect(modEdit?.diff_source).toBe('edit_tool');
     expect(modEdit?.diff_cumulative).toBe(false);
     expect(modEdit?.is_new_file).toBe(false);
+    expect(modEdit?.language).toBe('python');
     expect(modEdit?.unified_diff).toContain('@@ ');
     expect(modEdit?.file_sha256).toBe(expectedModHash);
 

@@ -437,6 +437,13 @@ export class HostedSession {
           provider: frOptions.provider || config.session.provider,
           model: frOptions.model ?? config.session.model?.id ?? null,
           cwd: frOptions.cwd ?? config.input.cwd,
+          runtimeMode: frOptions.runtimeMode ?? config.input.runtimeMode,
+          providerVersion: frOptions.providerVersion ?? null,
+          sandboxMode: frOptions.sandboxMode ?? null,
+          skillsDir: frOptions.skillsDir ?? config.input.skillsDir ?? null,
+          pluginDirs: frOptions.pluginDirs?.length
+            ? frOptions.pluginDirs
+            : (config.input.pluginDirs ?? []),
           redactions: config.redactions ?? null,
         })
       : null;

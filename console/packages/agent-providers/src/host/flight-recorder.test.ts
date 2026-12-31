@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Origin } from '@switch-console/shared/session-v1';
@@ -9,10 +9,13 @@ import type { ProviderItem, ProviderRuntimeEvent } from '../events';
 import {
   FLIGHT_RECORDER_ENV,
   FLIGHT_RECORDER_FILE,
+  FLIGHT_RECORDER_SCHEMA_VERSION,
   FOLLOW_UP_WINDOW_MS,
   FlightRecorder,
   type FlightRecorderEvent,
+  detectFileLanguage,
   isHumanOrigin,
+  normalizeGitRemoteUrl,
   parseSwitchReviewFindings,
   resolveFlightRecorderOptions,
   scrubFlightRecorderSecrets,
@@ -1172,5 +1175,184 @@ describe('FlightRecorder', () => {
     expect(raw).not.toContain(fakeAws);
     expect(raw).not.toContain(fakeAnthropic);
     expect(raw).toContain('API_TOKEN=[REDACTED]');
+  });
+
+  it('normalizes git remote URLs across HTTPS and SSH and rejects local paths', () => {
+    const https = normalizeGitRemoteUrl('https://user:token@github.com/Acme/Switch.git/');
+    const httpDefault = normalizeGitRemoteUrl('http://github.com:80/acme/switch');
+    const sshScp = normalizeGitRemoteUrl('git@github.com:Acme/Switch.git');
+    const sshUrl = normalizeGitRemoteUrl('ssh://git@github.com:22/acme/switch.git');
+    expect(https).toBe('github.com/acme/switch');
+    expect(httpDefault).toBe('github.com/acme/switch');
+    expect(sshScp).toBe('github.com/acme/switch');
+    expect(sshUrl).toBe('github.com/acme/switch');
+    expect(normalizeGitRemoteUrl('ssh://git@git.example.com:2222/Org/Repo.git')).toBe(
+      'git.example.com:2222/org/repo'
+    );
+    expect(normalizeGitRemoteUrl('/tmp/local-repo')).toBeNull();
+    expect(normalizeGitRemoteUrl('./local-repo')).toBeNull();
+    expect(normalizeGitRemoteUrl('../local-repo')).toBeNull();
+    expect(normalizeGitRemoteUrl('file:///tmp/local-repo')).toBeNull();
+    expect(normalizeGitRemoteUrl('C:\\work\\repo')).toBeNull();
+  });
+
+  it('detects file languages from extensions and special basenames', () => {
+    expect(detectFileLanguage('src/app.py')).toBe('python');
+    expect(detectFileLanguage('src/index.ts')).toBe('typescript');
+    expect(detectFileLanguage('src/View.tsx')).toBe('tsx');
+    expect(detectFileLanguage('src/lib.rs')).toBe('rust');
+    expect(detectFileLanguage('specs/model.qnt')).toBe('quint');
+    expect(detectFileLanguage('deploy/Dockerfile')).toBe('dockerfile');
+    expect(detectFileLanguage('deploy/Dockerfile.dev')).toBe('dockerfile');
+    expect(detectFileLanguage('Makefile')).toBe('makefile');
+    expect(detectFileLanguage('notes.unknownext')).toBeNull();
+    expect(detectFileLanguage(null)).toBeNull();
+  });
+
+  it('emits cross-machine repo_id, runtime metadata, context_fingerprint, and file languages in v1', async () => {
+    const repo = await makeTempDir();
+    const nestedCwd = join(repo, 'packages', 'sub');
+    const skillsDir = await makeTempDir();
+    const pluginDir = await makeTempDir();
+    const logDir = await makeTempDir();
+    const logPath = join(logDir, FLIGHT_RECORDER_FILE);
+
+    await mkdir(nestedCwd, { recursive: true });
+    await mkdir(join(repo, '.claude', 'skills', 'code-review'), { recursive: true });
+    await mkdir(join(skillsDir, 'custom-skill'), { recursive: true });
+    await mkdir(join(pluginDir, 'skills', 'plugin-skill'), { recursive: true });
+
+    const rootClaudeContent = 'SECRET_INSTRUCTION_PROSE_NEVER_WRITTEN_TO_LOG\n';
+    const nestedAgentsContent = '# Subpackage rules\n';
+    const repoSkillContent = '# Repo skill\n';
+    const externalSkillContent = '# External skill\n';
+    const pluginSkillContent = '# Plugin skill\n';
+    const pyprojectContent = '[tool.ruff]\nselect = ["E", "F"]\n';
+    const oxlintContent = '{ "rules": {} }\n';
+    const tsconfigContent = '{ "compilerOptions": { "strict": true } }\n';
+
+    await writeFile(join(repo, 'CLAUDE.md'), rootClaudeContent);
+    await writeFile(join(nestedCwd, 'AGENTS.md'), nestedAgentsContent);
+    await writeFile(join(repo, '.claude', 'skills', 'code-review', 'SKILL.md'), repoSkillContent);
+    await writeFile(join(skillsDir, 'custom-skill', 'SKILL.md'), externalSkillContent);
+    await writeFile(join(pluginDir, 'skills', 'plugin-skill', 'SKILL.md'), pluginSkillContent);
+    await writeFile(join(repo, 'pyproject.toml'), pyprojectContent);
+    await writeFile(join(repo, '.oxlintrc.json'), oxlintContent);
+    await writeFile(join(nestedCwd, 'tsconfig.json'), tsconfigContent);
+
+    initGitRepo(repo);
+    execFileSync(
+      'git',
+      ['remote', 'add', 'origin', 'https://user:pass@github.com/Acme/Switch.git'],
+      { cwd: repo }
+    );
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    const expectedRepoId = `sha256:${createHash('sha256').update('github.com/acme/switch').digest('hex').slice(0, 16)}`;
+    const hashOf = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-v1',
+      provider: 'claude',
+      providerVersion: '2.1.0',
+      runtimeMode: 'approval-required',
+      sandboxMode: 'workspace-write',
+      cwd: nestedCwd,
+      skillsDir,
+      pluginDirs: [pluginDir],
+      gitDiffFallback: true,
+    });
+
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'edit-ts',
+        type: 'file_change',
+        payload: { file_path: join(nestedCwd, 'handler.ts'), old_string: 'a', new_string: 'b' },
+      }),
+      'ep-1'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'read-py',
+        type: 'tool_call',
+        tool: 'Read',
+        payload: { file_path: join(repo, 'main.py') },
+        text: 'print(1)',
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+
+    const raw = await readFile(logPath, 'utf8');
+    expect(raw).not.toContain('SECRET_INSTRUCTION_PROSE_NEVER_WRITTEN_TO_LOG');
+    expect(raw).not.toContain(skillsDir);
+    expect(raw).not.toContain(pluginDir);
+
+    const events = await readEvents(logPath);
+    const meta = events.find((e) => e.event_type === 'session_meta');
+    expect(meta).toMatchObject({
+      schema_version: FLIGHT_RECORDER_SCHEMA_VERSION,
+      provider: 'claude',
+      provider_version: '2.1.0',
+      runtime_mode: 'approval-required',
+      sandbox_mode: 'workspace-write',
+      repo_id: expectedRepoId,
+    });
+    expect(FLIGHT_RECORDER_SCHEMA_VERSION).toBe('flight-recorder-v1');
+
+    const fp = events.find((e) => e.event_type === 'context_fingerprint');
+    expect(fp).toBeDefined();
+    expect(fp?.instructions).toEqual([
+      { path: 'CLAUDE.md', sha256: hashOf(rootClaudeContent) },
+      { path: 'packages/sub/AGENTS.md', sha256: hashOf(nestedAgentsContent) },
+    ]);
+    expect(fp?.lint_configs).toEqual([
+      { path: '.oxlintrc.json', sha256: hashOf(oxlintContent) },
+      { path: 'packages/sub/tsconfig.json', sha256: hashOf(tsconfigContent) },
+      { path: 'pyproject.toml', sha256: hashOf(pyprojectContent) },
+    ]);
+    expect(fp?.skills.map((s) => s.path)).toEqual([
+      '.claude/skills/code-review/SKILL.md',
+      expect.stringMatching(/^plugin:[^/]+\/skills\/plugin-skill\/SKILL\.md$/),
+      'skills:custom-skill/SKILL.md',
+    ]);
+    expect(fp?.skills.find((s) => s.path === 'skills:custom-skill/SKILL.md')?.sha256).toBe(
+      hashOf(externalSkillContent)
+    );
+
+    const editEvent = events.find((e) => e.event_type === 'edit_snapshot');
+    const toolEvent = events.find((e) => e.event_type === 'tool_event');
+    expect(editEvent?.language).toBe('typescript');
+    expect(toolEvent?.language).toBe('python');
+  });
+
+  it('leaves repo_id null when remote origin is absent or a local path', async () => {
+    const repo = await makeTempDir();
+    const localRemote = await makeTempDir();
+    const logDir = await makeTempDir();
+    const logPath = join(logDir, FLIGHT_RECORDER_FILE);
+    initGitRepo(repo);
+    await writeFile(join(repo, 'a.txt'), 'hi\n');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-no-remote',
+      provider: 'claude',
+      cwd: repo,
+      gitDiffFallback: true,
+    });
+    recorder.ingest(itemEvent('item.started', 't1', { id: 'x1' }), 'ep-1');
+    await recorder.flush();
+
+    execFileSync('git', ['remote', 'add', 'origin', localRemote], { cwd: repo });
+    recorder.ingest(itemEvent('item.started', 't2', { id: 'x2' }), 'ep-2');
+    await recorder.flush();
+
+    const metas = (await readEvents(logPath)).filter((e) => e.event_type === 'session_meta');
+    expect(metas.map((m) => m.repo_id)).toEqual([null, null]);
   });
 });
