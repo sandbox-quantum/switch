@@ -1,12 +1,35 @@
 export const MAX_PARSED_CHECK_FAILURES = 50;
+export const MAX_PARSER_INPUT_HEAD = 64 * 1024;
+export const MAX_PARSER_INPUT_TAIL = 64 * 1024;
+export const MAX_PARSER_LINE_LENGTH = 2048;
 
 const MAX_FAILURE_MESSAGE = 240;
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=.*$/;
+const SHELL_SEGMENT_SPLIT_RE = /\s*(?:&&|\|\||;|\|)\s*/;
+
+const VALUE_FLAGS = new Set([
+  '-k',
+  '-m',
+  '-p',
+  '-c',
+  '-t',
+  '--config',
+  '--filter',
+  '--dir',
+  '--project',
+  '--select',
+  '--ignore',
+  '--target-version',
+  '--python-version',
+  '--manifest-path',
+  '--package',
+]);
 
 export type ParsedCheckFailure = {
   tool: string;
   rule_id: string | null;
-  file_path: string;
+  file_path: string | null;
   line: number | null;
   col: number | null;
   message: string;
@@ -16,19 +39,6 @@ export type ParsedCheckResult = {
   failures: ParsedCheckFailure[];
   truncated: boolean;
 };
-
-const TOOL_DETECTORS: ReadonlyArray<readonly [string, RegExp]> = [
-  ['ruff', /\bruff\b/],
-  ['mypy', /\bmypy\b/],
-  ['pyright', /\bpyright\b/],
-  ['tsc', /\b(?:tsc|tsgo)\b/],
-  ['oxlint', /\boxlint\b/],
-  ['eslint', /\beslint\b/],
-  ['pytest', /\bpytest\b/],
-  ['vitest', /\bvitest\b/],
-  ['clippy', /\bclippy\b/],
-  ['cargo', /\bcargo\s+(?:check|build|test|clippy)\b/],
-];
 
 const RUFF_CONCISE_RE = /^(.+?):(\d+):(\d+):\s+([A-Z]+\d+)\s+(.+)$/;
 const RUFF_FULL_HEAD_RE = /^([A-Z]+\d+)\s+(.+)$/;
@@ -42,7 +52,8 @@ const OXLINT_LOC_RE = /[╭┌─|]\s*\[(.+?):(\d+):(\d+)\]/;
 const ESLINT_FILE_RE = /^(\/[^\s]+|\.{0,2}\/?[^\s]+\.[A-Za-z0-9]+)$/;
 const ESLINT_ISSUE_RE = /^\s*(\d+):(\d+)\s+error\s+(.+?)(?:\s{2,}([@A-Za-z0-9_/-]+))?\s*$/;
 const PYTEST_FAILED_RE = /^FAILED\s+([^:\s]+)(?:::(\S+))?(?:\s+-\s+(.+))?$/;
-const PYTEST_LOC_RE = /^([^:\s]+\.py):(\d+):\s+(?:\w*Error|AssertionError|Exception)\b/;
+const PYTEST_SECTION_RE = /^_{3,}\s+(.+?)\s+_{3,}$/;
+const PYTEST_LOC_RE = /^([^:\s]+\.py):(\d+):/;
 const VITEST_FAIL_RE = /^\s*FAIL\s+([^>\s]+)\s+>\s+(.+)$/;
 const VITEST_LOC_RE = /^\s*❯\s+(.+?):(\d+):(\d+)\s*$/;
 const CARGO_ERR_RE = /^error(?:\[([A-Za-z0-9_]+)\])?:\s+(.+)$/;
@@ -65,19 +76,156 @@ function trimMessage(msg: string): string {
     : `${cleaned.slice(0, MAX_FAILURE_MESSAGE - 1)}…`;
 }
 
-/** Returns normalized lint/typecheck/test tool names referenced in `command`. */
+function tokenizeSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(segment)) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
+  }
+  return tokens;
+}
+
+function unwrapCommandTokens(tokens: string[]): { tool: string | null; rest: string[] } {
+  let idx = 0;
+  while (idx < tokens.length && ENV_ASSIGN_RE.test(tokens[idx] ?? '')) idx += 1;
+  while (idx < tokens.length) {
+    const tok = tokens[idx] ?? '';
+    const next = tokens[idx + 1] ?? '';
+    if (tok === 'uv' && next === 'run') {
+      idx += 2;
+      while (idx < tokens.length && (tokens[idx] ?? '').startsWith('-')) {
+        const flag = tokens[idx] ?? '';
+        idx += flag === '--project' || flag === '--directory' ? 2 : 1;
+      }
+      continue;
+    }
+    if ((tok === 'poetry' && next === 'run') || (tok === 'pnpm' && next === 'exec')) {
+      idx += 2;
+      continue;
+    }
+    if (tok === 'pnpm') {
+      let j = idx + 1;
+      while (j < tokens.length && (tokens[j] ?? '').startsWith('-')) {
+        const flag = tokens[j] ?? '';
+        j += flag === '--dir' || flag === '--filter' || flag === '-C' ? 2 : 1;
+      }
+      if (tokens[j] === 'exec') {
+        idx = j + 1;
+        continue;
+      }
+    }
+    if (tok === 'npx') {
+      idx += 1;
+      continue;
+    }
+    if ((tok === 'python3' || tok === 'python') && next === '-m') {
+      idx += 2;
+      continue;
+    }
+    break;
+  }
+
+  const head = tokens[idx];
+  if (!head) return { tool: null, rest: [] };
+  const exe = head.split('/').at(-1) ?? head;
+  const arg1 = tokens[idx + 1] ?? '';
+
+  if (exe === 'ruff') {
+    if (arg1 === 'format') return { tool: 'ruff-format', rest: tokens.slice(idx + 2) };
+    if (arg1 === 'check') return { tool: 'ruff', rest: tokens.slice(idx + 2) };
+    return { tool: 'ruff', rest: tokens.slice(idx + 1) };
+  }
+  if (exe === 'cargo') {
+    if (arg1 === 'clippy') return { tool: 'clippy', rest: tokens.slice(idx + 2) };
+    if (arg1 === 'test') return { tool: 'cargo-test', rest: tokens.slice(idx + 2) };
+    if (arg1 === 'check' || arg1 === 'build') return { tool: 'cargo', rest: tokens.slice(idx + 2) };
+    return { tool: null, rest: [] };
+  }
+  if (exe === 'tsc' || exe === 'tsgo') return { tool: 'tsc', rest: tokens.slice(idx + 1) };
+  if (
+    exe === 'mypy' ||
+    exe === 'pyright' ||
+    exe === 'oxlint' ||
+    exe === 'eslint' ||
+    exe === 'pytest' ||
+    exe === 'vitest'
+  ) {
+    const rest = tokens.slice(idx + 1);
+    if (exe === 'vitest' && rest[0] === 'run') return { tool: 'vitest', rest: rest.slice(1) };
+    return { tool: exe, rest };
+  }
+  return { tool: null, rest: [] };
+}
+
+/**
+ * Returns normalized lint/typecheck/test tools invoked as the executable head
+ * of shell segments in `command`, distinguishing subcommands like `ruff format`
+ * from `ruff check` and ignoring bare mentions inside args such as `cat ruff.toml`.
+ */
 export function detectCommandTools(command: string): Set<string> {
   const tools = new Set<string>();
-  for (const [name, pattern] of TOOL_DETECTORS) {
-    if (pattern.test(command)) tools.add(name);
+  for (const segment of command.split(SHELL_SEGMENT_SPLIT_RE)) {
+    const { tool } = unwrapCommandTokens(tokenizeSegment(segment));
+    if (tool) tools.add(tool);
   }
   return tools;
 }
 
 /**
+ * Extracts explicit path-like positional arguments passed to check commands.
+ * Returns `null` when the command runs project-wide (no explicit path args or
+ * `.` / `./`), meaning callers should not restrict failure closure by path.
+ */
+export function extractCommandPathArgs(
+  command: string,
+  normalizePath: (filePath: string) => string
+): string[] | null {
+  const collected: string[] = [];
+  let sawCheckTool = false;
+
+  for (const segment of command.split(SHELL_SEGMENT_SPLIT_RE)) {
+    const { tool, rest } = unwrapCommandTokens(tokenizeSegment(segment));
+    if (!tool) continue;
+    sawCheckTool = true;
+
+    const segmentPaths: string[] = [];
+    for (let i = 0; i < rest.length; i += 1) {
+      const tok = rest[i] ?? '';
+      if (tok === '--') break;
+      if (tok.startsWith('-')) {
+        if (VALUE_FLAGS.has(tok) && !tok.includes('=')) i += 1;
+        continue;
+      }
+      if (tok === '.' || tok === './') return null;
+      const baseArg = tok.split('::')[0] ?? tok;
+      if (baseArg.includes('/') || baseArg.includes('\\') || /\.[A-Za-z0-9]{1,8}$/.test(baseArg)) {
+        const norm = normalizePath(baseArg).replace(/\/+$/, '');
+        if (norm && norm !== '.') segmentPaths.push(norm);
+      }
+    }
+    if (segmentPaths.length === 0) return null;
+    collected.push(...segmentPaths);
+  }
+
+  if (!sawCheckTool || collected.length === 0) return null;
+  return [...new Set(collected)];
+}
+
+function capParserOutput(output: string): { text: string; truncated: boolean } {
+  if (output.length <= MAX_PARSER_INPUT_HEAD + MAX_PARSER_INPUT_TAIL) {
+    return { text: output, truncated: false };
+  }
+  return {
+    text: `${output.slice(0, MAX_PARSER_INPUT_HEAD)}\n${output.slice(-MAX_PARSER_INPUT_TAIL)}`,
+    truncated: true,
+  };
+}
+
+/**
  * Extracts structured failures (tool, rule ID, file path, line/col, message)
- * from lint, typecheck, and test output. Deduplicates entries and bounds output
- * to `MAX_PARSED_CHECK_FAILURES`, setting `truncated: true` when any are dropped.
+ * from lint, typecheck, and test output. Caps input size and line length,
+ * deduplicates entries, and bounds output to `MAX_PARSED_CHECK_FAILURES`.
  */
 export function parseCheckFailures(
   command: string,
@@ -86,19 +234,28 @@ export function parseCheckFailures(
 ): ParsedCheckResult {
   if (!output) return { failures: [], truncated: false };
   const tools = detectCommandTools(command);
-  const lines = stripAnsi(output).split(/\r?\n/);
+  const capped = capParserOutput(output);
+  const lines = stripAnsi(capped.text)
+    .split(/\r?\n/)
+    .map((line) =>
+      line.length > MAX_PARSER_LINE_LENGTH ? line.slice(0, MAX_PARSER_LINE_LENGTH) : line
+    );
   const raw: ParsedCheckFailure[] = [];
 
   const push = (
     tool: string,
     ruleId: string | null,
-    rawPath: string,
+    rawPath: string | null,
     line: number | null,
     col: number | null,
     message: string
   ): void => {
-    const filePath = normalizePath(rawPath.trim());
-    if (!filePath) return;
+    let filePath: string | null = null;
+    if (rawPath !== null) {
+      const normalized = normalizePath(rawPath.trim());
+      if (!normalized) return;
+      filePath = normalized;
+    }
     raw.push({
       tool,
       rule_id: ruleId ? ruleId.trim() : null,
@@ -227,28 +384,42 @@ export function parseCheckFailures(
   }
 
   if (tools.has('pytest') || tools.size === 0) {
-    const fileLines = new Map<string, number>();
+    const sectionLocations = new Map<string, { file: string; line: number }>();
+    let currentSection: string | null = null;
     for (const line of lines) {
+      const sec = PYTEST_SECTION_RE.exec(line.trim());
+      if (sec?.[1]) {
+        currentSection = sec[1].trim();
+        continue;
+      }
+      if (!currentSection || sectionLocations.has(currentSection)) continue;
       const loc = PYTEST_LOC_RE.exec(line);
       if (loc?.[1]) {
-        const key = normalizePath(loc[1]);
         const lineNum = parseIntOrNull(loc[2]);
-        if (key && lineNum !== null && !fileLines.has(key)) fileLines.set(key, lineNum);
+        if (lineNum !== null) {
+          sectionLocations.set(currentSection, { file: normalizePath(loc[1]), line: lineNum });
+        }
       }
     }
     for (const line of lines) {
       const match = PYTEST_FAILED_RE.exec(line.trim());
       if (!match?.[1]) continue;
       const normFile = normalizePath(match[1]);
-      const nodeId = match[2] ? `${normFile}::${match[2]}` : normFile;
-      push(
-        'pytest',
-        nodeId,
-        match[1],
-        fileLines.get(normFile) ?? null,
-        null,
-        match[3] ?? 'test failed'
-      );
+      const testNode = match[2] ?? null;
+      const nodeId = testNode ? `${normFile}::${testNode}` : normFile;
+      let lineNum: number | null = null;
+      if (testNode) {
+        const normalizedNode = testNode.replaceAll('::', '.');
+        const shortName = testNode.split('::').at(-1) ?? testNode;
+        for (const candidate of [testNode, normalizedNode, shortName]) {
+          const hit = sectionLocations.get(candidate);
+          if (hit && hit.file === normFile) {
+            lineNum = hit.line;
+            break;
+          }
+        }
+      }
+      push('pytest', nodeId, match[1], lineNum, null, match[3] ?? 'test failed');
     }
   }
 
@@ -270,8 +441,12 @@ export function parseCheckFailures(
     }
   }
 
-  if (tools.has('cargo') || tools.has('clippy')) {
-    const toolLabel = tools.has('clippy') ? 'clippy' : 'cargo';
+  if (tools.has('cargo') || tools.has('cargo-test') || tools.has('clippy')) {
+    const toolLabel = tools.has('clippy')
+      ? 'clippy'
+      : tools.has('cargo-test')
+        ? 'cargo-test'
+        : 'cargo';
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? '';
       const err = CARGO_ERR_RE.exec(line);
@@ -292,16 +467,16 @@ export function parseCheckFailures(
       }
       const testFail = CARGO_TEST_FAIL_RE.exec(line.trim());
       if (testFail?.[1]) {
-        push('cargo', testFail[1], 'cargo-test', null, null, `${testFail[1]} failed`);
+        push('cargo-test', testFail[1], null, null, null, `${testFail[1]} failed`);
       }
     }
   }
 
   const seen = new Set<string>();
   const deduped: ParsedCheckFailure[] = [];
-  let truncated = false;
+  let truncated = capped.truncated;
   for (const failure of raw) {
-    const key = `${failure.tool}\0${failure.rule_id ?? ''}\0${failure.file_path}\0${failure.line ?? ''}`;
+    const key = `${failure.tool}\0${failure.rule_id ?? ''}\0${failure.file_path ?? ''}\0${failure.line ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (deduped.length >= MAX_PARSED_CHECK_FAILURES) {

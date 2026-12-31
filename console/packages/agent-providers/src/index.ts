@@ -227,6 +227,7 @@ export {
 export {
   MAX_PARSED_CHECK_FAILURES,
   detectCommandTools,
+  extractCommandPathArgs,
   parseCheckFailures,
   type ParsedCheckFailure,
   type ParsedCheckResult,

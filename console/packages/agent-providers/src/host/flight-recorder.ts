@@ -14,6 +14,7 @@ import type {
 } from '../events';
 import {
   detectCommandTools,
+  extractCommandPathArgs,
   parseCheckFailures,
   type ParsedCheckFailure,
 } from './flight-recorder-parsers';
@@ -341,6 +342,7 @@ export type FlightRecorderEvent = EventEnvelope &
         language: string | null;
         prior_edit_id: string;
         prior_turn_id: string;
+        reverted_to_edit_id: string | null;
         same_turn: boolean;
         overlap_lines: number;
         is_revert: boolean;
@@ -388,6 +390,7 @@ type OpenCheckFailure = {
 };
 
 type ToolErrorStreak = {
+  signatureHash: string;
   count: number;
   itemIds: string[];
 };
@@ -588,12 +591,32 @@ function normalizePath(filePath: string, cwd: string | null): string {
   return norm.replace(/^\.\//, '');
 }
 
-function classifyCommand(command: string, hasEditDiff: boolean): CommandKind {
+function classifyCommand(
+  command: string,
+  hasEditDiff: boolean,
+  commandTools: ReadonlySet<string>
+): CommandKind {
   if (hasEditDiff) return 'edit_script';
+  if (commandTools.has('pytest') || commandTools.has('vitest') || commandTools.has('cargo-test')) {
+    return 'test';
+  }
+  if (
+    commandTools.has('ruff') ||
+    commandTools.has('ruff-format') ||
+    commandTools.has('mypy') ||
+    commandTools.has('pyright') ||
+    commandTools.has('tsc') ||
+    commandTools.has('oxlint') ||
+    commandTools.has('eslint') ||
+    commandTools.has('clippy')
+  ) {
+    return 'lint';
+  }
+  if (commandTools.has('cargo')) return 'build';
+  if (SEARCH_CMD_RE.test(command)) return 'search';
   if (TEST_CMD_RE.test(command)) return 'test';
   if (LINT_CMD_RE.test(command)) return 'lint';
   if (BUILD_CMD_RE.test(command)) return 'build';
-  if (SEARCH_CMD_RE.test(command)) return 'search';
   return 'shell';
 }
 
@@ -980,13 +1003,31 @@ function extractDiffHunks(diff: string): DiffHunk[] {
   return hunks;
 }
 
+const SIGNATURE_ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
+const SIGNATURE_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g;
+const SIGNATURE_DURATION_RE = /\b\d+(?:\.\d+)?(?:ms|s|m|h)\b/g;
+const SIGNATURE_HEX_RE = /\b0x[0-9a-f]{4,}\b/gi;
+
+function normalizeErrorForSignature(text: string): string {
+  return text
+    .replace(SIGNATURE_ANSI_RE, '')
+    .replace(SIGNATURE_TIMESTAMP_RE, '<ts>')
+    .replace(SIGNATURE_DURATION_RE, '<dur>')
+    .replace(SIGNATURE_HEX_RE, '<hex>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function checkFailureKey(failure: {
   tool: string;
   rule_id: string | null;
-  file_path: string;
-  line: number | null;
+  file_path: string | null;
+  message: string;
 }): string {
-  return `${failure.tool}\0${failure.rule_id ?? ''}\0${failure.file_path}\0${failure.line ?? ''}`;
+  if (failure.rule_id) {
+    return `${failure.tool}\0${failure.rule_id}\0${failure.file_path ?? ''}`;
+  }
+  return `${failure.tool}\0\0${failure.file_path ?? ''}\0${sha256Short(normalizeErrorForSignature(failure.message))}`;
 }
 
 function rangeOverlapLines(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
@@ -1625,6 +1666,7 @@ export class FlightRecorder {
         const targetPath = filePath || null;
         const errorSnippet = isError ? item.text.slice(0, 240) : null;
         const envelope = this.envelope(ts);
+        const capturedEpoch = envelope.epoch;
         const callKey = `tool:file_change:${toolName}:${targetPath ?? ''}:${sha256Short(serializedArgs)}`;
         this.enqueueTask(async () => {
           await this.writeLine({
@@ -1646,6 +1688,7 @@ export class FlightRecorder {
           });
           await this.trackToolErrorOutcome({
             envelope,
+            capturedEpoch,
             turnId: event.turnId,
             itemId: event.item.id,
             sourceEventType: 'tool_event',
@@ -1654,6 +1697,7 @@ export class FlightRecorder {
             callKey,
             isError,
             errorSnippet: errorSnippet ?? '',
+            errorSignatureInput: normalizeErrorForSignature(errorSnippet ?? ''),
           });
         });
         return;
@@ -1733,7 +1777,8 @@ export class FlightRecorder {
         (typeof input?.CommandLine === 'string' && input.CommandLine) ||
         item.title;
       if (DIFF_REVIEW_CMD_RE.test(command)) this.turnHasDiffCmd.add(event.turnId);
-      const commandKind = classifyCommand(command, bashFiles.length > 0);
+      const commandTools = detectCommandTools(command);
+      const commandKind = classifyCommand(command, bashFiles.length > 0, commandTools);
       const exitCode = extractCommandExitCode(
         item.payload,
         event.raw?.payload,
@@ -1746,14 +1791,23 @@ export class FlightRecorder {
         FLIGHT_RECORDER_OUTPUT_HEAD,
         FLIGHT_RECORDER_OUTPUT_TAIL
       );
+      const isCheckKind =
+        commandKind === 'lint' || commandKind === 'test' || commandKind === 'build';
       const parsed =
-        isError && (commandKind === 'lint' || commandKind === 'test' || commandKind === 'build')
+        isError && isCheckKind
           ? parseCheckFailures(command, item.text, (p) => normalizePath(p, this.cwd))
           : { failures: [], truncated: false };
-      const commandTools = detectCommandTools(command);
+      const scopePaths = isCheckKind
+        ? extractCommandPathArgs(command, (p) => normalizePath(p, this.cwd))
+        : null;
       const verifyEnvelope = this.envelope(ts);
+      const capturedEpoch = verifyEnvelope.epoch;
       const verifyKey = `verify:${command.trim()}`;
       const errorSnippet = isError ? (clippedOut.tail || clippedOut.head).slice(0, 240) : '';
+      const errorSignatureInput =
+        parsed.failures.length > 0
+          ? parsed.failures.map(checkFailureKey).sort().join('\n')
+          : normalizeErrorForSignature(`${clippedOut.head}\n${clippedOut.tail}`);
       this.enqueueTask(async () => {
         await this.writeLine({
           ...verifyEnvelope,
@@ -1773,29 +1827,38 @@ export class FlightRecorder {
           parsed_failures_truncated: parsed.truncated,
         });
 
-        const currentKeys = new Set(parsed.failures.map(checkFailureKey));
-        for (const [key, open] of this.openCheckFailures) {
-          if (open.candidateFixEditIds.length === 0) continue;
-          if (currentKeys.has(key)) continue;
-          const matchesTool =
-            commandTools.has(open.tool) ||
-            (commandTools.size === 0 && open.commandKind === commandKind);
-          if (!matchesTool) continue;
-          this.openCheckFailures.delete(key);
-          await this.writeLine({
-            ...verifyEnvelope,
-            event_type: 'failure_fix_pair',
-            tool: open.tool,
-            rule_id: open.ruleId,
-            file_path: open.filePath,
-            line: open.line,
-            introduced_by_edit_id: open.introducedByEditId,
-            failed_verify_id: open.failedVerifyId,
-            failed_turn_id: open.failedTurnId,
-            fixed_by_edit_ids: [...open.candidateFixEditIds],
-            passed_verify_id: event.item.id,
-            passed_turn_id: event.turnId,
-          });
+        if (this.epoch !== capturedEpoch) return;
+
+        const canCloseFailures =
+          isCheckKind && (!isError || (parsed.failures.length > 0 && !parsed.truncated));
+        if (canCloseFailures) {
+          const currentKeys = new Set(parsed.failures.map(checkFailureKey));
+          for (const [key, open] of this.openCheckFailures) {
+            if (open.candidateFixEditIds.length === 0) continue;
+            if (currentKeys.has(key)) continue;
+            if (!commandTools.has(open.tool)) continue;
+            if (scopePaths !== null) {
+              const inScope = scopePaths.some(
+                (scope) => open.filePath === scope || open.filePath.startsWith(`${scope}/`)
+              );
+              if (!inScope) continue;
+            }
+            this.openCheckFailures.delete(key);
+            await this.writeLine({
+              ...verifyEnvelope,
+              event_type: 'failure_fix_pair',
+              tool: open.tool,
+              rule_id: open.ruleId,
+              file_path: open.filePath,
+              line: open.line,
+              introduced_by_edit_id: open.introducedByEditId,
+              failed_verify_id: open.failedVerifyId,
+              failed_turn_id: open.failedTurnId,
+              fixed_by_edit_ids: [...open.candidateFixEditIds],
+              passed_verify_id: event.item.id,
+              passed_turn_id: event.turnId,
+            });
+          }
         }
 
         if (isError) {
@@ -1805,6 +1868,7 @@ export class FlightRecorder {
             const introducedByEditId = this.findIntroducingEditId(failure.file_path, failure.line);
             const existing = this.openCheckFailures.get(key);
             if (existing) {
+              existing.line = failure.line;
               existing.failedVerifyId = event.item.id;
               existing.failedTurnId = event.turnId;
               if (introducedByEditId !== null && existing.introducedByEditId === null) {
@@ -1834,6 +1898,7 @@ export class FlightRecorder {
 
         await this.trackToolErrorOutcome({
           envelope: verifyEnvelope,
+          capturedEpoch,
           turnId: event.turnId,
           itemId: event.item.id,
           sourceEventType: 'verify_event',
@@ -1842,6 +1907,7 @@ export class FlightRecorder {
           callKey: verifyKey,
           isError,
           errorSnippet,
+          errorSignatureInput,
         });
       });
 
@@ -1876,6 +1942,7 @@ export class FlightRecorder {
       const isError = event.item.status === 'failed';
       const errorSnippet = isError ? item.text.slice(0, 240) : null;
       const toolEnvelope = this.envelope(ts);
+      const capturedEpoch = toolEnvelope.epoch;
       if (event.item.type === 'mcp_tool_call' || mcpServer !== null) {
         const callKey = `mcp:${mcpServer ?? ''}:${name}:${sha256Short(serializedArgs)}`;
         this.enqueueTask(async () => {
@@ -1895,6 +1962,7 @@ export class FlightRecorder {
           });
           await this.trackToolErrorOutcome({
             envelope: toolEnvelope,
+            capturedEpoch,
             turnId: event.turnId,
             itemId: event.item.id,
             sourceEventType: 'mcp_tool_event',
@@ -1903,6 +1971,7 @@ export class FlightRecorder {
             callKey,
             isError,
             errorSnippet: errorSnippet ?? '',
+            errorSignatureInput: normalizeErrorForSignature(errorSnippet ?? ''),
           });
         });
       } else {
@@ -1928,6 +1997,7 @@ export class FlightRecorder {
           });
           await this.trackToolErrorOutcome({
             envelope: toolEnvelope,
+            capturedEpoch,
             turnId: event.turnId,
             itemId: event.item.id,
             sourceEventType: 'tool_event',
@@ -1936,6 +2006,7 @@ export class FlightRecorder {
             callKey,
             isError,
             errorSnippet: errorSnippet ?? '',
+            errorSignatureInput: normalizeErrorForSignature(errorSnippet ?? ''),
           });
         });
       }
@@ -1977,6 +2048,7 @@ export class FlightRecorder {
       const toolName = item.tool ?? item.toolName ?? event.item.type;
       const itemType = event.item.type;
       const toolEnvelope = this.envelope(ts);
+      const capturedEpoch = toolEnvelope.epoch;
       const callKey = `tool:${itemType}:${toolName}:${targetPath ?? ''}:${sha256Short(serializedArgs)}`;
       this.enqueueTask(async () => {
         await this.writeLine({
@@ -1998,6 +2070,7 @@ export class FlightRecorder {
         });
         await this.trackToolErrorOutcome({
           envelope: toolEnvelope,
+          capturedEpoch,
           turnId: event.turnId,
           itemId: event.item.id,
           sourceEventType: 'tool_event',
@@ -2006,6 +2079,7 @@ export class FlightRecorder {
           callKey,
           isError,
           errorSnippet: errorSnippet ?? '',
+          errorSignatureInput: normalizeErrorForSignature(errorSnippet ?? ''),
         });
       });
       return;
@@ -2220,7 +2294,7 @@ export class FlightRecorder {
         truncated: clipped.truncated,
       });
 
-      if (diffCumulative) return;
+      if (diffCumulative || this.epoch !== capturedEpoch) return;
       const hunks = extractDiffHunks(diffText);
       const hunkRanges: HunkRange[] = hunks.map((h) => ({
         oldStart: h.oldStart,
@@ -2232,13 +2306,22 @@ export class FlightRecorder {
 
       const priorEdits = this.recentFileEdits.get(input.filePath) ?? [];
       const latestEdit = priorEdits.at(-1);
-      const revertMatch =
+      let revertMatch: RecentEditRecord | undefined;
+      if (
         fileSha !== null &&
         latestEdit &&
         !latestEdit.hadHumanSince &&
         latestEdit.fileSha256 !== fileSha
-          ? [...priorEdits].reverse().find((prior) => prior.fileSha256 === fileSha)
-          : undefined;
+      ) {
+        for (let i = priorEdits.length - 1; i >= 0; i -= 1) {
+          const prior = priorEdits[i]!;
+          if (prior.hadHumanSince) break;
+          if (prior.fileSha256 === fileSha) {
+            revertMatch = prior;
+            break;
+          }
+        }
+      }
 
       let overlapPrior: RecentEditRecord | null = null;
       let overlapLines = 0;
@@ -2266,7 +2349,7 @@ export class FlightRecorder {
       }
 
       if (revertMatch || (overlapPrior && overlapLines > 0)) {
-        const churnPrior = revertMatch ?? overlapPrior!;
+        const churnPrior = (revertMatch ? latestEdit : overlapPrior) ?? overlapPrior!;
         await this.writeLine({
           ...envelope,
           event_type: 'edit_churn',
@@ -2276,6 +2359,7 @@ export class FlightRecorder {
           language,
           prior_edit_id: churnPrior.itemId,
           prior_turn_id: churnPrior.turnId,
+          reverted_to_edit_id: revertMatch?.itemId ?? null,
           same_turn: churnPrior.turnId === input.turnId,
           overlap_lines: overlapLines,
           is_revert: Boolean(revertMatch),
@@ -2379,6 +2463,7 @@ export class FlightRecorder {
 
   private async trackToolErrorOutcome(input: {
     envelope: EventEnvelope;
+    capturedEpoch: string;
     turnId: string;
     itemId: string;
     sourceEventType: 'verify_event' | 'tool_event' | 'mcp_tool_event';
@@ -2387,16 +2472,23 @@ export class FlightRecorder {
     callKey: string;
     isError: boolean;
     errorSnippet: string;
+    errorSignatureInput: string;
   }): Promise<void> {
+    if (this.epoch !== input.capturedEpoch) return;
     if (!input.isError) {
       this.recentToolErrors.delete(input.callKey);
       return;
     }
-    const sigHash = sha256Short(`${input.callKey}\0${input.errorSnippet.slice(0, 120)}`);
+    const sigHash = sha256Short(`${input.callKey}\0${input.errorSignatureInput.slice(0, 200)}`);
     const existing = this.recentToolErrors.get(input.callKey);
-    const streak: ToolErrorStreak = existing
-      ? { count: existing.count + 1, itemIds: [...existing.itemIds, input.itemId].slice(-10) }
-      : { count: 1, itemIds: [input.itemId] };
+    const streak: ToolErrorStreak =
+      existing && existing.signatureHash === sigHash
+        ? {
+            signatureHash: sigHash,
+            count: existing.count + 1,
+            itemIds: [...existing.itemIds, input.itemId].slice(-10),
+          }
+        : { signatureHash: sigHash, count: 1, itemIds: [input.itemId] };
     this.recentToolErrors.delete(input.callKey);
     this.recentToolErrors.set(input.callKey, streak);
     while (this.recentToolErrors.size > RECENT_TOOL_ERROR_LIMIT) {

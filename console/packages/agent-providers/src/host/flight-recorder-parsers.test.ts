@@ -1,23 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_PARSED_CHECK_FAILURES,
+  MAX_PARSER_INPUT_HEAD,
+  MAX_PARSER_INPUT_TAIL,
   detectCommandTools,
+  extractCommandPathArgs,
   parseCheckFailures,
 } from './flight-recorder-parsers';
 
 const identity = (p: string) => p.replace(/^\.\//, '');
 
 describe('flight-recorder-parsers', () => {
-  it('detects check tools referenced in shell commands', () => {
+  it('detects check tools from executable heads only and distinguishes subcommands', () => {
     expect([...detectCommandTools('uv run ruff check . && uv run mypy core/')].sort()).toEqual([
       'mypy',
       'ruff',
     ]);
     expect([...detectCommandTools('pnpm exec tsgo --noEmit')]).toEqual(['tsc']);
-    expect([...detectCommandTools('cargo clippy --all-targets')].sort()).toEqual([
-      'cargo',
-      'clippy',
+    expect([...detectCommandTools('cargo clippy --all-targets')]).toEqual(['clippy']);
+    expect([...detectCommandTools('cargo test')]).toEqual(['cargo-test']);
+    expect([...detectCommandTools('ruff format .')]).toEqual(['ruff-format']);
+    expect([...detectCommandTools('cat ruff.toml')]).toEqual([]);
+    expect([...detectCommandTools('grep -r mypy .')]).toEqual([]);
+  });
+
+  it('extracts explicit command path arguments and returns null for project-wide runs', () => {
+    expect(extractCommandPathArgs('pytest tests/a.py::test_x -q', identity)).toEqual([
+      'tests/a.py',
     ]);
+    expect(extractCommandPathArgs('ruff check src/a.py src/b/', identity)).toEqual([
+      'src/a.py',
+      'src/b',
+    ]);
+    expect(extractCommandPathArgs('pytest .', identity)).toBeNull();
+    expect(extractCommandPathArgs('mypy', identity)).toBeNull();
+    expect(extractCommandPathArgs('ruff check -k foo', identity)).toBeNull();
   });
 
   it('parses ruff concise and full formats with ANSI escapes stripped', () => {
@@ -129,19 +146,40 @@ describe('flight-recorder-parsers', () => {
     ]);
   });
 
-  it('parses pytest, vitest, and cargo/clippy failures', () => {
+  it('parses pytest sections per test, vitest, and cargo/clippy with nullable file_path', () => {
     const pytestOut = [
+      '_____ test_first _____',
+      'tests/test_router.py:22: AssertionError',
+      '_____ test_second _____',
       'tests/test_router.py:55: AssertionError',
-      'FAILED tests/test_router.py::test_route - assert 1 == 2',
+      'FAILED tests/test_router.py::test_first - assert 1 == 2',
+      'FAILED tests/test_router.py::test_second - assert 3 == 4',
+      'FAILED tests/test_router.py::test_no_section - boom',
     ].join('\n');
     expect(parseCheckFailures('pytest tests/', pytestOut, identity).failures).toEqual([
       {
         tool: 'pytest',
-        rule_id: 'tests/test_router.py::test_route',
+        rule_id: 'tests/test_router.py::test_first',
+        file_path: 'tests/test_router.py',
+        line: 22,
+        col: null,
+        message: 'assert 1 == 2',
+      },
+      {
+        tool: 'pytest',
+        rule_id: 'tests/test_router.py::test_second',
         file_path: 'tests/test_router.py',
         line: 55,
         col: null,
-        message: 'assert 1 == 2',
+        message: 'assert 3 == 4',
+      },
+      {
+        tool: 'pytest',
+        rule_id: 'tests/test_router.py::test_no_section',
+        file_path: 'tests/test_router.py',
+        line: null,
+        col: null,
+        message: 'boom',
       },
     ]);
 
@@ -166,7 +204,7 @@ describe('flight-recorder-parsers', () => {
     ].join('\n');
     expect(parseCheckFailures('cargo test', cargoOut, identity).failures).toEqual([
       {
-        tool: 'cargo',
+        tool: 'cargo-test',
         rule_id: 'E0308',
         file_path: 'src/main.rs',
         line: 9,
@@ -174,14 +212,24 @@ describe('flight-recorder-parsers', () => {
         message: 'mismatched types',
       },
       {
-        tool: 'cargo',
+        tool: 'cargo-test',
         rule_id: 'math::adds',
-        file_path: 'cargo-test',
+        file_path: null,
         line: null,
         col: null,
         message: 'math::adds failed',
       },
     ]);
+  });
+
+  it('caps oversized parser input and flags truncated', () => {
+    const huge =
+      'src/a.py:1:1: E501 First error\n' +
+      'x'.repeat(MAX_PARSER_INPUT_HEAD + MAX_PARSER_INPUT_TAIL + 4096) +
+      '\nsrc/b.py:2:1: E501 Last error\n';
+    const result = parseCheckFailures('ruff check', huge, identity);
+    expect(result.truncated).toBe(true);
+    expect(result.failures.map((f) => f.file_path)).toEqual(['src/a.py', 'src/b.py']);
   });
 
   it('deduplicates identical failures and truncates past MAX_PARSED_CHECK_FAILURES', () => {

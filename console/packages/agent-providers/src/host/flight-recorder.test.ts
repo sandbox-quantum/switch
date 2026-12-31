@@ -1464,19 +1464,41 @@ describe('FlightRecorder', () => {
         id: 'verify-unrelated',
         type: 'command_execution',
         status: 'completed',
-        payload: { command: 'ls', exitCode: 0 },
-        text: 'mod.py',
+        payload: { command: 'cat ruff.toml', exitCode: 0 },
+        text: '[lint]',
       }),
       'ep-1'
     );
-    // Re-running mypy with the same failure still present must NOT close it
+    // Out-of-scope mypy rerun must NOT close mod.py's failure
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'verify-other-file',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'mypy other.py', exitCode: 0 },
+        text: 'Success: no issues found in 1 source file',
+      }),
+      'ep-1'
+    );
+    // Unparseable crash rerun must NOT close mod.py's failure
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'verify-crash',
+        type: 'command_execution',
+        status: 'failed',
+        payload: { command: 'mypy mod.py', exitCode: 2 },
+        text: 'mypy: internal error',
+      }),
+      'ep-1'
+    );
+    // Same mypy error moved from line 10 to line 11 must update line, NOT close as fixed
     recorder.ingest(
       itemEvent('item.completed', 't1', {
         id: 'verify-still-fail',
         type: 'command_execution',
         status: 'failed',
         payload: { command: 'mypy mod.py', exitCode: 1 },
-        text: 'mod.py:10:10: error: Incompatible types in assignment  [assignment]\n',
+        text: 'mod.py:11:10: error: Incompatible types in assignment  [assignment]\n',
       }),
       'ep-1'
     );
@@ -1515,7 +1537,7 @@ describe('FlightRecorder', () => {
         tool: 'mypy',
         rule_id: 'assignment',
         file_path: 'mod.py',
-        line: 10,
+        line: 11,
         introduced_by_edit_id: 'edit-intro',
         failed_verify_id: 'verify-still-fail',
         fixed_by_edit_ids: ['edit-fix'],
@@ -1593,20 +1615,43 @@ describe('FlightRecorder', () => {
     );
     await recorder.flush();
 
+    // Restoring e1's exact content AFTER a human message must NOT be flagged as a revert
+    await writeFile(target, 'export const v = 1;\n');
+    recorder.ingest(
+      itemEvent('item.completed', 't2', {
+        id: 'e5',
+        type: 'file_change',
+        payload: { file_path: target },
+        text: '--- a/calc.ts\n+++ b/calc.ts\n@@ -1,2 +1,2 @@\n-v = 3\n+v = 1',
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+
     const churns = (await readEvents(logPath)).filter((e) => e.event_type === 'edit_churn');
-    expect(churns).toHaveLength(2);
+    expect(churns).toHaveLength(3);
     expect(churns[0]).toMatchObject({
       item_id: 'e2',
       prior_edit_id: 'e1',
+      reverted_to_edit_id: null,
       same_turn: true,
       overlap_lines: 2,
       is_revert: false,
     });
     expect(churns[1]).toMatchObject({
       item_id: 'e3',
-      prior_edit_id: 'e1',
+      prior_edit_id: 'e2',
+      reverted_to_edit_id: 'e1',
       same_turn: true,
       is_revert: true,
+    });
+    // e5 overlaps e4 (same turn, after human), NOT flagged as revert to pre-human e1
+    expect(churns[2]).toMatchObject({
+      item_id: 'e5',
+      prior_edit_id: 'e4',
+      reverted_to_edit_id: null,
+      same_turn: true,
+      is_revert: false,
     });
   });
 
@@ -1634,14 +1679,14 @@ describe('FlightRecorder', () => {
         'ep-1'
       );
     }
-    // Reset with a failing then succeeding verify command
+    // Different error on same command resets streak; same error with different timing repeats
     recorder.ingest(
       itemEvent('item.completed', 't1', {
         id: 'v1',
         type: 'command_execution',
         status: 'failed',
         payload: { command: 'pytest test_x.py', exitCode: 1 },
-        text: 'failed',
+        text: 'AssertionError: a\n1 failed in 0.53s',
       }),
       'ep-1'
     );
@@ -1649,9 +1694,9 @@ describe('FlightRecorder', () => {
       itemEvent('item.completed', 't1', {
         id: 'v2',
         type: 'command_execution',
-        status: 'completed',
-        payload: { command: 'pytest test_x.py', exitCode: 0 },
-        text: 'ok',
+        status: 'failed',
+        payload: { command: 'pytest test_x.py', exitCode: 1 },
+        text: 'AssertionError: b\n1 failed in 0.61s',
       }),
       'ep-1'
     );
@@ -1661,7 +1706,7 @@ describe('FlightRecorder', () => {
         type: 'command_execution',
         status: 'failed',
         payload: { command: 'pytest test_x.py', exitCode: 1 },
-        text: 'failed again',
+        text: 'AssertionError: b\n1 failed in 0.91s',
       }),
       'ep-1'
     );
@@ -1670,7 +1715,7 @@ describe('FlightRecorder', () => {
     const repeats = (await readEvents(logPath)).filter(
       (e) => e.event_type === 'repeated_tool_error'
     );
-    expect(repeats).toHaveLength(2);
+    expect(repeats).toHaveLength(3);
     expect(repeats[0]).toMatchObject({
       source_event_type: 'tool_event',
       tool_name: 'Edit',
@@ -1685,5 +1730,58 @@ describe('FlightRecorder', () => {
       repeat_count: 3,
       item_ids: ['f1', 'f2', 'f3'],
     });
+    expect(repeats[2]).toMatchObject({
+      source_event_type: 'verify_event',
+      tool_name: 'pytest',
+      repeat_count: 2,
+      item_ids: ['v2', 'v3'],
+    });
+  });
+
+  it('does not leak old-epoch edits or failures into a new epoch after resetEpoch', async () => {
+    const dir = await makeTempDir();
+    const logPath = join(dir, FLIGHT_RECORDER_FILE);
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-epoch-isolation',
+      provider: 'claude',
+      cwd: dir,
+      gitDiffFallback: false,
+    });
+
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'old-fail',
+        type: 'command_execution',
+        status: 'failed',
+        payload: { command: 'mypy mod.py', exitCode: 1 },
+        text: 'mod.py:5:1: error: Boom  [misc]\n',
+      }),
+      'ep-1'
+    );
+    // Trigger epoch reset immediately while old-fail is queued
+    recorder.ingest(
+      itemEvent('item.completed', 't2', {
+        id: 'new-edit',
+        type: 'file_change',
+        payload: { file_path: join(dir, 'mod.py') },
+        text: '--- a/mod.py\n+++ b/mod.py\n@@ -5,1 +5,1 @@\n-a\n+b',
+      }),
+      'ep-2'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't2', {
+        id: 'new-pass',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'mypy mod.py', exitCode: 0 },
+        text: 'Success: no issues found',
+      }),
+      'ep-2'
+    );
+    await recorder.flush();
+
+    const pairs = (await readEvents(logPath)).filter((e) => e.event_type === 'failure_fix_pair');
+    expect(pairs).toHaveLength(0);
   });
 });
