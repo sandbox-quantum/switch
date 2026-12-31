@@ -188,6 +188,7 @@ def filter_sandbox_result(
             entry
             for entry in result
             if isinstance(entry, dict)
-            and str(entry.get("id") or "") in scope.allowed_room_ids
+            and str(entry.get("id") or entry.get("room_id") or "")
+            in scope.allowed_room_ids
         ]
     return result

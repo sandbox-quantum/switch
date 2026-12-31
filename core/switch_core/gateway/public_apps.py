@@ -622,6 +622,12 @@ def create_public_apps_router(
                         ),
                     )
 
+            # Rate-limit fresh sandbox creation per client IP (resuming an
+            # active token above is never charged).
+            from switch_core.gateway.login_limits import admit_public_guest_session
+
+            await admit_public_guest_session(session, request)
+
             # Create a fresh sandbox + ephemeral guest user + tenant membership
             sandbox_id = str(uuid.uuid4())
             user_id = str(uuid.uuid4())
