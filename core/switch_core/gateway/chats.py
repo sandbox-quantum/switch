@@ -603,12 +603,13 @@ async def list_messages(
     service: Service,
     before_seq: Annotated[int | None, Query(alias="beforeSeq")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 50,
+    roots_only: Annotated[bool, Query(alias="rootsOnly")] = False,
 ) -> MessagePage:
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
         rows, head_seq, has_more = await service.page(
-            session, room.id, before_seq, limit
+            session, room.id, before_seq, limit, roots_only=roots_only
         )
         return MessagePage(
             messages=await chat_messages(session, room, rows),
