@@ -234,6 +234,16 @@ class TestUpdateRoomTitlesItsChannel:
         )
         return svc, session, titled
 
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_a_blank_name_is_refused(self, blank: str) -> None:
+        svc, session, titled = self._bridged()
+
+        with pytest.raises(ValueError, match="A room needs a name"):
+            await svc.update_room("agent-1", "room-1", name=blank)
+
+        assert titled == []
+        assert not session.committed
+
     async def test_a_new_name_becomes_the_channels_title(self) -> None:
         svc, session, titled = self._bridged()
 

@@ -5807,6 +5807,8 @@ class AgentCore:
         that is not public is made private. ``bridge_id`` is the
         move trigger — there is no way to remove a bridge through this call.
         """
+        if name is not None and not name.strip():
+            raise ValueError("A room needs a name; nothing was changed.")
         await self.require_room_member(agent_id, room_id)
         async with self.session_factory() as session:
             # Changing a room is its owner's or a room admin's. The one exception is

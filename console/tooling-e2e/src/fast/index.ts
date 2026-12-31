@@ -23,6 +23,7 @@ import { REPLICA_FAULT_SCENARIOS } from "./replica-faults.ts";
 import { roomCapture } from "./room-capture.ts";
 import { privateChannelRooms } from "./room-visibility.ts";
 import { roomGroupPaths } from "./room-groups.ts";
+import { roomRename } from "./room-rename.ts";
 import { roomSchedules } from "./room-schedules.ts";
 import { roomScheduleTools } from "./room-schedule-tools.ts";
 import type { FastScenario } from "./scenario.ts";
@@ -38,6 +39,7 @@ export const FAST_SCENARIOS: readonly FastScenario[] = [
   operationsFrontDoor,
   mattermostRoundtrip,
   agentIdentity,
+  roomRename,
   roomGroupPaths,
   agentRooms,
   attachmentNames,
