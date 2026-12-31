@@ -1798,11 +1798,7 @@ async def put_room_agent_settings(
                 detail="Guest sessions cannot change settings outside their sandbox.",
             )
         guest = guest_context(request)
-        if (
-            guest is None
-            or agent is None
-            or agent.name not in guest[2].allowed_agents
-        ):
+        if guest is None or agent is None or agent.name not in guest[2].allowed_agents:
             raise HTTPException(
                 status_code=403,
                 detail="This agent is not available in guest mode.",

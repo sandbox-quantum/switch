@@ -194,7 +194,9 @@ async def call_operation(
             tenant_id=tenant_id,
             agent_id=agent_id,
             active_room_id=effective_room_id,
-            target_room_id=target_room_arg if isinstance(target_room_arg, str) else None,
+            target_room_id=target_room_arg
+            if isinstance(target_room_arg, str)
+            else None,
         )
         if sandbox_scope is not None:
             await enforce_sandbox_before_operation(
