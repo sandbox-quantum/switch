@@ -1786,20 +1786,35 @@ describe('FlightRecorder', () => {
     expect(pairs).toHaveLength(0);
   });
 
-  it('classifies human interventions conservatively and records category_heuristic', async () => {
-    expect(classifyHumanIntervention('Please revert that last change')).toBe('revert_request');
-    expect(classifyHumanIntervention('Undo the edit to router.py')).toBe('revert_request');
-    expect(classifyHumanIntervention("That's wrong, don't remove the timeout")).toBe('correction');
-    expect(classifyHumanIntervention('Still failing after your fix')).toBe('correction');
-    expect(classifyHumanIntervention('Why did that test fail?')).toBe('question');
-    expect(classifyHumanIntervention('Can you also add a regression test?')).toBe(
-      'new_requirement'
-    );
-    expect(classifyHumanIntervention('Now implement the export helper')).toBe('new_requirement');
-    expect(classifyHumanIntervention('ok')).toBe('uncertain');
-    expect(classifyHumanIntervention('continue')).toBe('uncertain');
-    expect(classifyHumanIntervention('   ')).toBe('uncertain');
+  it.each([
+    ['Please revert that last change', 'revert_request'],
+    ['Undo the edit to router.py', 'revert_request'],
+    ["Don't undo that", 'uncertain'],
+    ["Don't revert the migration", 'uncertain'],
+    ['No need to roll back', 'uncertain'],
+    ["That's wrong, don't remove the timeout", 'correction'],
+    ['That’s wrong, don’t remove the timeout', 'correction'],
+    ['Still failing after your fix', 'correction'],
+    ['The output should be JSON', 'uncertain'],
+    ['Use tabs instead of spaces', 'uncertain'],
+    ['Now fix the bug in parser.ts', 'uncertain'],
+    ['Why did that test fail?', 'question'],
+    ['Why is this broken?', 'question'],
+    ['Should we revert that?', 'question'],
+    ['Can you also add a regression test?', 'new_requirement'],
+    ['Now implement the export helper', 'new_requirement'],
+    ['Let’s add a test', 'new_requirement'],
+    ['Next, add a CLI flag', 'new_requirement'],
+    ['Next: write tests', 'new_requirement'],
+    ['Also, add a test', 'new_requirement'],
+    ['ok', 'uncertain'],
+    ['continue', 'uncertain'],
+    ['   ', 'uncertain'],
+  ] as const)('classifyHumanIntervention(%j) -> %s', (text, expected) => {
+    expect(classifyHumanIntervention(text)).toBe(expected);
+  });
 
+  it('classifies human interventions conservatively and records category_heuristic', async () => {
     const dir = await makeTempDir();
     const logPath = join(dir, FLIGHT_RECORDER_FILE);
     const recorder = new FlightRecorder({
