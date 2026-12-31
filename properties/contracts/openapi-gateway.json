@@ -4225,6 +4225,22 @@
         ]
       }
     },
+    "/plugins/{slug}/export": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/plugins/{slug}/manifest": {
       "GET": {
         "has_request_body": false,
@@ -4306,6 +4322,27 @@
         ],
         "responses": [
           "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}/export": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
           "422"
         ]
       }
@@ -5630,6 +5667,11 @@
           {
             "in": "query",
             "name": "roles",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "skills",
             "required": false
           },
           {
@@ -7231,5 +7273,5 @@
       }
     }
   },
-  "route_count": 491
+  "route_count": 493
 }

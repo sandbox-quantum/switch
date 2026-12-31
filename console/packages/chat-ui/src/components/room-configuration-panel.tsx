@@ -76,6 +76,7 @@ export function ChatConfiguration({
               <RoomAgentSettingsSection
                 settings={room.agentRoomSettings}
                 fields={room.agentSettingsFields ?? {}}
+                models={room.agentSettingsModels ?? {}}
                 agents={roomAgents}
                 host={host}
               />
@@ -184,6 +185,7 @@ export function RoomConfiguration({
             <RoomAgentSettingsSection
               settings={room.agentRoomSettings}
               fields={room.agentSettingsFields ?? {}}
+              models={room.agentSettingsModels ?? {}}
               agents={roomAgents}
               host={host}
             />

@@ -1783,6 +1783,14 @@ class RoomService:
             )
 
             async with tenant_session(self._session_factory, tenant_id) as session:
+                creator_uid = config.owner_id or config.created_by
+                if creator_uid is not None:
+                    creator_sandbox_id = await session.scalar(
+                        select(User.sandbox_id).where(User.id == creator_uid)
+                    )
+                    if creator_sandbox_id is not None:
+                        room.sandbox_id = creator_sandbox_id
+                        room.read_visibility = "private"
                 try:
                     await self._room_store.create(session, room)
                 except IntegrityError as error:

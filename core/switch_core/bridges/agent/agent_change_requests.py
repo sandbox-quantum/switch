@@ -453,6 +453,8 @@ def room_settings_lines(settings: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not settings:
         return ("no settings of its own in this room: it runs as it does everywhere",)
     lines = []
+    if settings.get("provider"):
+        lines.append(f"provider {_shown(settings['provider'])}")
     if settings.get("model"):
         lines.append(f"model {_shown(settings['model'])}")
     if settings.get("advanced_config"):

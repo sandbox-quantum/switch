@@ -1,8 +1,17 @@
 /** What an agent runs with in one room in place of its own settings, as the server gives it. */
 export type RoomAgentSettings = {
+  provider?: string | null;
   model?: string | null;
   advanced_config?: Record<string, unknown>;
   instructions?: string | null;
+};
+
+/** One selectable model an agent advertises, with optional provider and label. */
+export type AgentModelOption = {
+  name: string;
+  description: string;
+  provider?: string | null;
+  display_name?: string | null;
 };
 
 /** One advanced setting a provider takes for a room, as the server describes it. */
@@ -140,6 +149,8 @@ export type RoomSettingsRoom = {
   agentSettingsEditable?: string[];
   /** For each of those agents, the advanced settings its provider takes for a room. */
   agentSettingsFields?: Record<string, RoomSettingField[]>;
+  /** For each direct agent in the room that advertises selectable models, its catalog. */
+  agentSettingsModels?: Record<string, AgentModelOption[]>;
   bridgeId: string | null;
   bridgeType: string | null;
   bridgeDisplayName: string | null;

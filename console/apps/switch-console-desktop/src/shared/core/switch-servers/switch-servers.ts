@@ -24,6 +24,7 @@ import type {
 } from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
+  AgentModelOption,
   RoomSettingField,
 } from '@switch-console/switch-client/contracts/room-settings';
 import { WORKSPACE_PARAM } from './dashboard-pages';
@@ -600,6 +601,8 @@ export type RemoteRoomDetail = RemoteRoomSummary & {
   agentSettingsEditable: string[];
   /** For each of those agents, the advanced settings its provider takes for a room. */
   agentSettingsFields: Record<string, RoomSettingField[]>;
+  /** For each direct agent in the room that advertises selectable models, its catalog. */
+  agentSettingsModels?: Record<string, AgentModelOption[]>;
   /** The room's assumable roles, with who holds each. */
   roles: RemoteRoomRole[];
   /** Ids of the member agents told when someone joins the room. */

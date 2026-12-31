@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlencode
 
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from switch_core import room_admins, room_policy
@@ -42,6 +43,10 @@ from switch_core.bridges.agent.agent_change_requests import (
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentExistsError,
     AgentRenameRefused,
+)
+from switch_core.bridges.agent.protocol.agent_detail import (
+    agent_default_provider,
+    model_summary,
 )
 from switch_core.bridges.agent.protocol.agent_management import (
     AgentManagementRefused,
@@ -78,6 +83,7 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_runtime_state_store import AgentRuntimeStateStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.room_store import auto_route_fallback_in
@@ -103,6 +109,10 @@ from switch_core.delivery.addressing import (
 from switch_core.delivery.conversation import UntaggedReach
 from switch_core.events import CommandEvent
 from switch_core.platform_access import administers_on_record
+from switch_core.room_agent_settings import (
+    RoomAgentSettings,
+    merged_direct_settings,
+)
 from switch_core.room_invites import chat_invite_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner
@@ -1714,14 +1724,15 @@ AGENT_SETTINGS_COMMAND = "agent-settings"
 
 AGENT_SETTINGS_USAGE = (
     f"Usage: `!{AGENT_SETTINGS_COMMAND} @agent` to see what an agent runs with "
-    f"in this room, `!{AGENT_SETTINGS_COMMAND} @agent model <model>`, "
-    f"`… effort <effort>` or `… instructions <text>` to change it for this "
-    f"room alone, and `!{AGENT_SETTINGS_COMMAND} @agent reset` to have it run "
-    "here as it does everywhere."
+    f"in this room, `!{AGENT_SETTINGS_COMMAND} @agent provider <provider>`, "
+    f"`… model <model>`, `… effort <effort>` or `… instructions <text>` to change "
+    f"it for this room alone, and `!{AGENT_SETTINGS_COMMAND} @agent reset` to "
+    "have it run here as it does everywhere."
 )
 
 # What `!agent-settings` sets, and how each is written into a room's settings.
 _AGENT_SETTINGS_WORDS: dict[str, Callable[[str], dict[str, Any]]] = {
+    "provider": lambda value: {"provider": value},
     "model": lambda value: {"model": value},
     "effort": lambda value: {"advanced_config": {"effort": value}},
     "instructions": lambda value: {"instructions": value},
@@ -1731,8 +1742,8 @@ _AGENT_SETTINGS_WORDS: dict[str, Callable[[str], dict[str, Any]]] = {
 async def _cmd_agent_settings(
     client: AgentRecipient, room: RoomRef, event: CommandEvent, _is_direct: bool
 ) -> None:
-    """See or change what an agent runs with in this room alone: its model,
-    effort and instructions added to its own (`management/room_settings.py`).
+    """See or change what an agent runs with in this room alone: its provider,
+    model, effort and instructions added to its own (`management/room_settings.py`).
     Anyone in the room may see them; changing them is for the room's owner or
     a room admin, or the agent's own owner."""
     host = cast("CommandConsumer", client)
@@ -1753,15 +1764,6 @@ async def _cmd_agent_settings(
 
     core = host._agent_admin.core
     port = core.management_port() if core.management_port is not None else None
-    if port is None:
-        await _reply(
-            host,
-            room,
-            event,
-            "Agent management is turned off here, so an agent has no settings "
-            "Switch can change for one room.",
-        )
-        return
     tenant_id = require_tenant_id()
     async with host.session_factory() as session:
         target = await _room_agent_by_name_or_alias(
@@ -1775,29 +1777,87 @@ async def _cmd_agent_settings(
                 f"No agent named `{token}` in this room. Run `!list-agents`.",
             )
             return
-        if word:
-            decision = await _room_decision(
-                host,
-                session,
-                meta.room_id,
-                event,
-                "agent_settings",
-                AGENT_SETTINGS_COMMAND,
-                target=target,
+        label = _label(target)
+        if not word:
+            current = await core.room_store.get_agent_settings(
+                session, meta.room_id, target.id
             )
-            if await _refused(client, room, event, decision):
-                return
-    label = _label(target)
-    if not word:
-        current = await port.room_settings(tenant_id, target.id, meta.room_id)
-        await _reply(
+            await _reply(
+                host,
+                room,
+                event,
+                f"**{label}** in this room:\n"
+                + "".join(f"- {line}\n" for line in room_settings_lines(current)),
+            )
+            return
+        decision = await _room_decision(
             host,
-            room,
+            session,
+            meta.room_id,
             event,
-            f"**{label}** in this room:\n"
-            + "".join(f"- {line}\n" for line in room_settings_lines(current)),
+            "agent_settings",
+            AGENT_SETTINGS_COMMAND,
+            target=target,
         )
-        return
+        if await _refused(client, room, event, decision):
+            return
+        is_managed = (
+            port is not None
+            and await AgentDefinitionStore().get_for_agent(
+                session, tenant_id, target.id
+            )
+            is not None
+        )
+        if not is_managed:
+            raw_models = await core.agent_store.get_models(session, target.id)
+            if not raw_models:
+                await _reply(
+                    host,
+                    room,
+                    event,
+                    "⚠️ Nothing was changed: this agent is not managed by Switch "
+                    "and advertises no selectable models, so it has no settings "
+                    "Switch can change for one room.",
+                )
+                return
+            default_provider = agent_default_provider(target)
+            catalog = [
+                model_summary(m, default_provider=default_provider) for m in raw_models
+            ]
+            if word == "reset":
+                stored: dict[str, Any] | None = None
+            else:
+                current = await core.room_store.get_agent_settings(
+                    session, meta.room_id, target.id
+                )
+                try:
+                    asked = RoomAgentSettings.model_validate(
+                        _AGENT_SETTINGS_WORDS[word](value)
+                    )
+                    merged = merged_direct_settings(current, asked, catalog)
+                    merged.check_for_direct_models(catalog)
+                except ValidationError as exc:
+                    first = exc.errors()[0]
+                    msg = str(first.get("msg", exc)).removeprefix("Value error, ")
+                    await _reply(host, room, event, f"⚠️ Nothing was changed: {msg}.")
+                    return
+                except ValueError as exc:
+                    await _reply(host, room, event, f"⚠️ Nothing was changed: {exc}.")
+                    return
+                stored = merged.stored()
+            await core.room_store.set_agent_settings(
+                session, meta.room_id, target.id, stored
+            )
+            await session.commit()
+            await _reply_room_changed(
+                client,
+                room,
+                event,
+                f"**{label}** in this room:\n"
+                + "\n".join(f"- {line}" for line in room_settings_lines(stored)),
+            )
+            return
+    assert port is not None
     try:
         if word == "reset":
             settings = None

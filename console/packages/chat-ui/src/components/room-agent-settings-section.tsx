@@ -1,10 +1,17 @@
 import type {
+  AgentModelOption,
   RoomAgentSettings,
   RoomSettingField,
 } from '@switch-console/switch-client/contracts/room-settings';
 import { type ReactNode, useState } from 'react';
 import type { RoomSettingsHost } from '../contracts/room-settings';
-import { advancedConfigFrom, offeredFields, roomSettingsRows } from '../model/room-agent-settings';
+import {
+  advancedConfigFrom,
+  advertisedProviders,
+  modelsForProvider,
+  offeredFields,
+  roomSettingsRows,
+} from '../model/room-agent-settings';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import {
@@ -20,13 +27,15 @@ type RoomAgent = { id: string; name: string; mark: ReactNode };
 
 /**
  * What each agent runs with in this room in place of its own settings: its
- * model, advanced settings and instructions for the room. Whoever may change
- * an agent's changes them here; the room's `!agent-settings` command and the
+ * provider (for direct agents that advertise selectable models), model,
+ * advanced settings and instructions for the room. Whoever may change an
+ * agent's changes them here; the room's `!agent-settings` command and the
  * agent's own request, approved by its owner, do the same.
  */
 export function RoomAgentSettingsSection({
   settings,
   fields,
+  models = {},
   agents,
   host,
 }: {
@@ -34,23 +43,26 @@ export function RoomAgentSettingsSection({
   settings: Record<string, RoomAgentSettings>;
   /**
    * The agents whose settings for this room the viewer may change, each with
-   * the advanced settings its provider takes for a room.
+   * the advanced settings its provider takes for a room (empty for direct agents).
    */
   fields: Record<string, RoomSettingField[]>;
+  /** Advertised selectable models per agent id (populated for direct agents). */
+  models?: Record<string, AgentModelOption[]>;
   /** The room's agents, named and drawn as this app names and draws them. */
   agents: RoomAgent[];
   host: Pick<RoomSettingsHost, 'setAgentRoomSettings' | 'describe'>;
 }) {
   const shown = agents.filter(
-    (agent) => roomSettingsRows(settings[agent.id]).length > 0 || agent.id in fields
+    (agent) =>
+      roomSettingsRows(settings[agent.id], models[agent.id]).length > 0 || agent.id in fields
   );
   return (
     <section id="room-settings-agent-settings" className="flex flex-col gap-3">
       <div className="space-y-0.5">
         <h2 className="text-sm font-semibold text-foreground">Agent settings in this room</h2>
         <p className="text-xs text-foreground-muted">
-          An agent can run with another model, effort or extra instructions in this room only.
-          Change them here, by asking the agent in the room, or with{' '}
+          An agent can run with another provider, model, effort or extra instructions in this room
+          only. Change them here, by asking the agent in the room, or with{' '}
           <code>!agent-settings @agent</code>.
         </p>
       </div>
@@ -67,6 +79,7 @@ export function RoomAgentSettingsSection({
               agent={agent}
               settings={settings[agent.id]}
               fields={fields[agent.id] ?? null}
+              models={models[agent.id] ?? []}
               host={host}
             />
           ))}
@@ -80,17 +93,22 @@ function AgentSettings({
   agent,
   settings,
   fields,
+  models,
   host,
 }: {
   agent: RoomAgent;
   settings: RoomAgentSettings | undefined;
   /** What the viewer may set beside the model and instructions; null for someone who may not change it. */
   fields: RoomSettingField[] | null;
+  /** Advertised selectable models for this agent; empty for managed agents. */
+  models: AgentModelOption[];
   host: Pick<RoomSettingsHost, 'setAgentRoomSettings' | 'describe'>;
 }) {
-  const rows = roomSettingsRows(settings);
+  const rows = roomSettingsRows(settings, models);
   const offered = offeredFields(fields ?? []);
+  const providers = advertisedProviders(models);
   const [editing, setEditing] = useState(false);
+  const [provider, setProvider] = useState(settings?.provider ?? '');
   const [model, setModel] = useState(settings?.model ?? '');
   const [advanced, setAdvanced] = useState<Record<string, string>>(() =>
     Object.fromEntries(
@@ -103,6 +121,9 @@ function AgentSettings({
   const [instructions, setInstructions] = useState(settings?.instructions ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const selectableModels = modelsForProvider(models, provider);
+  const selectedModelOption = selectableModels.find((entry) => entry.name === model);
 
   async function store(next: RoomAgentSettings) {
     setSaving(true);
@@ -117,8 +138,29 @@ function AgentSettings({
     }
   }
 
+  function handleProviderChange(next: string) {
+    const nextProvider = next === OWN ? '' : next;
+    setProvider(nextProvider);
+    if (model) {
+      const compatible = modelsForProvider(models, nextProvider).some(
+        (entry) => entry.name === model
+      );
+      if (!compatible) setModel('');
+    }
+  }
+
+  function handleModelChange(next: string) {
+    const nextModel = next === OWN ? '' : next;
+    setModel(nextModel);
+    if (nextModel && !provider && providers.length > 1) {
+      const matched = models.find((entry) => entry.name === nextModel);
+      if (matched?.provider) setProvider(matched.provider);
+    }
+  }
+
   function save() {
     void store({
+      ...(providers.length > 0 ? { provider: provider.trim() || null } : {}),
       model: model.trim() || null,
       advanced_config: advancedConfigFrom(settings?.advanced_config ?? {}, offered, advanced),
       instructions: instructions.trim() || null,
@@ -161,14 +203,60 @@ function AgentSettings({
       </div>
       {editing ? (
         <div className="flex flex-col gap-3">
+          {providers.length > 0 && (
+            <Field label="Provider" hint="Leave empty for the agent’s own provider.">
+              <Select
+                value={provider || OWN}
+                onValueChange={(next) => handleProviderChange(next as string)}
+              >
+                <SelectTrigger
+                  className="w-full"
+                  aria-label={`${agent.name}’s provider in this room`}
+                >
+                  <SelectValue>{provider || 'The agent’s own'}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={OWN}>The agent’s own</SelectItem>
+                  {providers.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
           <Field label="Model" hint="Leave empty for the agent’s own model.">
-            <Input
-              className="h-8"
-              aria-label={`${agent.name}’s model in this room`}
-              placeholder="e.g. opus"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            />
+            {models.length > 0 ? (
+              <Select
+                value={model || OWN}
+                onValueChange={(next) => handleModelChange(next as string)}
+              >
+                <SelectTrigger className="w-full" aria-label={`${agent.name}’s model in this room`}>
+                  <SelectValue>
+                    {selectedModelOption?.display_name ??
+                      selectedModelOption?.name ??
+                      (model || 'The agent’s own')}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={OWN}>The agent’s own</SelectItem>
+                  {selectableModels.map((entry) => (
+                    <SelectItem key={`${entry.provider ?? ''}:${entry.name}`} value={entry.name}>
+                      {entry.display_name ?? entry.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                className="h-8"
+                aria-label={`${agent.name}’s model in this room`}
+                placeholder="e.g. opus"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+              />
+            )}
           </Field>
           {main.map(advancedField)}
           <Field label="Instructions" hint="Added after the agent’s own, in this room only.">

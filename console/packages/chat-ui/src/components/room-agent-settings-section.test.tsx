@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RoomAgentSettingsSection } from './room-agent-settings-section';
 
@@ -133,6 +134,120 @@ describe('RoomAgentSettingsSection', () => {
 
     expect(await triage.findByRole('alert')).toHaveTextContent(
       'Nothing was changed: a room cannot change that.'
+    );
+  });
+
+  it('offers provider and model dropdowns for a direct agent with advertised models', async () => {
+    const set = vi.fn(() => Promise.resolve({} as never));
+    const directModels = {
+      'a-1': [
+        {
+          name: 'gemini-4-hydrogen',
+          description: 'Default Gemini',
+          provider: 'gemini',
+          display_name: 'Gemini 4 Hydrogen',
+        },
+        {
+          name: 'gemini-4-neon',
+          description: 'Fast Gemini',
+          provider: 'gemini',
+          display_name: 'Gemini 4 Neon',
+        },
+        {
+          name: 'gpt-5',
+          description: 'OpenAI GPT-5',
+          provider: 'openai',
+          display_name: 'GPT-5',
+        },
+      ],
+    };
+
+    render(
+      <RoomAgentSettingsSection
+        agents={agents}
+        settings={{ 'a-1': { provider: 'gemini', model: 'gemini-4-hydrogen' } }}
+        fields={{ 'a-1': [] }}
+        models={directModels}
+        host={host(set)}
+      />
+    );
+
+    const buddy = within(screen.getByRole('listitem', { name: 'Buddy' }));
+    expect(buddy.getByText('gemini')).toBeInTheDocument();
+    expect(buddy.getByText('Gemini 4 Hydrogen')).toBeInTheDocument();
+
+    fireEvent.click(buddy.getByRole('button', { name: 'Edit' }));
+    expect(buddy.getByLabelText('Buddy’s provider in this room')).toHaveTextContent('gemini');
+    expect(buddy.getByLabelText('Buddy’s model in this room')).toHaveTextContent(
+      'Gemini 4 Hydrogen'
+    );
+
+    await userEvent.click(buddy.getByLabelText('Buddy’s model in this room'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Gemini 4 Neon' }));
+
+    fireEvent.change(buddy.getByLabelText('Buddy’s instructions in this room'), {
+      target: { value: 'Be concise.' },
+    });
+    fireEvent.click(buddy.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(set).toHaveBeenCalledWith('a-1', {
+        provider: 'gemini',
+        model: 'gemini-4-neon',
+        advanced_config: {},
+        instructions: 'Be concise.',
+      })
+    );
+  });
+
+  it('clears an incompatible model when switching provider for a direct agent', async () => {
+    const set = vi.fn(() => Promise.resolve({} as never));
+    const directModels = {
+      'a-1': [
+        {
+          name: 'gemini-4-hydrogen',
+          description: 'Default Gemini',
+          provider: 'gemini',
+          display_name: 'Gemini 4 Hydrogen',
+        },
+        {
+          name: 'gpt-5',
+          description: 'OpenAI GPT-5',
+          provider: 'openai',
+          display_name: 'GPT-5',
+        },
+      ],
+    };
+
+    render(
+      <RoomAgentSettingsSection
+        agents={agents}
+        settings={{ 'a-1': { provider: 'gemini', model: 'gemini-4-hydrogen' } }}
+        fields={{ 'a-1': [] }}
+        models={directModels}
+        host={host(set)}
+      />
+    );
+
+    const buddy = within(screen.getByRole('listitem', { name: 'Buddy' }));
+    fireEvent.click(buddy.getByRole('button', { name: 'Edit' }));
+
+    await userEvent.click(buddy.getByLabelText('Buddy’s provider in this room'));
+    await userEvent.click(await screen.findByRole('option', { name: 'openai' }));
+
+    expect(buddy.getByLabelText('Buddy’s model in this room')).toHaveTextContent('The agent’s own');
+
+    await userEvent.click(buddy.getByLabelText('Buddy’s model in this room'));
+    await userEvent.click(await screen.findByRole('option', { name: 'GPT-5' }));
+    fireEvent.click(buddy.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(set).toHaveBeenCalledWith('a-1', {
+        provider: 'openai',
+        model: 'gpt-5',
+        advanced_config: {},
+        instructions: null,
+      })
     );
   });
 });

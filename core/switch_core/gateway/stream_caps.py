@@ -127,7 +127,9 @@ def stream_caller(scope: Scope, keyring: Keyring) -> str:
     """Who a stream is counted against: as `caller_key`, but a person per
     workspace their session cookie selects. Console opens its streams once per
     workspace, so someone signed in to several on a few machines would
-    otherwise reach the limit and close their own live feeds in turn."""
+    otherwise reach the limit and close their own live feeds in turn. Public
+    guest bearer tokens fall through to `caller_key` (client IP /64) so many
+    anonymous browser tabs from one address share one stream cap."""
     token = HTTPConnection(scope).cookies.get("switch_auth")
     claims = session_claims(token, keyring, check_expiry=True) if token else None
     subject = claims.get("sub") if claims is not None else None
