@@ -367,6 +367,17 @@ export type FlightRecorderEvent = EventEnvelope &
         item_ids: string[];
         error_snippet: string;
       }
+    | {
+        event_type: 'git_commit_event';
+        turn_id: string;
+        step_index: number;
+        item_id: string;
+        action: 'commit' | 'pr_create';
+        commit_sha: string | null;
+        branch: string | null;
+        pr_url: string | null;
+        pr_number: number | null;
+      }
   );
 
 type HunkRange = {
@@ -473,34 +484,98 @@ const FAILED_EXIT_CODE_END_RE = /(?:^|\r?\n)Exit code:?\s+(\d+)$/;
 const DIFF_CONTEXT_LINES = 3;
 const DIFF_LCS_MAX_CELLS = 200_000;
 
-const FLIGHT_RECORDER_SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+export type FlightRecorderSecretRule = {
+  rule: string;
+  pattern: RegExp;
+  replacement: string;
+  scanPattern?: RegExp;
+};
+
+export const FLIGHT_RECORDER_SECRET_RULES: ReadonlyArray<FlightRecorderSecretRule> = [
   {
+    rule: 'pem_private_key',
     pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
     replacement: '[REDACTED]',
   },
-  { pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, replacement: '[REDACTED]' },
-  { pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, replacement: '[REDACTED]' },
-  { pattern: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g, replacement: '[REDACTED]' },
-  { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: '[REDACTED]' },
   {
+    rule: 'github_token',
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'github_basic_auth_base64',
+    pattern: /eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/]{12,}={0,2}/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'aws_access_key_id',
+    pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'anthropic_api_key',
+    pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'openai_api_key',
+    pattern: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'slack_token',
+    pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'slack_webhook_url',
     pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/g,
     replacement: '[REDACTED]',
   },
-  { pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g, replacement: '[REDACTED]' },
   {
-    pattern: /(\bAuthorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+/gi,
-    replacement: '$1[REDACTED]',
+    rule: 'google_api_key',
+    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    replacement: '[REDACTED]',
   },
   {
-    pattern:
-      /^(\s*(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*)([^\r\n]+)$/gm,
+    rule: 'stripe_live_key',
+    pattern: /\b(?:sk|rk)_live_[0-9A-Za-z]{16,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'npm_token',
+    pattern: /\bnpm_[A-Za-z0-9]{20,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'pypi_token',
+    pattern: /\bpypi-[A-Za-z0-9_-]{20,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'jwt',
+    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+    replacement: '[REDACTED]',
+  },
+  {
+    rule: 'bearer_header',
+    pattern: /(\bAuthorization\s*:\s*Bearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]+/gi,
     replacement: '$1[REDACTED]',
+    scanPattern: /\bAuthorization\s*:\s*Bearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/i,
+  },
+  {
+    rule: 'dotenv_secret_assignment',
+    pattern:
+      /^(\s*(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*)(?!\[REDACTED\])([^\r\n]+)$/gm,
+    replacement: '$1[REDACTED]',
+    scanPattern:
+      /(?:^|\\n|")\s*(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*(?!\[REDACTED\])[^\s"'\\,;]{4,}/m,
   },
 ];
 
 function scrubFlightRecorderText(text: string): string {
   let out = text;
-  for (const { pattern, replacement } of FLIGHT_RECORDER_SECRET_PATTERNS) {
+  for (const { pattern, replacement } of FLIGHT_RECORDER_SECRET_RULES) {
     out = out.replace(pattern, replacement);
   }
   return out;
@@ -557,6 +632,220 @@ export function classifyHumanIntervention(text: string): HumanInterventionCatego
   if (CORRECTION_RE.test(normalized)) return 'correction';
   if (NEW_REQUIREMENT_RE.test(normalized)) return 'new_requirement';
   return 'uncertain';
+}
+
+const PUBLISH_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=.*$/;
+const PR_URL_RE = /https:\/\/([^\s/]+)\/([^\s/]+\/[^\s/]+)\/pull\/(\d+)\b/;
+const GIT_COMMIT_OUTPUT_RE =
+  /^\[(detached HEAD|[^\s\]]+)(?:\s+\(root-commit\))?\s+([0-9a-f]{7,40})\]/m;
+
+export type GitPublishActionMatch = {
+  action: 'commit' | 'pr_create';
+  gitCwd: string | null;
+};
+
+export type ParsedGitCommitOutput = {
+  branch: string;
+  commitSha: string;
+};
+
+export type ExtractedPullRequestUrl = {
+  url: string;
+  host: string;
+  repoSlug: string;
+  number: number;
+};
+
+type ShellSegment = {
+  tokens: string[];
+  followedByPipe: boolean;
+};
+
+function splitShellSegments(command: string): ShellSegment[] {
+  const segments: ShellSegment[] = [];
+  let tokens: string[] = [];
+  let current = '';
+  let hasToken = false;
+  let quote: "'" | '"' | null = null;
+
+  const flushToken = () => {
+    if (hasToken) {
+      tokens.push(current);
+      current = '';
+      hasToken = false;
+    }
+  };
+  const flushSegment = (followedByPipe: boolean) => {
+    flushToken();
+    if (tokens.length > 0) {
+      segments.push({ tokens, followedByPipe });
+      tokens = [];
+    }
+  };
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+        hasToken = true;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < command.length) {
+        const next = command[i + 1]!;
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          current += next;
+          hasToken = true;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+        hasToken = true;
+      }
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < command.length) {
+      current += command[i + 1]!;
+      hasToken = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      flushToken();
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      flushSegment(false);
+      continue;
+    }
+    if (ch === '&') {
+      if (command[i + 1] === '&') i += 1;
+      flushSegment(false);
+      continue;
+    }
+    if (ch === '|') {
+      if (command[i + 1] === '|') {
+        i += 1;
+        flushSegment(false);
+      } else {
+        flushSegment(true);
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+
+  flushSegment(false);
+  return segments;
+}
+
+/**
+ * Detects `git commit` and `gh pr create` invocations in command order using
+ * quote-aware shell segmentation, tracking `cd` and `git -C` working directories.
+ */
+export function detectGitPublishActions(command: string): GitPublishActionMatch[] {
+  const matches: GitPublishActionMatch[] = [];
+  const segments = splitShellSegments(command);
+  let currentCd: string | null = null;
+  let prevFollowedByPipe = false;
+
+  for (const seg of segments) {
+    const { tokens } = seg;
+    let idx = 0;
+    while (idx < tokens.length && PUBLISH_ENV_ASSIGN_RE.test(tokens[idx] ?? '')) idx += 1;
+    const exe = (tokens[idx] ?? '').split('/').at(-1);
+
+    if (exe === 'cd' && !prevFollowedByPipe && !seg.followedByPipe) {
+      let argIdx = idx + 1;
+      if (tokens[argIdx] === '--') argIdx += 1;
+      const target = tokens[argIdx];
+      if (target && target !== '-') {
+        currentCd = isAbsolute(target) ? target : currentCd ? join(currentCd, target) : target;
+      }
+    } else if (exe === 'gh' && tokens[idx + 1] === 'pr' && tokens[idx + 2] === 'create') {
+      matches.push({ action: 'pr_create', gitCwd: currentCd });
+    } else if (exe === 'git') {
+      let j = idx + 1;
+      let effectiveDir: string | null = currentCd;
+      while (j < tokens.length) {
+        const flag = tokens[j] ?? '';
+        if (!flag.startsWith('-')) break;
+        if (flag === '-C') {
+          const dirArg = tokens[j + 1];
+          if (dirArg) {
+            effectiveDir = isAbsolute(dirArg)
+              ? dirArg
+              : effectiveDir
+                ? join(effectiveDir, dirArg)
+                : dirArg;
+          }
+          j += 2;
+        } else if (flag.startsWith('-C') && flag.length > 2) {
+          const dirArg = flag.slice(2);
+          effectiveDir = isAbsolute(dirArg)
+            ? dirArg
+            : effectiveDir
+              ? join(effectiveDir, dirArg)
+              : dirArg;
+          j += 1;
+        } else if (flag === '-c' || flag === '--git-dir' || flag === '--work-tree') {
+          j += 2;
+        } else {
+          j += 1;
+        }
+      }
+      if (tokens[j] === 'commit') {
+        const commitArgs = tokens.slice(j + 1);
+        if (!commitArgs.includes('--dry-run')) {
+          matches.push({ action: 'commit', gitCwd: effectiveDir });
+        }
+      }
+    }
+
+    prevFollowedByPipe = seg.followedByPipe;
+  }
+
+  return matches;
+}
+
+/** Detects a `git commit` or `gh pr create` invocation from shell segment executable heads. */
+export function detectGitPublishAction(command: string): 'commit' | 'pr_create' | null {
+  const actions = detectGitPublishActions(command);
+  return actions.find((a) => a.action === 'pr_create')?.action ?? actions[0]?.action ?? null;
+}
+
+/** Parses `[branch sha]` (including `(root-commit)` and `detached HEAD`) from `git commit` output. */
+export function parseGitCommitOutput(text: string): ParsedGitCommitOutput | null {
+  const match = GIT_COMMIT_OUTPUT_RE.exec(text);
+  if (!match?.[1] || !match[2]) return null;
+  return {
+    branch: match[1] === 'detached HEAD' ? 'HEAD' : match[1],
+    commitSha: match[2],
+  };
+}
+
+/** Extracts a GitHub-style pull request URL, host, `owner/repo` slug, and number from command output. */
+export function extractPullRequestUrl(text: string): ExtractedPullRequestUrl | null {
+  const match = PR_URL_RE.exec(text);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  const num = Number.parseInt(match[3], 10);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return { url: match[0], host: match[1], repoSlug: match[2], number: num };
 }
 
 /** True when a command's origin represents a human sender rather than an agent or system. */
@@ -1947,6 +2236,60 @@ export class FlightRecorder {
         });
       });
 
+      if (!isError) {
+        const gitActions = detectGitPublishActions(command);
+        if (gitActions.length > 0) {
+          const parsedCommit = parseGitCommitOutput(item.text);
+          const prInfo = gitActions.some((a) => a.action === 'pr_create')
+            ? extractPullRequestUrl(item.text)
+            : null;
+          const lookups = gitActions.map((match) => {
+            const targetCwd = match.gitCwd
+              ? isAbsolute(match.gitCwd)
+                ? match.gitCwd
+                : this.cwd
+                  ? resolve(this.cwd, match.gitCwd)
+                  : match.gitCwd
+              : this.cwd;
+            const headPromise = targetCwd
+              ? Promise.all([
+                  this.gitCommandIn(targetCwd, ['rev-parse', 'HEAD'], [128]),
+                  this.gitCommandIn(targetCwd, ['rev-parse', '--abbrev-ref', 'HEAD'], [128]),
+                ])
+              : Promise.resolve<[string | null, string | null]>([null, null]);
+            return { match, headPromise };
+          });
+          this.enqueueTask(async () => {
+            for (const { match, headPromise } of lookups) {
+              const [headSha, headBranch] = await headPromise;
+              let commitSha: string | null = headSha;
+              let branch: string | null = headBranch;
+              if (match.action === 'commit' && parsedCommit) {
+                if (headSha && headSha.startsWith(parsedCommit.commitSha)) {
+                  commitSha = headSha;
+                  branch = headBranch ?? parsedCommit.branch;
+                } else {
+                  commitSha = parsedCommit.commitSha;
+                  branch = parsedCommit.branch;
+                }
+              }
+              await this.writeLine({
+                ...verifyEnvelope,
+                event_type: 'git_commit_event',
+                turn_id: event.turnId,
+                step_index: item.stepIndex,
+                item_id: event.item.id,
+                action: match.action,
+                commit_sha: commitSha,
+                branch,
+                pr_url: match.action === 'pr_create' ? (prInfo?.url ?? null) : null,
+                pr_number: match.action === 'pr_create' ? (prInfo?.number ?? null) : null,
+              });
+            }
+          });
+        }
+      }
+
       const inline = detectInlineScript(command);
       if (inline) {
         const clippedCode = clipUtf8(inline.code, FLIGHT_RECORDER_CODE_LIMIT);
@@ -2825,7 +3168,14 @@ export class FlightRecorder {
     silentExitCodes: readonly number[] = []
   ): Promise<string | null> {
     if (!this.cwd) return Promise.resolve(null);
-    const cwd = this.cwd;
+    return this.gitCommandIn(this.cwd, args, silentExitCodes);
+  }
+
+  private gitCommandIn(
+    cwd: string,
+    args: string[],
+    silentExitCodes: readonly number[] = []
+  ): Promise<string | null> {
     const warnKey = `git:${args[0] ?? 'cmd'}`;
     return new Promise((done) => {
       let settled = false;
