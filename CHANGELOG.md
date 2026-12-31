@@ -314,7 +314,7 @@ version of their own to them without also giving them a release of their own.
   and the room follows the channel's later renames. When Mattermost refuses
   or is not connected, nothing is renamed and the agent is told why. Other
   messaging apps, direct chats and a rename made by a person in Switch work as
-  before.
+  before. An agent can no longer give its room a blank name.
 - **An agent's request for approval is posted in the thread it was asked
   in, and tags the approver.** A change to its settings or model, a room
   setting, a service, an addressing rule, a skill, a plug-in going live, an
