@@ -7,7 +7,10 @@ import { FLIGHT_RECORDER_FILE, FlightRecorder } from './flight-recorder';
 import {
   type PostSessionDataSource,
   collectPostSessionOutcomes,
+  extractSessionJoinKeys,
+  matchingPrNumbersForRepo,
   parseHumanPreMergeDiff,
+  parseStatusCheckRollupFailures,
   scanFlightRecorderFileForSecrets,
   scanTextForSecrets,
 } from './flight-recorder-collector';
@@ -184,32 +187,43 @@ describe('flight-recorder-collector', () => {
     );
     await recorder.flush();
 
-    // Human edits both app.py (agent-touched) and unrelated.py before merge
+    // Human edits both app.py (agent-touched) and unrelated.py on the PR branch
     await writeFile(join(repo, 'app.py'), 'timeout = 30\n');
     await writeFile(join(repo, 'unrelated.py'), 'x = 2\n');
     execFileSync('git', ['add', '.'], { cwd: repo });
     execFileSync('git', ['commit', '-m', 'human tweak before merge'], { cwd: repo });
+    const prHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repo,
+      encoding: 'utf8',
+    }).trim();
+
+    // Unrelated commit on main after merge must NOT be included in human pre-merge edits
+    await writeFile(join(repo, 'app.py'), 'timeout = 999\n');
+    execFileSync('git', ['add', 'app.py'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'unrelated main commit'], { cwd: repo });
     const mergeSha = execFileSync('git', ['rev-parse', 'HEAD'], {
       cwd: repo,
       encoding: 'utf8',
     }).trim();
 
     const fakeEnvVal = ['secret', 'value', '999'].join('_');
+    const fakeGh = ['ghp', 'AbCdEf1234567890GhIjKl'].join('_');
+    const diffCalls: Array<[string, string]> = [];
     const dataSource: PostSessionDataSource = {
       findPullRequest: async () => ({
         number: 99,
         url: 'https://github.com/Acme/Switch/pull/99',
-        state: 'MERGED',
+        state: 'OPEN',
         headRefName: 'fix/timeout',
-        headRefOid: agentSha,
-        mergeCommitSha: mergeSha,
+        headRefOid: prHeadSha,
+        mergeCommitSha: null,
       }),
       listReviewComments: async () => [
         {
           id: 'rc-1',
           path: 'app.py',
           line: 1,
-          body: `Bump timeout to 30\nAPI_TOKEN=${fakeEnvVal}`,
+          body: `Bump timeout to 30\nAPI_TOKEN=${fakeEnvVal}\n${fakeGh}`,
           author: 'reviewer',
           created_at: '2026-12-31T10:05:00Z',
         },
@@ -231,8 +245,10 @@ describe('flight-recorder-collector', () => {
           message: 'timeout assertion failed',
         },
       ],
-      diffCommits: async (base, head) =>
-        execFileSync('git', ['diff', `${base}..${head}`], { cwd: repo, encoding: 'utf8' }),
+      diffCommits: async (base, head) => {
+        diffCalls.push([base, head]);
+        return execFileSync('git', ['diff', `${base}..${head}`], { cwd: repo, encoding: 'utf8' });
+      },
     };
 
     const outcomes = await collectPostSessionOutcomes({
@@ -242,16 +258,20 @@ describe('flight-recorder-collector', () => {
     });
     expect(outcomes).toHaveLength(1);
     const outcome = outcomes[0]!;
+    expect(diffCalls).toEqual([[agentSha, prHeadSha]]);
     expect(outcome).toMatchObject({
       event_type: 'post_session_outcome',
       session_id: 'sess-join',
       pr_number: 99,
-      pr_state: 'MERGED',
+      pr_state: 'OPEN',
       agent_last_commit_sha: agentSha,
-      merge_commit_sha: mergeSha,
+      pr_head_sha: prHeadSha,
+      merge_commit_sha: null,
+      errors: [],
     });
     expect(outcome.review_comments.map((c) => c.overlaps_agent_edit)).toEqual([true, false]);
     expect(outcome.review_comments[0]?.body).not.toContain(fakeEnvVal);
+    expect(outcome.review_comments[0]?.body).not.toContain(fakeGh);
     expect(outcome.review_comments[0]?.body).toContain('API_TOKEN=[REDACTED]');
     expect(outcome.ci_failures[0]?.overlaps_agent_edit).toBe(true);
     expect(outcome.human_pre_merge_edits).toHaveLength(1);
@@ -263,8 +283,187 @@ describe('flight-recorder-collector', () => {
     });
     expect(outcome.human_pre_merge_edits[0]?.unified_diff).toContain('-timeout = 10');
     expect(outcome.human_pre_merge_edits[0]?.unified_diff).toContain('+timeout = 30');
+    expect(outcome.human_pre_merge_edits[0]?.unified_diff).not.toContain('999');
+    expect(mergeSha).not.toBe(prHeadSha);
 
     // Direct helper check ignores untouched files
     expect(parseHumanPreMergeDiff('', new Set(['app.py']))).toEqual([]);
+  });
+
+  it('isolates per-session failures and ignores a truncated trailing JSONL line', async () => {
+    const dir = await makeTempDir();
+    const jsonlPath = join(dir, FLIGHT_RECORDER_FILE);
+    const lines = [
+      JSON.stringify({
+        schema_version: 'flight-recorder-v1',
+        ts: '2026-12-31T10:00:00Z',
+        session_id: 'sess-fail',
+        epoch: 'ep-1',
+        event_type: 'git_commit_event',
+        turn_id: 't1',
+        step_index: 1,
+        item_id: 'i1',
+        action: 'commit',
+        commit_sha: '1111111',
+        branch: 'feat/a',
+        pr_url: null,
+        pr_number: null,
+      }),
+      JSON.stringify({
+        schema_version: 'flight-recorder-v1',
+        ts: '2026-12-31T10:01:00Z',
+        session_id: 'sess-ok',
+        epoch: 'ep-1',
+        event_type: 'git_commit_event',
+        turn_id: 't1',
+        step_index: 1,
+        item_id: 'i2',
+        action: 'commit',
+        commit_sha: '2222222',
+        branch: 'feat/b',
+        pr_url: 'https://github.com/acme/switch/pull/12',
+        pr_number: 12,
+      }),
+      JSON.stringify({
+        schema_version: 'flight-recorder-v1',
+        ts: '2026-12-31T10:01:05Z',
+        session_id: 'sess-ok',
+        epoch: 'ep-1',
+        event_type: 'edit_snapshot',
+        turn_id: 't1',
+        step_index: 2,
+        item_id: 'e1',
+        file_path: 'src/a.ts',
+        language: 'typescript',
+        diff_sha256: null,
+        file_sha256: null,
+        unified_diff: '',
+        diff_source: 'edit_tool',
+        diff_cumulative: false,
+        is_new_file: false,
+        truncated: false,
+      }),
+      '{"event_type":"turn_summary","trunc',
+    ];
+    await writeFile(jsonlPath, lines.join('\n'));
+
+    const warnings: string[] = [];
+    const dataSource: PostSessionDataSource = {
+      findPullRequest: async (_repo, keys) => {
+        if (keys.sessionId === 'sess-fail') throw new Error('HTTP 422 commit not found');
+        return {
+          number: 12,
+          url: 'https://github.com/acme/switch/pull/12',
+          state: 'OPEN',
+          headRefName: 'feat/b',
+          headRefOid: '3333333',
+          mergeCommitSha: null,
+        };
+      },
+      listReviewComments: async () => [],
+      listCheckFailures: async () => [],
+      diffCommits: async () => {
+        throw new Error('bad object 3333333');
+      },
+    };
+
+    const outcomes = await collectPostSessionOutcomes({
+      jsonlPath,
+      repoSlug: 'acme/switch',
+      dataSource,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    expect(outcomes).toHaveLength(2);
+    expect(outcomes[0]).toMatchObject({
+      session_id: 'sess-fail',
+      pr_number: null,
+      errors: ['findPullRequest failed: HTTP 422 commit not found'],
+    });
+    expect(outcomes[1]).toMatchObject({
+      session_id: 'sess-ok',
+      pr_number: 12,
+      pr_head_sha: '3333333',
+      errors: ['diffCommits failed for 2222222..3333333: bad object 3333333'],
+    });
+    expect(warnings.some((w) => w.includes('truncated final JSONL line'))).toBe(true);
+    expect(warnings.some((w) => w.includes('sess-fail'))).toBe(true);
+    expect(warnings.some((w) => w.includes('sess-ok'))).toBe(true);
+  });
+
+  it('filters PR URLs by repo, tracks hasGitPublishEvent, and parses CheckRun + StatusContext failures', () => {
+    const readOnlyKeys = extractSessionJoinKeys([
+      {
+        schema_version: 'flight-recorder-v1',
+        ts: '2026-12-31T10:00:00Z',
+        session_id: 'sess-ro',
+        epoch: 'ep-1',
+        event_type: 'session_meta',
+        provider: 'claude',
+        model: null,
+        runtime_mode: null,
+        repo_id: 'github.com/acme/switch',
+        branch: 'feat/open',
+        base_sha: 'abc',
+        cwd_hash: null,
+      },
+    ]);
+    expect(readOnlyKeys[0]?.hasGitPublishEvent).toBe(false);
+
+    const publishKeys = extractSessionJoinKeys([
+      {
+        schema_version: 'flight-recorder-v1',
+        ts: '2026-12-31T10:00:00Z',
+        session_id: 'sess-pub',
+        epoch: 'ep-1',
+        event_type: 'git_commit_event',
+        turn_id: 't1',
+        step_index: 1,
+        item_id: 'i1',
+        action: 'pr_create',
+        commit_sha: 'abc',
+        branch: 'feat/open',
+        pr_url: 'https://github.com/fork/other/pull/7',
+        pr_number: 7,
+      },
+      {
+        schema_version: 'flight-recorder-v1',
+        ts: '2026-12-31T10:01:00Z',
+        session_id: 'sess-pub',
+        epoch: 'ep-1',
+        event_type: 'git_commit_event',
+        turn_id: 't1',
+        step_index: 2,
+        item_id: 'i2',
+        action: 'pr_create',
+        commit_sha: 'abc',
+        branch: 'feat/open',
+        pr_url: 'https://github.com/Acme/Switch/pull/42',
+        pr_number: 42,
+      },
+    ]);
+    expect(publishKeys[0]?.hasGitPublishEvent).toBe(true);
+    expect(matchingPrNumbersForRepo(publishKeys[0]!, 'acme/switch')).toEqual([42]);
+
+    const failures = parseStatusCheckRollupFailures([
+      { name: 'lint', conclusion: 'SUCCESS', detailsUrl: 'https://ci/1' },
+      { name: 'unit', conclusion: 'FAILURE', detailsUrl: 'https://ci/2' },
+      { name: 'e2e', conclusion: 'TIMED_OUT', detailsUrl: 'https://ci/3' },
+      { context: 'ci/legacy', state: 'FAILURE', targetUrl: 'https://legacy/1' },
+      { context: 'ci/err', state: 'ERROR', description: 'infra error' },
+      { context: 'ci/pending', state: 'PENDING', targetUrl: 'https://legacy/2' },
+    ]);
+    expect(failures).toEqual([
+      { name: 'unit', conclusion: 'FAILURE', path: null, line: null, message: 'https://ci/2' },
+      { name: 'e2e', conclusion: 'TIMED_OUT', path: null, line: null, message: 'https://ci/3' },
+      {
+        name: 'ci/legacy',
+        conclusion: 'FAILURE',
+        path: null,
+        line: null,
+        message: 'https://legacy/1',
+      },
+      { name: 'ci/err', conclusion: 'ERROR', path: null, line: null, message: 'infra error' },
+    ]);
   });
 });

@@ -16,9 +16,11 @@ import {
   classifyHumanIntervention,
   detectFileLanguage,
   detectGitPublishAction,
+  detectGitPublishActions,
   extractPullRequestUrl,
   isHumanOrigin,
   normalizeGitRemoteUrl,
+  parseGitCommitOutput,
   parseSwitchReviewFindings,
   resolveFlightRecorderOptions,
   scrubFlightRecorderSecrets,
@@ -1124,6 +1126,13 @@ describe('FlightRecorder', () => {
       'XXXXXXXXXXXXXXXX',
     ].join('/');
     const fakeGoogle = ['AIza', 'A'.repeat(35)].join('');
+    const fakeGh = ['ghp', 'AbCdEf1234567890GhIjKl'].join('_');
+    const fakeGhPat = ['github', 'pat', '11AAAA0000bbbb1111CCCC'].join('_');
+    const fakeGhBasic = ['eC1hY2Nlc3MtdG9rZW46', 'AbCdEf1234567890'].join('');
+    const fakeStripe = ['sk', 'live', '1234567890ABCDEFGH'].join('_');
+    const fakeNpm = ['npm', '1234567890ABCDEFGHIJKLMN'].join('_');
+    const fakePypi = ['pypi', 'AbCdEf1234567890GhIjKlMn'].join('-');
+    const fakeJwt = ['eyJ' + 'A'.repeat(12), 'eyJ' + 'B'.repeat(12), 'C'.repeat(12)].join('.');
     const fakeBearer = ['eyJ', 'header.payload.signature'].join('');
     const fakeEnvVal = ['super', 'secret', 'value'].join('_');
 
@@ -1135,6 +1144,13 @@ describe('FlightRecorder', () => {
       slack: fakeSlack,
       webhook: fakeWebhook,
       google: fakeGoogle,
+      gh: fakeGh,
+      ghPat: fakeGhPat,
+      ghBasic: fakeGhBasic,
+      stripe: fakeStripe,
+      npm: fakeNpm,
+      pypi: fakePypi,
+      jwt: fakeJwt,
       bearer: `Authorization: Bearer ${fakeBearer}`,
       dotenv: `export DATABASE_PASSWORD=${fakeEnvVal}`,
     });
@@ -1147,6 +1163,13 @@ describe('FlightRecorder', () => {
       fakeSlack,
       fakeWebhook,
       fakeGoogle,
+      fakeGh,
+      fakeGhPat,
+      fakeGhBasic,
+      fakeStripe,
+      fakeNpm,
+      fakePypi,
+      fakeJwt,
       fakeBearer,
       fakeEnvVal,
     ]) {
@@ -1878,8 +1901,35 @@ describe('FlightRecorder', () => {
     expect(detectGitPublishAction('gh pr create --title "x"')).toBe('pr_create');
     expect(detectGitPublishAction('echo "git commit"')).toBeNull();
     expect(detectGitPublishAction('grep "gh pr create" README.md')).toBeNull();
+    expect(detectGitPublishActions('echo "a; git commit -m x"')).toEqual([]);
+    expect(detectGitPublishActions('git commit --dry-run -m "x"')).toEqual([]);
+    expect(detectGitPublishActions('git commit -m "msg" && gh pr create --fill')).toEqual([
+      { action: 'commit', gitCwd: null },
+      { action: 'pr_create', gitCwd: null },
+    ]);
+    expect(detectGitPublishActions('git -C /other commit -m "x"')).toEqual([
+      { action: 'commit', gitCwd: '/other' },
+    ]);
+    expect(detectGitPublishActions('cd sub && git commit -m "x"')).toEqual([
+      { action: 'commit', gitCwd: 'sub' },
+    ]);
+    expect(parseGitCommitOutput('[feat/x 1234abc] add feature')).toEqual({
+      branch: 'feat/x',
+      commitSha: '1234abc',
+    });
+    expect(parseGitCommitOutput('[main (root-commit) deadbee] initial')).toEqual({
+      branch: 'main',
+      commitSha: 'deadbee',
+    });
+    expect(parseGitCommitOutput('[detached HEAD 0123456789] detached')).toEqual({
+      branch: 'HEAD',
+      commitSha: '0123456789',
+    });
+    expect(parseGitCommitOutput('[main abc] short')).toBeNull();
     expect(extractPullRequestUrl('Created https://github.com/org/repo/pull/42\n')).toEqual({
       url: 'https://github.com/org/repo/pull/42',
+      host: 'github.com',
+      repoSlug: 'org/repo',
       number: 42,
     });
 
@@ -1962,6 +2012,87 @@ describe('FlightRecorder', () => {
       branch,
       pr_url: 'https://github.com/acme/switch/pull/123',
       pr_number: 123,
+    });
+  });
+
+  it('emits both commit and pr_create events, honours -C/cd, and trusts commit output when HEAD moved', async () => {
+    const mainRepo = await makeTempDir();
+    const otherRepo = await makeTempDir();
+    const logDir = await makeTempDir();
+    const logPath = join(logDir, FLIGHT_RECORDER_FILE);
+
+    initGitRepo(mainRepo);
+    await writeFile(join(mainRepo, 'a.txt'), 'main\n');
+    execFileSync('git', ['add', 'a.txt'], { cwd: mainRepo });
+    execFileSync('git', ['commit', '-m', 'main init'], { cwd: mainRepo });
+
+    initGitRepo(otherRepo);
+    await writeFile(join(otherRepo, 'b.txt'), 'other\n');
+    execFileSync('git', ['add', 'b.txt'], { cwd: otherRepo });
+    execFileSync('git', ['commit', '-m', 'other init'], { cwd: otherRepo });
+    const otherSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: otherRepo,
+      encoding: 'utf8',
+    }).trim();
+    const otherBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: otherRepo,
+      encoding: 'utf8',
+    }).trim();
+
+    const recorder = new FlightRecorder({
+      path: logPath,
+      sessionId: 'sess-p4-multi',
+      provider: 'claude',
+      cwd: mainRepo,
+      gitDiffFallback: false,
+    });
+
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'c-both',
+        type: 'command_execution',
+        status: 'completed',
+        payload: {
+          command: `git -C "${otherRepo}" commit -m "other" && gh pr create --fill`,
+          exitCode: 0,
+        },
+        text: `[${otherBranch} ${otherSha.slice(0, 7)}] other\nhttps://github.com/acme/switch/pull/77\n`,
+      }),
+      'ep-1'
+    );
+    recorder.ingest(
+      itemEvent('item.completed', 't1', {
+        id: 'c-moved',
+        type: 'command_execution',
+        status: 'completed',
+        payload: { command: 'git commit -m "earlier"', exitCode: 0 },
+        text: '[feat/earlier abcdef1] earlier\n',
+      }),
+      'ep-1'
+    );
+    await recorder.flush();
+
+    const commits = (await readEvents(logPath)).filter((e) => e.event_type === 'git_commit_event');
+    expect(commits).toHaveLength(3);
+    expect(commits[0]).toMatchObject({
+      item_id: 'c-both',
+      action: 'commit',
+      commit_sha: otherSha,
+      branch: otherBranch,
+      pr_url: null,
+      pr_number: null,
+    });
+    expect(commits[1]).toMatchObject({
+      item_id: 'c-both',
+      action: 'pr_create',
+      pr_url: 'https://github.com/acme/switch/pull/77',
+      pr_number: 77,
+    });
+    expect(commits[2]).toMatchObject({
+      item_id: 'c-moved',
+      action: 'commit',
+      commit_sha: 'abcdef1',
+      branch: 'feat/earlier',
     });
   });
 });

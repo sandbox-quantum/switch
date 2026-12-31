@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import {
   FLIGHT_RECORDER_DIFF_LIMIT,
   FLIGHT_RECORDER_SCHEMA_VERSION,
+  FLIGHT_RECORDER_SECRET_RULES,
   type FlightRecorderEvent,
+  extractPullRequestUrl,
   scrubFlightRecorderSecrets,
 } from './flight-recorder';
 
@@ -23,69 +25,11 @@ export type SecretScanReport = {
   findings: SecretScanFinding[];
 };
 
-const SECRET_SCAN_RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
-  {
-    rule: 'pem_private_key',
-    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/,
-  },
-  {
-    rule: 'github_token',
-    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{20,})\b/,
-  },
-  {
-    rule: 'github_basic_auth_base64',
-    pattern: /eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/]{12,}={0,2}/,
-  },
-  {
-    rule: 'aws_access_key_id',
-    pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/,
-  },
-  {
-    rule: 'anthropic_api_key',
-    pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    rule: 'openai_api_key',
-    pattern: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    rule: 'slack_token',
-    pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
-  },
-  {
-    rule: 'slack_webhook_url',
-    pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/,
-  },
-  {
-    rule: 'google_api_key',
-    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/,
-  },
-  {
-    rule: 'stripe_live_key',
-    pattern: /\b(?:sk|rk)_live_[0-9A-Za-z]{16,}\b/,
-  },
-  {
-    rule: 'npm_token',
-    pattern: /\bnpm_[A-Za-z0-9]{20,}\b/,
-  },
-  {
-    rule: 'pypi_token',
-    pattern: /\bpypi-[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    rule: 'jwt',
-    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
-  },
-  {
-    rule: 'bearer_header',
-    pattern: /\bAuthorization\s*:\s*Bearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/i,
-  },
-  {
-    rule: 'dotenv_secret_assignment',
-    pattern:
-      /(?:^|\\n)\s*(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*(?!\[REDACTED\])[^\s"'\\,;]{4,}/m,
-  },
-];
+const SECRET_SCAN_RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> =
+  FLIGHT_RECORDER_SECRET_RULES.map(({ rule, pattern, scanPattern }) => ({
+    rule,
+    pattern: scanPattern ?? new RegExp(pattern.source, pattern.flags.replace('g', '')),
+  }));
 
 /**
  * Scans raw JSONL text using gitleaks-style token and credential patterns.
@@ -120,11 +64,39 @@ export type SessionJoinKeys = {
   repoId: string | null;
   branch: string | null;
   baseSha: string | null;
+  hasGitPublishEvent: boolean;
   commitShas: string[];
   prUrls: string[];
   prNumbers: number[];
   touchedFiles: string[];
 };
+
+const SKIP_PR_LOOKUP_BRANCHES = new Set(['HEAD', 'main', 'master']);
+const PR_NOT_FOUND_RE = /Could not resolve to a PullRequest|not found|HTTP 404/i;
+const COMMIT_NOT_FOUND_RE = /\b422\b|\b404\b|No commit found/i;
+
+/** Returns candidate PR numbers matching `repoSlug`, excluding URLs pointing at other repositories. */
+export function matchingPrNumbersForRepo(keys: SessionJoinKeys, repoSlug: string): number[] {
+  const target = repoSlug.toLowerCase();
+  const matched = new Set<number>();
+  const foreignNumbers = new Set<number>();
+
+  for (const url of keys.prUrls) {
+    const parsed = extractPullRequestUrl(url);
+    if (!parsed) continue;
+    if (parsed.repoSlug.toLowerCase() === target) {
+      matched.add(parsed.number);
+    } else {
+      foreignNumbers.add(parsed.number);
+    }
+  }
+  for (const num of keys.prNumbers) {
+    if (!matched.has(num) && !foreignNumbers.has(num)) {
+      matched.add(num);
+    }
+  }
+  return [...matched];
+}
 
 /** Groups a flight-recorder trace by session and extracts post-session join keys. */
 export function extractSessionJoinKeys(events: readonly FlightRecorderEvent[]): SessionJoinKeys[] {
@@ -134,6 +106,7 @@ export function extractSessionJoinKeys(events: readonly FlightRecorderEvent[]): 
       repoId: string | null;
       branch: string | null;
       baseSha: string | null;
+      hasGitPublishEvent: boolean;
       commitShas: Set<string>;
       prUrls: Set<string>;
       prNumbers: Set<number>;
@@ -148,6 +121,7 @@ export function extractSessionJoinKeys(events: readonly FlightRecorderEvent[]): 
         repoId: null,
         branch: null,
         baseSha: null,
+        hasGitPublishEvent: false,
         commitShas: new Set(),
         prUrls: new Set(),
         prNumbers: new Set(),
@@ -165,6 +139,7 @@ export function extractSessionJoinKeys(events: readonly FlightRecorderEvent[]): 
       if (event.branch) entry.branch = event.branch;
       if (event.base_sha) entry.baseSha = event.base_sha;
     } else if (event.event_type === 'git_commit_event') {
+      entry.hasGitPublishEvent = true;
       if (event.branch) entry.branch = event.branch;
       if (event.commit_sha) entry.commitShas.add(event.commit_sha);
       if (event.pr_url) entry.prUrls.add(event.pr_url);
@@ -179,6 +154,7 @@ export function extractSessionJoinKeys(events: readonly FlightRecorderEvent[]): 
     repoId: entry.repoId,
     branch: entry.branch,
     baseSha: entry.baseSha,
+    hasGitPublishEvent: entry.hasGitPublishEvent,
     commitShas: [...entry.commitShas],
     prUrls: [...entry.prUrls],
     prNumbers: [...entry.prNumbers],
@@ -229,14 +205,16 @@ export type PostSessionOutcome = {
   session_id: string;
   repo_id: string | null;
   branch: string | null;
-  pr_number: number;
-  pr_url: string;
-  pr_state: string;
+  pr_number: number | null;
+  pr_url: string | null;
+  pr_state: string | null;
   agent_last_commit_sha: string | null;
+  pr_head_sha: string | null;
   merge_commit_sha: string | null;
   review_comments: PostSessionReviewComment[];
   ci_failures: PostSessionCiFailure[];
   human_pre_merge_edits: PostSessionHumanEdit[];
+  errors: string[];
 };
 
 export interface PostSessionDataSource {
@@ -306,18 +284,27 @@ export function parseHumanPreMergeDiff(
   return edits;
 }
 
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Joins local `flight-recorder.jsonl` traces with post-session PR reviews,
- * CI failures, and human pre-merge edits. Fails loudly if the trace fails the
- * secret scan unless `requireCleanSecretScan` is explicitly set to `false`.
+ * CI failures, and human pre-merge edits. Fails loudly if the trace or any
+ * produced outcome fails the secret scan unless `requireCleanSecretScan` is
+ * explicitly set to `false`.
  */
 export async function collectPostSessionOutcomes(options: {
   jsonlPath: string;
   repoSlug: string;
   dataSource: PostSessionDataSource;
   requireCleanSecretScan?: boolean;
+  onWarning?: (message: string) => void;
 }): Promise<PostSessionOutcome[]> {
-  if (options.requireCleanSecretScan !== false) {
+  const warn = options.onWarning ?? ((message: string) => console.warn(message));
+  const checkSecrets = options.requireCleanSecretScan !== false;
+
+  if (checkSecrets) {
     const report = await scanFlightRecorderFileForSecrets(options.jsonlPath);
     if (!report.clean) {
       const detail = report.findings
@@ -331,24 +318,105 @@ export async function collectPostSessionOutcomes(options: {
   }
 
   const raw = await readFile(options.jsonlPath, 'utf8');
-  const events = raw
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as FlightRecorderEvent);
+  const lines = raw.split(/\r?\n/);
+  while (lines.length > 0 && lines.at(-1) === '') lines.pop();
+
+  const events: FlightRecorderEvent[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    if (!line.trim()) continue;
+    try {
+      events.push(JSON.parse(line) as FlightRecorderEvent);
+    } catch (error: unknown) {
+      if (i === lines.length - 1) {
+        warn(
+          `flight-recorder-collector: ignoring truncated final JSONL line ${i + 1} in ${options.jsonlPath}: ${formatError(error)}`
+        );
+        break;
+      }
+      throw new Error(
+        `Failed to parse JSONL line ${i + 1} in ${options.jsonlPath}: ${formatError(error)}`
+      );
+    }
+  }
 
   const sessions = extractSessionJoinKeys(events);
   const outcomes: PostSessionOutcome[] = [];
   const collectedAt = new Date().toISOString();
 
+  const finalizeOutcome = (outcome: PostSessionOutcome): PostSessionOutcome => {
+    const scrubbed = scrubFlightRecorderSecrets(outcome);
+    if (checkSecrets) {
+      const findings = scanTextForSecrets(JSON.stringify(scrubbed));
+      if (findings.length > 0) {
+        const rules = [...new Set(findings.map((f) => f.rule))].join(', ');
+        throw new Error(
+          `Refusing to emit outcome for session ${outcome.session_id}: secret scan found potential secret(s): ${rules}`
+        );
+      }
+    }
+    return scrubbed;
+  };
+
   for (const keys of sessions) {
-    const pr = await options.dataSource.findPullRequest(options.repoSlug, keys);
+    const agentLastCommitSha = keys.commitShas.at(-1) ?? null;
+    const sessionErrors: string[] = [];
+
+    let pr: PostSessionPrInfo | null;
+    try {
+      pr = await options.dataSource.findPullRequest(options.repoSlug, keys);
+    } catch (error: unknown) {
+      const message = `findPullRequest failed: ${formatError(error)}`;
+      sessionErrors.push(message);
+      warn(`flight-recorder-collector: session ${keys.sessionId}: ${message}`);
+      outcomes.push(
+        finalizeOutcome({
+          schema_version: FLIGHT_RECORDER_SCHEMA_VERSION,
+          event_type: 'post_session_outcome',
+          collected_at: collectedAt,
+          session_id: keys.sessionId,
+          repo_id: keys.repoId,
+          branch: keys.branch,
+          pr_number: null,
+          pr_url: null,
+          pr_state: null,
+          agent_last_commit_sha: agentLastCommitSha,
+          pr_head_sha: null,
+          merge_commit_sha: null,
+          review_comments: [],
+          ci_failures: [],
+          human_pre_merge_edits: [],
+          errors: sessionErrors,
+        })
+      );
+      continue;
+    }
     if (!pr) continue;
 
     const touchedSet = new Set(keys.touchedFiles);
-    const [reviewRaw, ciRaw] = await Promise.all([
+    let reviewRaw: Array<Omit<PostSessionReviewComment, 'overlaps_agent_edit'>> = [];
+    let ciRaw: Array<Omit<PostSessionCiFailure, 'overlaps_agent_edit'>> = [];
+
+    const [reviewResult, ciResult] = await Promise.allSettled([
       options.dataSource.listReviewComments(options.repoSlug, pr.number),
       options.dataSource.listCheckFailures(options.repoSlug, pr.number),
     ]);
+
+    if (reviewResult.status === 'fulfilled') {
+      reviewRaw = reviewResult.value;
+    } else {
+      const message = `listReviewComments failed for PR #${pr.number}: ${formatError(reviewResult.reason)}`;
+      sessionErrors.push(message);
+      warn(`flight-recorder-collector: session ${keys.sessionId}: ${message}`);
+    }
+
+    if (ciResult.status === 'fulfilled') {
+      ciRaw = ciResult.value;
+    } else {
+      const message = `listCheckFailures failed for PR #${pr.number}: ${formatError(ciResult.reason)}`;
+      sessionErrors.push(message);
+      warn(`flight-recorder-collector: session ${keys.sessionId}: ${message}`);
+    }
 
     const reviewComments: PostSessionReviewComment[] = reviewRaw.map((comment) => ({
       ...comment,
@@ -362,38 +430,47 @@ export async function collectPostSessionOutcomes(options: {
       overlaps_agent_edit: failure.path !== null && touchedSet.has(failure.path),
     }));
 
-    const agentLastCommitSha = keys.commitShas.at(-1) ?? null;
     let humanPreMergeEdits: PostSessionHumanEdit[] = [];
     if (
       agentLastCommitSha &&
-      pr.mergeCommitSha &&
-      agentLastCommitSha !== pr.mergeCommitSha &&
+      pr.headRefOid &&
+      !pr.headRefOid.startsWith(agentLastCommitSha) &&
       keys.touchedFiles.length > 0
     ) {
-      const diffText = await options.dataSource.diffCommits(
-        agentLastCommitSha,
-        pr.mergeCommitSha,
-        keys.touchedFiles
-      );
-      humanPreMergeEdits = parseHumanPreMergeDiff(diffText, touchedSet);
+      try {
+        const diffText = await options.dataSource.diffCommits(
+          agentLastCommitSha,
+          pr.headRefOid,
+          keys.touchedFiles
+        );
+        humanPreMergeEdits = parseHumanPreMergeDiff(diffText, touchedSet);
+      } catch (error: unknown) {
+        const message = `diffCommits failed for ${agentLastCommitSha}..${pr.headRefOid}: ${formatError(error)}`;
+        sessionErrors.push(message);
+        warn(`flight-recorder-collector: session ${keys.sessionId}: ${message}`);
+      }
     }
 
-    outcomes.push({
-      schema_version: FLIGHT_RECORDER_SCHEMA_VERSION,
-      event_type: 'post_session_outcome',
-      collected_at: collectedAt,
-      session_id: keys.sessionId,
-      repo_id: keys.repoId,
-      branch: keys.branch ?? pr.headRefName,
-      pr_number: pr.number,
-      pr_url: pr.url,
-      pr_state: pr.state,
-      agent_last_commit_sha: agentLastCommitSha,
-      merge_commit_sha: pr.mergeCommitSha,
-      review_comments: reviewComments,
-      ci_failures: ciFailures,
-      human_pre_merge_edits: humanPreMergeEdits,
-    });
+    outcomes.push(
+      finalizeOutcome({
+        schema_version: FLIGHT_RECORDER_SCHEMA_VERSION,
+        event_type: 'post_session_outcome',
+        collected_at: collectedAt,
+        session_id: keys.sessionId,
+        repo_id: keys.repoId,
+        branch: keys.branch ?? pr.headRefName,
+        pr_number: pr.number,
+        pr_url: pr.url,
+        pr_state: pr.state,
+        agent_last_commit_sha: agentLastCommitSha,
+        pr_head_sha: pr.headRefOid,
+        merge_commit_sha: pr.mergeCommitSha,
+        review_comments: reviewComments,
+        ci_failures: ciFailures,
+        human_pre_merge_edits: humanPreMergeEdits,
+        errors: sessionErrors,
+      })
+    );
   }
 
   return outcomes;
@@ -464,9 +541,58 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Extracts failing checks from both `CheckRun` and legacy `StatusContext` rollup entries. */
+export function parseStatusCheckRollupFailures(
+  rollup: readonly unknown[]
+): Array<Omit<PostSessionCiFailure, 'overlaps_agent_edit'>> {
+  const failures: Array<Omit<PostSessionCiFailure, 'overlaps_agent_edit'>> = [];
+  for (const check of rollup) {
+    if (!isRecord(check)) continue;
+    if (typeof check.conclusion === 'string' && check.conclusion.length > 0) {
+      const conclusion = check.conclusion.toUpperCase();
+      if (conclusion === 'FAILURE' || conclusion === 'TIMED_OUT' || conclusion === 'CANCELLED') {
+        failures.push({
+          name: typeof check.name === 'string' ? check.name : 'unknown',
+          conclusion,
+          path: null,
+          line: null,
+          message:
+            typeof check.detailsUrl === 'string' && check.detailsUrl.length > 0
+              ? check.detailsUrl
+              : conclusion,
+        });
+      }
+      continue;
+    }
+    if (typeof check.state === 'string' && check.state.length > 0) {
+      const state = check.state.toUpperCase();
+      if (state === 'FAILURE' || state === 'ERROR') {
+        const message =
+          (typeof check.targetUrl === 'string' && check.targetUrl.length > 0 && check.targetUrl) ||
+          (typeof check.description === 'string' &&
+            check.description.length > 0 &&
+            check.description) ||
+          state;
+        failures.push({
+          name: typeof check.context === 'string' ? check.context : 'unknown',
+          conclusion: state,
+          path: null,
+          line: null,
+          message,
+        });
+      }
+    }
+  }
+  return failures;
+}
+
 /** `PostSessionDataSource` backed by the local `gh` and `git` CLIs. */
-export function createGhCliDataSource(options: { cwd: string }): PostSessionDataSource {
+export function createGhCliDataSource(options: {
+  cwd: string;
+  onWarning?: (message: string) => void;
+}): PostSessionDataSource {
   const { cwd } = options;
+  const warn = options.onWarning ?? ((message: string) => console.warn(message));
 
   const fetchPrBySelector = async (
     repoSlug: string,
@@ -503,10 +629,22 @@ export function createGhCliDataSource(options: { cwd: string }): PostSessionData
 
   return {
     async findPullRequest(repoSlug, keys) {
-      for (const prNumber of keys.prNumbers) {
-        return fetchPrBySelector(repoSlug, String(prNumber));
+      for (const prNumber of matchingPrNumbersForRepo(keys, repoSlug)) {
+        try {
+          const found = await fetchPrBySelector(repoSlug, String(prNumber));
+          if (found) return found;
+        } catch (error: unknown) {
+          const msg = formatError(error);
+          if (PR_NOT_FOUND_RE.test(msg)) {
+            warn(
+              `flight-recorder-collector: PR #${prNumber} not found in ${repoSlug}, trying next candidate`
+            );
+            continue;
+          }
+          throw error;
+        }
       }
-      if (keys.branch) {
+      if (keys.hasGitPublishEvent && keys.branch && !SKIP_PR_LOOKUP_BRANCHES.has(keys.branch)) {
         const listRaw = await runSubprocess(
           'gh',
           [
@@ -543,16 +681,31 @@ export function createGhCliDataSource(options: { cwd: string }): PostSessionData
         }
       }
       for (const sha of [...keys.commitShas].reverse()) {
-        const apiRaw = await runSubprocess(
-          'gh',
-          ['api', `repos/${repoSlug}/commits/${sha}/pulls`],
-          cwd,
-          GH_TIMEOUT_MS
-        );
+        let apiRaw: string;
+        try {
+          apiRaw = await runSubprocess(
+            'gh',
+            ['api', `repos/${repoSlug}/commits/${sha}/pulls`],
+            cwd,
+            GH_TIMEOUT_MS
+          );
+        } catch (error: unknown) {
+          const msg = formatError(error);
+          if (COMMIT_NOT_FOUND_RE.test(msg)) {
+            warn(
+              `flight-recorder-collector: commit ${sha} not found in ${repoSlug}, trying earlier commit`
+            );
+            continue;
+          }
+          throw error;
+        }
         const pulls: unknown = JSON.parse(apiRaw);
         if (Array.isArray(pulls) && pulls.length > 0 && isRecord(pulls[0])) {
           const num = pulls[0].number;
-          if (typeof num === 'number') return fetchPrBySelector(repoSlug, String(num));
+          if (typeof num === 'number') {
+            const found = await fetchPrBySelector(repoSlug, String(num));
+            if (found) return found;
+          }
         }
       }
       return null;
@@ -561,13 +714,14 @@ export function createGhCliDataSource(options: { cwd: string }): PostSessionData
     async listReviewComments(repoSlug, prNumber) {
       const raw = await runSubprocess(
         'gh',
-        ['api', `repos/${repoSlug}/pulls/${prNumber}/comments`],
+        ['api', '--paginate', '--slurp', `repos/${repoSlug}/pulls/${prNumber}/comments`],
         cwd,
         GH_TIMEOUT_MS
       );
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter(isRecord).map((c) => {
+      const items = parsed.flatMap((entry) => (Array.isArray(entry) ? entry : [entry]));
+      return items.filter(isRecord).map((c) => {
         const user = isRecord(c.user) ? c.user : null;
         return {
           id: String(c.id ?? ''),
@@ -594,22 +748,7 @@ export function createGhCliDataSource(options: { cwd: string }): PostSessionData
       );
       const parsed: unknown = JSON.parse(raw);
       if (!isRecord(parsed) || !Array.isArray(parsed.statusCheckRollup)) return [];
-      const failures: Array<Omit<PostSessionCiFailure, 'overlaps_agent_edit'>> = [];
-      for (const check of parsed.statusCheckRollup) {
-        if (!isRecord(check)) continue;
-        const conclusion = typeof check.conclusion === 'string' ? check.conclusion : '';
-        if (conclusion !== 'FAILURE' && conclusion !== 'TIMED_OUT' && conclusion !== 'CANCELLED') {
-          continue;
-        }
-        failures.push({
-          name: typeof check.name === 'string' ? check.name : 'unknown',
-          conclusion,
-          path: null,
-          line: null,
-          message: typeof check.detailsUrl === 'string' ? check.detailsUrl : conclusion,
-        });
-      }
-      return failures;
+      return parseStatusCheckRollupFailures(parsed.statusCheckRollup);
     },
 
     async diffCommits(baseSha, headSha, paths) {
