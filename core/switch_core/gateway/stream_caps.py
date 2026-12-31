@@ -127,25 +127,16 @@ def stream_caller(scope: Scope, keyring: Keyring) -> str:
     """Who a stream is counted against: as `caller_key`, but a person per
     workspace their session cookie selects. Console opens its streams once per
     workspace, so someone signed in to several on a few machines would
-    otherwise reach the limit and close their own live feeds in turn."""
-    conn = HTTPConnection(scope)
-    token = conn.cookies.get("switch_auth")
+    otherwise reach the limit and close their own live feeds in turn. Public
+    guest bearer tokens fall through to `caller_key` (client IP /64) so many
+    anonymous browser tabs from one address share one stream cap."""
+    token = HTTPConnection(scope).cookies.get("switch_auth")
     claims = session_claims(token, keyring, check_expiry=True) if token else None
     subject = claims.get("sub") if claims is not None else None
-    if isinstance(subject, str):
-        tenant = claims.get("tenant_id") if claims is not None else None
-        return f"user:{subject}" + (f" tenant:{tenant}" if tenant else "")
-    from switch_core.gateway.public_apps import (
-        decode_guest_token,
-        extract_guest_bearer,
-    )
-
-    guest_token = extract_guest_bearer(conn)
-    if guest_token:
-        guest_claims = decode_guest_token(guest_token, keyring)
-        if guest_claims is not None:
-            return f"guest:{guest_claims['sub']} tenant:{guest_claims['tenant_id']}"
-    return caller_key(scope, keyring)
+    if not isinstance(subject, str):
+        return caller_key(scope, keyring)
+    tenant = claims.get("tenant_id") if claims is not None else None
+    return f"user:{subject}" + (f" tenant:{tenant}" if tenant else "")
 
 
 class GatewayStreamCaps:
