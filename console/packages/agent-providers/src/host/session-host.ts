@@ -1838,7 +1838,7 @@ export class HostedSession {
     this.queue.push(command);
     this.flightRecorder?.recordHumanIntervention({
       turnId,
-      kind: command.body.delivery === 'steer' ? 'steer' : 'follow_up_after_edit',
+      kind: 'follow_up_after_edit',
       userText: command.body.text,
       origin: command.origin,
     });

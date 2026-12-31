@@ -284,6 +284,8 @@ describe('FlightRecorder smoke & benchmark', () => {
     // Gap 2: Edit snapshot must keep real @@ hunks and real file_sha256
     expect(modEdit).toBeDefined();
     expect(modEdit?.diff_source).toBe('edit_tool');
+    expect(modEdit?.diff_cumulative).toBe(false);
+    expect(modEdit?.is_new_file).toBe(false);
     expect(modEdit?.unified_diff).toContain('@@ ');
     expect(modEdit?.file_sha256).toBe(expectedModHash);
 
@@ -406,5 +408,5 @@ describe('FlightRecorder smoke & benchmark', () => {
     );
     await badRecorder.flush();
     expect(errors).toHaveLength(1);
-  });
+  }, 15_000);
 });

@@ -212,6 +212,7 @@ export {
   isHumanOrigin,
   parseSwitchReviewFindings,
   resolveFlightRecorderOptions,
+  scrubFlightRecorderSecrets,
   type CommandKind,
   type DiffSource,
   type FlightRecorderConfig,

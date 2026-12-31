@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Origin } from '@switch-console/shared/session-v1';
 import type {
   Compaction,
+  ItemStatus,
   ProviderRuntimeEvent,
   TokenUsage,
   TurnErrorKind,
@@ -103,6 +104,8 @@ export type FlightRecorderEvent = EventEnvelope &
         file_sha256: string | null;
         unified_diff: string;
         diff_source: DiffSource;
+        diff_cumulative: boolean;
+        is_new_file: boolean | null;
         truncated: boolean;
       }
     | {
@@ -192,7 +195,27 @@ export type FlightRecorderEvent = EventEnvelope &
         duration_ms: number | null;
         error_snippet: string | null;
       }
+    | {
+        event_type: 'tool_event';
+        turn_id: string;
+        step_index: number;
+        item_id: string;
+        item_type: 'tool_call' | 'file_change' | 'web_search' | 'subagent';
+        tool_name: string;
+        status: ItemStatus;
+        target_path: string | null;
+        arg_bytes: number;
+        result_bytes: number;
+        is_error: boolean;
+        duration_ms: number | null;
+        error_snippet: string | null;
+      }
   );
+
+type PreEditSnapshot =
+  | { status: 'exists'; text: string }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
 
 type BufferedItem = {
   turnId: string;
@@ -204,6 +227,7 @@ type BufferedItem = {
   toolName: string | null;
   tool: string | null;
   title: string;
+  preEditRead: Promise<PreEditSnapshot> | null;
 };
 
 type OpenRequest = {
@@ -253,6 +277,60 @@ const SEARCH_CMD_RE =
   /\b(?:grep|rg|egrep|fgrep|find|sed|cat|head|tail|ls|wc|awk|git\s+(?:diff|log|show|status|grep))\b/;
 const DIFF_REVIEW_CMD_RE = /\b(?:git\s+diff|gh\s+pr\s+diff)\b/;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const FAILED_EXIT_CODE_START_RE = /^Exit code:?\s+(\d+)(?:\r?\n|$)/;
+const FAILED_EXIT_CODE_END_RE = /(?:^|\r?\n)Exit code:?\s+(\d+)$/;
+const DIFF_CONTEXT_LINES = 3;
+const DIFF_LCS_MAX_CELLS = 200_000;
+
+const FLIGHT_RECORDER_SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    replacement: '[REDACTED]',
+  },
+  { pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, replacement: '[REDACTED]' },
+  { pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, replacement: '[REDACTED]' },
+  { pattern: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g, replacement: '[REDACTED]' },
+  { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: '[REDACTED]' },
+  {
+    pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/g,
+    replacement: '[REDACTED]',
+  },
+  { pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g, replacement: '[REDACTED]' },
+  {
+    pattern: /(\bAuthorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+/gi,
+    replacement: '$1[REDACTED]',
+  },
+  {
+    pattern:
+      /^(\s*(?:export\s+)?[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*)([^\r\n]+)$/gm,
+    replacement: '$1[REDACTED]',
+  },
+];
+
+function scrubFlightRecorderText(text: string): string {
+  let out = text;
+  for (const { pattern, replacement } of FLIGHT_RECORDER_SECRET_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+/**
+ * Applies broader secret-shape scrubbing for local flight-recorder payloads
+ * (command output, user text, inline scripts, and full Write contents) on top
+ * of host `Redactions`.
+ */
+export function scrubFlightRecorderSecrets<T>(input: T): T {
+  const walk = (value: unknown): unknown => {
+    if (typeof value === 'string') return scrubFlightRecorderText(value);
+    if (Array.isArray(value)) return value.map(walk);
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, walk(item)]));
+    }
+    return value;
+  };
+  return walk(input) as T;
+}
 
 const HEREDOC_INLINE_RE =
   /\b(python3?|node|ruby)\s+-\s*<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\r?\n([\s\S]*?)\r?\n\2(?:\s|$)/;
@@ -351,30 +429,321 @@ function formatBashEditDiff(file: BashEditFile): string {
   return lines.join('\n');
 }
 
+function extractFilePath(input: Record<string, unknown> | null, fallbackTitle: string): string {
+  return (
+    (typeof input?.file_path === 'string' && input.file_path) ||
+    (typeof input?.Path === 'string' && input.Path) ||
+    (typeof input?.TargetFile === 'string' && input.TargetFile) ||
+    (typeof input?.AbsolutePath === 'string' && input.AbsolutePath) ||
+    fallbackTitle
+  );
+}
+
+function extractTargetPath(
+  input: Record<string, unknown> | null,
+  cwd: string | null
+): string | null {
+  const raw =
+    (typeof input?.file_path === 'string' && input.file_path) ||
+    (typeof input?.path === 'string' && input.path) ||
+    (typeof input?.Path === 'string' && input.Path) ||
+    (typeof input?.TargetFile === 'string' && input.TargetFile) ||
+    (typeof input?.AbsolutePath === 'string' && input.AbsolutePath) ||
+    '';
+  if (!raw) return null;
+  const normalized = normalizePath(raw, cwd);
+  return normalized || null;
+}
+
+function extractToolUseResult(rawPayload: unknown): Record<string, unknown> | null {
+  if (!isRecord(rawPayload)) return null;
+  return isRecord(rawPayload.tool_use_result) ? rawPayload.tool_use_result : null;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function extractCommandExitCode(
+  payload: Record<string, unknown> | null,
+  rawPayload: unknown,
+  status: ItemStatus,
+  text: string
+): number | null {
+  if (isFiniteNumber(payload?.exitCode)) return payload.exitCode;
+  if (isFiniteNumber(payload?.exit_code)) return payload.exit_code;
+  if (isRecord(rawPayload)) {
+    if (isFiniteNumber(rawPayload.exitCode)) return rawPayload.exitCode;
+    if (isFiniteNumber(rawPayload.exit_code)) return rawPayload.exit_code;
+    const tur = extractToolUseResult(rawPayload);
+    if (isFiniteNumber(tur?.exitCode)) return tur.exitCode;
+    if (isFiniteNumber(tur?.exit_code)) return tur.exit_code;
+  }
+  if (status === 'failed' && text) {
+    const trimmed = text.trim();
+    const match = FAILED_EXIT_CODE_START_RE.exec(trimmed) ?? FAILED_EXIT_CODE_END_RE.exec(trimmed);
+    if (match?.[1] !== undefined) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
 function extractBashEditFiles(
   payload: Record<string, unknown> | null,
   rawPayload: unknown
 ): BashEditFile[] {
   const direct = payload?.bashEditDiff;
   if (isRecord(direct) && Array.isArray(direct.files)) return direct.files as BashEditFile[];
-  if (isRecord(rawPayload)) {
-    const tur = rawPayload.tool_use_result;
-    if (isRecord(tur) && isRecord(tur.bashEditDiff) && Array.isArray(tur.bashEditDiff.files)) {
-      return tur.bashEditDiff.files as BashEditFile[];
-    }
+  const tur = extractToolUseResult(rawPayload);
+  if (isRecord(tur?.bashEditDiff) && Array.isArray(tur.bashEditDiff.files)) {
+    return tur.bashEditDiff.files as BashEditFile[];
   }
   return [];
 }
 
-function makeInlineDiff(filePath: string, oldText: string, newText: string): string {
-  const lines = [`--- a/${filePath}`, `+++ b/${filePath}`];
-  if (oldText) {
-    for (const line of oldText.split(/\r?\n/)) lines.push(`-${line}`);
+function splitDiffLines(text: string): string[] {
+  if (!text) return [];
+  const normalized = text.replace(/\r?\n$/, '');
+  if (!normalized) return [];
+  return normalized.split(/\r?\n/);
+}
+
+function formatStructuredPatch(filePath: string, hunks: unknown): string {
+  if (!Array.isArray(hunks) || hunks.length === 0) return '';
+  const bodyLines: string[] = [];
+  for (const hunk of hunks) {
+    if (!isRecord(hunk) || !Array.isArray(hunk.lines)) continue;
+    const oldStart = isFiniteNumber(hunk.oldStart) ? hunk.oldStart : 0;
+    const oldLines = isFiniteNumber(hunk.oldLines) ? hunk.oldLines : 0;
+    const newStart = isFiniteNumber(hunk.newStart) ? hunk.newStart : 0;
+    const newLines = isFiniteNumber(hunk.newLines) ? hunk.newLines : 0;
+    bodyLines.push(`@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`);
+    for (const line of hunk.lines) bodyLines.push(String(line));
   }
-  if (newText) {
-    for (const line of newText.split(/\r?\n/)) lines.push(`+${line}`);
+  if (bodyLines.length === 0) return '';
+  return [`--- a/${filePath}`, `+++ b/${filePath}`, ...bodyLines].join('\n');
+}
+
+function locateUniqueLine(fileText: string, needle: string): number | null {
+  if (!needle) return null;
+  const normFile = fileText.replaceAll('\r\n', '\n');
+  const normNeedle = needle.replaceAll('\r\n', '\n');
+  const first = normFile.indexOf(normNeedle);
+  if (first === -1) return null;
+  if (normFile.indexOf(normNeedle, first + 1) !== -1) return null;
+  let line = 1;
+  for (let i = 0; i < first; i += 1) {
+    if (normFile.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function makeInlineDiff(
+  filePath: string,
+  oldText: string,
+  newText: string,
+  startLine: number | null
+): string {
+  const lines = [`--- a/${filePath}`, `+++ b/${filePath}`];
+  const oldLines = splitDiffLines(oldText);
+  const newLines = splitDiffLines(newText);
+  if (startLine !== null) {
+    const oldStart = oldLines.length === 0 ? Math.max(0, startLine - 1) : startLine;
+    const newStart = newLines.length === 0 ? Math.max(0, startLine - 1) : startLine;
+    lines.push(`@@ -${oldStart},${oldLines.length} +${newStart},${newLines.length} @@`);
+  }
+  for (const line of oldLines) lines.push(`-${line}`);
+  for (const line of newLines) lines.push(`+${line}`);
+  return lines.join('\n');
+}
+
+function makeCreateDiff(filePath: string, content: string): string {
+  const lines = ['--- /dev/null', `+++ b/${filePath}`];
+  const contentLines = splitDiffLines(content);
+  if (contentLines.length > 0) {
+    lines.push(`@@ -0,0 +1,${contentLines.length} @@`);
+    for (const line of contentLines) lines.push(`+${line}`);
   }
   return lines.join('\n');
+}
+
+type DiffOp = { kind: 'equal' | 'del' | 'add'; line: string; oldLine: number; newLine: number };
+
+function computeUnifiedDiff(filePath: string, beforeText: string, afterText: string): string {
+  const beforeLines = splitDiffLines(beforeText);
+  const afterLines = splitDiffLines(afterText);
+
+  let prefix = 0;
+  const maxPrefix = Math.min(beforeLines.length, afterLines.length);
+  while (prefix < maxPrefix && beforeLines[prefix] === afterLines[prefix]) {
+    prefix += 1;
+  }
+
+  let beforeEnd = beforeLines.length;
+  let afterEnd = afterLines.length;
+  while (
+    beforeEnd > prefix &&
+    afterEnd > prefix &&
+    beforeLines[beforeEnd - 1] === afterLines[afterEnd - 1]
+  ) {
+    beforeEnd -= 1;
+    afterEnd -= 1;
+  }
+
+  if (beforeEnd === prefix && afterEnd === prefix) return '';
+
+  const midBefore = beforeLines.slice(prefix, beforeEnd);
+  const midAfter = afterLines.slice(prefix, afterEnd);
+  const ops: DiffOp[] = [];
+
+  for (let i = 0; i < prefix; i += 1) {
+    ops.push({ kind: 'equal', line: beforeLines[i] ?? '', oldLine: i + 1, newLine: i + 1 });
+  }
+
+  if (midBefore.length * midAfter.length <= DIFF_LCS_MAX_CELLS) {
+    const m = midBefore.length;
+    const n = midAfter.length;
+    const dp = new Int32Array((m + 1) * (n + 1));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const rowOffset = i * (n + 1);
+      const nextRowOffset = (i + 1) * (n + 1);
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (midBefore[i] === midAfter[j]) {
+          dp[rowOffset + j] = (dp[nextRowOffset + j + 1] ?? 0) + 1;
+        } else {
+          const down = dp[nextRowOffset + j] ?? 0;
+          const right = dp[rowOffset + j + 1] ?? 0;
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midBefore[i] === midAfter[j]) {
+        ops.push({
+          kind: 'equal',
+          line: midBefore[i] ?? '',
+          oldLine: prefix + i + 1,
+          newLine: prefix + j + 1,
+        });
+        i += 1;
+        j += 1;
+      } else if ((dp[(i + 1) * (n + 1) + j] ?? 0) >= (dp[i * (n + 1) + j + 1] ?? 0)) {
+        ops.push({
+          kind: 'del',
+          line: midBefore[i] ?? '',
+          oldLine: prefix + i + 1,
+          newLine: prefix + j + 1,
+        });
+        i += 1;
+      } else {
+        ops.push({
+          kind: 'add',
+          line: midAfter[j] ?? '',
+          oldLine: prefix + i + 1,
+          newLine: prefix + j + 1,
+        });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      ops.push({
+        kind: 'del',
+        line: midBefore[i] ?? '',
+        oldLine: prefix + i + 1,
+        newLine: prefix + j + 1,
+      });
+      i += 1;
+    }
+    while (j < n) {
+      ops.push({
+        kind: 'add',
+        line: midAfter[j] ?? '',
+        oldLine: prefix + i + 1,
+        newLine: prefix + j + 1,
+      });
+      j += 1;
+    }
+  } else {
+    for (let i = 0; i < midBefore.length; i += 1) {
+      ops.push({
+        kind: 'del',
+        line: midBefore[i] ?? '',
+        oldLine: prefix + i + 1,
+        newLine: prefix + 1,
+      });
+    }
+    for (let j = 0; j < midAfter.length; j += 1) {
+      ops.push({
+        kind: 'add',
+        line: midAfter[j] ?? '',
+        oldLine: beforeEnd + 1,
+        newLine: prefix + j + 1,
+      });
+    }
+  }
+
+  for (let k = 0; k < beforeLines.length - beforeEnd; k += 1) {
+    ops.push({
+      kind: 'equal',
+      line: beforeLines[beforeEnd + k] ?? '',
+      oldLine: beforeEnd + k + 1,
+      newLine: afterEnd + k + 1,
+    });
+  }
+
+  const changeIndexes: number[] = [];
+  for (let idx = 0; idx < ops.length; idx += 1) {
+    if (ops[idx]?.kind !== 'equal') changeIndexes.push(idx);
+  }
+  if (changeIndexes.length === 0) return '';
+
+  const ranges: Array<[number, number]> = [];
+  let rangeStart = Math.max(0, (changeIndexes[0] ?? 0) - DIFF_CONTEXT_LINES);
+  let rangeEnd = Math.min(ops.length - 1, (changeIndexes[0] ?? 0) + DIFF_CONTEXT_LINES);
+  for (let idx = 1; idx < changeIndexes.length; idx += 1) {
+    const change = changeIndexes[idx] ?? 0;
+    const nextStart = Math.max(0, change - DIFF_CONTEXT_LINES);
+    const nextEnd = Math.min(ops.length - 1, change + DIFF_CONTEXT_LINES);
+    if (nextStart <= rangeEnd + 1) {
+      rangeEnd = nextEnd;
+    } else {
+      ranges.push([rangeStart, rangeEnd]);
+      rangeStart = nextStart;
+      rangeEnd = nextEnd;
+    }
+  }
+  ranges.push([rangeStart, rangeEnd]);
+
+  const out = [`--- a/${filePath}`, `+++ b/${filePath}`];
+  for (const [start, end] of ranges) {
+    const slice = ops.slice(start, end + 1);
+    let oldCount = 0;
+    let newCount = 0;
+    const body: string[] = [];
+    for (const op of slice) {
+      if (op.kind === 'equal') {
+        oldCount += 1;
+        newCount += 1;
+        body.push(` ${op.line}`);
+      } else if (op.kind === 'del') {
+        oldCount += 1;
+        body.push(`-${op.line}`);
+      } else {
+        newCount += 1;
+        body.push(`+${op.line}`);
+      }
+    }
+    const firstOp = slice[0]!;
+    const oldStart = oldCount === 0 ? Math.max(0, firstOp.oldLine - 1) : firstOp.oldLine;
+    const newStart = newCount === 0 ? Math.max(0, firstOp.newLine - 1) : firstOp.newLine;
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    out.push(...body);
+  }
+  return out.join('\n');
 }
 
 function extractDiffHunks(diff: string): DiffHunk[] {
@@ -511,8 +880,9 @@ function parseCodeModeOutput(text: string): {
 
 /**
  * Parses fenced ```` ```switch-review-findings ```` JSON arrays emitted by the
- * pure-Markdown `code-review` skill. Malformed blocks are disclosed through
- * `onMalformed` rather than silently dropped or throwing into the host stream.
+ * pure-Markdown `code-review` skill (`.claude/skills/code-review/SKILL.md`).
+ * Malformed blocks are disclosed through `onMalformed` rather than silently
+ * dropped or throwing into the host stream.
  */
 export function parseSwitchReviewFindings(
   text: string,
@@ -599,8 +969,14 @@ export function resolveFlightRecorderOptions(
  *
  * Sibling of `ReasoningBuffer` and `ToolDetailBuffer`: consumes the normalized
  * `ProviderRuntimeEvent` stream before `ChatProjector` strips raw payloads.
- * Every record is scrubbed through `Redactions` (exact host tokens plus GitHub
- * token shapes) before touching disk, and write failures never crash the host.
+ *
+ * Unlike `ToolDetailBuffer` and `ReasoningBuffer` — whose raw tool payloads
+ * are never journaled because `session-v1` journals are synced to Switch and
+ * surfaced in Slack — `FlightRecorder` is an explicit opt-in, local-only
+ * (`0o600`) exception written strictly to the host's own session directory.
+ * Every record runs through `Redactions` plus `scrubFlightRecorderSecrets`
+ * before touching disk, and write failures never crash the host. Any future
+ * cross-machine collection must run a gitleaks-class secret scanner first.
  */
 export class FlightRecorder {
   private readonly path: string;
@@ -619,6 +995,7 @@ export class FlightRecorder {
   private findingCounter = 0;
   private degraded = false;
   private errorReported = false;
+  private dirReady = false;
   private lastEditAtMs: number | null = null;
   private queue: Promise<void> = Promise.resolve();
 
@@ -694,6 +1071,13 @@ export class FlightRecorder {
         if (event.item.title) item.title = event.item.title;
         if (event.item.text !== undefined && event.item.text.length > 0)
           item.text = event.item.text;
+        if (event.item.type === 'file_change' && item.preEditRead === null && this.cwd) {
+          const input = unwrapInput(item.payload);
+          const filePath = normalizePath(extractFilePath(input, item.title), this.cwd);
+          if (filePath && !filePath.startsWith('-')) {
+            item.preEditRead = this.readPreEditFile(filePath);
+          }
+        }
         return;
       }
       case 'item.delta':
@@ -753,11 +1137,7 @@ export class FlightRecorder {
     ts?: string;
   }): void {
     if (this.degraded || this.epoch === null) return;
-    if (!isHumanOrigin(input.origin)) {
-      this.editsSinceLastUserMessage.length = 0;
-      this.lastEditAtMs = null;
-      return;
-    }
+    if (!isHumanOrigin(input.origin)) return;
     const preceding = [...this.editsSinceLastUserMessage];
     const lastEditMs = this.lastEditAtMs;
     this.editsSinceLastUserMessage.length = 0;
@@ -822,6 +1202,7 @@ export class FlightRecorder {
       toolName: null,
       tool: null,
       title: '',
+      preEditRead: null,
     };
     this.inFlight.set(key, item);
     while (this.inFlight.size > ITEM_CACHE_LIMIT) {
@@ -893,33 +1274,71 @@ export class FlightRecorder {
     const ts = event.createdAt;
 
     if (event.item.type === 'file_change') {
-      const rawPath =
-        (typeof input?.file_path === 'string' && input.file_path) ||
-        (typeof input?.Path === 'string' && input.Path) ||
-        (typeof input?.TargetFile === 'string' && input.TargetFile) ||
-        (typeof input?.AbsolutePath === 'string' && input.AbsolutePath) ||
-        item.title;
+      const rawPath = extractFilePath(input, item.title);
       const filePath = normalizePath(rawPath, this.cwd);
-      let rawDiff = '';
-      let diffSource: DiffSource = 'path_only';
-      if (typeof input?.old_string === 'string' && typeof input?.new_string === 'string') {
-        rawDiff = makeInlineDiff(filePath, input.old_string, input.new_string);
-        diffSource = 'edit_tool';
-      } else if (typeof input?.content === 'string') {
-        rawDiff = makeInlineDiff(filePath, '', input.content);
-        diffSource = 'write_tool';
-      } else if (item.text.includes('@@') || item.text.startsWith('--- ')) {
-        rawDiff = item.text;
-        diffSource = 'edit_tool';
+      if (event.item.status !== 'completed') {
+        const argBytes = input ? Buffer.byteLength(JSON.stringify(input), 'utf8') : 0;
+        const resultBytes = Buffer.byteLength(item.text, 'utf8');
+        const isError = event.item.status === 'failed';
+        this.enqueue({
+          ...this.envelope(ts),
+          event_type: 'tool_event',
+          turn_id: event.turnId,
+          step_index: item.stepIndex,
+          item_id: event.item.id,
+          item_type: 'file_change',
+          tool_name: item.tool ?? item.toolName ?? 'file_change',
+          status: event.item.status,
+          target_path: filePath || null,
+          arg_bytes: argBytes,
+          result_bytes: resultBytes,
+          is_error: isError,
+          duration_ms: durationMs,
+          error_snippet: isError ? item.text.slice(0, 240) : null,
+        });
+        return;
       }
+
+      const tur = extractToolUseResult(event.raw?.payload);
+      const turType = typeof tur?.type === 'string' ? tur.type : null;
+      const structuredPatch = formatStructuredPatch(filePath, tur?.structuredPatch);
+      const oldString = typeof input?.old_string === 'string' ? input.old_string : null;
+      const newString = typeof input?.new_string === 'string' ? input.new_string : null;
+      const writeContent = typeof input?.content === 'string' ? input.content : null;
+      const isEdit = oldString !== null && newString !== null;
+      const isWrite = writeContent !== null;
+      const postEditRead =
+        isEdit && !structuredPatch && this.cwd && filePath && !filePath.startsWith('-')
+          ? this.readUtf8FileIfSmall(filePath)
+          : null;
+
       this.enqueueEditSnapshot({
         ts,
         turnId: event.turnId,
         stepIndex: item.stepIndex,
         itemId: event.item.id,
         filePath,
-        rawDiff,
-        diffSource,
+        rawDiff:
+          structuredPatch ||
+          (!isEdit && !isWrite && (item.text.includes('@@') || item.text.startsWith('--- '))
+            ? item.text
+            : ''),
+        diffSource: isWrite ? 'write_tool' : isEdit ? 'edit_tool' : 'path_only',
+        diffCumulative: false,
+        isNewFile: null,
+        structuredPatch,
+        turType,
+        editStrings: isEdit ? { oldString, newString } : null,
+        writeContent,
+        itemTextDiff:
+          !structuredPatch &&
+          !isEdit &&
+          !isWrite &&
+          (item.text.includes('@@') || item.text.startsWith('--- '))
+            ? item.text
+            : null,
+        preEditRead: item.preEditRead,
+        postEditRead,
       });
       return;
     }
@@ -937,6 +1356,15 @@ export class FlightRecorder {
           filePath: fp,
           rawDiff: formatBashEditDiff(bf),
           diffSource: 'bash_edit_diff',
+          diffCumulative: false,
+          isNewFile: null,
+          structuredPatch: '',
+          turType: null,
+          editStrings: null,
+          writeContent: null,
+          itemTextDiff: null,
+          preEditRead: null,
+          postEditRead: null,
         });
       }
 
@@ -946,10 +1374,12 @@ export class FlightRecorder {
         item.title;
       if (DIFF_REVIEW_CMD_RE.test(command)) this.turnHasDiffCmd.add(event.turnId);
       const commandKind = classifyCommand(command, bashFiles.length > 0);
-      const exitCode: number | null =
-        typeof item.payload?.exitCode === 'number' && Number.isFinite(item.payload.exitCode)
-          ? item.payload.exitCode
-          : null;
+      const exitCode = extractCommandExitCode(
+        item.payload,
+        event.raw?.payload,
+        event.item.status,
+        item.text
+      );
       const isError = event.item.status === 'failed' || (exitCode !== null && exitCode !== 0);
       const clippedOut = clipHeadTail(
         item.text,
@@ -997,10 +1427,10 @@ export class FlightRecorder {
     if (event.item.type === 'mcp_tool_call' || event.item.type === 'tool_call') {
       const { mcpServer, name } = splitMcpTool(item.tool, item.toolName);
       const isCodeMode = name.includes('code_mode_exec') || name.includes('guard_check');
+      const argBytes = input ? Buffer.byteLength(JSON.stringify(input), 'utf8') : 0;
+      const resultBytes = Buffer.byteLength(item.text, 'utf8');
+      const isError = event.item.status === 'failed';
       if (event.item.type === 'mcp_tool_call' || mcpServer !== null) {
-        const argBytes = input ? Buffer.byteLength(JSON.stringify(input), 'utf8') : 0;
-        const resultBytes = Buffer.byteLength(item.text, 'utf8');
-        const isError = event.item.status === 'failed';
         this.enqueue({
           ...this.envelope(ts),
           event_type: 'mcp_tool_event',
@@ -1009,6 +1439,23 @@ export class FlightRecorder {
           item_id: event.item.id,
           mcp_server: mcpServer,
           tool_name: name,
+          arg_bytes: argBytes,
+          result_bytes: resultBytes,
+          is_error: isError,
+          duration_ms: durationMs,
+          error_snippet: isError ? item.text.slice(0, 240) : null,
+        });
+      } else {
+        this.enqueue({
+          ...this.envelope(ts),
+          event_type: 'tool_event',
+          turn_id: event.turnId,
+          step_index: item.stepIndex,
+          item_id: event.item.id,
+          item_type: 'tool_call',
+          tool_name: name,
+          status: event.item.status,
+          target_path: extractTargetPath(input, this.cwd),
           arg_bytes: argBytes,
           result_bytes: resultBytes,
           is_error: isError,
@@ -1044,6 +1491,29 @@ export class FlightRecorder {
       return;
     }
 
+    if (event.item.type === 'web_search' || event.item.type === 'subagent') {
+      const argBytes = input ? Buffer.byteLength(JSON.stringify(input), 'utf8') : 0;
+      const resultBytes = Buffer.byteLength(item.text, 'utf8');
+      const isError = event.item.status === 'failed';
+      this.enqueue({
+        ...this.envelope(ts),
+        event_type: 'tool_event',
+        turn_id: event.turnId,
+        step_index: item.stepIndex,
+        item_id: event.item.id,
+        item_type: event.item.type,
+        tool_name: item.tool ?? item.toolName ?? event.item.type,
+        status: event.item.status,
+        target_path: extractTargetPath(input, this.cwd),
+        arg_bytes: argBytes,
+        result_bytes: resultBytes,
+        is_error: isError,
+        duration_ms: durationMs,
+        error_snippet: isError ? item.text.slice(0, 240) : null,
+      });
+      return;
+    }
+
     if (event.item.type === 'assistant_message') {
       const findings = parseSwitchReviewFindings(item.text, (reason) =>
         this.warnOnce(`malformed_review:${reason}`, reason)
@@ -1051,6 +1521,11 @@ export class FlightRecorder {
       if (findings.length === 0) return;
       const envelope = this.envelope(ts);
       const findingEpoch = envelope.epoch;
+      const pendingFindings: Array<{
+        findingId: string;
+        filePath: string;
+        draft: ReviewFindingDraft;
+      }> = [];
       for (const f of findings) {
         const filePath = normalizePath(f.file_path, this.cwd);
         if (!filePath) continue;
@@ -1065,18 +1540,23 @@ export class FlightRecorder {
           invariant: f.invariant,
           suggestedFix: f.suggested_fix,
         });
-        this.enqueueTask(async () => {
-          const headSha =
-            this.gitDiffFallback && this.cwd ? await this.gitCommand(['rev-parse', 'HEAD']) : null;
+        pendingFindings.push({ findingId, filePath, draft: f });
+      }
+      if (pendingFindings.length === 0) return;
+      this.enqueueTask(async () => {
+        const headSha =
+          this.gitDiffFallback && this.cwd ? await this.gitCommand(['rev-parse', 'HEAD']) : null;
+        for (const entry of pendingFindings) {
+          const f = entry.draft;
           await this.writeLine({
             ...envelope,
             event_type: 'review_finding',
             turn_id: event.turnId,
             step_index: item.stepIndex,
-            finding_id: findingId,
+            finding_id: entry.findingId,
             source: 'review_skill',
             git_head_sha: headSha,
-            file_path: filePath,
+            file_path: entry.filePath,
             line_start: f.line_start,
             line_end: f.line_end,
             enclosing_symbol: null,
@@ -1085,10 +1565,12 @@ export class FlightRecorder {
             category: f.category,
             invariant: f.invariant,
             suggested_fix: f.suggested_fix,
-            hunk_hash: sha256Short(`${filePath}:${f.line_start}-${f.line_end}:${f.invariant}`),
+            hunk_hash: sha256Short(
+              `${entry.filePath}:${f.line_start}-${f.line_end}:${f.invariant}`
+            ),
           });
-        });
-      }
+        }
+      });
     }
   }
 
@@ -1100,6 +1582,15 @@ export class FlightRecorder {
     filePath: string;
     rawDiff: string;
     diffSource: DiffSource;
+    diffCumulative: boolean;
+    isNewFile: boolean | null;
+    structuredPatch: string;
+    turType: string | null;
+    editStrings: { oldString: string; newString: string } | null;
+    writeContent: string | null;
+    itemTextDiff: string | null;
+    preEditRead: Promise<PreEditSnapshot> | null;
+    postEditRead: Promise<string | null> | null;
   }): void {
     const envelope = this.envelope(input.ts);
     const capturedEpoch = envelope.epoch;
@@ -1114,20 +1605,105 @@ export class FlightRecorder {
     this.enqueueTask(async () => {
       let diffText = input.rawDiff;
       let diffSource = input.diffSource;
-      if (this.gitDiffFallback && this.cwd && input.filePath && !input.filePath.startsWith('-')) {
-        if (!diffText) {
-          const gitOut = await this.gitCommand(['diff', '--', input.filePath]);
-          if (gitOut) {
-            diffText = gitOut;
-            diffSource = 'git_fallback';
-          }
-        } else if (extractDiffHunks(diffText).length === 0) {
+      let diffCumulative = input.diffCumulative;
+      let isNewFile = input.isNewFile;
+      const canUseGit =
+        this.gitDiffFallback &&
+        Boolean(this.cwd) &&
+        Boolean(input.filePath) &&
+        !input.filePath.startsWith('-');
+
+      if (input.structuredPatch) {
+        diffText = input.structuredPatch;
+        diffSource = input.writeContent !== null ? 'write_tool' : 'edit_tool';
+        diffCumulative = false;
+        isNewFile = input.turType === 'create' ? true : false;
+      } else if (input.editStrings) {
+        const postEditText = input.postEditRead ? await input.postEditRead : null;
+        const startLine =
+          postEditText !== null
+            ? locateUniqueLine(postEditText, input.editStrings.newString)
+            : null;
+        diffText = makeInlineDiff(
+          input.filePath,
+          input.editStrings.oldString,
+          input.editStrings.newString,
+          startLine
+        );
+        diffSource = 'edit_tool';
+        diffCumulative = false;
+        isNewFile = false;
+        if (extractDiffHunks(diffText).length === 0 && canUseGit) {
           const gitOut = await this.gitCommand(['diff', '--', input.filePath]);
           if (gitOut && extractDiffHunks(gitOut).length > 0) {
             diffText = gitOut;
+            diffSource = 'git_fallback';
+            diffCumulative = true;
           }
         }
+      } else if (input.writeContent !== null) {
+        if (input.turType === 'create') {
+          diffText = makeCreateDiff(input.filePath, input.writeContent);
+          diffSource = 'write_tool';
+          diffCumulative = false;
+          isNewFile = true;
+        } else {
+          const preEdit = input.preEditRead ? await input.preEditRead : null;
+          if (preEdit?.status === 'missing') {
+            diffText = makeCreateDiff(input.filePath, input.writeContent);
+            diffSource = 'write_tool';
+            diffCumulative = false;
+            isNewFile = true;
+          } else if (preEdit?.status === 'exists' && preEdit.text !== input.writeContent) {
+            diffText = computeUnifiedDiff(input.filePath, preEdit.text, input.writeContent);
+            diffSource = 'write_tool';
+            diffCumulative = false;
+            isNewFile = false;
+          } else if (canUseGit) {
+            const headFile = await this.readGitHeadFile(input.filePath);
+            if (headFile?.found) {
+              isNewFile = false;
+              diffText = computeUnifiedDiff(input.filePath, headFile.text, input.writeContent);
+              if (diffText) {
+                diffSource = 'git_fallback';
+                diffCumulative = true;
+              } else {
+                diffSource = 'write_tool';
+                diffCumulative = false;
+              }
+            } else if (headFile && !headFile.found) {
+              diffText = makeCreateDiff(input.filePath, input.writeContent);
+              diffSource = 'write_tool';
+              diffCumulative = false;
+              isNewFile = preEdit?.status === 'exists' ? false : true;
+            } else {
+              diffText = makeCreateDiff(input.filePath, input.writeContent);
+              diffSource = 'write_tool';
+              diffCumulative = false;
+              isNewFile = null;
+            }
+          } else {
+            diffText = makeCreateDiff(input.filePath, input.writeContent);
+            diffSource = 'write_tool';
+            diffCumulative = false;
+            isNewFile = null;
+          }
+        }
+      } else if (input.itemTextDiff !== null) {
+        diffText = input.itemTextDiff;
+        diffSource = 'edit_tool';
+        diffCumulative = false;
+        isNewFile = null;
+      } else if (!diffText && canUseGit) {
+        const gitOut = await this.gitCommand(['diff', '--', input.filePath]);
+        if (gitOut) {
+          diffText = gitOut;
+          diffSource = 'git_fallback';
+          diffCumulative = true;
+          isNewFile = false;
+        }
       }
+
       const clipped = clipDiff(diffText);
       const fileSha = await this.readFileSha256(input.filePath);
       await this.writeLine({
@@ -1141,9 +1717,12 @@ export class FlightRecorder {
         file_sha256: fileSha,
         unified_diff: clipped.diff,
         diff_source: diffSource,
+        diff_cumulative: diffCumulative,
+        is_new_file: isNewFile,
         truncated: clipped.truncated,
       });
 
+      if (diffCumulative) return;
       const hunks = extractDiffHunks(diffText);
       const matched: Array<{ finding: OpenFinding; badHunk: string | null; goodHunk: string }> = [];
       for (const [id, finding] of this.openFindings) {
@@ -1191,6 +1770,93 @@ export class FlightRecorder {
           good_hunk: entry.goodHunk,
         });
       }
+    });
+  }
+
+  private async readPreEditFile(filePath: string): Promise<PreEditSnapshot> {
+    if (!this.cwd || !filePath || filePath.startsWith('-')) return { status: 'unavailable' };
+    try {
+      const target = resolve(this.cwd, filePath);
+      const info = await stat(target);
+      if (!info.isFile() || info.size > FILE_HASH_MAX_BYTES) return { status: 'unavailable' };
+      const content = await readFile(target, 'utf8');
+      return { status: 'exists', text: content };
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
+      return { status: 'unavailable' };
+    }
+  }
+
+  private async readUtf8FileIfSmall(filePath: string): Promise<string | null> {
+    if (!this.cwd || !filePath || filePath.startsWith('-')) return null;
+    try {
+      const target = resolve(this.cwd, filePath);
+      const info = await stat(target);
+      if (!info.isFile() || info.size > FILE_HASH_MAX_BYTES) return null;
+      return await readFile(target, 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  private readGitHeadFile(
+    filePath: string
+  ): Promise<{ found: true; text: string } | { found: false } | null> {
+    if (!this.cwd || !filePath || filePath.startsWith('-')) return Promise.resolve(null);
+    const cwd = this.cwd;
+    const warnKey = 'git:show';
+    return new Promise((done) => {
+      let settled = false;
+      let stdoutBytes = 0;
+      const chunks: Buffer[] = [];
+      const finish = (value: { found: true; text: string } | { found: false } | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        done(value);
+      };
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn('git', ['show', `HEAD:${filePath}`], {
+          cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (error: unknown) {
+        this.warnOnce(warnKey, `git show failed to spawn: ${String(error)}`);
+        finish(null);
+        return;
+      }
+      const timer = setTimeout(() => {
+        child.kill();
+        this.warnOnce(warnKey, `git show timed out after ${GIT_TIMEOUT_MS}ms`);
+        finish(null);
+      }, GIT_TIMEOUT_MS);
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > GIT_MAX_BUFFER) {
+          child.kill();
+          this.warnOnce(warnKey, `git show output exceeded ${GIT_MAX_BUFFER} bytes`);
+          finish(null);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      child.once('error', (error: unknown) => {
+        this.warnOnce(warnKey, `git show failed: ${String(error)}`);
+        finish(null);
+      });
+      child.once('close', (code) => {
+        if (code === 128) {
+          finish({ found: false });
+          return;
+        }
+        if (code !== 0) {
+          this.warnOnce(warnKey, `git show exited with code ${String(code)}`);
+          finish(null);
+          return;
+        }
+        finish({ found: true, text: Buffer.concat(chunks).toString('utf8') });
+      });
     });
   }
 
@@ -1276,16 +1942,31 @@ export class FlightRecorder {
   }
 
   private async writeLine(event: FlightRecorderEvent): Promise<void> {
-    await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+    if (!this.dirReady) {
+      await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+      this.dirReady = true;
+    }
     try {
       const info = await stat(this.path);
       if (info.size >= this.maxBytes) {
-        await rename(this.path, `${this.path}.1`);
+        const archivePath = `${this.path}.1`;
+        if (!this.warned.has('rotation_overwrite')) {
+          try {
+            await stat(archivePath);
+            this.warnOnce(
+              'rotation_overwrite',
+              'log rotation overwrote existing .1 archive; oldest flight-recorder events were dropped'
+            );
+          } catch (error: unknown) {
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+          }
+        }
+        await rename(this.path, archivePath);
       }
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     }
-    const scrubbed = this.redactions.value(event);
+    const scrubbed = scrubFlightRecorderSecrets(this.redactions.value(event));
     const file = await open(this.path, 'a', 0o600);
     try {
       await file.writeFile(`${JSON.stringify(scrubbed)}\n`);
