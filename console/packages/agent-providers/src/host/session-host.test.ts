@@ -2784,8 +2784,11 @@ it('writes a redacted flight-recorder.jsonl when flightRecorder is enabled and f
     .map((line) => JSON.parse(line) as FlightRecorderEvent);
   const types = events.map((event) => event.event_type);
   expect(types).toContain('session_meta');
+  expect(types).toContain('context_fingerprint');
   expect(types).toContain('edit_snapshot');
   expect(types).toContain('turn_summary');
+  const meta = events.find((event) => event.event_type === 'session_meta');
+  expect(meta?.runtime_mode).toBe(config.input.runtimeMode);
   expect(
     events.some((event) => event.event_type === 'human_intervention' && event.kind === 'steer')
   ).toBe(true);

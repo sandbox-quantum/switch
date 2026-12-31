@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, open, readFile, rename, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, open, readdir, readFile, realpath, rename, stat } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Origin } from '@switch-console/shared/session-v1';
+import type { RuntimeMode } from '../adapter';
 import type {
   Compaction,
   ItemStatus,
@@ -13,7 +14,7 @@ import type {
 } from '../events';
 import { Redactions } from './redaction';
 
-export const FLIGHT_RECORDER_SCHEMA_VERSION = 'flight-recorder-v0';
+export const FLIGHT_RECORDER_SCHEMA_VERSION = 'flight-recorder-v1';
 export const FLIGHT_RECORDER_ENV = 'SWITCH_FLIGHT_RECORDER';
 export const FLIGHT_RECORDER_FILE = 'flight-recorder.jsonl';
 export const FLIGHT_RECORDER_MAX_BYTES = 50 * 1024 * 1024;
@@ -29,6 +30,84 @@ const FILE_HASH_MAX_BYTES = 5 * 1024 * 1024;
 const RECENT_EDIT_LIMIT = 20;
 const ITEM_CACHE_LIMIT = 500;
 const EVICTED_CACHE_LIMIT = 1000;
+const MAX_CONTEXT_WALK_DEPTH = 12;
+const MAX_CONTEXT_SKILLS = 100;
+
+const INSTRUCTION_FILENAMES: readonly string[] = [
+  'CLAUDE.md',
+  'AGENTS.md',
+  'GEMINI.md',
+  '.cursorrules',
+  '.github/copilot-instructions.md',
+];
+
+const LINT_CONFIG_FILENAMES: readonly string[] = [
+  'pyproject.toml',
+  'ruff.toml',
+  '.ruff.toml',
+  'mypy.ini',
+  '.mypy.ini',
+  'pyrightconfig.json',
+  '.oxlintrc.json',
+  '.oxfmtrc.json',
+  'tsconfig.json',
+  'eslint.config.js',
+  'eslint.config.mjs',
+  'eslint.config.ts',
+  '.eslintrc.json',
+  '.eslintrc.js',
+  '.pre-commit-config.yaml',
+  'clippy.toml',
+  '.clippy.toml',
+  'rustfmt.toml',
+  '.golangci.yml',
+];
+
+const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
+  '.ts': 'typescript',
+  '.mts': 'typescript',
+  '.cts': 'typescript',
+  '.tsx': 'tsx',
+  '.js': 'javascript',
+  '.mjs': 'javascript',
+  '.cjs': 'javascript',
+  '.jsx': 'jsx',
+  '.py': 'python',
+  '.pyi': 'python',
+  '.rs': 'rust',
+  '.go': 'go',
+  '.java': 'java',
+  '.kt': 'kotlin',
+  '.kts': 'kotlin',
+  '.c': 'c',
+  '.h': 'c',
+  '.cc': 'cpp',
+  '.cpp': 'cpp',
+  '.cxx': 'cpp',
+  '.hpp': 'cpp',
+  '.rb': 'ruby',
+  '.sh': 'shell',
+  '.bash': 'shell',
+  '.zsh': 'shell',
+  '.sql': 'sql',
+  '.json': 'json',
+  '.jsonc': 'json',
+  '.yaml': 'yaml',
+  '.yml': 'yaml',
+  '.toml': 'toml',
+  '.md': 'markdown',
+  '.mdx': 'markdown',
+  '.html': 'html',
+  '.htm': 'html',
+  '.css': 'css',
+  '.scss': 'css',
+  '.less': 'css',
+  '.qnt': 'quint',
+  '.tf': 'terraform',
+  '.tfvars': 'terraform',
+  '.nix': 'nix',
+  '.swift': 'swift',
+};
 
 export type DiffSource =
   | 'edit_tool'
@@ -41,6 +120,11 @@ export type HumanInterventionKind = 'steer' | 'follow_up_after_edit' | 'approval
 
 export type CommandKind = 'edit_script' | 'test' | 'lint' | 'build' | 'search' | 'shell';
 
+export type ContextFileFingerprint = {
+  path: string;
+  sha256: string;
+};
+
 export type FlightRecorderConfig = {
   enabled?: boolean;
   path?: string;
@@ -48,6 +132,9 @@ export type FlightRecorderConfig = {
   cwd?: string;
   provider?: string;
   model?: string | null;
+  runtimeMode?: RuntimeMode | null;
+  skillsDir?: string | null;
+  pluginDirs?: readonly string[];
   gitDiffFallback?: boolean;
   onError?: (error: unknown) => void;
   onWarning?: (message: string) => void;
@@ -59,6 +146,9 @@ export type FlightRecorderOptions = {
   provider: string;
   model?: string | null;
   cwd?: string | null;
+  runtimeMode?: RuntimeMode | null;
+  skillsDir?: string | null;
+  pluginDirs?: readonly string[];
   maxBytes?: number;
   redactions?: Redactions | null;
   gitDiffFallback?: boolean;
@@ -89,10 +179,18 @@ export type FlightRecorderEvent = EventEnvelope &
         event_type: 'session_meta';
         provider: string;
         model: string | null;
+        runtime_mode: RuntimeMode | null;
         repo_id: string | null;
         branch: string | null;
         base_sha: string | null;
         cwd_hash: string | null;
+      }
+    | {
+        event_type: 'context_fingerprint';
+        instructions: ContextFileFingerprint[];
+        skills: ContextFileFingerprint[];
+        lint_configs: ContextFileFingerprint[];
+        truncated: boolean;
       }
     | {
         event_type: 'edit_snapshot';
@@ -100,6 +198,7 @@ export type FlightRecorderEvent = EventEnvelope &
         step_index: number;
         item_id: string;
         file_path: string;
+        language: string | null;
         diff_sha256: string | null;
         file_sha256: string | null;
         unified_diff: string;
@@ -204,6 +303,7 @@ export type FlightRecorderEvent = EventEnvelope &
         tool_name: string;
         status: ItemStatus;
         target_path: string | null;
+        language: string | null;
         arg_bytes: number;
         result_bytes: number;
         is_error: boolean;
@@ -941,6 +1041,113 @@ export function parseSwitchReviewFindings(
   return results;
 }
 
+const SCP_REMOTE_RE = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(.+)$/;
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+
+/**
+ * Normalizes a git remote URL into a canonical `host/path` key so HTTPS and
+ * SSH remotes for the same repository produce the same cross-machine `repo_id`.
+ * Local filesystem paths return `null`.
+ */
+export function normalizeGitRemoteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('file://') ||
+    WINDOWS_DRIVE_RE.test(trimmed)
+  ) {
+    return null;
+  }
+
+  let host = '';
+  let pathPart = '';
+  if (trimmed.includes('://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    const protocol = parsed.protocol.toLowerCase();
+    if (
+      protocol !== 'https:' &&
+      protocol !== 'http:' &&
+      protocol !== 'ssh:' &&
+      protocol !== 'git:'
+    ) {
+      return null;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname) return null;
+    const port = parsed.port;
+    const defaultPort =
+      (protocol === 'https:' && port === '443') ||
+      (protocol === 'http:' && port === '80') ||
+      (protocol === 'ssh:' && port === '22') ||
+      (protocol === 'git:' && port === '9418');
+    host = port && !defaultPort ? `${hostname}:${port}` : hostname;
+    pathPart = parsed.pathname;
+  } else {
+    const scp = SCP_REMOTE_RE.exec(trimmed);
+    if (!scp?.[1] || !scp[2]) return null;
+    host = scp[1].toLowerCase();
+    pathPart = scp[2];
+  }
+
+  const normalizedPath = pathPart
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+  if (!normalizedPath) return null;
+  return `${host}/${normalizedPath}`;
+}
+
+/** Detects a coarse programming/config language label from a file path. */
+export function detectFileLanguage(filePath: string | null): string | null {
+  if (!filePath) return null;
+  const base = basename(filePath.replaceAll('\\', '/'));
+  if (!base) return null;
+  if (base === 'Dockerfile' || base.startsWith('Dockerfile.')) return 'dockerfile';
+  if (base === 'Makefile' || base === 'GNUmakefile') return 'makefile';
+  if (base === 'Justfile' || base === 'justfile') return 'just';
+  const ext = extname(base).toLowerCase();
+  return EXTENSION_LANGUAGES[ext] ?? null;
+}
+
+const VERSION_DIR_RE = /^(?:v?\d+(?:\.\d+)+(?:[-+].+)?|[0-9a-f]{7,40})$/i;
+
+function compareByPath(a: ContextFileFingerprint, b: ContextFileFingerprint): number {
+  if (a.path < b.path) return -1;
+  if (a.path > b.path) return 1;
+  return 0;
+}
+
+async function resolvePluginLabel(pluginDir: string): Promise<string> {
+  for (const manifestPath of [
+    join(pluginDir, '.claude-plugin', 'plugin.json'),
+    join(pluginDir, 'plugin.json'),
+  ]) {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(manifestPath, 'utf8'));
+      if (isRecord(parsed) && typeof parsed.name === 'string' && parsed.name.trim()) {
+        return parsed.name.trim();
+      }
+    } catch {
+      // Missing or unreadable manifest falls through to folder heuristic.
+    }
+  }
+  const base = basename(pluginDir);
+  const parent = basename(dirname(pluginDir));
+  if (VERSION_DIR_RE.test(base) && parent && parent !== '.' && parent !== '/') {
+    return `${parent}@${base}`;
+  }
+  return base;
+}
+
 /** Resolves opt-in `FlightRecorder` options from explicit config or env var. */
 export function resolveFlightRecorderOptions(
   root: string,
@@ -957,6 +1164,9 @@ export function resolveFlightRecorderOptions(
     provider: config?.provider ?? '',
     model: config?.model ?? null,
     cwd: config?.cwd ?? null,
+    runtimeMode: config?.runtimeMode ?? null,
+    skillsDir: config?.skillsDir ?? null,
+    pluginDirs: config?.pluginDirs ? [...config.pluginDirs] : [],
     maxBytes: config?.maxBytes ?? FLIGHT_RECORDER_MAX_BYTES,
     gitDiffFallback: config?.gitDiffFallback ?? true,
     onError: config?.onError,
@@ -984,6 +1194,9 @@ export class FlightRecorder {
   private readonly provider: string;
   private readonly model: string | null;
   private readonly cwd: string | null;
+  private readonly runtimeMode: RuntimeMode | null;
+  private readonly skillsDir: string | null;
+  private readonly pluginDirs: readonly string[];
   private readonly maxBytes: number;
   private readonly redactions: Redactions;
   private readonly gitDiffFallback: boolean;
@@ -1015,6 +1228,9 @@ export class FlightRecorder {
     this.provider = options.provider;
     this.model = options.model ?? null;
     this.cwd = options.cwd ?? null;
+    this.runtimeMode = options.runtimeMode ?? null;
+    this.skillsDir = options.skillsDir ?? null;
+    this.pluginDirs = options.pluginDirs ? [...options.pluginDirs] : [];
     this.maxBytes = options.maxBytes ?? FLIGHT_RECORDER_MAX_BYTES;
     this.redactions = options.redactions ?? new Redactions();
     this.gitDiffFallback = options.gitDiffFallback ?? true;
@@ -1245,21 +1461,37 @@ export class FlightRecorder {
     this.enqueueTask(async () => {
       let branch: string | null = null;
       let baseSha: string | null = null;
-      if (this.gitDiffFallback && this.cwd) {
-        [branch, baseSha] = await Promise.all([
-          this.gitCommand(['rev-parse', '--abbrev-ref', 'HEAD']),
-          this.gitCommand(['rev-parse', 'HEAD']),
+      let remoteOrigin: string | null = null;
+      let repoRoot: string | null = null;
+      if (this.cwd) {
+        [remoteOrigin, repoRoot] = await Promise.all([
+          this.readGitRemoteOrigin(),
+          this.readGitRepoRoot(),
         ]);
+        if (this.gitDiffFallback) {
+          [branch, baseSha] = await Promise.all([
+            this.gitCommand(['rev-parse', '--abbrev-ref', 'HEAD']),
+            this.gitCommand(['rev-parse', 'HEAD']),
+          ]);
+        }
       }
+      const normalizedRemote = remoteOrigin ? normalizeGitRemoteUrl(remoteOrigin) : null;
       await this.writeLine({
         ...envelope,
         event_type: 'session_meta',
         provider: this.provider,
         model: this.model,
-        repo_id: null,
+        runtime_mode: this.runtimeMode,
+        repo_id: normalizedRemote ? sha256Short(normalizedRemote) : null,
         branch,
         base_sha: baseSha,
         cwd_hash: this.cwd ? sha256Short(this.cwd) : null,
+      });
+      const fingerprint = await this.collectContextFingerprint(repoRoot);
+      await this.writeLine({
+        ...envelope,
+        event_type: 'context_fingerprint',
+        ...fingerprint,
       });
     });
   }
@@ -1290,6 +1522,7 @@ export class FlightRecorder {
           tool_name: item.tool ?? item.toolName ?? 'file_change',
           status: event.item.status,
           target_path: filePath || null,
+          language: detectFileLanguage(filePath || null),
           arg_bytes: argBytes,
           result_bytes: resultBytes,
           is_error: isError,
@@ -1446,6 +1679,7 @@ export class FlightRecorder {
           error_snippet: isError ? item.text.slice(0, 240) : null,
         });
       } else {
+        const targetPath = extractTargetPath(input, this.cwd);
         this.enqueue({
           ...this.envelope(ts),
           event_type: 'tool_event',
@@ -1455,7 +1689,8 @@ export class FlightRecorder {
           item_type: 'tool_call',
           tool_name: name,
           status: event.item.status,
-          target_path: extractTargetPath(input, this.cwd),
+          target_path: targetPath,
+          language: detectFileLanguage(targetPath),
           arg_bytes: argBytes,
           result_bytes: resultBytes,
           is_error: isError,
@@ -1495,6 +1730,7 @@ export class FlightRecorder {
       const argBytes = input ? Buffer.byteLength(JSON.stringify(input), 'utf8') : 0;
       const resultBytes = Buffer.byteLength(item.text, 'utf8');
       const isError = event.item.status === 'failed';
+      const targetPath = extractTargetPath(input, this.cwd);
       this.enqueue({
         ...this.envelope(ts),
         event_type: 'tool_event',
@@ -1504,7 +1740,8 @@ export class FlightRecorder {
         item_type: event.item.type,
         tool_name: item.tool ?? item.toolName ?? event.item.type,
         status: event.item.status,
-        target_path: extractTargetPath(input, this.cwd),
+        target_path: targetPath,
+        language: detectFileLanguage(targetPath),
         arg_bytes: argBytes,
         result_bytes: resultBytes,
         is_error: isError,
@@ -1713,6 +1950,7 @@ export class FlightRecorder {
         step_index: input.stepIndex,
         item_id: input.itemId,
         file_path: input.filePath,
+        language: detectFileLanguage(input.filePath),
         diff_sha256: clipped.diff ? sha256Hex(clipped.diff) : null,
         file_sha256: fileSha,
         unified_diff: clipped.diff,
@@ -1860,6 +2098,178 @@ export class FlightRecorder {
     });
   }
 
+  private readGitRemoteOrigin(): Promise<string | null> {
+    return this.gitCommand(['remote', 'get-url', 'origin'], [2, 128]);
+  }
+
+  private readGitRepoRoot(): Promise<string | null> {
+    return this.gitCommand(['rev-parse', '--show-toplevel'], [128]);
+  }
+
+  private async collectContextFingerprint(repoRoot: string | null): Promise<{
+    instructions: ContextFileFingerprint[];
+    skills: ContextFileFingerprint[];
+    lint_configs: ContextFileFingerprint[];
+    truncated: boolean;
+  }> {
+    const instructions: ContextFileFingerprint[] = [];
+    const skills: ContextFileFingerprint[] = [];
+    const lintConfigs: ContextFileFingerprint[] = [];
+    const seen = new Set<string>();
+    let truncated = false;
+
+    const canonicalDir = async (dir: string): Promise<string> => {
+      try {
+        return await realpath(dir);
+      } catch {
+        return resolve(dir);
+      }
+    };
+    const canonicalCwd = this.cwd ? await canonicalDir(this.cwd) : null;
+    const baseRoot = repoRoot ? await canonicalDir(repoRoot) : canonicalCwd;
+    const formatLocalPath = (absPath: string, externalPrefix: string | null): string => {
+      if (baseRoot) {
+        const rel = relative(baseRoot, absPath);
+        if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+          return rel.replaceAll('\\', '/');
+        }
+      }
+      return externalPrefix ?? basename(absPath);
+    };
+
+    const recordFile = async (
+      target: ContextFileFingerprint[],
+      absPath: string,
+      labelPath: string
+    ): Promise<boolean> => {
+      const canonicalPath = await canonicalDir(absPath);
+      if (seen.has(canonicalPath)) return false;
+      const result = await this.hashExistingFile(canonicalPath);
+      if (result.status === 'missing') return false;
+      if (result.status === 'error') {
+        truncated = true;
+        this.warnOnce(
+          `context_hash_failed:${labelPath}`,
+          `failed to hash context file ${labelPath}: ${result.reason}`
+        );
+        return false;
+      }
+      seen.add(canonicalPath);
+      target.push({ path: labelPath, sha256: result.sha256 });
+      return true;
+    };
+
+    const scanSkillDir = async (dir: string, labelFor: (abs: string) => string): Promise<void> => {
+      const tryRecordSkill = async (skillPath: string): Promise<void> => {
+        if (skills.length >= MAX_CONTEXT_SKILLS) {
+          const check = await this.hashExistingFile(await canonicalDir(skillPath));
+          if (check.status !== 'missing') {
+            truncated = true;
+            this.warnOnce(
+              'context_skills_cap',
+              `context_fingerprint skills list exceeded ${MAX_CONTEXT_SKILLS}; remaining skills omitted`
+            );
+          }
+          return;
+        }
+        await recordFile(skills, skillPath, labelFor(skillPath));
+      };
+      await tryRecordSkill(join(dir, 'SKILL.md'));
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        await tryRecordSkill(join(dir, entry.name, 'SKILL.md'));
+      }
+    };
+
+    if (canonicalCwd) {
+      const walkedDirs: string[] = [];
+      let current = canonicalCwd;
+      let depth = 0;
+      for (; depth < MAX_CONTEXT_WALK_DEPTH; depth += 1) {
+        walkedDirs.push(current);
+        if (baseRoot && current === baseRoot) break;
+        const parent = dirname(current);
+        if (parent === current) break;
+        if (!baseRoot) break;
+        const relToRoot = relative(baseRoot, parent);
+        if (relToRoot.startsWith('..')) break;
+        current = parent;
+      }
+      if (baseRoot && depth === MAX_CONTEXT_WALK_DEPTH && walkedDirs.at(-1) !== baseRoot) {
+        truncated = true;
+        this.warnOnce(
+          'context_walk_depth',
+          `context_fingerprint stopped walking toward repo root after ${MAX_CONTEXT_WALK_DEPTH} directories`
+        );
+      }
+
+      for (const dir of walkedDirs) {
+        for (const name of INSTRUCTION_FILENAMES) {
+          const abs = join(dir, name);
+          await recordFile(instructions, abs, formatLocalPath(abs, null));
+        }
+        for (const name of LINT_CONFIG_FILENAMES) {
+          const abs = join(dir, name);
+          await recordFile(lintConfigs, abs, formatLocalPath(abs, null));
+        }
+        const claudeSkillsDir = join(dir, '.claude', 'skills');
+        await scanSkillDir(claudeSkillsDir, (abs) => formatLocalPath(abs, null));
+      }
+    }
+
+    if (this.skillsDir) {
+      const rootDir = resolve(this.skillsDir);
+      await scanSkillDir(rootDir, (abs) => {
+        const rel = relative(rootDir, abs).replaceAll('\\', '/');
+        return formatLocalPath(abs, `skills:${rel}`);
+      });
+    }
+
+    for (const pluginDirRaw of this.pluginDirs) {
+      const pluginDir = resolve(pluginDirRaw);
+      const pluginName = await resolvePluginLabel(pluginDir);
+      const labelFor = (abs: string): string => {
+        const rel = relative(pluginDir, abs).replaceAll('\\', '/');
+        return formatLocalPath(abs, `plugin:${pluginName}/${rel}`);
+      };
+      await scanSkillDir(pluginDir, labelFor);
+      await scanSkillDir(join(pluginDir, 'skills'), labelFor);
+    }
+
+    instructions.sort(compareByPath);
+    skills.sort(compareByPath);
+    lintConfigs.sort(compareByPath);
+    return { instructions, skills, lint_configs: lintConfigs, truncated };
+  }
+
+  private async hashExistingFile(
+    absPath: string
+  ): Promise<
+    { status: 'ok'; sha256: string } | { status: 'missing' } | { status: 'error'; reason: string }
+  > {
+    try {
+      const info = await stat(absPath);
+      if (!info.isFile()) return { status: 'missing' };
+      if (info.size > FILE_HASH_MAX_BYTES) {
+        return {
+          status: 'error',
+          reason: `file exceeds ${FILE_HASH_MAX_BYTES} bytes (${info.size})`,
+        };
+      }
+      const content = await readFile(absPath);
+      return { status: 'ok', sha256: sha256Hex(content) };
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
+      return { status: 'error', reason: String(error) };
+    }
+  }
+
   private async readFileSha256(filePath: string): Promise<string | null> {
     if (!this.cwd || !filePath || filePath.startsWith('-')) return null;
     try {
@@ -1873,7 +2283,10 @@ export class FlightRecorder {
     }
   }
 
-  private gitCommand(args: string[]): Promise<string | null> {
+  private gitCommand(
+    args: string[],
+    silentExitCodes: readonly number[] = []
+  ): Promise<string | null> {
     if (!this.cwd) return Promise.resolve(null);
     const cwd = this.cwd;
     const warnKey = `git:${args[0] ?? 'cmd'}`;
@@ -1915,6 +2328,10 @@ export class FlightRecorder {
         finish(null);
       });
       child.once('close', (code) => {
+        if (code !== null && silentExitCodes.includes(code)) {
+          finish(null);
+          return;
+        }
         if (code !== 0) {
           this.warnOnce(warnKey, `git ${args[0]} exited with code ${String(code)}`);
           finish(null);
