@@ -108,11 +108,11 @@ from switch_core.delivery.addressing import (
 )
 from switch_core.delivery.conversation import UntaggedReach
 from switch_core.events import CommandEvent
-from switch_core.management.room_settings import (
+from switch_core.platform_access import administers_on_record
+from switch_core.room_agent_settings import (
     RoomAgentSettings,
     merged_direct_settings,
 )
-from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import chat_invite_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner

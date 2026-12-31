@@ -123,13 +123,13 @@ from switch_core.gateway.schemas import (
     RoomUsersRequest,
 )
 from switch_core.gateway.templates import readable_template
-from switch_core.management.room_settings import RoomAgentSettings
 from switch_core.private_channel_rooms import notice_poster
 from switch_core.providers.registry import (
     offered_provider_ids,
     with_new_agent_auto_mode,
 )
 from switch_core.quotas import QuotaExceeded
+from switch_core.room_agent_settings import RoomAgentSettings
 from switch_core.room_invites import (
     InviteRefused,
     invitable_agent_ids,
