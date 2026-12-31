@@ -190,6 +190,12 @@ export type HostSessionStart = {
    */
   importHistory?: boolean;
   /**
+   * Whether the tool calls this session publishes carry their redacted,
+   * bounded input and output. On unless `false`: Switch decides, per room and
+   * per agent, whether a room is shown any of it, and drops it otherwise.
+   */
+  toolDetail?: boolean;
+  /**
    * Compact the provider's context as soon as a turn ends with at least this
    * many tokens in it, before the next turn starts. Null or absent leaves
    * compaction to the provider.
@@ -379,7 +385,13 @@ export class HostedSession {
       if (record.type === 'room-reply') this.roomReplies.add(record.commandId);
       if (record.type === 'restart-reply') this.restartReplies.set(record.commandId, record.state);
     }
-    this.projector = new ChatProjector(config.session, config.redactions ?? null);
+    this.projector = new ChatProjector(
+      config.session,
+      config.redactions ?? null,
+      config.toolDetail === false
+        ? null
+        : (turnId, itemId) => this.toolDetails.get(this.config.session.epoch, turnId, itemId)
+    );
     this.projector.restore(this.replica.snapshot().items);
     this.unsubscribe = adapter.subscribe((event) => {
       if (event.sessionId !== config.session.sessionId) return;

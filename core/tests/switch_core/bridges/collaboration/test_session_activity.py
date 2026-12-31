@@ -22,6 +22,8 @@ from switch_core.bridges.collaboration.session.renderers import (
     turn_state,
 )
 from switch_core.bridges.collaboration.session.renderers.slack import (
+    _MAX_PLAN_TASK_DETAILS,
+    _MAX_PLAN_TASKS,
     StreamedActivity,
     render_activity,
     render_activity_plan,
@@ -838,6 +840,60 @@ async def test_a_long_turn_heading_is_the_step_it_is_on_and_nothing_else() -> No
     assert len(plan["tasks"]) == 50
     assert plan["tasks"][0]["title"] == "6 earlier steps not shown"
     assert plan["tasks"][-1]["title"] == "Find callers"
+
+
+def _calls(count: int, text: str) -> list[Item]:
+    return [
+        _item(itemId=f"call-{index}", title=f"Ran {index}", text=text)
+        for index in range(count)
+    ]
+
+
+async def test_a_calls_input_and_output_open_in_its_card_whole_when_they_fit() -> None:
+    text = "Input: $ ls *_test.py\nOutput:\n" + "line\n" * 200
+    [card] = render_activity_plan(_calls(1, text), _turn("completed")).blocks[0][
+        "tasks"
+    ]
+
+    assert _detail(card) == text.strip()
+    assert len(text) < _MAX_PLAN_TASK_DETAILS
+
+
+async def test_a_calls_detail_past_its_budget_says_it_was_cut() -> None:
+    text = "Output:\n" + "x" * 5_000
+    [card] = render_activity_plan(_calls(1, text), _turn("completed")).blocks[0][
+        "tasks"
+    ]
+
+    detail = _detail(card)
+    assert len(detail) == _MAX_PLAN_TASK_DETAILS
+    assert detail.endswith("[…truncated]")
+
+
+async def test_a_call_without_detail_has_no_expansion() -> None:
+    [card] = render_activity_plan(_calls(1, ""), _turn("completed")).blocks[0]["tasks"]
+
+    assert "details" not in card
+
+
+async def test_the_worst_streamed_message_of_tool_details_is_one_slack_would_accept() -> (
+    None
+):
+    drawn = render_activity_stream(
+        _calls(2 * _MAX_PLAN_TASKS, "漢" * _MAX_PLAN_TASK_DETAILS),
+        _turn("completed"),
+        elapsed_seconds=90,
+    )
+
+    assert _streamed_bytes(drawn) < ACCEPTED_BYTES
+    details = [
+        _detail(task)
+        for block in drawn.blocks
+        for task in block["tasks"]
+        if "details" in task
+    ]
+    assert len(details) == _MAX_PLAN_TASKS - 1
+    assert all(detail.endswith("[…truncated]") for detail in details)
 
 
 async def test_activity_shows_how_messages_were_delivered() -> None:
