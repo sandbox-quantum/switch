@@ -1,4 +1,5 @@
 import type {
+  AgentModelOption,
   ChannelRetirement,
   LinkedRoom,
   RetireOutcome,
@@ -61,6 +62,7 @@ type RoomJson = {
   agent_room_settings?: Record<string, RoomAgentSettings>;
   agent_settings_editable?: string[];
   agent_settings_fields?: Record<string, RoomSettingField[]>;
+  agent_settings_models?: Record<string, AgentModelOption[]>;
   bridge_id?: string | null;
   bridge_type?: string | null;
   bridge_display_name: string | null;
@@ -198,6 +200,7 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     agentRoomSettings: json.agent_room_settings,
     agentSettingsEditable: json.agent_settings_editable,
     agentSettingsFields: json.agent_settings_fields,
+    agentSettingsModels: json.agent_settings_models,
     bridgeId: json.bridge_id ?? null,
     bridgeType: json.bridge_type ?? null,
     bridgeDisplayName: json.bridge_display_name,

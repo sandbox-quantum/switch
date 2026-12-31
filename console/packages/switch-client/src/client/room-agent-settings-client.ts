@@ -29,6 +29,7 @@ export class RoomAgentSettingsClient {
         await this.deps.call(`${roomPath(roomId)}/agents/${encodeURIComponent(agentId)}/settings`, {
           method: 'PUT',
           body: {
+            ...(settings.provider !== undefined ? { provider: settings.provider } : {}),
             model: settings.model ?? null,
             advanced_config: settings.advanced_config ?? {},
             instructions: settings.instructions ?? null,

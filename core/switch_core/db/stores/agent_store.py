@@ -330,6 +330,21 @@ class AgentStore:
         result = await session.execute(select(Model).where(Model.agent_id == agent_id))
         return list(result.scalars().all())
 
+    async def models_by_agent(
+        self, session: AsyncSession, agent_ids: Collection[str]
+    ) -> dict[str, list[Model]]:
+        """All advertised models for each agent in `agent_ids`, in one query.
+        An agent with none has no key."""
+        if not agent_ids:
+            return {}
+        result = await session.execute(
+            select(Model).where(any_of(Model.agent_id, agent_ids))
+        )
+        grouped: dict[str, list[Model]] = {}
+        for model in result.scalars().all():
+            grouped.setdefault(model.agent_id, []).append(model)
+        return grouped
+
     async def model_counts(
         self, session: AsyncSession, agent_ids: Collection[str]
     ) -> dict[str, int]:

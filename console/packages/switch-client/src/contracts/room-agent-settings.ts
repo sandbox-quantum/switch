@@ -7,11 +7,21 @@ import { z } from 'zod';
  * them, for managed agents.
  */
 export const agentRoomSettingsSchema = z.object({
+  provider: z.string().nullish(),
   model: z.string().nullish(),
   advanced_config: z.record(z.string(), z.unknown()).nullish(),
   instructions: z.string().nullish(),
 });
 export type AgentRoomSettings = z.infer<typeof agentRoomSettingsSchema>;
+
+/** One selectable model an agent advertises, with optional provider and label. */
+export const agentModelOptionSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  provider: z.string().nullish(),
+  display_name: z.string().nullish(),
+});
+export type AgentModelOption = z.infer<typeof agentModelOptionSchema>;
 
 /** One of a provider's advanced settings a room may set, as the form offers it. */
 export const agentSettingFieldSchema = z.object({
@@ -33,5 +43,7 @@ export const roomAgentSettingsSchema = z.object({
   agent_settings_editable: z.array(z.string()).default([]),
   /** For each of those, the advanced settings a room may set. */
   agent_settings_fields: z.record(z.string(), z.array(agentSettingFieldSchema)).default({}),
+  /** For each direct agent in the room that advertises selectable models, its catalog. */
+  agent_settings_models: z.record(z.string(), z.array(agentModelOptionSchema)).default({}),
 });
 export type RoomAgentSettings = z.infer<typeof roomAgentSettingsSchema>;

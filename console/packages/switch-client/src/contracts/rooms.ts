@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { RoomAutoRouteJson, RoomRoutingJson } from '../client/room-settings-client';
-import type { RoomAgentSettings, RoomSettingField } from './room-settings';
+import type { AgentModelOption, RoomAgentSettings, RoomSettingField } from './room-settings';
 
 const visibilitySchema = z.enum(['public', 'private']);
 
@@ -106,9 +106,17 @@ export type RoomPerson = z.infer<typeof roomPersonSchema>;
 export const channelRetirementSchema = z.enum(['archived', 'deleted', 'left', 'kept']);
 
 const roomAgentSettingsSchema: z.ZodType<RoomAgentSettings> = z.object({
+  provider: z.string().nullish(),
   model: z.string().nullish(),
   advanced_config: z.record(z.string(), z.unknown()).optional(),
   instructions: z.string().nullish(),
+});
+
+const agentModelOptionSchema: z.ZodType<AgentModelOption> = z.object({
+  name: z.string(),
+  description: z.string(),
+  provider: z.string().nullish(),
+  display_name: z.string().nullish(),
 });
 
 const roomSettingFieldSchema: z.ZodType<RoomSettingField> = z.object({
@@ -152,6 +160,7 @@ export const roomDetailSchema = roomSummarySchema.extend({
   agent_room_settings: z.record(z.string(), roomAgentSettingsSchema).optional(),
   agent_settings_editable: z.array(z.string()).optional(),
   agent_settings_fields: z.record(z.string(), z.array(roomSettingFieldSchema)).optional(),
+  agent_settings_models: z.record(z.string(), z.array(agentModelOptionSchema)).optional(),
   roles: z.array(roomRoleDetailSchema),
   /** Agent ids that receive room_join and room_leave events here. */
   join_event_listeners: z.array(z.string()),
