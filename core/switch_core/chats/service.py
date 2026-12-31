@@ -1193,13 +1193,27 @@ class ChatService:
         return set(result.scalars().all())
 
     async def page(
-        self, session: AsyncSession, room_id: str, before_seq: int | None, limit: int
+        self,
+        session: AsyncSession,
+        room_id: str,
+        before_seq: int | None,
+        limit: int,
+        *,
+        roots_only: bool = False,
     ) -> tuple[list[Message], int, bool]:
         """Messages before `before_seq` (newest first, returned oldest first),
-        the room's head position, and whether older messages remain."""
-        return await self._paged(
-            session, room_id, Message.room_id == room_id, before_seq, limit
+        the room's head position, and whether older messages remain.
+
+        When `roots_only` is true, only top-level messages (not thread replies)
+        are paged; each returned root still carries its thread reply count and
+        latest reply sequence.
+        """
+        where: ColumnElement[bool] = (
+            and_(Message.room_id == room_id, Message.thread_root_event_id.is_(None))
+            if roots_only
+            else Message.room_id == room_id
         )
+        return await self._paged(session, room_id, where, before_seq, limit)
 
     async def _paged(
         self,
