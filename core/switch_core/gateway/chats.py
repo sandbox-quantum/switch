@@ -57,6 +57,7 @@ from switch_core.chats.views import (
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import (
+    Agent,
     AgentSessionActivityItem,
     Message,
     Room,
@@ -69,6 +70,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agent_sessions import ApprovalRequestView
 from switch_core.gateway.auth import (
     get_current_user,
+    guest_context,
     session_id_of,
     session_identity,
     session_still_enters,
@@ -864,10 +866,27 @@ async def remove_member(
 
 @router.post("/{room_id}/agents", response_model=ChatEnvelope)
 async def add_agent(
-    room_id: str, req: AddAgentRequest, user: CurrentUser, service: Service
+    room_id: str,
+    req: AddAgentRequest,
+    request: Request,
+    user: CurrentUser,
+    service: Service,
 ) -> ChatEnvelope:
     """Manager only, and only an agent the manager may use in this room."""
     tenant_id = require_tenant_id()
+    if user.sandbox_id is not None:
+        guest = guest_context(request)
+        if guest is None:
+            raise HTTPException(
+                status_code=403, detail="Guest session cannot add agents."
+            )
+        async with tenant_session(service.session_factory, tenant_id) as session:
+            target = await session.get(Agent, req.agent_id)
+        if target is None or target.name not in guest[2].allowed_agents:
+            raise HTTPException(
+                status_code=403,
+                detail="This agent is not available in guest mode.",
+            )
     room = await service.add_agent(tenant_id, user, room_id, req.agent_id)
     async with tenant_session(service.session_factory, tenant_id) as session:
         return ChatEnvelope(

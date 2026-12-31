@@ -62,6 +62,7 @@ from switch_core.gateway.auth import (
     ensure_room_action,
     get_current_user,
     get_tenant_is_admin,
+    guest_context,
     require_group_filing_or_403,
     require_tenant_admin,
 )
@@ -1366,6 +1367,11 @@ async def get_room(
 ) -> RoomDetail:
     principal = caller_principal(user, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "read")
+    if user.sandbox_id is not None and room.sandbox_id != user.sandbox_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Guest sessions cannot access rooms outside their sandbox.",
+        )
     return await _build_room_detail(
         session,
         room,
@@ -1768,6 +1774,7 @@ async def put_room_agent_settings(
     room_id: str,
     agent_id: str,
     req: RoomAgentSettingsRequest,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
@@ -1784,6 +1791,22 @@ async def put_room_agent_settings(
     principal = caller_principal(user, is_admin)
     agent = await session.get(Agent, agent_id)
     readable = await authorize_room(session, room_store, room_id, principal, "read")
+    if user.sandbox_id is not None:
+        if readable.sandbox_id != user.sandbox_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Guest sessions cannot change settings outside their sandbox.",
+            )
+        guest = guest_context(request)
+        if (
+            guest is None
+            or agent is None
+            or agent.name not in guest[2].allowed_agents
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="This agent is not available in guest mode.",
+            )
     await ensure_room_action(
         session,
         room_store,

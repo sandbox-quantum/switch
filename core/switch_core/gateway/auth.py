@@ -38,6 +38,8 @@ from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Organization,
     OrganizationMember,
+    Plugin,
+    PublicSandbox,
     Room,
     Tenant,
     User,
@@ -65,6 +67,14 @@ from switch_core.gateway.dependencies import (
     get_user_store,
 )
 from switch_core.gateway.identity_sessions import identity_sessions_of
+from switch_core.gateway.public_apps import (
+    GUEST_PLUGIN_CLAIM,
+    GUEST_SANDBOX_CLAIM,
+    PUBLIC_GUEST_SCOPE,
+    PublicAppConfig,
+    extract_guest_bearer,
+    parse_public_config,
+)
 from switch_core.gateway.schemas import (
     OrganizationSummary,
     SessionStateResponse,
@@ -542,17 +552,87 @@ async def _authenticate(
 
 
 def _session_claims(request: HTTPConnection, config: SwitchConfig) -> dict:
-    """The session cookie's claims, verified. Also records on the request
-    when the session signed in, for a route that mints it again
-    (`session_auth_time`)."""
-    token = request.cookies.get("switch_auth")
-    if token is None:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    payload = decode_jwt(token, config.keyring)
+    """The session cookie's (or `public_guest` bearer token's) claims, verified.
+    Also records on the request when the session signed in, for a route that
+    mints it again (`session_auth_time`)."""
+    bearer = extract_guest_bearer(request)
+    if bearer is not None:
+        payload = decode_jwt(bearer, config.keyring)
+        if payload.get("scope") != PUBLIC_GUEST_SCOPE:
+            raise HTTPException(status_code=401, detail="Invalid bearer token")
+    else:
+        token = request.cookies.get("switch_auth")
+        if token is None:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        payload = decode_jwt(token, config.keyring)
     request.state.session_auth_time = _auth_time(payload)
     request.state.session_id = _session_id(payload)
     request.state.identity_session = identity_session_claim(payload)
     return payload
+
+
+def guest_context(request: HTTPConnection) -> tuple[str, str, PublicAppConfig] | None:
+    """Return `(sandbox_id, plugin_slug, public_config)` when the current
+    request was authenticated as an anonymous public-app guest, else None."""
+    sandbox_id = getattr(request.state, "guest_sandbox_id", None)
+    plugin_slug = getattr(request.state, "guest_plugin_slug", None)
+    public_config = getattr(request.state, "guest_public_config", None)
+    if (
+        isinstance(sandbox_id, str)
+        and isinstance(plugin_slug, str)
+        and isinstance(public_config, PublicAppConfig)
+    ):
+        return sandbox_id, plugin_slug, public_config
+    return None
+
+
+async def _validate_guest_session(
+    connection: HTTPConnection,
+    session: AsyncSession,
+    user: User,
+    tenant_id: str,
+    payload: dict,
+) -> None:
+    """Verify that a `public_guest` token (or any `User` with `sandbox_id`)
+    belongs to an active, unrevoked, unexpired `PublicSandbox` whose plug-in
+    still has public access enabled, and stamp guest context on `request.state`."""
+    is_guest_claim = payload.get("scope") == PUBLIC_GUEST_SCOPE
+    if user.sandbox_id is None and not is_guest_claim:
+        return
+    if user.sandbox_id is None or not is_guest_claim:
+        raise HTTPException(status_code=401, detail="Invalid guest session")
+    sandbox_id = payload.get(GUEST_SANDBOX_CLAIM)
+    plugin_slug = payload.get(GUEST_PLUGIN_CLAIM)
+    if (
+        not isinstance(sandbox_id, str)
+        or not isinstance(plugin_slug, str)
+        or sandbox_id != user.sandbox_id
+    ):
+        raise HTTPException(status_code=401, detail="Invalid guest session")
+    now = datetime.datetime.now(datetime.UTC)
+    sandbox = await session.get(PublicSandbox, (tenant_id, sandbox_id))
+    if (
+        sandbox is None
+        or sandbox.revoked_at is not None
+        or sandbox.expires_at <= now
+        or sandbox.plugin_slug != plugin_slug
+    ):
+        raise HTTPException(status_code=401, detail="Guest sandbox expired")
+    from sqlalchemy import select as sa_select
+
+    plugin = await session.scalar(
+        sa_select(Plugin).where(Plugin.slug == plugin_slug)
+    )
+    if plugin is None:
+        raise HTTPException(status_code=403, detail="Public app is no longer available")
+    pub = parse_public_config(plugin.public_config)
+    if not pub.enabled:
+        raise HTTPException(
+            status_code=403, detail="Public access to this app is disabled"
+        )
+    connection.state.guest_sandbox_id = sandbox.id
+    connection.state.guest_plugin_slug = plugin_slug
+    connection.state.guest_public_config = pub
 
 
 def _auth_time(payload: dict) -> datetime.datetime:
@@ -652,10 +732,16 @@ async def _require_current_session(
     """The cookie's subject still exists and its session still stands
     (`_check_session`)."""
     async with session_factory() as system_session:
-        version = await user_store.session_version(system_session, payload["sub"])
-        if version is None:
+        user = await user_store.get(system_session, payload["sub"])
+        if user is None:
             raise HTTPException(status_code=401, detail="User not found")
-        await _check_session(connection, system_session, version, payload)
+        await _check_session(connection, system_session, user.session_version, payload)
+    if user.sandbox_id is not None or payload.get("scope") == PUBLIC_GUEST_SCOPE:
+        tenant_id = payload.get("tenant_id")
+        if not isinstance(tenant_id, str):
+            raise HTTPException(status_code=401, detail="Invalid guest session")
+        async with tenant_session(session_factory, tenant_id) as db:
+            await _validate_guest_session(connection, db, user, tenant_id, payload)
 
 
 async def sign_out_session(
@@ -2032,6 +2118,7 @@ async def _bound_user(
             raise HTTPException(status_code=401, detail="User not found")
         await _check_session(request, session, user.session_version, payload)
         refuse_sign_in(user)
+        await _validate_guest_session(request, session, user, tenant_id, payload)
         request.state.platform_access = (
             user.role == "admin"
             and not await user_store.administers_by_role(session, tenant_id, user_id)
