@@ -3770,7 +3770,8 @@ async def update_room(
 
     Args:
         room_id: The Switch room id (UUID string).
-        name: New room name, or None to leave unchanged.
+        name: New room name, or None to leave unchanged. In Mattermost the
+            channel's title changes with it (its first 64 characters).
         description: New room description, or None to leave unchanged.
         instructions: New room-specific instructions, or None to leave
             unchanged.

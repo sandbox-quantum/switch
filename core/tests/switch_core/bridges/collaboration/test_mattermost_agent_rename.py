@@ -268,3 +268,18 @@ class TestDisplayNameChange:
         _run(_go())
 
         assert [r for r in admin.requests if r[0] == "put"] == []
+
+
+def test_a_channel_is_retitled_within_mattermosts_limit() -> None:
+    adapter = object.__new__(MattermostAdapter)
+    calls: list[Any] = []
+
+    async def _mm_api(*call: Any) -> dict[str, Any]:
+        calls.append(call)
+        return {}
+
+    adapter._mm_api = _mm_api  # type: ignore[method-assign,assignment]
+    shown = asyncio.run(adapter.set_channel_title("chan-1", "t" * 80))
+
+    assert shown == "t" * 64
+    assert calls == [("put", "/channels/chan-1/patch", {"display_name": "t" * 64})]

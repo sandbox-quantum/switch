@@ -769,6 +769,7 @@ class MattermostAdapter(PlatformAdapter):
     #: Elapsed time goes out with the next real change and with the ending.
     redraws_for_elapsed_time: ClassVar[bool] = False
 
+    supports_channel_titles: ClassVar[bool] = True
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
 
@@ -3883,6 +3884,12 @@ class MattermostAdapter(PlatformAdapter):
                 f"The Mattermost username '{new_name}' is already used by an "
                 "account that is not a Switch agent. Pick another name."
             )
+
+    async def set_channel_title(self, channel_id: str, title: str) -> str:
+        shown = title[:64].strip()  # Mattermost's limit for a display name
+        change = {"display_name": shown}
+        await self._mm_api("put", f"/channels/{channel_id}/patch", change)
+        return shown
 
     async def rename_agent_identity(self, old_name: str, agent: AgentIdentity) -> None:
         """Rename the agent's bot in place: same account, new username.

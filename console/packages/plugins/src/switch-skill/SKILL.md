@@ -1113,6 +1113,7 @@ can read it and Switch stores its messages.
   `agent_names`. Returns
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
+  In Mattermost a new `name` also becomes the channel's title.
   Moving it onto an existing channel (`bridge_id` with `external_channel_id`)
   is refused for a private channel unless your owner, through the account
   they linked on that platform, is a member of the channel; being a
