@@ -78,6 +78,7 @@ import type {
 } from '@switch-console/switch-client/contracts/room-settings';
 import type {
   RoomAgentSettings,
+  AgentModelOption,
   RoomSettingField,
 } from '@switch-console/switch-client/contracts/room-settings';
 import { z } from 'zod';
@@ -4639,6 +4640,7 @@ type RoomDetailJson = RoomSummaryJson & {
   freeze?: object | null;
   agent_settings_editable?: string[];
   agent_settings_fields?: Record<string, RoomSettingField[]>;
+  agent_settings_models?: Record<string, AgentModelOption[]>;
   roles?: RoomRoleJson[];
   join_event_listeners?: string[];
   external_channel_id?: string | null;
@@ -4701,6 +4703,7 @@ function mapRoomDetail(r: RoomDetailJson): RemoteRoomDetail {
     ...(typeof r.can_attach_skills === 'boolean' ? { canAttachSkills: r.can_attach_skills } : {}),
     agentSettingsEditable: r.agent_settings_editable ?? [],
     agentSettingsFields: r.agent_settings_fields ?? {},
+    ...(r.agent_settings_models ? { agentSettingsModels: r.agent_settings_models } : {}),
     roles: (r.roles ?? []).map(mapRoomRole),
     joinEventListeners: r.join_event_listeners ?? [],
     externalChannelId: r.external_channel_id ?? null,

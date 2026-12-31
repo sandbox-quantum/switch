@@ -257,6 +257,17 @@ if TYPE_CHECKING:
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
 
+
+def _model_spec_metadata(spec: ModelSpec) -> dict[str, Any] | None:
+    """Persist optional `provider` and `display_name` on `Model.metadata_`."""
+    meta: dict[str, Any] = {}
+    if spec.provider and spec.provider.strip():
+        meta["provider"] = spec.provider.strip()
+    if spec.display_name and spec.display_name.strip():
+        meta["display_name"] = spec.display_name.strip()
+    return meta or None
+
+
 logger = logging.getLogger(__name__)
 
 _ROOM_ITEMS = RoomItemStore()
@@ -966,6 +977,7 @@ class AgentCore:
                     name=model_spec.name,
                     description=model_spec.description,
                     agent_id=agent.id,
+                    metadata_=_model_spec_metadata(model_spec),
                 ),
             )
 
@@ -1101,6 +1113,7 @@ class AgentCore:
                     name=model_spec.name,
                     description=model_spec.description,
                     agent_id=existing.id,
+                    metadata_=_model_spec_metadata(model_spec),
                 ),
             )
 

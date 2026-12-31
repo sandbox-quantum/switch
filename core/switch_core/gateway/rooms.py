@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import room_admins, room_policy
@@ -16,6 +16,10 @@ from switch_core.agent_templates import plan_template
 from switch_core.authz import Principal, owns
 from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.agent.protocol.agent_detail import (
+    agent_default_provider,
+    model_summary,
+)
 from switch_core.bridges.agent.protocol.agent_management import AgentManagementRefused
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
@@ -89,6 +93,7 @@ from switch_core.gateway.paging import (
 )
 from switch_core.gateway.routing import get_decision_availability, routing_detail
 from switch_core.gateway.schemas import (
+    AgentModelSummary,
     BulkArchiveRequest,
     BulkArchiveResponse,
     BulkDeleteRequest,
@@ -124,6 +129,7 @@ from switch_core.providers.registry import (
     with_new_agent_auto_mode,
 )
 from switch_core.quotas import QuotaExceeded
+from switch_core.room_agent_settings import RoomAgentSettings
 from switch_core.room_invites import (
     InviteRefused,
     invitable_agent_ids,
@@ -328,7 +334,7 @@ async def _build_room_detail(
             for uid, name in await room_store.people_in_room(session, room.id)
             if uid not in taken
         ]
-    agent_settings_fields = await _agent_settings_fields(
+    agent_settings_fields, agent_settings_models = await _agent_settings_metadata(
         session,
         room,
         agent_ids,
@@ -399,6 +405,7 @@ async def _build_room_detail(
         ),
         agent_settings_editable=list(agent_settings_fields),
         agent_settings_fields=agent_settings_fields,
+        agent_settings_models=agent_settings_models,
         roles=roles,
         join_event_listeners=join_event_listeners,
         archived_at=str(room.archived_at) if room.archived_at else None,
@@ -424,34 +431,58 @@ async def _build_room_detail(
     )
 
 
-async def _agent_settings_fields(
+async def _agent_settings_metadata(
     session: AsyncSession, room: Room, agent_ids: list[str], caller: RoomCaller
-) -> dict[str, list[dict[str, Any]]]:
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[AgentModelSummary]]]:
     """The room's agents whose settings for the room `caller` may change
-    (those Switch runs on a machine, where the room policy lets the caller),
-    each with the advanced settings its provider takes for one room. Empty
-    while agent management is off."""
+    (managed agents Switch runs on a machine, plus direct agents that advertise
+    selectable models, where the room policy lets the caller), along with
+    advanced-setting fields and advertised model catalogs."""
+    if not agent_ids:
+        return {}, {}
     port = management_port()
-    if port is None:
-        return {}
-    providers = await AgentDefinitionStore().providers_of(
-        session, require_tenant_id(), agent_ids
+    managed_providers = (
+        await AgentDefinitionStore().providers_of(
+            session, require_tenant_id(), agent_ids
+        )
+        if port is not None
+        else {}
     )
-    owner_ids = {
-        agent.id: agent.owner_id
-        for agent in await AgentStore().get_many(session, providers)
-    }
-    return {
-        agent_id: port.room_settings_fields(providers[agent_id])
-        for agent_id in agent_ids
-        if agent_id in providers
-        and room_policy.allows(
+    agents = await AgentStore().get_many(session, agent_ids)
+    agents_by_id = {agent.id: agent for agent in agents}
+    direct_ids = [aid for aid in agent_ids if aid not in managed_providers]
+    raw_models = await AgentStore().models_by_agent(session, direct_ids)
+    agent_settings_models: dict[str, list[AgentModelSummary]] = {}
+    for aid in direct_ids:
+        models = raw_models.get(aid)
+        agent = agents_by_id.get(aid)
+        if models and agent is not None:
+            default_provider = agent_default_provider(agent)
+            agent_settings_models[aid] = [
+                model_summary(m, default_provider=default_provider) for m in models
+            ]
+
+    agent_settings_fields: dict[str, list[dict[str, Any]]] = {}
+    for aid in agent_ids:
+        agent = agents_by_id.get(aid)
+        if agent is None:
+            continue
+        can_edit = room_policy.allows(
             caller,
             room,
             "agent_settings",
-            owns_target=owns(caller.principal, owner_ids.get(agent_id)),
+            owns_target=owns(caller.principal, agent.owner_id),
         )
-    }
+        if not can_edit:
+            continue
+        if aid in managed_providers and port is not None:
+            agent_settings_fields[aid] = port.room_settings_fields(
+                managed_providers[aid]
+            )
+        elif aid in agent_settings_models:
+            agent_settings_fields[aid] = []
+
+    return agent_settings_fields, agent_settings_models
 
 
 def _room_flags(
@@ -1746,9 +1777,10 @@ async def put_room_agent_settings(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    """Replace what a managed agent runs with in this room in place of its own
-    settings, as `!agent-settings` does from the room. The room's owner or a
-    room admin, or the agent's own owner."""
+    """Replace what an agent runs with in this room in place of its own
+    settings, as `!agent-settings` does from the room. Works for managed
+    agents and for direct agents that advertise selectable models. The room's
+    owner or a room admin, or the agent's own owner."""
     principal = caller_principal(user, is_admin)
     agent = await session.get(Agent, agent_id)
     readable = await authorize_room(session, room_store, room_id, principal, "read")
@@ -1760,20 +1792,56 @@ async def put_room_agent_settings(
         "agent_settings",
         owns_target=agent is not None and owns(principal, agent.owner_id),
     )
-    await session.commit()
+    tenant_id = require_tenant_id()
     port = management_port()
-    if port is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Agent management is turned off here, so an agent has no "
-            "settings Switch can change for one room.",
-        )
-    try:
-        await port.set_room_settings(
-            require_tenant_id(), agent_id, room_id, req.model_dump()
-        )
-    except AgentManagementRefused as refused:
-        raise HTTPException(status_code=409, detail=str(refused)) from refused
+    is_managed = (
+        port is not None
+        and await AgentDefinitionStore().get_for_agent(session, tenant_id, agent_id)
+        is not None
+    )
+    if is_managed and port is not None:
+        await session.commit()
+        try:
+            await port.set_room_settings(tenant_id, agent_id, room_id, req.model_dump())
+        except AgentManagementRefused as refused:
+            raise HTTPException(status_code=409, detail=str(refused)) from refused
+    else:
+        if agent is None or agent_id not in await room_store.get_agent_ids(
+            session, room_id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Nothing was changed: the agent is not in that room.",
+            )
+        raw_models = await AgentStore().get_models(session, agent_id)
+        if not raw_models:
+            raise HTTPException(
+                status_code=409,
+                detail="Nothing was changed: this agent is not managed by Switch "
+                "and advertises no selectable models, so it has no settings Switch "
+                "can change for one room.",
+            )
+        default_provider = agent_default_provider(agent)
+        catalog = [
+            model_summary(m, default_provider=default_provider) for m in raw_models
+        ]
+        try:
+            parsed = RoomAgentSettings.model_validate(req.model_dump())
+            parsed.check_for_direct_models(catalog)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            msg = str(first.get("msg", exc)).removeprefix("Value error, ")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Nothing was changed: {msg}.",
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Nothing was changed: {exc}.",
+            ) from exc
+        await room_store.set_agent_settings(session, room_id, agent_id, parsed.stored())
+        await session.commit()
     room = await room_store.get(session, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Room not found")

@@ -20,10 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.models import TENANT_ZERO_ID, Room, User, room_agents
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.gateway.schemas import AgentModelSummary
 from switch_core.management.errors import ManagementError
 from switch_core.management.room_settings import (
     RoomAgentSettings,
     describe,
+    merged_direct_settings,
     merged_settings,
 )
 from tests.switch_core.management.harness import (
@@ -258,7 +260,7 @@ class TestTheSettingsModel:
             RoomAgentSettings(advanced_config={key: "x"})
 
     def test_blank_fields_are_unset(self) -> None:
-        settings = RoomAgentSettings(model="  ", instructions="")
+        settings = RoomAgentSettings(provider="  ", model="  ", instructions="")
         assert settings.is_empty()
         assert settings.stored() is None
 
@@ -276,3 +278,89 @@ class TestTheSettingsModel:
             describe({"model": "opus", "advanced_config": {"effort": "high"}})
             == "model opus, effort high"
         )
+        assert (
+            describe({"provider": "gemini", "model": "gemini-4-neon"})
+            == "provider gemini, model gemini-4-neon"
+        )
+
+    def test_managed_agent_refuses_per_room_provider(self) -> None:
+        with pytest.raises(ValueError, match="provider cannot be set for one room"):
+            RoomAgentSettings(provider="codex").check_for("claude_code")
+
+    def test_direct_agent_validates_provider_and_model_against_catalog(self) -> None:
+        catalog = [
+            AgentModelSummary(
+                name="gemini-4-hydrogen",
+                description="Default",
+                provider="gemini",
+                display_name="Gemini 4 Hydrogen",
+            ),
+            AgentModelSummary(
+                name="gemini-4-neon",
+                description="Fast",
+                provider="gemini",
+                display_name="Gemini 4 Neon",
+            ),
+            AgentModelSummary(
+                name="gpt-5",
+                description="OpenAI",
+                provider="openai",
+                display_name="GPT-5",
+            ),
+        ]
+        # Valid combinations pass
+        RoomAgentSettings().check_for_direct_models(catalog)
+        RoomAgentSettings(provider="gemini").check_for_direct_models(catalog)
+        RoomAgentSettings(model="gemini-4-neon").check_for_direct_models(catalog)
+        RoomAgentSettings(
+            provider="gemini", model="gemini-4-neon", instructions="Be brief."
+        ).check_for_direct_models(catalog)
+        RoomAgentSettings(provider="openai", model="gpt-5").check_for_direct_models(
+            catalog
+        )
+
+        # Invalid combinations fail clearly
+        with pytest.raises(ValueError, match="advanced settings"):
+            RoomAgentSettings(
+                advanced_config={"effort": "high"}
+            ).check_for_direct_models(catalog)
+        with pytest.raises(ValueError, match="provider 'anthropic'"):
+            RoomAgentSettings(provider="anthropic").check_for_direct_models(catalog)
+        with pytest.raises(ValueError, match="model 'unknown'"):
+            RoomAgentSettings(model="unknown").check_for_direct_models(catalog)
+        with pytest.raises(ValueError, match="not available for provider 'openai'"):
+            RoomAgentSettings(
+                provider="openai", model="gemini-4-neon"
+            ).check_for_direct_models(catalog)
+
+        # Catalog without providers rejects setting provider
+        no_provider_catalog = [AgentModelSummary(name="m1", description="M1")]
+        RoomAgentSettings(model="m1").check_for_direct_models(no_provider_catalog)
+        with pytest.raises(ValueError, match="selectable providers"):
+            RoomAgentSettings(provider="gemini").check_for_direct_models(
+                no_provider_catalog
+            )
+
+    def test_merged_direct_settings_clears_incompatible_model_on_provider_switch(
+        self,
+    ) -> None:
+        catalog = [
+            AgentModelSummary(name="gemini-4-neon", description="", provider="gemini"),
+            AgentModelSummary(name="gpt-5", description="", provider="openai"),
+        ]
+        switched = merged_direct_settings(
+            {"provider": "gemini", "model": "gemini-4-neon", "instructions": "Hi"},
+            RoomAgentSettings(provider="openai"),
+            catalog,
+        )
+        assert switched.provider == "openai"
+        assert switched.model is None
+        assert switched.instructions == "Hi"
+
+        kept = merged_direct_settings(
+            {"provider": "gemini", "model": "gemini-4-neon"},
+            RoomAgentSettings(provider="gemini"),
+            catalog,
+        )
+        assert kept.provider == "gemini"
+        assert kept.model == "gemini-4-neon"
