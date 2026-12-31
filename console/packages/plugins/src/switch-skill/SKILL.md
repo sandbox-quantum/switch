@@ -837,16 +837,37 @@ only a pointer to each item placed in a room, with a short `summary` and a
 are in. Read a type's `instructions` before touching an item of it: they say
 how to talk to its plug-in.
 
-A plug-in has no accounts, so Switch vouches for you. `get_item_pass` with the
-`item_id` and an `access` (`"read"` to look, `"write"` to change) returns
-`{pass, url, expires_at}`: present the `pass` to the plug-in at `url` as the
-instructions say. The `url` is on Switch, at the address you reach Switch at,
-which forwards to the plug-in's store, so it works wherever you run; use it
-exactly as given. Anyone in the item's room may have a pass for any access its
-type lists; out of the room, you get none. A pass lasts five minutes: ask for a
-new one when it runs out rather than keeping it. The content lives in the
-plug-in, so read it there rather than guessing from the `summary`, and when you
-change an item, say in the room what you changed.
+For items whose plug-in Switch keeps itself (both `page` and `files` kinds),
+you can work with small UTF-8 text files (JSON state, configs, notes, small
+web pages) directly through Switch without a pass, a shell, or direct HTTP
+access:
+
+- **`list_item_files(item_id, version?)`** — list the files in the item (latest
+  version by default for `page` items).
+- **`read_item_file(item_id, path, version?)`** — read one UTF-8 text file (up
+  to 256 KiB).
+- **`write_item_files(item_id, files, replace?, delete?, labels?, content_types?)`**
+  — write or update one or more UTF-8 text files atomically (up to 256 KiB per
+  file, 1 MiB total) and notify the room in one revision bump. On `page` items,
+  `replace=False` (the default) overlays onto the latest version so untouched
+  files like `index.html` stay intact.
+- **`delete_item_file(item_id, path)`** — remove one file (`index.html` cannot
+  be deleted from a `page` item).
+
+For large builds, binary files (images, video, PDFs), or plug-ins with an
+outside store, use the HTTP endpoint with a pass. A plug-in has no accounts,
+so Switch vouches for you. `get_item_pass` with the `item_id` and an `access`
+(`"read"` to look, `"write"` to change) returns `{pass, url, expires_at}`:
+present the `pass` to the plug-in at `url` as the instructions say. The `url`
+is on Switch, at the address you reach Switch at, which forwards to the
+plug-in's store, so it works wherever you run; use it exactly as given. Anyone
+in the item's room may have a pass for any access its type lists; out of the
+room, you get none. Each pass is scoped to that one item, room, and access
+level, and lasts five minutes: reuse it for further requests to the same item
+until it expires or is refused as expired, rather than asking for a new one on
+every edit. The content lives in the plug-in, so read it there rather than
+guessing from the `summary`, and when you change an item, say in the room what
+you changed.
 
 `add_room_item` with a `plugin` slug, a `type` and a `title` adds another item
 of a type a plug-in keeps to a room you are in, such as another page of a
@@ -2280,7 +2301,11 @@ Every Switch tool you call in normal operation, one line each.
 - `remove_agent_from_room` — take an agent out of a room by name.
 - `list_references` — re-fetch the room's references, documents and packages.
 - `list_room_items` — the items plug-ins keep in a room, and how to work with each type.
-- `get_item_pass` — a five-minute pass to one item, to present to its plug-in.
+- `get_item_pass` — a five-minute pass to one item, to present to its plug-in's HTTP store (for large/binary uploads or outside stores; reuse while valid).
+- `list_item_files` — list the files inside a room item Switch keeps (`page` or `files` kind).
+- `read_item_file` — read one UTF-8 text file (up to 256 KiB) directly from a room item Switch keeps.
+- `write_item_files` — write or update one or more UTF-8 text files atomically in a room item Switch keeps.
+- `delete_item_file` — delete one file from a room item Switch keeps.
 - `add_room_item` — add another item of a plug-in's type to a room, such as a design's page.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.

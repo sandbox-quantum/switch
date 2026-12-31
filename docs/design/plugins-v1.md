@@ -112,8 +112,12 @@ summary, revision, updatedAt}`. For a store Switch keeps, `baseUrl` is where
 people's browsers reach it, `<apps address>/plugins/v1/kept/<plugin id>`. A
 refusal is `{"detail": {"code", "message"}}`.
 
-Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)` and
-`add_room_item`; `list_plugins` and `run_plugin_action(plugin, action,
+Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)`,
+`add_room_item`, and — for small UTF-8 text files in items Switch keeps
+(`page` or `files` kinds) — `list_item_files(item_id, version?)`,
+`read_item_file(item_id, path, version?)`,
+`write_item_files(item_id, files, replace?, delete?, labels?, content_types?)`,
+and `delete_item_file(item_id, path)`; `list_plugins` and `run_plugin_action(plugin, action,
 params)`; for a plug-in Switch hosts, `list_plugin_versions`,
 `get_plugin_publish_pass` and `request_plugin_version_live` ("Agents
 publishing" below); `connect_to_room` and `get_room_detail` carry `items`,

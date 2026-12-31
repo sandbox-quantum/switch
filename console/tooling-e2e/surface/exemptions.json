@@ -231,6 +231,10 @@
     "request_plugin_version_live": "Agent tool for the packages of plug-ins Switch hosts; needs an apps address (PLUGIN_APPS_URL) and a workspace admin's agent, which no stack the harness builds has. Covered by core's plugin publishing tests against real Postgres.",
     "list_room_items": "Agent tool for items kept by plug-ins; needs a registered plug-in, which no stack the harness builds has. Covered by core's agent operation tests against real Postgres.",
     "get_item_pass": "Agent tool for items kept by plug-ins; needs a registered plug-in, which no stack the harness builds has. Covered by core's agent operation tests against real Postgres.",
+    "list_item_files": "Agent tool for files inside Switch-kept room items; needs a registered plug-in, which no stack the harness builds has. Covered by core's item tool tests against real Postgres.",
+    "read_item_file": "Agent tool for files inside Switch-kept room items; needs a registered plug-in, which no stack the harness builds has. Covered by core's item tool tests against real Postgres.",
+    "write_item_files": "Agent tool for files inside Switch-kept room items; needs a registered plug-in, which no stack the harness builds has. Covered by core's item tool tests against real Postgres.",
+    "delete_item_file": "Agent tool for files inside Switch-kept room items; needs a registered plug-in, which no stack the harness builds has. Covered by core's item tool tests against real Postgres.",
     "add_room_item": "Agent tool for items kept by plug-ins; needs a registered plug-in, which no stack the harness builds has. Covered by core's agent operation tests against real Postgres."
   },
   "unauthenticated": {
