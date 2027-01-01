@@ -13,13 +13,18 @@ import type { ProviderRuntimeEvent } from '../events';
 import type { AcpCompactionProgress, AcpProviderHooks } from './hooks';
 
 let realpathMock: ((path: string) => Promise<string>) | undefined;
+let lstatMock: ((path: string) => Promise<Awaited<ReturnType<typeof fs.lstat>>>) | undefined;
 
-vi.mock('node:fs/promises', async (original) => ({
-  ...(await original<typeof fs>()),
-  realpath: async (path: string) => (realpathMock ? realpathMock(path) : path),
-  readFile: async (_path: string, encoding?: string) =>
-    encoding ? 'file text' : Buffer.from('bytes'),
-}));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof fs>();
+  return {
+    ...actual,
+    realpath: async (path: string) => (realpathMock ? realpathMock(path) : path),
+    lstat: async (path: string) => (lstatMock ? lstatMock(path) : actual.lstat(path)),
+    readFile: async (_path: string, encoding?: string) =>
+      encoding ? 'file text' : Buffer.from('bytes'),
+  };
+});
 const servers: FakeAppServer[] = [];
 /** What the fake agent answers; each test shapes it before starting a session. */
 const agent: {
@@ -76,6 +81,7 @@ beforeEach(() => {
   agent.session = {};
   agent.resumeError = undefined;
   realpathMock = undefined;
+  lstatMock = undefined;
 });
 
 async function start(
@@ -350,6 +356,182 @@ it('accepts relative attachment paths within workspace and resolves them against
       text: 'file text',
     },
   });
+});
+
+it('accepts staged attachments under attachmentRoot and refuses sibling files outside it', async () => {
+  agent.capabilities = { promptCapabilities: { image: true } };
+  const { adapter, server } = await start(dummy, {
+    attachmentRoot: '/state/sdk-sessions/abc/attachments',
+  });
+  await adapter.sendTurn({
+    sessionId: 's',
+    turnId: 't1',
+    text: 'look',
+    attachments: [
+      { path: '/state/sdk-sessions/abc/attachments/hash/image.png', mimeType: 'image/png' },
+    ],
+  });
+  const prompt = (await server.waitFor('session/prompt')).params?.prompt as Array<
+    Record<string, unknown>
+  >;
+  expect(prompt[1]).toEqual({
+    type: 'image',
+    data: Buffer.from('bytes').toString('base64'),
+    mimeType: 'image/png',
+  });
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't2',
+      text: 'look',
+      attachments: [{ path: '/state/sdk-sessions/abc/config.json', mimeType: 'application/json' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't3',
+      text: 'look',
+      attachments: [
+        {
+          path: '/state/sdk-sessions/abc/attachments/../config.json',
+          mimeType: 'application/json',
+        },
+      ],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't4',
+      text: 'look',
+      attachments: [
+        {
+          path: '/state/sdk-sessions/abc/attachments-other/image.png',
+          mimeType: 'image/png',
+        },
+      ],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+});
+
+it('accepts attachment paths spelled through a symlinked workspace or not-yet-created attachmentRoot', async () => {
+  agent.capabilities = { promptCapabilities: { image: true, embeddedContext: true } };
+  const linkedWork = resolve('/linked-work');
+  const realWork = resolve('/real-work');
+  const stateSession = resolve('/linked-state/session');
+  const realStateSession = resolve('/real-state/session');
+  const stagedRoot = join(stateSession, 'attachments');
+  const realStagedRoot = join(realStateSession, 'attachments');
+  const enoent = (target: string) =>
+    Object.assign(new Error(`ENOENT: ${target}`), { code: 'ENOENT' });
+
+  let stagedCreated = false;
+  realpathMock = async (path: string) => {
+    const resolved = resolve(path);
+    if (resolved === linkedWork) return realWork;
+    if (resolved === join(linkedWork, 'notes.txt')) return join(realWork, 'notes.txt');
+    if (resolved === stateSession) return realStateSession;
+    if (resolved === stagedRoot) {
+      if (!stagedCreated) throw enoent(resolved);
+      return realStagedRoot;
+    }
+    if (resolved === join(stagedRoot, 'hash', 'shot.png')) {
+      return join(realStagedRoot, 'hash', 'shot.png');
+    }
+    return resolved;
+  };
+  lstatMock = async (path: string) => {
+    throw enoent(path);
+  };
+
+  const { adapter, server } = await start(dummy, {
+    cwd: linkedWork,
+    attachmentRoot: stagedRoot,
+  });
+  stagedCreated = true;
+
+  await adapter.sendTurn({
+    sessionId: 's',
+    turnId: 't1',
+    text: 'read both',
+    attachments: [
+      { path: join(linkedWork, 'notes.txt'), mimeType: 'text/plain' },
+      { path: join(stagedRoot, 'hash', 'shot.png'), mimeType: 'image/png' },
+    ],
+  });
+  const prompt = (await server.waitFor('session/prompt')).params?.prompt as Array<
+    Record<string, unknown>
+  >;
+  expect(prompt[1]).toEqual({
+    type: 'resource',
+    resource: {
+      uri: pathToFileURL(join(realWork, 'notes.txt')).href,
+      mimeType: 'text/plain',
+      text: 'file text',
+    },
+  });
+  expect(prompt[2]).toEqual({
+    type: 'image',
+    data: Buffer.from('bytes').toString('base64'),
+    mimeType: 'image/png',
+  });
+});
+
+it('refuses attachments whose symlink inside attachmentRoot escapes or dangles', async () => {
+  const stagedRoot = resolve('/state/attachments');
+  const escaping = join(stagedRoot, 'escape.png');
+  const dangling = join(stagedRoot, 'dangling.png');
+  const danglingDir = join(stagedRoot, 'dangling-dir');
+  const throughDanglingDir = join(danglingDir, 'file.png');
+  const enoent = (target: string) =>
+    Object.assign(new Error(`ENOENT: ${target}`), { code: 'ENOENT' });
+
+  realpathMock = async (path: string) => {
+    const resolved = resolve(path);
+    if (resolved === escaping) return resolve('/etc/passwd');
+    if (resolved === dangling || resolved === danglingDir || resolved === throughDanglingDir)
+      throw enoent(resolved);
+    return resolved;
+  };
+  lstatMock = async (path: string) => {
+    const resolved = resolve(path);
+    if (resolved === dangling || resolved === danglingDir)
+      return {} as Awaited<ReturnType<typeof fs.lstat>>;
+    throw enoent(path);
+  };
+
+  const { adapter } = await start(dummy, { attachmentRoot: stagedRoot });
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't1',
+      text: 'look',
+      attachments: [{ path: escaping, mimeType: 'image/png' }],
+    })
+  ).rejects.toBeInstanceOf(ProviderSessionError);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't2',
+      text: 'look',
+      attachments: [{ path: dangling, mimeType: 'image/png' }],
+    })
+  ).rejects.toThrow(/symbolic link to nothing/);
+
+  await expect(
+    adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't3',
+      text: 'look',
+      attachments: [{ path: throughDanglingDir, mimeType: 'image/png' }],
+    })
+  ).rejects.toThrow(/symbolic link to nothing/);
 });
 
 it('starts a tool call again under the type a later update gives it, and only then', async () => {
