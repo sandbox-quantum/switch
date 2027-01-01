@@ -1,0 +1,47 @@
+{
+  "name": "@switch-console/local-apps",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared local-app connector broker, policy, discovery, and supervision for Blender and Unreal Engine",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Switch Console Contributors"
+  },
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "dev": "tsdown --watch --no-clean",
+    "build": "tsdown",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "format": "oxfmt --write",
+    "format:check": "oxfmt --check",
+    "lint": "sh -c 'root=$(cd ../.. && pwd); cd \"$root/apps/switch-console-desktop\" && pnpm exec oxlint --config .oxlintrc.json \"$root/packages/local-apps/src\"'",
+    "typecheck": "tsgo --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@sandboxaq/switch-agent-runtime": "workspace:*",
+    "@switch-console/agent-providers": "workspace:*",
+    "ws": "^8.21.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@types/ws": "^8.18.2",
+    "@typescript/native-preview": "7.0.0-dev.20260609.1",
+    "oxfmt": "^0.67.0",
+    "oxlint": "^1.69.0",
+    "tsdown": "^0.22.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -9,7 +9,7 @@ import { SectionLabel } from './settings-server';
 const DEFAULT_PIN_AGENT_ID = '__default__';
 
 type SafetyClassKey = 'read' | 'visual' | 'scene_edit' | 'file_io' | 'destructive' | 'exec_code';
-type ApprovalMode = 'auto' | 'ask';
+type ApprovalMode = 'auto' | 'ask' | 'deny';
 
 const SAFETY_CLASS_META: readonly {
   key: SafetyClassKey;
@@ -592,6 +592,20 @@ export function LocalAppsSettingsPage() {
                     }`}
                   >
                     Ask
+                  </button>
+                  <button
+                    type="button"
+                    disabled={setGlobalModeMutation.isPending}
+                    onClick={() =>
+                      setGlobalModeMutation.mutate({ safetyClass: item.key, mode: 'deny' })
+                    }
+                    className={`border-l border-border px-3 py-1 transition-colors ${
+                      currentMode === 'deny'
+                        ? 'bg-foreground font-medium text-background'
+                        : 'hover:bg-muted bg-background text-foreground-muted'
+                    }`}
+                  >
+                    Deny
                   </button>
                 </div>
               </div>

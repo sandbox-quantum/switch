@@ -307,11 +307,18 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'blender',
     name: 'blender_capture_viewport',
     safetyClass: 'visual',
+    defaultTimeoutMs: 120_000,
     description:
-      'Capture a PNG screenshot of the 3D viewport (optionally framed around target objects with shading/angle presets) for visual inspection.',
+      'Capture a visual review artifact from the 3D viewport: a single PNG, a 2x2 contact_sheet PNG (3/4, front, side, wireframe), a side-by-side before_after PNG, or an orbit turntable (MP4/GIF via ffmpeg).',
     inputSchema: {
       type: 'object',
       properties: {
+        mode: {
+          type: 'string',
+          enum: ['single', 'contact_sheet', 'before_after', 'turntable'],
+          default: 'single',
+          description: 'Capture layout mode.',
+        },
         targetObjects: {
           type: 'array',
           items: { type: 'string' },
@@ -321,6 +328,23 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
           type: 'string',
           enum: ['SOLID', 'MATERIAL', 'WIREFRAME', 'RENDERED'],
           default: 'MATERIAL',
+        },
+        beforeImagePath: {
+          type: 'string',
+          description: 'Pre-turn PNG path required when mode is "before_after".',
+        },
+        frames: {
+          type: 'integer',
+          minimum: 8,
+          maximum: 48,
+          default: 20,
+          description: 'Orbit frame count when mode is "turntable".',
+        },
+        format: {
+          type: 'string',
+          enum: ['png', 'gif', 'mp4'],
+          description:
+            'Output format (png for single/contact_sheet/before_after; mp4 or gif for turntable).',
         },
         width: { type: 'integer', minimum: 128, maximum: 2048, default: 1024 },
         height: { type: 'integer', minimum: 128, maximum: 2048, default: 768 },
@@ -630,16 +654,36 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     app: 'unreal',
     name: 'unreal_capture_viewport',
     safetyClass: 'visual',
+    defaultTimeoutMs: 120_000,
     description:
-      'Capture a PNG screenshot of the active Unreal Editor viewport (optionally framed on target actors or switched to wireframe/collision/unlit view modes).',
+      'Capture a visual review artifact from the Unreal Editor viewport: a single PNG, a 2x2 contact_sheet PNG (lit, unlit, wireframe, collision), a side-by-side before_after PNG, or an orbit turntable (MP4/GIF via ffmpeg).',
     inputSchema: {
       type: 'object',
       properties: {
+        mode: {
+          type: 'string',
+          enum: ['single', 'contact_sheet', 'before_after', 'turntable'],
+          default: 'single',
+        },
         targetActors: { type: 'array', items: { type: 'string' } },
         viewMode: {
           type: 'string',
           enum: ['lit', 'unlit', 'wireframe', 'collision', 'lightmap_density'],
           default: 'lit',
+        },
+        beforeImagePath: {
+          type: 'string',
+          description: 'Pre-turn PNG path required when mode is "before_after".',
+        },
+        frames: {
+          type: 'integer',
+          minimum: 8,
+          maximum: 48,
+          default: 20,
+        },
+        format: {
+          type: 'string',
+          enum: ['png', 'gif', 'mp4'],
         },
         width: { type: 'integer', minimum: 128, maximum: 2048, default: 1280 },
         height: { type: 'integer', minimum: 128, maximum: 2048, default: 720 },

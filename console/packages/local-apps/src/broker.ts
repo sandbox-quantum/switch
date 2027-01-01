@@ -10,7 +10,13 @@ import {
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import type { HttpMcpServerSpec, RuntimeMode } from '@switch-console/agent-providers';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { LocalAppsPolicyStore, partitionToolsByPolicy, type SafetyClassPolicy } from './policy';
+import { InstanceLeaseManager, type LeaseQueueUpdate } from './lease';
+import {
+  LocalAppsPolicyStore,
+  partitionToolsByPolicy,
+  type SafetyClassPolicy,
+  validateToolPathArgs,
+} from './policy';
 import {
   BLENDER_BRIDGE_PLUGIN_VERSION,
   BLENDER_TOOL_SPECS,
@@ -56,6 +62,10 @@ export interface LocalAppBrokerOptions {
   artifactsDir: string;
   /** Policy store controlling which safety classes run in auto-mode vs ask-mode. */
   policyStore?: LocalAppsPolicyStore;
+  /** When true, always apply the `remote` safety policy profile (unattended GPU host). */
+  unattended?: boolean;
+  /** Configured project/workspace roots allowed for path-bearing tool arguments. */
+  allowedRoots?: string[];
   /** Optional hook notified when a bridge WebSocket emits an error before closing. */
   onSocketError?: (error: Error) => void;
 }
@@ -63,6 +73,14 @@ export interface LocalAppBrokerOptions {
 export interface ToolCallContext {
   agentId?: string;
   workingDir?: string;
+  /** The person who requested the turn (for undo attribution & remote policy selection). */
+  requester?: string;
+  /** True when the caller is remote (not the host machine's local owner). */
+  remoteCaller?: boolean;
+  /** Turn identifier used for per-instance turn leasing and `<workingDir>/.switch-inbox/<turnId>/`. */
+  turnId?: string;
+  /** Optional callback notified when this turn waits in the per-instance lease queue. */
+  onQueueUpdate?: (update: LeaseQueueUpdate) => void;
   /** Optional policy snapshot captured when a session started. */
   policyOverride?: SafetyClassPolicy;
   /** True only when the provider itself is guaranteed to have prompted the user. */
@@ -157,8 +175,11 @@ function formatBridgeResultForMcp(toolName: string, result: BridgeToolResult): T
 export class LocalAppBroker extends EventEmitter {
   private readonly runtimeDir: string;
   private readonly artifactsDir: string;
+  private readonly unattended: boolean;
+  private readonly allowedRoots: string[];
   private readonly onSocketError?: (error: Error) => void;
   readonly policyStore: LocalAppsPolicyStore;
+  readonly leases = new InstanceLeaseManager();
 
   private wss: WebSocketServer | null = null;
   private token: string | null = null;
@@ -168,12 +189,15 @@ export class LocalAppBroker extends EventEmitter {
   private readonly socketToInstanceId = new Map<WebSocket, string>();
   private readonly pendingRequests = new Map<string, PendingRequest>();
   private readonly pinnedInstances = new Map<string, string>();
+  private readonly busyInstances = new Set<string>();
   private readonly activeMcpServers = new Set<HttpMcpServer>();
 
   constructor(options: LocalAppBrokerOptions) {
     super();
     this.runtimeDir = options.runtimeDir;
     this.artifactsDir = options.artifactsDir;
+    this.unattended = options.unattended ?? false;
+    this.allowedRoots = options.allowedRoots ? [...options.allowedRoots] : [];
     this.onSocketError = options.onSocketError;
     this.policyStore = options.policyStore ?? new LocalAppsPolicyStore();
     this.discoveryFilePath = join(this.runtimeDir, 'local-broker.json');
@@ -272,6 +296,8 @@ export class LocalAppBroker extends EventEmitter {
     }
     this.connections.clear();
     this.socketToInstanceId.clear();
+    this.busyInstances.clear();
+    this.leases.dispose();
 
     if (this.wss) {
       const server = this.wss;
@@ -287,6 +313,19 @@ export class LocalAppBroker extends EventEmitter {
   listInstances(app?: LocalAppKind): ConnectedLocalAppInstance[] {
     const all = Array.from(this.connections.values(), (c) => ({ ...c.instance }));
     return app ? all.filter((i) => i.app === app) : all;
+  }
+
+  /** Toggle workstation Busy / Read-only mode for a GUI instance so remote mutating calls receive EDITOR_BUSY. */
+  setInstanceBusy(instanceId: string, busy: boolean): void {
+    if (busy) {
+      this.busyInstances.add(instanceId);
+    } else {
+      this.busyInstances.delete(instanceId);
+    }
+  }
+
+  isInstanceBusy(instanceId: string): boolean {
+    return this.busyInstances.has(instanceId);
   }
 
   pinInstance(agentId: string, app: LocalAppKind, instanceId: string | null): void {
@@ -410,7 +449,61 @@ export class LocalAppBroker extends EventEmitter {
 
     const { connection } = resolved;
     const safetyClass = effectiveSafetyClass(spec, args);
-    const policy = context.policyOverride ?? this.policyStore.resolve(spec.app, context.agentId);
+    const isRemote = Boolean(context.remoteCaller || this.unattended);
+    const policy =
+      context.policyOverride ??
+      this.policyStore.resolve(spec.app, context.agentId, {
+        remote: isRemote,
+        unattended: this.unattended,
+      });
+
+    if (policy[safetyClass] === 'deny') {
+      return {
+        ok: false,
+        errorCode: 'USER_DENIED',
+        errorMessage: `${toolName} is denied by policy (safety class: ${safetyClass}).`,
+      };
+    }
+
+    if (
+      isRemote &&
+      this.busyInstances.has(connection.instance.instanceId) &&
+      safetyClass !== 'read'
+    ) {
+      return {
+        ok: false,
+        errorCode: 'EDITOR_BUSY',
+        errorMessage: `${spec.app} instance "${connection.instance.instanceId}" is marked Busy / Read-only by the workstation owner.`,
+      };
+    }
+
+    const configuredRoots = this.allowedRoots;
+    if (configuredRoots.length > 0 || isRemote) {
+      const effectiveRoots = [...configuredRoots];
+      if (connection.instance.projectPath) {
+        effectiveRoots.push(dirname(connection.instance.projectPath));
+      }
+      if (context.workingDir) {
+        effectiveRoots.push(
+          context.turnId
+            ? join(context.workingDir, '.switch-inbox', context.turnId)
+            : join(context.workingDir, '.switch-inbox')
+        );
+      }
+      const jailCheck = validateToolPathArgs(
+        args,
+        effectiveRoots,
+        context.workingDir ??
+          (connection.instance.projectPath ? dirname(connection.instance.projectPath) : undefined)
+      );
+      if (!jailCheck.ok) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_PARAMS',
+          errorMessage: `Path jail rejected "${jailCheck.field}": ${jailCheck.reason}`,
+        };
+      }
+    }
 
     if (policy[safetyClass] === 'ask' && !context.approved) {
       if (context.onApprovalRequired) {
@@ -438,15 +531,36 @@ export class LocalAppBroker extends EventEmitter {
     }
 
     const requestId = `req-${randomUUID().slice(0, 8)}`;
+    const isMutating = safetyClass !== 'read' && safetyClass !== 'visual';
+    const leaseHandle = isMutating
+      ? await this.leases.acquire(connection.instance.instanceId, {
+          turnId: context.turnId ?? requestId,
+          holderLabel: context.requester ?? context.agentId ?? 'agent',
+          onQueueUpdate: context.onQueueUpdate,
+        })
+      : null;
+    const releaseSingleCallLease = () => {
+      if (leaseHandle && !context.turnId) {
+        leaseHandle.release();
+      }
+    };
+
     const timeoutMs = spec.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     const artifactDir = safetyClass === 'visual' ? join(this.artifactsDir, requestId) : undefined;
     if (artifactDir) {
       await mkdir(artifactDir, { recursive: true });
     }
 
+    const actorLabel = context.agentId
+      ? context.requester
+        ? ` (@${context.agentId} for @${context.requester})`
+        : ` (@${context.agentId})`
+      : context.requester
+        ? ` (for @${context.requester})`
+        : '';
     const undoLabel =
       safetyClass === 'scene_edit' || safetyClass === 'destructive' || safetyClass === 'exec_code'
-        ? `Switch${context.agentId ? ` (@${context.agentId})` : ''}: ${toolName}`
+        ? `Switch${actorLabel}: ${toolName}`
         : undefined;
 
     const params: BridgeToolCallParams = {
@@ -459,9 +573,13 @@ export class LocalAppBroker extends EventEmitter {
     };
 
     return new Promise<BridgeToolResult>((resolveResult) => {
+      const finish = (result: BridgeToolResult) => {
+        releaseSingleCallLease();
+        resolveResult(result);
+      };
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
-        resolveResult({
+        finish({
           ok: false,
           errorCode: 'MAIN_THREAD_TIMEOUT',
           errorMessage: `${toolName} timed out after ${timeoutMs}ms waiting for ${spec.app}.`,
@@ -472,7 +590,7 @@ export class LocalAppBroker extends EventEmitter {
         instanceId: connection.instance.instanceId,
         socket: connection.socket,
         toolName,
-        resolve: resolveResult,
+        resolve: finish,
         timer,
         onProgress: context.onProgress,
       });
@@ -488,7 +606,7 @@ export class LocalAppBroker extends EventEmitter {
         if (err) {
           clearTimeout(timer);
           this.pendingRequests.delete(requestId);
-          resolveResult({
+          finish({
             ok: false,
             errorCode: 'NO_ACTIVE_INSTANCE',
             errorMessage: `Failed to send ${toolName} to ${spec.app}: ${err.message}`,
@@ -520,6 +638,10 @@ export class LocalAppBroker extends EventEmitter {
     neverPreApprove?: boolean;
     /** When true, every tool call reads the live policy from policyStore instead of a start-time snapshot. */
     livePolicy?: boolean;
+    /** Optional supplier returning active turn/requester context for each MCP tool call. */
+    getTurnContext?: () =>
+      | { turnId?: string; requester?: string; remoteCaller?: boolean }
+      | undefined;
     onApprovalRequired?: ToolCallContext['onApprovalRequired'];
   }): Promise<AgentMcpBundle> {
     const mcpServers: Record<string, HttpMcpServerSpec> = {};
@@ -553,9 +675,13 @@ export class LocalAppBroker extends EventEmitter {
               content: [{ type: 'text', text: `Tool ${name} is not exposed on ${serverName}.` }],
             };
           }
+          const turnCtx = options.getTurnContext?.();
           const result = await this.callTool(name, rawArgs, {
             agentId: options.agentId,
             workingDir: options.workingDir,
+            ...(turnCtx?.turnId ? { turnId: turnCtx.turnId } : {}),
+            ...(turnCtx?.requester ? { requester: turnCtx.requester } : {}),
+            ...(turnCtx?.remoteCaller !== undefined ? { remoteCaller: turnCtx.remoteCaller } : {}),
             ...(options.livePolicy ? {} : { policyOverride: policySnapshot }),
             approved: guarded && providerEnforcesApproval,
             onApprovalRequired: options.onApprovalRequired,
@@ -578,7 +704,9 @@ export class LocalAppBroker extends EventEmitter {
 
     for (const app of options.apps) {
       const appTools = app === 'blender' ? BLENDER_TOOL_SPECS : UNREAL_TOOL_SPECS;
-      const policySnapshot = this.policyStore.resolve(app, options.agentId);
+      const policySnapshot = this.policyStore.resolve(app, options.agentId, {
+        unattended: this.unattended,
+      });
       const { autoTools, guardedTools } = partitionToolsByPolicy(appTools, policySnapshot);
 
       await spawnToolServer(`switch_${app}`, autoTools, false, policySnapshot);
@@ -629,6 +757,8 @@ export class LocalAppBroker extends EventEmitter {
         const existing = this.connections.get(instanceId);
         if (existing && existing.socket === socket) {
           this.connections.delete(instanceId);
+          this.busyInstances.delete(instanceId);
+          this.leases.releaseAllForInstance(instanceId);
           this.emit('instance_disconnected', existing.instance);
         }
       }

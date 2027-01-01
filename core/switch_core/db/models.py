@@ -5325,6 +5325,42 @@ class RoomAdmin(TenantScoped, Base):
     )
 
 
+class RoomReviewer(TenantScoped, Base):
+    """A person designated under a room-level reviewer role (e.g. `reviewer`,
+    `art-lead`) who may satisfy reviewer-scoped approval requests in that room.
+    """
+
+    __tablename__ = "room_reviewers"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "room_id", "role_name", "user_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_room_reviewers_room",
+            ondelete="CASCADE",
+        ),
+        Index("ix_room_reviewers_room_role", "tenant_id", "room_id", "role_name"),
+    )
+
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    role_name: Mapped[str] = mapped_column(Text, nullable=False)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE", name="fk_room_reviewers_user"),
+        nullable=False,
+    )
+    granted_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", ondelete="SET NULL", name="fk_room_reviewers_granted_by"
+        ),
+        nullable=True,
+    )
+    granted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 # `create_all` builds the schema for tests; the trigger has to come with it or
 # the delivery tests would exercise a table that announces nothing. Real
 # databases get the same DDL from a migration.
@@ -5470,6 +5506,14 @@ class ApprovalRequest(TenantScoped, Base):
     answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Questions: [{"question_id", "selected_option_ids", "custom_text"}, ...].
     answers: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # Optional reviewer-role scoping: when set, only designated reviewers may
+    # answer, and when exclude_requester is True the requester cannot self-approve.
+    approver_role: Mapped[str | None] = mapped_column(Text, nullable=True)
+    allowed_approver_ids: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    exclude_requester: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", nullable=False, default=False
+    )
+    requester_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     answered_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     answered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

@@ -36,6 +36,7 @@ import {
 import { consentNeeds, type DefinitionContext, type DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
+import { maybeStartControllerLocalApps } from './local-apps-host';
 import { LOCAL_APPS_MCP_FILE_ENV, readLocalAppMcpServers } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
 import { boxModelProvidersFor, modelProviderOf } from './model-logins';
@@ -755,6 +756,10 @@ export async function runController(
     now: deps.now,
     log,
   });
+  const localAppsHost = await maybeStartControllerLocalApps({
+    dataDir: deps.dataDir,
+    log,
+  });
   const reconcileDeps: ReconcileDeps = {
     store,
     runtime,
@@ -780,7 +785,10 @@ export async function runController(
         }
       ),
     givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
-    localAppMcp: (agentId) => readLocalAppMcpServers(process.env[LOCAL_APPS_MCP_FILE_ENV], agentId),
+    localAppMcp: (agentId) =>
+      localAppsHost
+        ? localAppsHost.getMcpServers(agentId)
+        : readLocalAppMcpServers(process.env[LOCAL_APPS_MCP_FILE_ENV], agentId),
     forgetAgent: (agentId) => {
       boxed?.forgetAgent(agentId);
       relay.unregister(agentId);
@@ -1538,6 +1546,7 @@ export async function runController(
       await reporter.idle();
       await deps.selfUpdate?.settled();
     } finally {
+      await localAppsHost?.stop();
       await runtime.close();
       await relay.close();
       await boxed?.close();

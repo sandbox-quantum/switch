@@ -1,9 +1,12 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  BLENDER_BRIDGE_PLUGIN_VERSION,
+  LOCAL_BROKER_PROTOCOL_VERSION,
+} from '@switch-console/local-apps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { BLENDER_BRIDGE_PLUGIN_VERSION, LOCAL_BROKER_PROTOCOL_VERSION } from './protocol';
 
 const state = vi.hoisted(() => ({
   userData: '',

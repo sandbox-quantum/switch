@@ -67,3 +67,22 @@ properties:
       `session_activity/service.py` (`AgentSessionActivityService`). Checked by
       `session_activity_machine.py` over real Postgres, real PG LISTEN/NOTIFY
       (`AgentSessionActivityListener`), and `RecordingPlatform`.
+  - id: session.reviewer-approval-authz
+    title: Reviewer-scoped approval requests enforce role membership and non-self-approval
+    statement: >
+      When an approval request carries an `approver_role` or
+      `allowed_approver_ids`, only a person holding that room-level reviewer
+      role or listed in `allowed_approver_ids` may settle it; when
+      `exclude_requester` is true, the requester cannot settle their own
+      request even if they hold the reviewer role; and the first valid answer
+      wins atomically while rejected answers leave the request open.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `session_activity/service.py` (`AgentSessionActivityService.answer_approval`
+      and `_require_reviewer_eligible`) and `db/stores/room_reviewer_store.py`.
+      Checked by `core/tests/switch_core/properties/test_reviewer_approval_authz.py`
+      over real Postgres across generated principal orderings.

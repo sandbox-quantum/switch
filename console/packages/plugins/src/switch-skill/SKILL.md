@@ -2271,6 +2271,33 @@ reach into project files beyond the bridge install to work around it.
 `USER_DENIED` means respect the denial and ask how to proceed (or note the
 category can be toggled in **Settings → Local apps**).
 
+## Remote local-app workflow (Blender & Unreal)
+
+When you run on a workstation or unattended GPU host with Blender or Unreal
+Engine attached, follow the visual-first review loop for every remote mutating
+request:
+
+1. **Checkpoint first.** Before mutating a scene, save a reversible checkpoint
+   (`blender_save_or_checkpoint` with `mode="checkpoint"`, or capture a baseline
+   viewport snapshot for `before_after`).
+2. **Stage inbound attachments safely.** When a room member attaches reference
+   images, `.glb`/`.fbx` meshes, or textures, fetch them with
+   `download_attachment` and stage them inside
+   `<workspace>/.switch-inbox/<turnId>/` before passing paths to import or
+   material tools. Never pass paths outside your project root or inbox folder.
+3. **Edit freely on uncommitted state.** Run `read`, `visual`, and Undo-wrapped
+   `scene_edit` calls without spamming per-step approvals. Never run arbitrary
+   code (`exec_code`) for remote callers when denied by policy.
+4. **Post a visual review bundle before saving.** Capture a single-post
+   `contact_sheet` (2×2 PNG), `before_after` (side-by-side PNG), and/or
+   `turntable` (MP4/GIF, requiring `ffmpeg` on PATH) and upload them to the
+   requesting thread with `send_attachment` alongside a concise validation
+   summary card (tri delta, UVs, Unreal log warnings). On Microsoft Teams, where
+   Switch cannot upload files, post the summary card and note the limitation.
+5. **Gate persistence on reviewer approval.** Only save or export (`file_io` /
+   `destructive`) after a designated room reviewer approves the review bundle;
+   if they ask to discard, revert to the checkpoint instead.
+
 ## Tool index
 
 Every Switch tool you call in normal operation, one line each.

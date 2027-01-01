@@ -48,6 +48,7 @@ from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.room_reviewer_store import RoomReviewerStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.session_activity_store import (
@@ -658,6 +659,10 @@ class AgentSessionActivityService:
         room_id: str | None,
         thread_id: str | None,
         expires_at: datetime | None,
+        approver_role: str | None = None,
+        allowed_approver_ids: list[str] | None = None,
+        exclude_requester: bool = False,
+        requester_user_id: str | None = None,
     ) -> ApprovalRequest:
         """Open a request, or return it unchanged when the host retries the same open."""
         if kind not in APPROVAL_REQUEST_KINDS:
@@ -716,6 +721,10 @@ class AgentSessionActivityService:
                     questions=asked,
                     state="open",
                     expires_at=expires_at,
+                    approver_role=approver_role,
+                    allowed_approver_ids=allowed_approver_ids,
+                    exclude_requester=exclude_requester,
+                    requester_user_id=requester_user_id,
                 ),
             )
             row = await self._approvals.get(
@@ -732,6 +741,10 @@ class AgentSessionActivityService:
                 row.room_id,
                 row.thread_id,
                 row.expires_at,
+                row.approver_role,
+                row.allowed_approver_ids,
+                row.exclude_requester,
+                row.requester_user_id,
             ) != (
                 kind,
                 turn_id,
@@ -742,6 +755,10 @@ class AgentSessionActivityService:
                 room_id,
                 thread_id,
                 expires_at,
+                approver_role,
+                allowed_approver_ids,
+                exclude_requester,
+                requester_user_id,
             ):
                 raise SessionError(
                     "REQUEST_CONFLICT",
@@ -775,6 +792,7 @@ class AgentSessionActivityService:
         answered_by = answerer.recorded_as
         tenant_id = require_tenant_id()
         closed_as: str | None = None
+        reviewer_error: SessionError | None = None
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
             row = await self._require_request(db, agent_id, session_id, request_id)
             unfit: SessionError | None = None
@@ -796,7 +814,13 @@ class AgentSessionActivityService:
             if expired_now:
                 # Kept even though the answer is refused: the agent is owed the expiry.
                 row.state = "expired"
-            if row.state != "open":
+            try:
+                await self._require_reviewer_eligible(db, row, answerer)
+            except SessionError as error:
+                reviewer_error = error
+            if reviewer_error is not None:
+                pass
+            elif row.state != "open":
                 closed_as = row.state
             elif unfit is not None:
                 raise unfit
@@ -806,9 +830,11 @@ class AgentSessionActivityService:
                 row.answers = given
                 row.answered_by = answered_by
                 row.answered_at = datetime.now(UTC)
+        if expired_now:
+            await self._report_expired(tenant_id, row)
+        if reviewer_error is not None:
+            raise reviewer_error
         if closed_as is not None:
-            if expired_now:
-                await self._report_expired(tenant_id, row)
             raise SessionError(
                 "REQUEST_CLOSED", f"Request {request_id} is {closed_as}."
             )
@@ -970,6 +996,66 @@ class AgentSessionActivityService:
             raise SessionError(
                 "NOT_AUTHORIZED",
                 f"You may not address this agent, so you may not {doing}.",
+            )
+
+    async def _require_reviewer_eligible(
+        self,
+        db: AsyncSession,
+        row: ApprovalRequest,
+        answerer: Answerer,
+    ) -> None:
+        """Enforce reviewer-role and non-self-approval constraints when set."""
+        has_reviewer_scope = (
+            row.approver_role is not None or row.allowed_approver_ids is not None
+        )
+        if not has_reviewer_scope and not row.exclude_requester:
+            return
+
+        if isinstance(answerer, SwitchUser):
+            caller_user_ids = {answerer.user_id}
+        else:
+            principal = await self._addressing.resolve_sender(db, answerer.mxid)
+            caller_user_ids = (
+                set(principal.user_ids) if principal is not None else set()
+            )
+
+        if not caller_user_ids:
+            raise SessionError(
+                "NOT_AUTHORIZED",
+                "Your chat account must be linked to a Switch user to answer a reviewer-scoped request.",
+            )
+
+        if (
+            row.exclude_requester
+            and row.requester_user_id is not None
+            and row.requester_user_id in caller_user_ids
+        ):
+            raise SessionError(
+                "NOT_AUTHORIZED",
+                "You cannot approve your own request.",
+            )
+
+        if not has_reviewer_scope:
+            return
+
+        allowed = False
+        if row.allowed_approver_ids is not None and bool(
+            caller_user_ids & set(row.allowed_approver_ids)
+        ):
+            allowed = True
+        if not allowed and row.approver_role is not None and row.room_id is not None:
+            allowed = await RoomReviewerStore().has_role(
+                db,
+                room_id=row.room_id,
+                role_name=row.approver_role,
+                user_ids=caller_user_ids,
+            )
+
+        if not allowed:
+            label = row.approver_role or "designated reviewers"
+            raise SessionError(
+                "NOT_AUTHORIZED",
+                f"Only designated reviewers ({label}) may answer this request.",
             )
 
     async def _switch_user_may_address(

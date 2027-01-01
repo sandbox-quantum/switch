@@ -5,6 +5,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
+import shutil
+import subprocess
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -175,11 +178,96 @@ def _resolve_render_engine(requested: str) -> str:
     return bpy.context.scene.render.engine
 
 
+def _composite_grid_png(
+    tile_paths: list[Path], out_path: Path, cols: int, rows: int
+) -> tuple[int, int]:
+    """Stitch equal-sized PNG tiles into a cols x rows grid using Blender's
+    built-in `bpy.data.images` pixel buffers (zero external dependencies)."""
+    loaded = [bpy.data.images.load(str(p), check_existing=False) for p in tile_paths]
+    try:
+        tile_w, tile_h = loaded[0].size[0], loaded[0].size[1]
+        out_w, out_h = tile_w * cols, tile_h * rows
+        canvas = bpy.data.images.new(
+            name="switch_composite", width=out_w, height=out_h, alpha=True
+        )
+        try:
+            out_pixels = [0.0] * (out_w * out_h * 4)
+            for idx, img in enumerate(loaded):
+                col = idx % cols
+                row_from_top = idx // cols
+                # Blender image pixel arrays are bottom-to-top.
+                row_from_bottom = (rows - 1) - row_from_top
+                src_w, src_h = img.size[0], img.size[1]
+                src = list(img.pixels[:])
+                copy_w = min(src_w, tile_w)
+                copy_h = min(src_h, tile_h)
+                for y in range(copy_h):
+                    dst_y = row_from_bottom * tile_h + y
+                    dst_offset = (dst_y * out_w + col * tile_w) * 4
+                    src_offset = (y * src_w) * 4
+                    out_pixels[dst_offset : dst_offset + copy_w * 4] = src[
+                        src_offset : src_offset + copy_w * 4
+                    ]
+            canvas.pixels.foreach_set(out_pixels)
+            canvas.filepath_raw = str(out_path)
+            canvas.file_format = "PNG"
+            canvas.save()
+        finally:
+            bpy.data.images.remove(canvas)
+        return out_w, out_h
+    finally:
+        for img in loaded:
+            bpy.data.images.remove(img)
+
+
+def _encode_turntable_ffmpeg(frame_pattern: Path, out_path: Path, fmt: str) -> None:
+    """Encode sequential PNG frames into MP4 or GIF using `ffmpeg` on PATH."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError(
+            "ffmpeg is required on PATH to encode turntable captures, but was not found."
+        )
+    if fmt == "gif":
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-framerate",
+            "12",
+            "-i",
+            str(frame_pattern),
+            "-vf",
+            "fps=12,scale=640:-1:flags=lanczos",
+            str(out_path),
+        ]
+    else:
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-framerate",
+            "12",
+            "-i",
+            str(frame_pattern),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"ffmpeg turntable encoding failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
+
+
 def handle_capture_viewport(
     args: dict[str, Any], ctx: dict[str, Any]
 ) -> dict[str, Any]:
     artifact_dir = Path(ctx.get("artifactDir") or bpy.app.tempdir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
+    mode = str(args.get("mode") or "single")
     out_path = artifact_dir / "viewport.png"
 
     scene = bpy.context.scene
@@ -237,23 +325,260 @@ def handle_capture_viewport(
                     obj.select_set(True)
 
         shading = args.get("shading", "MATERIAL")
-        if area_3d is not None and space_3d is not None:
-            space_3d.shading.type = shading
-            with bpy.context.temp_override(area=area_3d):
-                if target_names:
-                    try:
-                        bpy.ops.view3d.view_selected()
-                    except Exception:
-                        pass
-                bpy.ops.render.opengl(write_still=True)
-        else:
-            scene.render.use_compositing = False
-            bpy.ops.render.render(write_still=True)
+
+        def _target_bounds() -> tuple[tuple[float, float, float], float]:
+            objs = (
+                [bpy.data.objects.get(n) for n in target_names]
+                if target_names
+                else [o for o in bpy.data.objects if o.type == "MESH"]
+            )
+            objs = [o for o in objs if o is not None]
+            if not objs:
+                return (0.0, 0.0, 0.0), 3.0
+            xs: list[float] = []
+            ys: list[float] = []
+            zs: list[float] = []
+            for obj in objs:
+                for corner in obj.bound_box:
+                    w = obj.matrix_world @ obj.matrix_world.to_translation().__class__(
+                        corner
+                    )
+                    xs.append(float(w[0]))
+                    ys.append(float(w[1]))
+                    zs.append(float(w[2]))
+            cx = (min(xs) + max(xs)) / 2.0
+            cy = (min(ys) + max(ys)) / 2.0
+            cz = (min(zs) + max(zs)) / 2.0
+            radius = max(
+                0.5,
+                math.sqrt(
+                    ((max(xs) - min(xs)) / 2.0) ** 2
+                    + ((max(ys) - min(ys)) / 2.0) ** 2
+                    + ((max(zs) - min(zs)) / 2.0) ** 2
+                ),
+            )
+            return (cx, cy, cz), radius
+
+        def _position_bg_camera(
+            cam_obj: Any,
+            center: tuple[float, float, float],
+            distance: float,
+            azimuth_rad: float,
+            elevation_rad: float,
+        ) -> None:
+            from mathutils import Vector  # type: ignore[import-not-found]
+
+            cx, cy, cz = center
+            px = cx + distance * math.cos(elevation_rad) * math.cos(azimuth_rad)
+            py = cy + distance * math.cos(elevation_rad) * math.sin(azimuth_rad)
+            pz = cz + distance * math.sin(elevation_rad)
+            cam_obj.location = Vector((px, py, pz))
+            direction = Vector((cx - px, cy - py, cz - pz))
+            cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+
+        def _capture_to(
+            dest: Path,
+            view_shading: str,
+            view_axis: str | None = None,
+            bg_camera: Any = None,
+            bg_angle: tuple[float, float] | None = None,
+        ) -> None:
+            scene.render.filepath = str(dest)
+            if area_3d is not None and space_3d is not None:
+                space_3d.shading.type = view_shading
+                with bpy.context.temp_override(area=area_3d):
+                    if view_axis:
+                        try:
+                            bpy.ops.view3d.view_axis(type=view_axis)
+                        except Exception:
+                            pass
+                    if target_names:
+                        try:
+                            bpy.ops.view3d.view_selected()
+                        except Exception:
+                            pass
+                    bpy.ops.render.opengl(write_still=True)
+            else:
+                scene.render.use_compositing = False
+                prev_cam = scene.camera
+                prev_engine = scene.render.engine
+                try:
+                    if bg_camera is not None and bg_angle is not None:
+                        center, radius = _target_bounds()
+                        _position_bg_camera(
+                            bg_camera, center, radius * 2.8, bg_angle[0], bg_angle[1]
+                        )
+                        scene.camera = bg_camera
+                    if view_shading == "WIREFRAME":
+                        scene.render.engine = "BLENDER_WORKBENCH"
+                        if hasattr(scene.display, "shading"):
+                            scene.display.shading.light = "FLAT"
+                    bpy.ops.render.render(write_still=True)
+                finally:
+                    scene.camera = prev_cam
+                    scene.render.engine = prev_engine
+
+        if mode == "contact_sheet":
+            tile_w = max(128, int(args.get("width", 1024)) // 2)
+            tile_h = max(128, int(args.get("height", 768)) // 2)
+            scene.render.resolution_x = tile_w
+            scene.render.resolution_y = tile_h
+            views = [
+                (
+                    "three_quarter",
+                    shading,
+                    None,
+                    (math.radians(45.0), math.radians(25.0)),
+                ),
+                ("front", shading, "FRONT", (math.radians(-90.0), 0.0)),
+                ("side", shading, "RIGHT", (0.0, 0.0)),
+                (
+                    "wireframe",
+                    "WIREFRAME",
+                    None,
+                    (math.radians(135.0), math.radians(25.0)),
+                ),
+            ]
+            bg_cam_data = None
+            bg_cam_obj = None
+            if area_3d is None:
+                bg_cam_data = bpy.data.cameras.new("SwitchBgCam")
+                bg_cam_obj = bpy.data.objects.new("SwitchBgCam", bg_cam_data)
+                scene.collection.objects.link(bg_cam_obj)
+            try:
+                tiles: list[Path] = []
+                for label, v_shading, v_axis, bg_angle in views:
+                    tile_path = artifact_dir / f"tile_{label}.png"
+                    _capture_to(tile_path, v_shading, v_axis, bg_cam_obj, bg_angle)
+                    tiles.append(tile_path)
+            finally:
+                if bg_cam_obj is not None:
+                    bpy.data.objects.remove(bg_cam_obj, do_unlink=True)
+                if bg_cam_data is not None:
+                    bpy.data.cameras.remove(bg_cam_data)
+            sheet_path = artifact_dir / "contact_sheet.png"
+            out_w, out_h = _composite_grid_png(tiles, sheet_path, cols=2, rows=2)
+            return {
+                "ok": True,
+                "data": {
+                    "path": str(sheet_path),
+                    "mode": mode,
+                    "width": out_w,
+                    "height": out_h,
+                },
+                "artifacts": [
+                    {
+                        "kind": "image/png",
+                        "path": str(sheet_path),
+                        "label": "Contact Sheet (3/4, Front, Side, Wireframe)",
+                    }
+                ],
+            }
+
+        if mode == "before_after":
+            before_raw = args.get("beforeImagePath")
+            if not isinstance(before_raw, str) or not Path(before_raw).exists():
+                return {
+                    "ok": False,
+                    "errorCode": "INVALID_PARAMS",
+                    "errorMessage": "before_after mode requires an existing beforeImagePath PNG.",
+                }
+            after_path = artifact_dir / "after.png"
+            _capture_to(after_path, shading)
+            diff_path = artifact_dir / "before_after.png"
+            out_w, out_h = _composite_grid_png(
+                [Path(before_raw), after_path], diff_path, cols=2, rows=1
+            )
+            return {
+                "ok": True,
+                "data": {
+                    "path": str(diff_path),
+                    "mode": mode,
+                    "width": out_w,
+                    "height": out_h,
+                },
+                "artifacts": [
+                    {
+                        "kind": "image/png",
+                        "path": str(diff_path),
+                        "label": "Before / After Comparison",
+                    }
+                ],
+            }
+
+        if mode == "turntable":
+            frames = max(8, min(48, int(args.get("frames", 20))))
+            fmt = str(args.get("format") or "mp4").lower()
+            if fmt not in ("mp4", "gif"):
+                fmt = "mp4"
+            if not shutil.which("ffmpeg"):
+                return {
+                    "ok": False,
+                    "errorCode": "EXECUTION_ERROR",
+                    "errorMessage": "ffmpeg is required on PATH to encode turntable captures, but was not found.",
+                }
+            step_rad = (2.0 * math.pi) / frames
+            bg_cam_data = None
+            bg_cam_obj = None
+            if area_3d is None:
+                bg_cam_data = bpy.data.cameras.new("SwitchBgTurntableCam")
+                bg_cam_obj = bpy.data.objects.new("SwitchBgTurntableCam", bg_cam_data)
+                scene.collection.objects.link(bg_cam_obj)
+            try:
+                for i in range(frames):
+                    frame_path = artifact_dir / f"frame_{i:03d}.png"
+                    if region_3d is not None:
+                        try:
+                            from mathutils import Euler  # type: ignore[import-not-found]
+
+                            rot = Euler((0.0, 0.0, step_rad), "XYZ").to_quaternion()
+                            region_3d.view_rotation = rot @ region_3d.view_rotation
+                        except Exception:
+                            pass
+                        _capture_to(frame_path, shading)
+                    else:
+                        _capture_to(
+                            frame_path,
+                            shading,
+                            bg_camera=bg_cam_obj,
+                            bg_angle=(i * step_rad, math.radians(20.0)),
+                        )
+            finally:
+                if bg_cam_obj is not None:
+                    bpy.data.objects.remove(bg_cam_obj, do_unlink=True)
+                if bg_cam_data is not None:
+                    bpy.data.cameras.remove(bg_cam_data)
+            turntable_path = artifact_dir / f"turntable.{fmt}"
+            _encode_turntable_ffmpeg(
+                artifact_dir / "frame_%03d.png", turntable_path, fmt
+            )
+            mime = "image/gif" if fmt == "gif" else "video/mp4"
+            return {
+                "ok": True,
+                "data": {
+                    "path": str(turntable_path),
+                    "mode": mode,
+                    "frames": frames,
+                    "format": fmt,
+                    "width": scene.render.resolution_x,
+                    "height": scene.render.resolution_y,
+                },
+                "artifacts": [
+                    {
+                        "kind": mime,
+                        "path": str(turntable_path),
+                        "label": f"Turntable ({frames} frames, {fmt.upper()})",
+                    }
+                ],
+            }
+
+        _capture_to(out_path, shading)
 
         return {
             "ok": True,
             "data": {
                 "path": str(out_path),
+                "mode": "single",
                 "width": scene.render.resolution_x,
                 "height": scene.render.resolution_y,
             },

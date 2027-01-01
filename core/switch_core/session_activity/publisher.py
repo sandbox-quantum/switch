@@ -61,6 +61,7 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.approver_mention import role_approvers_in
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
     ActivitySnapshot,
@@ -877,7 +878,19 @@ class AgentSessionActivityPublisher:
                 if asking
                 else None
             )
+            reviewer_line: str | None = None
+            if asking and row.approver_role:
+                reviewers = await role_approvers_in(
+                    db, row.room_id, row.approver_role, self._bridge_id
+                )
+                if reviewers:
+                    tags = ", ".join(r.tagged for r in reviewers)
+                    reviewer_line = f"Reviewers ({row.approver_role}): {tags}"
             db.expunge_all()
+        if reviewer_line is not None:
+            row.detail = (
+                f"{row.detail}\n\n{reviewer_line}" if row.detail else reviewer_line
+            )
         self._online_seen[agent_id] = online
         if row.state == "open":
             self._open_cards[key] = agent_id
