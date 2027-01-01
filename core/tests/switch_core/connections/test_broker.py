@@ -11,7 +11,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import shutil
 import time
 import uuid
 from collections.abc import Iterator
@@ -38,7 +37,7 @@ from switch_core.connections.broker import (
     ServiceError,
     SignIn,
 )
-from switch_core.connections.loader import CATALOG, CATALOG_ROOT, load_catalog
+from switch_core.connections.loader import CATALOG
 from switch_core.connections.maintenance import maintain_once
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -72,6 +71,7 @@ from tests.switch_core.connections.test_loader import (
     LISTED_CLI_ENTRY,
     OAUTH_ENTRY,
     _write_example,
+    catalog_with_extras,
 )
 from tests.switch_core.gateway.agent_route_harness import add_agent
 
@@ -1103,12 +1103,11 @@ def pass_through_catalog(
     root: Path, *, max_lifetime: int = 3600, entry: str = OAUTH_ENTRY
 ) -> dict:
     """The shipped catalog and `example`, a pass-through OAuth vendor."""
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(
         root,
         entry.replace("max_lifetime: 3600", f"max_lifetime: {max_lifetime}"),
     )
-    return load_catalog(root)
+    return catalog_with_extras(root)
 
 
 # `example` with a vendor whose revocation of a sign-in also ends the access
@@ -1226,7 +1225,6 @@ async def _two_pass_through(
     and one whose does not; Ada holds both, granted to `planner`, and each
     issued a token."""
     example_entry, other_entry = entries
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, other_entry)
     (root / "example").rename(root / "other")
     (root / "other" / "skill" / "SKILL.md").write_text(
@@ -1242,7 +1240,7 @@ async def _two_pass_through(
     broker = ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
-        catalog=load_catalog(root),
+        catalog=catalog_with_extras(root),
         adapters=dict(vendors),
         organization_apps=None,
         disabled={},
@@ -2371,7 +2369,7 @@ async def _gated(
     broker = ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
-        catalog=load_catalog(root),
+        catalog=catalog_with_extras(root),
         adapters={"github": github, "example": example},
         organization_apps=None,
         disabled=disabled or {},

@@ -363,6 +363,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # PR test selection diffs base...head; push/main stays shallow.
+          # String literals avoid GitHub Actions treating numeric 0 as falsy.
+          fetch-depth: ${{ (github.event_name == 'pull_request' && vars.CORE_PR_TEST_SELECTION == 'true') && '0' || '1' }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -372,6 +376,35 @@ jobs:
 
       - name: Sync dependencies
         run: uv sync --project core
+
+      - name: Restore core coverage map
+        if: ${{ github.event_name == 'pull_request' && vars.CORE_PR_TEST_SELECTION == 'true' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-suite/coverage-map.json.gz
+          key: core-coverage-map-v2-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            core-coverage-map-v2-
+
+      # Opt-in via repository variable CORE_PR_TEST_SELECTION=true. Push to
+      # main and workflow_dispatch always run the full core/tests/ suite.
+      - name: Compute PR test selection
+        if: ${{ github.event_name == 'pull_request' && vars.CORE_PR_TEST_SELECTION == 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SHARD_GROUP: ${{ matrix.group }}
+        run: |
+          summary_args=()
+          if [[ "$SHARD_GROUP" == "1" ]]; then
+            summary_args=(--summary "$GITHUB_STEP_SUMMARY")
+          fi
+          python3 scripts/test_suite/select_tests.py select \
+            --map build/test-suite/coverage-map.json.gz \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --paths-out build/test-suite/selected-tests.txt \
+            "${summary_args[@]}"
 
       # Each runner takes a third of the tests, dealt out one at a time
       # (`least_duration` with no durations file to read). The slow tests sit
@@ -386,17 +419,34 @@ jobs:
       # A test still running after five minutes fails (pytest-timeout), with
       # its name and stack, and the rest of the shard carries on.
       - name: pytest
-        run: >-
-          uv run --project core pytest -c core/pyproject.toml core/tests/
-          -n auto --dist worksteal
-          --splits 3 --group ${{ matrix.group }}
-          --splitting-algorithm least_duration
-          --timeout 300
+        run: |
+          selected_mode=0
+          if [[ -f build/test-suite/selected-tests.txt ]]; then
+            mapfile -t targets < build/test-suite/selected-tests.txt
+            if [[ ${#targets[@]} -ne 1 || "${targets[0]}" != "core/tests/" ]]; then
+              selected_mode=1
+            fi
+          else
+            targets=(core/tests/)
+          fi
+          set +e
+          uv run --project core pytest -c core/pyproject.toml "${targets[@]}" \
+            -n auto --dist worksteal \
+            --splits 3 --group ${{ matrix.group }} \
+            --splitting-algorithm least_duration \
+            --timeout 300
+          status=$?
+          set -e
+          # A small selection can leave one of the 3 shards with 0 items (exit 5).
+          if [[ "$selected_mode" == "1" && "$status" -eq 5 ]]; then
+            exit 0
+          fi
+          exit "$status"
 
   backend-test-selection-dry-run:
     name: Backend (core) test selection (dry run)
     needs: changes
-    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true' }}
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true' && vars.CORE_PR_TEST_SELECTION != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

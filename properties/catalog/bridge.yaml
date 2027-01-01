@@ -203,18 +203,14 @@ properties:
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: proposed
-    gaps:
-      code: >
-        `test_bridge_domain.py` checks `split_markdown`, `read_capped`,
-        `files_per_message`, and plain-text roundtrips across the five
-        adapters, but does not yet generate platform-specific markup (mentions,
-        links, code blocks, threads) across all five adapters.
+    status: checked
     notes: >
-      Slack-specific markup roundtrip is already checked by
-      `bridge.slack-markup-roundtrip`; extending generative markup tests to
-      Mattermost, Discord, Teams, and Telegram will promote this property to
-      `checked`.
+      Checked at the code level by `test_bridge_domain.py` across all five
+      adapters (Slack, Mattermost, Discord, Teams, and Telegram): generative
+      Hypothesis tests check `split_markdown` against each platform's limit and
+      verify outbound/inbound roundtrips for `@mentions`, markdown links,
+      inline code, and fenced code blocks, alongside `read_capped` size caps
+      and `files_per_message` attachment count caps.
   - id: bridge.slack-one-suggestion-per-agent
     title: Slack suggests each agent once, and only leftovers are switched off
     statement: >

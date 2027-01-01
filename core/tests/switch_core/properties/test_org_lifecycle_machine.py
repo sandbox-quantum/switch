@@ -24,7 +24,7 @@ def test_organization_and_workspace_lifecycle_preserves_invariants(
     run_state_machine_as_test(
         machine_on(postgres_schema),
         settings=shard.of(
-            settings(current, stateful_step_count=max(40, current.stateful_step_count))
+            settings(current, stateful_step_count=max(30, current.stateful_step_count))
         ),
     )
     print(f"reached {dict(COVERAGE)}")

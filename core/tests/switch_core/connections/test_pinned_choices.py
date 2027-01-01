@@ -3,7 +3,6 @@ typed to a pattern when the app is saved, never by the people who sign in."""
 
 from __future__ import annotations
 
-import shutil
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -28,14 +27,13 @@ from switch_core.connections.app_credentials import (
 )
 from switch_core.connections.broker import _pins_changed
 from switch_core.connections.loader import (
-    CATALOG_ROOT,
     CatalogError,
     ChoicesError,
     ConnectionDefinition,
-    load_catalog,
 )
 from switch_core.db.models import ServiceConnection
 from switch_core.gateway.service_connections import _sign_in_choices
+from tests.switch_core.connections.test_loader import catalog_with_extras
 
 PINNED = """\
 slug: example
@@ -88,16 +86,15 @@ CLIENT_SECRET = "pinned-client-secret"
 
 def _load(tmp_path, text: str = PINNED) -> ConnectionDefinition:
     root = tmp_path / "catalog"
-    shutil.copytree(CATALOG_ROOT, root)
     directory = root / "example"
-    directory.mkdir()
+    directory.mkdir(parents=True)
     (directory / "connection.yaml").write_text(text)
     skill = directory / "skill"
     skill.mkdir()
     (skill / "SKILL.md").write_text(
         "---\nname: example\ndescription: Query Example.\n---\n\nUse the tools.\n"
     )
-    return load_catalog(root)["example"].definition
+    return catalog_with_extras(root)["example"].definition
 
 
 @pytest.fixture

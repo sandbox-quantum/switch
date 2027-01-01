@@ -276,6 +276,7 @@ def _non_fence_content(text: str) -> str:
     )
 
 
+@pytest.mark.property("bridge.platform-format-parity")
 @given(
     paragraphs=st.lists(_PLAIN_WORDS, min_size=1, max_size=6),
     code_lines=st.lists(_PLAIN_WORDS, min_size=1, max_size=4),
@@ -301,6 +302,106 @@ def test_split_markdown_respects_all_five_platform_limits(
     assert _non_fence_content("\n".join(parts)) == _non_fence_content(body)
 
 
+_HANDLE = st.from_regex(r"[a-z][a-z0-9]{2,10}", fullmatch=True)
+_LINK_LABEL = st.from_regex(r"[A-Za-z][A-Za-z0-9 ]{2,20}", fullmatch=True).filter(
+    lambda s: s.strip() == s
+)
+_URL_SLUG = st.from_regex(r"[a-z0-9]{3,12}", fullmatch=True)
+_CODE_TOKEN = st.from_regex(r"[a-z_][a-z0-9_]{2,14}", fullmatch=True)
+
+
+def _five_adapters() -> list[tuple[str, object]]:
+    return [
+        (
+            "slack",
+            SlackAdapter(
+                config=SlackConnectionConfig(
+                    bot_token="placeholder-slack-bot",
+                    app_token="placeholder-slack-app",
+                    workspace_id="T00000001",
+                )
+            ),
+        ),
+        (
+            "mattermost",
+            MattermostAdapter(
+                config=MattermostConnectionConfig(
+                    url="https://mm.example.test",
+                    admin_user="switch-admin",
+                    admin_password="placeholder-mm-password",
+                    team_name="core",
+                )
+            ),
+        ),
+        (
+            "discord",
+            DiscordAdapter(
+                config=DiscordConnectionConfig(
+                    bot_token="placeholder-discord-credential",
+                    guild_id="1234567890",
+                )
+            ),
+        ),
+        (
+            "teams",
+            TeamsAdapter(
+                config=TeamsConnectionConfig(
+                    app_id="00000000-0000-4000-8000-000000000001",
+                    app_password="placeholder-teams-credential",
+                    tenant_id="00000000-0000-4000-8000-000000000002",
+                    team_id="00000000-0000-4000-8000-000000000003",
+                    public_base_url="https://teams.example.test",
+                    client_state="placeholder-client-state",
+                )
+            ),
+        ),
+        (
+            "telegram",
+            TelegramAdapter(
+                config=TelegramConnectionConfig(
+                    bot_token="placeholder-telegram-credential",
+                    bot_username="switch_contract_bot",
+                )
+            ),
+        ),
+    ]
+
+
+_FIVE_ADAPTERS = _five_adapters()
+
+
+@pytest.mark.property("bridge.platform-format-parity")
+@given(
+    handle=_HANDLE,
+    label=_LINK_LABEL,
+    slug=_URL_SLUG,
+    code_var=_CODE_TOKEN,
+    inline_tok=_CODE_TOKEN,
+)
+def test_all_five_platforms_preserve_mentions_links_and_code_roundtrip(
+    handle: str, label: str, slug: str, code_var: str, inline_tok: str
+) -> None:
+    """Across Slack, Mattermost, Discord, Teams, and Telegram, outbound ->
+    inbound translation preserves @mentions, markdown links, inline code, and
+    fenced code blocks, and splitting respects each platform's char limit."""
+    url = f"https://example.test/{slug}"
+    body = (
+        f"Hi @{handle}, see [{label}]({url}) and `{inline_tok}`.\n"
+        f"```python\n{code_var} = 1\n```"
+    )
+    for platform, adapter in _FIVE_ADAPTERS:
+        outbound = adapter.translate_outbound(body)  # type: ignore[attr-defined]
+        assert outbound.strip(), platform
+        parts = split_markdown(outbound, _PLATFORM_LIMITS[platform])
+        assert parts and all(len(p) <= _PLATFORM_LIMITS[platform] for p in parts)
+        back = adapter.translate_inbound(outbound)  # type: ignore[attr-defined]
+        assert handle in back, (platform, body, outbound, back)
+        assert url in back or label in back, (platform, body, outbound, back)
+        assert code_var in back, (platform, body, outbound, back)
+        assert inline_tok in back, (platform, body, outbound, back)
+
+
+@pytest.mark.property("bridge.platform-format-parity")
 async def test_all_five_platforms_format_roundtrip_and_attachment_limits() -> None:
     """All five adapters (Slack, Mattermost, Discord, Teams, Telegram)
     preserve plain text across outbound/inbound translation, `read_capped`

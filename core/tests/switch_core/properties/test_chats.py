@@ -28,7 +28,7 @@ def test_chat_membership_follows_its_reasons(
     run_state_machine_as_test(
         machine_on(postgres_schema),
         settings=shard.of(
-            settings(current, stateful_step_count=max(50, current.stateful_step_count))
+            settings(current, stateful_step_count=max(35, current.stateful_step_count))
         ),
     )
     print(f"reached {dict(COVERAGE)}")

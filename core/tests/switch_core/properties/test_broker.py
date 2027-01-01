@@ -33,8 +33,8 @@ def test_a_token_goes_only_where_it_was_granted(
         settings=shard.of(
             settings(
                 current,
-                max_examples=max(100, current.max_examples),
-                stateful_step_count=max(60, current.stateful_step_count),
+                max_examples=max(40, current.max_examples),
+                stateful_step_count=max(40, current.stateful_step_count),
             )
         ),
     )

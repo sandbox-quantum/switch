@@ -10,7 +10,6 @@ connection can still be disconnected.
 from __future__ import annotations
 
 import json
-import shutil
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -24,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.connections.adapters import ConnectionSecret
 from switch_core.connections.adapters.api_key import ApiKeyAdapter
 from switch_core.connections.broker import CheckedKey, ServiceBroker
-from switch_core.connections.loader import CATALOG_ROOT, Connection, load_catalog
+from switch_core.connections.loader import Connection
 from switch_core.db.models import ServiceConnection, ServiceTokenIssuance
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from tests.conftest import TEST_KEYRING
@@ -35,7 +34,11 @@ from tests.switch_core.connections.service_harness import (
     agent_with_key,
     build_service_harness,
 )
-from tests.switch_core.connections.test_loader import API_KEY_ENTRY, _write_example
+from tests.switch_core.connections.test_loader import (
+    API_KEY_ENTRY,
+    _write_example,
+    catalog_with_extras,
+)
 from tests.switch_core.management.harness import (
     Harness,
     add_member,
@@ -77,10 +80,8 @@ def vendor() -> KeyVendor:
 def catalog(tmp_path: Path, monkeypatch) -> dict[str, Connection]:
     """The shipped catalog and `example`, connected with a key."""
     root = tmp_path / "catalog"
-    shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, API_KEY_ENTRY)
-    loaded = load_catalog(root)
-    return loaded
+    return catalog_with_extras(root)
 
 
 def _keyed(
