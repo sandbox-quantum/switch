@@ -15,7 +15,6 @@ from sqlalchemy import (
     null,
     or_,
     select,
-    true,
     union,
     update,
 )
@@ -376,7 +375,7 @@ class RoomStore:
     async def get_all(
         self, session: AsyncSession, *, include_archived: bool = False
     ) -> list[Room]:
-        stmt = select(Room)
+        stmt = select(Room).where(Room.tenant_id == require_tenant_id())
         if not include_archived:
             stmt = stmt.where(Room.archived_at.is_(None))
         result = await session.execute(stmt)
@@ -485,7 +484,11 @@ class RoomStore:
         if not room_ids:
             return set()
         result = await session.execute(
-            select(Room.id).where(Room.id.in_(room_ids), visible)
+            select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+                visible,
+            )
         )
         return set(result.scalars().all())
 
@@ -500,7 +503,11 @@ class RoomStore:
         if not room_ids:
             return {}
         result = await session.execute(
-            select(Room.id, Room.name).where(any_of(Room.id, room_ids), visible)
+            select(Room.id, Room.name).where(
+                Room.tenant_id == require_tenant_id(),
+                any_of(Room.id, room_ids),
+                visible,
+            )
         )
         return {room_id: name for room_id, name in result.tuples()}
 
@@ -511,7 +518,11 @@ class RoomStore:
         if not room_ids:
             return set()
         result = await session.execute(
-            select(Room.id).where(Room.id.in_(room_ids), involves(user_id))
+            select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+                involves(user_id),
+            )
         )
         return set(result.scalars().all())
 
@@ -522,7 +533,11 @@ class RoomStore:
         if not room_ids:
             return set()
         result = await session.execute(
-            select(Room.id).where(Room.id.in_(room_ids), is_in_person(user_id))
+            select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+                is_in_person(user_id),
+            )
         )
         return set(result.scalars().all())
 
@@ -543,7 +558,10 @@ class RoomStore:
             .scalar_subquery()
         )
         result = await session.execute(
-            select(Room.id, newest).where(Room.id.in_(room_ids))
+            select(Room.id, newest).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.id.in_(room_ids),
+            )
         )
         return {room_id: at for room_id, at in result.all() if at is not None}
 
@@ -557,6 +575,7 @@ class RoomStore:
             return set()
         result = await session.execute(
             select(Room.id).where(
+                Room.tenant_id == require_tenant_id(),
                 Room.id.in_(room_ids),
                 involves(user_id),
                 exists().where(
@@ -1169,7 +1188,11 @@ class RoomStore:
             select(member.c.agent_id, Room.id, Room.name, Room.archived_at)
             .select_from(member)
             .join(Room, Room.id == member.c.room_id)
-            .where(any_of(member.c.agent_id, by_agent), visible)
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                any_of(member.c.agent_id, by_agent),
+                visible,
+            )
         )
         for agent_id, room_id, name, archived_at in result.tuples():
             by_agent[agent_id].append(AgentRoom(room_id, name, archived_at is not None))
@@ -2151,16 +2174,20 @@ def readable_by(reader: Principal) -> ColumnElement[bool]:
     nobody owns), who takes part in none. Administering the workspace adds
     nothing: an admin reads the rooms any member would."""
     if reader.is_operator:
-        return true()
+        return Room.tenant_id == require_tenant_id()
     if reader.id is None:
         return open_to_workspace()
-    return or_(open_to_workspace(), involves(reader.id))
+    return and_(
+        Room.tenant_id == require_tenant_id(),
+        or_(open_to_workspace(), involves(reader.id)),
+    )
 
 
 def open_to_workspace() -> ColumnElement[bool]:
     """True for a `Room` row people not in it may see: `room_policy.open_to_workspace`
     as a query. Never NULL, so a room it does not hold for is never let in."""
     return and_(
+        Room.tenant_id == require_tenant_id(),
         Room.read_visibility == "public",
         or_(
             and_(Room.channel_type.is_(None), Room.external_channel_id.is_(None)),
@@ -2176,7 +2203,7 @@ def visible_to_agent(reader: Principal, *, agent_id: str) -> ColumnElement[bool]
     """True for a `Room` row an agent may see: every room when its owner
     `reader` is the operator, otherwise as `_visible_to_agent`."""
     if reader.is_operator:
-        return true()
+        return Room.tenant_id == require_tenant_id()
     return _visible_to_agent(reader.id, agent_id)
 
 
@@ -2193,7 +2220,10 @@ def _visible_to_agent(reader_id: str | None, agent_id: str) -> ColumnElement[boo
     ]
     if reader_id is not None:
         visible.append(involves(reader_id))
-    return or_(*visible)
+    return and_(
+        Room.tenant_id == require_tenant_id(),
+        or_(*visible),
+    )
 
 
 def _still_a_member(

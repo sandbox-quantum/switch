@@ -150,7 +150,8 @@ def test_controller_iam_policy_uses_aws_resource_tag_condition_keys():
     assert "ec2:ResourceTag/" not in terraform_main
     for sid in ("ManageOwned", "PreserveAttachedData"):
         stmt_block = next(chunk for chunk in terraform_main.split("{ Sid") if f'= "{sid}"' in chunk)
+        assert "aws:RequestTag/" not in stmt_block
         assert '"aws:ResourceTag/switch:installation-id" = var.installation_id' in stmt_block
         assert '"aws:ResourceTag/switch:managed-by" = "switch-hosted-controller"' in stmt_block
         assert '"aws:ResourceTag/switch:purpose" = ["worker", "data"]' in stmt_block
-        assert '"aws:ResourceTag/switch:machine-id" = "false"' in stmt_block
+        assert 'Null = { "aws:ResourceTag/switch:machine-id" = "false" }' in stmt_block

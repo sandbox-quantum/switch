@@ -5,7 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -106,6 +106,14 @@ def odata_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _valid_hosted_content_step(step: str) -> bool:
+    decoded = unquote(step)
+    return decoded not in (".", "..") and not any(
+        ch in "/\\?#%" or ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F
+        for ch in decoded
+    )
+
+
 def is_hosted_content_url(url: str) -> bool:
     """Whether `url` is Graph's address for the bytes of an image pasted into a
     Teams message, and nothing else: the token goes to whatever this lets
@@ -121,11 +129,12 @@ def is_hosted_content_url(url: str) -> bool:
         parts.scheme == "https"
         and parts.hostname == _GRAPH_HOST
         and port in (None, 443)
+        and "@" not in parts.netloc
         and not parts.username
         and not parts.password
         and not parts.query
         and not parts.fragment
-        and all(step not in (".", "..") for step in parts.path.split("/"))
+        and all(_valid_hosted_content_step(step) for step in parts.path.split("/"))
         and _HOSTED_CONTENT_PATH.fullmatch(parts.path) is not None
     )
 

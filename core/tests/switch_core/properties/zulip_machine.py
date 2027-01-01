@@ -356,6 +356,8 @@ class ZulipHeardOnce(RuleBasedStateMachine):
 
         CollaborationBridgeLifecycleService._persist_adapter_state = persisting  # type: ignore[method-assign,assignment]
         self.processes: list[Process] = []
+        self._paused_seconds: float = 0.0
+        self._paused_at: float | None = None
         # Processes that stalled past their lease or were killed: no longer
         # counted, and stopped only as the machine tears down.
         self.stalled: list[Process] = []
@@ -444,7 +446,19 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         return process is not None and holder == process.lease.process_id
 
     def run(self, coroutine: Any) -> Any:
-        return self.loop.run_until_complete(coroutine)
+        if self._paused_at is not None:
+            self._paused_seconds += time.monotonic() - self._paused_at
+            self._paused_at = None
+        try:
+            return self.loop.run_until_complete(self._with_fresh_leases(coroutine))
+        finally:
+            self._paused_at = time.monotonic()
+
+    async def _with_fresh_leases(self, coroutine: Any) -> Any:
+        for process in list(self.processes):
+            if not process.stopped:
+                await process.lease.renew()
+        return await coroutine
 
     async def _set_up(self) -> None:
         await empty_the_database(self.engine)
@@ -464,6 +478,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
 
     async def _start_process(self) -> None:
         process = await process_on(self.url, self.session_factory)
+        process.lease.monotonic = lambda: time.monotonic() - self._paused_seconds
         process.bridges.register_adapter(ZULIP, ZulipAdapter, ZulipConnectionConfig)
         self.processes.append(process)
         await process.boot()
@@ -494,7 +509,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
 
     def _release(self) -> None:
         try:
-            self.run(self._stop())
+            self.loop.run_until_complete(self._stop())
         finally:
             ZulipAdapter._call = self._call_before  # type: ignore[method-assign]
             CollaborationBridgeLifecycleService._persist_adapter_state = (  # type: ignore[method-assign]
@@ -834,7 +849,11 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         COVERAGE["handed over while catching up"] += 1
         COVERAGE["Zulip dropped the queue"] += 1
 
-    @precondition(lambda self: self.handovers < MAX_HANDOVERS)
+    @precondition(
+        lambda self: (
+            self.handovers < MAX_HANDOVERS and not self.read_mark_failure_planted
+        )
+    )
     @rule(stalled=st.booleans())
     def hand_over_while_marking_read(self, stalled: bool) -> None:
         """Someone writes, and the holder has relayed it into the room but

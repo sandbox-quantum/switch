@@ -286,7 +286,7 @@ def test_an_open_web_split_box_still_lets_its_agents_reach_their_kept_key_provid
             assert host not in denied.split()
 
 
-GHE_ACL = f"acl l_ada_ghe dstdom_regex -n -i {GHE_COPILOT_HOST_RE}"
+GHE_ACL = f"acl l_ada_ghe dstdom_regex -i {GHE_COPILOT_HOST_RE}"
 
 
 def test_a_ghe_tenants_copilot_hosts_are_one_acl_on_both_logins_where_the_flagged_providers_are_on():
@@ -321,6 +321,14 @@ def test_a_ghe_tenants_copilot_hosts_are_one_acl_on_both_logins_where_the_flagge
             assert not any("ghe" in text for text in box_files(box).values())
 
 
+def _ghe_acl_patterns() -> list[str]:
+    """Every pattern squid's `dstdom_regex` compiles from the generated ACL line (`-i` and `+i` are its only flags)."""
+    conf = box_files(BoxEgress("agents-user-ada", (), flagged_providers=True))["ada.conf"]
+    (line,) = (ln for ln in conf.splitlines() if ln.startswith("acl ") and " dstdom_regex " in ln)
+    tokens = line.split()[3:]
+    return [t for t in tokens if t not in ("-i", "+i")]
+
+
 @pytest.mark.parametrize(
     "host",
     [
@@ -333,7 +341,9 @@ def test_a_ghe_tenants_copilot_hosts_are_one_acl_on_both_logins_where_the_flagge
     ],
 )
 def test_the_ghe_acl_takes_a_tenants_api_and_copilot_api(host):
-    assert re.search(GHE_COPILOT_HOST_RE, host, re.IGNORECASE)
+    patterns = _ghe_acl_patterns()
+    assert patterns == [GHE_COPILOT_HOST_RE]
+    assert any(re.search(p, host, re.IGNORECASE) for p in patterns)
 
 
 @pytest.mark.parametrize(
@@ -366,10 +376,11 @@ def test_the_ghe_acl_takes_a_tenants_api_and_copilot_api(host):
         "evil.example/api.octocorp.ghe.com",
         "api.octocorp.ghe.com.",
         "api.github.com",
+        "attacker-node.com",
     ],
 )
 def test_the_ghe_acl_refuses_every_other_host(host):
-    assert not re.search(GHE_COPILOT_HOST_RE, host, re.IGNORECASE)
+    assert not any(re.search(p, host, re.IGNORECASE) for p in _ghe_acl_patterns())
 
 
 def test_github_downloads_are_off_unless_asked_for_on_their_own():

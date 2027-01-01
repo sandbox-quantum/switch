@@ -18,7 +18,10 @@ from sqlalchemy import update
 from switch_core.db.models import Room
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_policy import visibility_for_channel
-from switch_core.room_service import RoomCreateConfig, RoomService
+from switch_core.room_service import (
+    RoomCreateConfig,
+    RoomService,
+)
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import RLSHarness
 from tests.switch_core.test_room_service_foreign_bridge import (
@@ -78,11 +81,19 @@ async def world(rls_harness: RLSHarness) -> Any:
 
     svc._private_channel_creator = _no_creator  # type: ignore[method-assign]
 
-    async def make(existing_type: str = "channel_public", **config: Any) -> Any:
+    async def make(
+        existing_type: str = "channel_public",
+        *,
+        platform_delivered: bool = False,
+        **config: Any,
+    ) -> Any:
         core.adapter = _Adapter(core.calls, existing_type)
         with tenant_scope(tenant):
-            result = await svc.create_room(
-                RoomCreateConfig(name="r", description="d", **config)
+            cfg = RoomCreateConfig(name="r", description="d", **config)
+            result = (
+                await svc.adopt_platform_channel(cfg)
+                if platform_delivered
+                else await svc.create_room(cfg)
             )
             async with tenant_session(rls_harness.restricted, tenant) as session:
                 return await svc._room_store.get(session, result.room.id)
@@ -171,6 +182,7 @@ async def test_an_existing_channel_is_believed_over_the_caller(
 async def test_a_channel_the_platform_delivered_follows_it(world: Any) -> None:
     make, bridge = world
     room = await make(
+        platform_delivered=True,
         bridge_id=bridge,
         external_channel_id="dm-1",
         channel_type="direct",

@@ -255,7 +255,11 @@ export type SkillIndex = z.infer<typeof skillIndexSchema>;
  * room's, a later one of a name already taken left out.
  */
 export function skillRefsFor(index: SkillIndex, roomId: string | null): SkillRef[] {
-  const picked = [...index.own, ...((roomId !== null && index.rooms?.[roomId]) || [])];
+  const room =
+    roomId !== null && index.rooms && Object.hasOwn(index.rooms, roomId)
+      ? index.rooms[roomId]
+      : undefined;
+  const picked = [...index.own, ...(room ?? [])];
   const refs: SkillRef[] = [];
   const names = new Set<string>();
   for (const at of picked) {

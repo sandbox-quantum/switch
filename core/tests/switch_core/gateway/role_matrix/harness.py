@@ -102,7 +102,7 @@ from switch_core.management.wiring import (
     mount_gateway_routes,
 )
 from switch_core.organization_directory import LocalDirectory
-from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
+from switch_core.outbound import OutboundPolicy
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.service import Plugins
@@ -475,7 +475,7 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     gateway.state.service_broker.use_custom_connectors(
         CustomConnectors(
             session_factory=session_factory,
-            http=GuardedAsyncClient(OutboundPolicy.parse(""), verify=True),
+            http=httpx.AsyncClient(transport=httpx.MockTransport(_decision_down)),
             registration=ClientRegistration(
                 session_factory=session_factory,
                 keyring=settings.keyring,

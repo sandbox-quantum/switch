@@ -154,10 +154,11 @@ def no_foreign_ids(
     )
     named_in_path = json.dumps(case.path_parameters, default=str)
     read_succeeded = case.method.upper() == "GET" and 200 <= response.status_code < 300
+    body = response.content.decode("utf-8", errors="ignore")
     found = sorted(
         foreign
         for foreign in FOREIGN_IDS
-        if foreign in response.text
+        if foreign in body
         and (foreign not in asked or (read_succeeded and foreign in named_in_path))
     )
     if found:

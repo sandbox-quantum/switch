@@ -401,7 +401,10 @@ export async function stopSupersededSessions(
  */
 export function forRoom(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
   const withSkills = withRoomSkills(template, roomId);
-  const room = roomId === null ? undefined : template.rooms?.[roomId];
+  const room =
+    roomId !== null && template.rooms && Object.hasOwn(template.rooms, roomId)
+      ? template.rooms[roomId]
+      : undefined;
   if (!room) return withSkills;
   const next = withSkills === template ? structuredClone(template) : withSkills;
   if (room.model) next.start.input.model = structuredClone(room.model);

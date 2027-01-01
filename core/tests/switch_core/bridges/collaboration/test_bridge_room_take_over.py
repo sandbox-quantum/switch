@@ -155,7 +155,7 @@ def _core(
         room_for_channel_elsewhere=AsyncMock(side_effect=room_for_channel_elsewhere),
         take_over_room=AsyncMock(return_value=taken or _taken()),
         let_go_of_people=AsyncMock(return_value=0),
-        create_room=AsyncMock(return_value=SimpleNamespace(room=new_room)),
+        adopt_platform_channel=AsyncMock(return_value=SimpleNamespace(room=new_room)),
     )
     core.looked_up_under = looked_up_under
     core._adopt_existing_room = AsyncMock(return_value=None)
@@ -227,7 +227,7 @@ async def test_adding_the_app_takes_over_the_room_another_app_holds() -> None:
     core._room_service.take_over_room.assert_awaited_once_with(
         ROOM.id, bridge_id=NEW_BRIDGE
     )
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
     assert core._adapter.notices == [
         (
             CHANNEL,
@@ -274,7 +274,7 @@ async def test_a_take_over_that_fails_says_so_and_makes_no_room(
         )
 
     assert result is None
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
     core._room_service.let_go_of_people.assert_not_awaited()
     assert core.synced == []
     assert [text for _channel, text in core._adapter.notices] == [
@@ -331,7 +331,7 @@ async def test_a_message_or_command_path_leaves_the_room_with_the_other_app() ->
 
     assert result is None
     core._room_service.take_over_room.assert_not_awaited()
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
     assert core._adapter.notices == []
 
 
@@ -352,7 +352,7 @@ async def test_an_agent_joining_leaves_the_room_with_the_other_app() -> None:
         NEW_BRIDGE, CHANNEL
     )
     core._room_service.take_over_room.assert_not_awaited()
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
 
 
 async def test_with_no_room_elsewhere_a_room_is_made_as_before() -> None:
@@ -368,8 +368,8 @@ async def test_with_no_room_elsewhere_a_room_is_made_as_before() -> None:
 
     assert result == ("room-new", "!room-new:switch.local")
     core._room_service.take_over_room.assert_not_awaited()
-    core._room_service.create_room.assert_awaited_once()
-    config = core._room_service.create_room.await_args.args[0]
+    core._room_service.adopt_platform_channel.assert_awaited_once()
+    config = core._room_service.adopt_platform_channel.await_args.args[0]
     assert (config.bridge_id, config.external_channel_id, config.name) == (
         NEW_BRIDGE,
         CHANNEL,
@@ -396,7 +396,7 @@ async def test_a_command_where_another_app_runs_the_room_says_to_type_it(
     await CollaborationCore._handle_inbound_command(core, _command(command, args))
 
     core._room_service.take_over_room.assert_not_awaited()
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
     # Under the "Running" post, where the command said its result would be.
     assert core._adapter.answers == []
     assert core._adapter.threads == ["C1:9.9"]
@@ -430,7 +430,7 @@ async def test_a_typed_command_is_left_to_the_app_with_the_room() -> None:
 
     assert core._adapter.answers == []
     assert core._adapter.notices == []
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
 
 
 async def test_a_command_with_no_room_for_another_reason_gets_no_such_answer() -> None:
@@ -444,7 +444,7 @@ async def test_a_command_with_no_room_for_another_reason_gets_no_such_answer() -
     )
 
     assert core._adapter.answers == []
-    core._room_service.create_room.assert_not_awaited()
+    core._room_service.adopt_platform_channel.assert_not_awaited()
 
 
 # ── Its people come with it ──────────────────────────────────────────────────

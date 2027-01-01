@@ -7,14 +7,33 @@ an org admin adds; someone outside the organization is invited instead.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
+
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.service_account import SERVICE_ACCOUNT_ADMIN_REFUSAL
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+)
 from switch_core.db.audit import AuditAction, OrganizationAuditAction
-from switch_core.db.models import AuditEvent, OrganizationAuditEvent
+from switch_core.db.models import (
+    AuditEvent,
+    Organization,
+    OrganizationAuditEvent,
+    OrganizationMember,
+    Tenant,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway import organization_workspaces
+from switch_core.gateway.organizations import OrganizationAccess
+from switch_core.gateway.schemas import OrganizationMemberAddRequest
+from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.test_organization_routes import _app, _client
 from tests.switch_core.gateway.test_workspace_archive_routes import (
     WORKSPACES,
@@ -123,3 +142,127 @@ async def test_an_org_admin_adds_someone_in_the_organization_to_another_workspac
         "role": "member",
         "workspace_id": org.first,
     }
+
+
+async def test_adding_organization_member_validates_role_and_refuses_service_account_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = User(id="ada", name="Ada", email="ada@example.invalid", role="user")
+    organization = Organization(id="org-1", slug="acme", name="Acme")
+    with tenant_scope("ws-0"):
+        acting = organization_workspaces.Acting(
+            OrganizationAccess(organization_id="org-1", platform_access=False),
+            organization,
+            actor,
+        )
+    tenant = Tenant(
+        id="ws-1",
+        slug="acme",
+        name="Acme",
+        organization_id="org-1",
+        archived_at=None,
+    )
+    bound = AsyncMock(spec=AsyncSession)
+    bound.get.return_value = OrganizationMember(
+        organization_id="org-1", user_id="robot", role="member"
+    )
+
+    @asynccontextmanager
+    async def fake_in_workspace(
+        *_args: object, **_kwargs: object
+    ) -> AsyncIterator[tuple[AsyncSession, Tenant]]:
+        yield bound, tenant
+
+    monkeypatch.setattr(
+        organization_workspaces, "acting_org_admin", AsyncMock(return_value=acting)
+    )
+    monkeypatch.setattr(organization_workspaces, "refuse_if_linked", lambda *_: None)
+    monkeypatch.setattr(
+        organization_workspaces, "in_organization_workspace", fake_in_workspace
+    )
+    monkeypatch.setattr(
+        organization_workspaces, "report_workspace_join", lambda *_a, **_kw: None
+    )
+    record_ws_audit = AsyncMock()
+    record_org_audit = AsyncMock()
+    monkeypatch.setattr(organization_workspaces, "record_audit_event", record_ws_audit)
+    monkeypatch.setattr(
+        organization_workspaces,
+        "record_organization_audit_event",
+        record_org_audit,
+    )
+
+    user_store = AsyncMock()
+    user_store.tenant_role.return_value = None
+    robot = User(
+        id="robot",
+        name="Robot",
+        email="robot@example.invalid",
+        role="user",
+        metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True},
+    )
+    user_store.get.return_value = robot
+
+    with pytest.raises(HTTPException) as invalid:
+        await organization_workspaces.add_organization_member_to_workspace(
+            workspace_id="ws-1",
+            req=OrganizationMemberAddRequest.model_construct(
+                user_id="robot",
+                role="superadmin",  # type: ignore[arg-type]
+            ),
+            session=bound,
+            session_factory=AsyncMock(),
+            user_store=user_store,
+            organization_store=AsyncMock(),
+            organization_directory=AsyncMock(),
+            user=actor,
+        )
+    assert invalid.value.status_code == 400
+    assert invalid.value.detail == "Invalid role: superadmin"
+    user_store.add_membership.assert_not_awaited()
+
+    with pytest.raises(HTTPException) as refused:
+        await organization_workspaces.add_organization_member_to_workspace(
+            workspace_id="ws-1",
+            req=OrganizationMemberAddRequest.model_construct(
+                user_id="robot",
+                role="owner",  # type: ignore[arg-type]
+            ),
+            session=bound,
+            session_factory=AsyncMock(),
+            user_store=user_store,
+            organization_store=AsyncMock(),
+            organization_directory=AsyncMock(),
+            user=actor,
+        )
+    assert refused.value.status_code == 409
+    assert refused.value.detail == SERVICE_ACCOUNT_ADMIN_REFUSAL
+    user_store.add_membership.assert_not_awaited()
+
+    bob = User(id="bob", name="Bob", email="bob@example.invalid", role="user")
+    user_store.get.return_value = bob
+    added = await organization_workspaces.add_organization_member_to_workspace(
+        workspace_id="ws-1",
+        req=OrganizationMemberAddRequest.model_construct(
+            user_id="bob",
+            role="owner",  # type: ignore[arg-type]
+        ),
+        session=bound,
+        session_factory=AsyncMock(),
+        user_store=user_store,
+        organization_store=AsyncMock(),
+        organization_directory=AsyncMock(),
+        user=actor,
+    )
+    assert added.role == "admin"
+    user_store.add_membership.assert_awaited_once_with(
+        bound,
+        tenant_id="ws-1",
+        user_id="bob",
+        role="admin",
+        organization_role="member",
+    )
+    assert record_ws_audit.await_args is not None
+    assert record_ws_audit.await_args.kwargs["details"] == {"role": "admin"}
+    assert record_org_audit.await_args is not None
+    assert record_org_audit.await_args.kwargs["details"]["role"] == "admin"

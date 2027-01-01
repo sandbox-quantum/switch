@@ -74,7 +74,7 @@ def _fake_bridge(  # noqa: ANN202
         def __init__(self) -> None:
             self.configs: list[Any] = []
 
-        async def create_room(self, config: Any) -> SimpleNamespace:
+        async def adopt_platform_channel(self, config: Any) -> SimpleNamespace:
             self.configs.append(config)
             return SimpleNamespace(room=room)
 
