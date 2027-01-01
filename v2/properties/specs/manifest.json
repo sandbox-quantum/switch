@@ -3,17 +3,93 @@
   "configs_file": "configs.qnt",
   "checks": [
     {
-      "module": "bootstrap_check",
-      "spec_file": "bootstrap.qnt",
-      "invariants": ["inv_dense_monotonic"],
+      "module": "bus_core_check",
+      "spec_file": "bus_delivery.qnt",
+      "invariants": [
+        "StreamSeqDense",
+        "IdempotencyDedup",
+        "OptimisticMembershipFence",
+        "AtomicEventAndDelivery",
+        "AddressedExactlyOnce",
+        "NoDeliveriesAfterLeave",
+        "NoSilentLoss"
+      ],
+      "temporal": []
+    },
+    {
+      "module": "bus_deferred_check",
+      "spec_file": "bus_delivery.qnt",
+      "invariants": [
+        "AtomicEventAndDelivery",
+        "AddressedExactlyOnce",
+        "NoDeliveriesAfterLeave",
+        "NoSilentLoss"
+      ],
+      "temporal": []
+    },
+    {
+      "module": "bus_mutation_check",
+      "spec_file": "bus_delivery.qnt",
+      "invariants": [
+        "StreamSeqDense",
+        "DeleteTombstoneFinal"
+      ],
+      "temporal": []
+    },
+    {
+      "module": "bus_tenancy_check",
+      "spec_file": "bus_delivery.qnt",
+      "invariants": [
+        "TenantIsolation"
+      ],
       "temporal": []
     }
   ],
   "mutants": [
     {
       "module": "mutant_skip_seq",
-      "spec_file": "bootstrap.qnt",
-      "invariant": "inv_dense_monotonic"
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "StreamSeqDense"
+    },
+    {
+      "module": "mutant_duplicate_idempotency",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "IdempotencyDedup"
+    },
+    {
+      "module": "mutant_skip_membership_version_check",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "OptimisticMembershipFence"
+    },
+    {
+      "module": "mutant_resurrect_deleted_event",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "DeleteTombstoneFinal"
+    },
+    {
+      "module": "mutant_cross_tenant_write",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "TenantIsolation"
+    },
+    {
+      "module": "mutant_orphan_pending_decision",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "AtomicEventAndDelivery"
+    },
+    {
+      "module": "mutant_duplicate_delivery",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "AddressedExactlyOnce"
+    },
+    {
+      "module": "mutant_leave_keeps_pending_deliveries",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "NoDeliveriesAfterLeave"
+    },
+    {
+      "module": "mutant_silent_drop",
+      "spec_file": "bus_delivery.qnt",
+      "invariant": "NoSilentLoss"
     }
   ]
 }

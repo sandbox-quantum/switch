@@ -1,0 +1,59 @@
+properties:
+  - id: bus.seq-monotonic-dense
+    title: Stream sequence numbers are dense and strictly monotonic
+    statement: >
+      Each committed event on a stream receives seq = previous_seq + 1 starting
+      at 1, with no gaps, no duplicates, and no overflow wrap-around.
+    kind: safety
+    levels: [model, verus, code, sim]
+    spec: properties/specs/bus_delivery.qnt::StreamSeqDense
+    verus: crates/switch-logic/src/bus.rs::next_seq
+    status: proposed
+    gaps: Phase 2 store-mem and DST sim checkers pending
+  - id: bus.idempotency-dedup
+    title: Idempotency keys deduplicate retried event commits per stream
+    statement: >
+      Within a stream, submitting an event with an already-committed non-empty
+      idempotency key returns the existing event seq and never appends a second
+      event with that key.
+    kind: safety
+    levels: [model, verus, code, sim]
+    spec: properties/specs/bus_delivery.qnt::IdempotencyDedup
+    verus: crates/switch-logic/src/bus.rs::check_idempotency
+    status: proposed
+    gaps: Phase 2 Verus proof body, store-mem, and DST sim checkers pending
+  - id: bus.optimistic-membership-fence
+    title: Out-of-transaction routing commits are fenced by membership_version
+    statement: >
+      An event commit succeeds only when the stream membership_version still
+      matches the version observed during out-of-transaction routing; otherwise
+      the commit aborts cleanly with MembershipStale and mutates no state.
+    kind: safety
+    levels: [model, verus, code, sim]
+    spec: properties/specs/bus_delivery.qnt::OptimisticMembershipFence
+    verus: crates/switch-logic/src/bus.rs::check_membership_version
+    status: proposed
+    gaps: Phase 2 Verus proof body, store-mem, and DST sim checkers pending
+  - id: bus.delete-tombstone-final
+    title: Deleted event payloads stay tombstoned and cannot be resurrected
+    statement: >
+      Deleting an event tombstones its payload and is idempotent; subsequent
+      edits or retries never clear the tombstone or resurrect deleted content.
+    kind: safety
+    levels: [model, verus, code, sim]
+    spec: properties/specs/bus_delivery.qnt::DeleteTombstoneFinal
+    verus: crates/switch-logic/src/bus.rs::apply_event_mutation
+    status: proposed
+    gaps: Phase 2 Verus proof body, store-mem, and DST sim checkers pending
+  - id: bus.tenant-isolation
+    title: Stream events, deliveries, and pending decisions stay tenant-isolated
+    statement: >
+      Every write, read, delivery, and pending decision on a stream belongs
+      exclusively to that stream's owning TenantId; cross-tenant operations are
+      always rejected.
+    kind: safety
+    levels: [model, verus, code, sim]
+    spec: properties/specs/bus_delivery.qnt::TenantIsolation
+    verus: crates/switch-logic/src/bus.rs::check_tenant_match
+    status: proposed
+    gaps: Phase 2 Verus proof body, store-mem, and DST sim checkers pending
