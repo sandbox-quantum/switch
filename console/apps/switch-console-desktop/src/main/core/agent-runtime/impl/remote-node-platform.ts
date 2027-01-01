@@ -1,3 +1,5 @@
+import type { Platform } from '@switch-console/core/deps';
+import { toPlatform } from '@switch-console/core/deps/runtime';
 import type { IExecutionContext } from '@main/core/execution-context/types';
 import { log } from '@main/lib/logger';
 
@@ -41,4 +43,16 @@ export function remoteNodePlatform(
   });
   probes.set(connectionId, probe);
   return probe;
+}
+
+/**
+ * The platform of the machine `ctx` runs on, for probing it for executables.
+ * `connectionId` is undefined for this machine. Left to its default, a probe
+ * assumes this machine's platform, which is wrong for an SSH host.
+ */
+export async function hostPlatform(
+  connectionId: string | undefined,
+  ctx: IExecutionContext
+): Promise<Platform> {
+  return toPlatform(connectionId ? await remoteNodePlatform(connectionId, ctx) : process.platform);
 }
