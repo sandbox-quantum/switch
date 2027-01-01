@@ -57,6 +57,7 @@ export const startSchema = z.strictObject({
     mcpServers: z.record(z.string(), mcp),
     connectorMcpServers: z.array(z.string().min(1)).optional(),
     model: z.object({ id: z.string(), options: env.optional() }).optional(),
+    settings: env.optional(),
     systemContext: z.string().optional(),
     agentName: z.string().optional(),
     agentDefinition: agentLaunchDefinitionSchema.optional(),

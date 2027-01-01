@@ -489,6 +489,24 @@ it('reads updated model, effort and instructions for each launch', async () => {
   expect(second.execution?.context).not.toContain('First instructions');
 });
 
+it('starts an Antigravity session with the effort and terminal sandbox its agent sets', async () => {
+  const antigravity = { ...session, providerId: 'antigravity' } as Session;
+  const launch = () =>
+    buildSharedHostConfig(antigravity, { sessionPath: '/work', sessionEnvVars: {} }, {
+      kind: 'local',
+    } as LocationTransport);
+  mocks.specialization.mockResolvedValueOnce({
+    effort: 'high',
+    sandbox: 'true',
+    instructions: 'Review pull requests.',
+  });
+  const set = await launch();
+  expect(set.start.input.settings).toEqual({ effort: 'high', sandbox: 'true' });
+  expect(set.start.input).not.toHaveProperty('model');
+  const unset = await launch();
+  expect(unset.start.input).not.toHaveProperty('settings');
+});
+
 it('resumes the copy a CLI conversation was continued from, starting its transcript with it', async () => {
   const config = await buildSharedHostConfig(
     {

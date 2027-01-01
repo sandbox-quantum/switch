@@ -191,8 +191,13 @@ core's provider table (step 3), and Console builds every agent's form from what
 the agent's Switch server serves. A plugin only applies values: if the provider
 takes settings, its plugin lists the keys it applies and the shape of each
 (`mcp.launchProfileSettings()`, or `repoAgents.advancedSettings()` for a
-provider that runs named definitions) and turns them into launch inputs. Leave
-both out for a provider with no settings. A field the server defines that the
+provider that runs named definitions) and turns them into launch inputs. A
+provider with neither a launch profile nor named definitions gets the keys of
+`mcp.launchProfileSettings()` handed to its adapter when a session starts
+(`settings` on the launch input): its `launch` hook reads the ones that are
+arguments or environment, and `modelOptionSettings` names the ones that are a
+session config option, as Antigravity's reasoning effort is. Leave both out
+for a provider with no settings. A field the server defines that the
 plugin doesn't apply is shown as one this Console can't apply, and the agent
 controller refuses a definition that sets it.
 

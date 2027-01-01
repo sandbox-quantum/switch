@@ -133,6 +133,7 @@ function roomDefinition(
   return {
     ...(compactAt !== undefined ? { compactAtTokens: compactAt } : {}),
     ...(launch.model ? { model: launch.model } : {}),
+    ...(launch.settings ? { settings: launch.settings } : {}),
     ...(launch.agent
       ? {
           agentName: launch.agent.name,
@@ -249,6 +250,7 @@ export function buildWatcherTemplate(input: {
             }
           : {}),
         ...(launch.model ? { model: launch.model } : {}),
+        ...(launch.settings ? { settings: launch.settings } : {}),
       },
     },
     roomConnection: { connectionId: controllerConnectionId(input.agentId) },

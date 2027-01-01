@@ -340,6 +340,40 @@ describe('buildWatcherTemplate', () => {
     });
   });
 
+  it('gives an Antigravity agent its reasoning effort and terminal sandbox, for the agent and for a room of its own', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'antigravity',
+      definition: {
+        ...definition,
+        model: 'gemini-4-neon',
+        advanced_config: { effort: 'high', sandbox: 'true' },
+        room_settings: { 'room-1': { advanced_config: { effort: 'low' } } },
+      },
+      cwd: '/work/scout',
+      credentialsPath: '/data/c.json',
+      binaryPath: '/usr/bin/agy',
+    });
+    expect(template.start.input.model).toEqual({
+      id: 'gemini-4-neon',
+      options: { effort: 'high' },
+    });
+    expect(template.start.input.settings).toEqual({ effort: 'high', sandbox: 'true' });
+    expect(template.rooms?.['room-1']?.settings).toEqual({ effort: 'low', sandbox: 'true' });
+  });
+
+  it('carries no settings for an agent whose provider’s adapter applies none', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'codex',
+      definition: { ...definition, advanced_config: { effort: 'high' } },
+      cwd: '/work/scout',
+      credentialsPath: '/data/c.json',
+      binaryPath: null,
+    });
+    expect(template.start.input).not.toHaveProperty('settings');
+  });
+
   it('advertises the adapter’s own approval and question capabilities', () => {
     const codex = buildWatcherTemplate({
       agentId: 'agent-1',
@@ -368,6 +402,12 @@ describe('advancedConfigDefinitionProblem', () => {
       advancedConfigDefinitionProblem('opencode', {
         ...definition,
         advanced_config: { variant: 'high', maxSteps: 40, webSearch: 'false' },
+      })
+    ).toBeNull();
+    expect(
+      advancedConfigDefinitionProblem('antigravity', {
+        ...definition,
+        advanced_config: { effort: 'high', sandbox: 'false' },
       })
     ).toBeNull();
   });
@@ -405,9 +445,6 @@ describe('advancedConfigDefinitionProblem', () => {
   });
 
   it('accepts an empty configuration for a provider that applies no settings', () => {
-    expect(
-      advancedConfigDefinitionProblem('antigravity', { ...definition, advanced_config: {} })
-    ).toBeNull();
     expect(
       advancedConfigDefinitionProblem('cursor', { ...definition, advanced_config: {} })
     ).toBeNull();

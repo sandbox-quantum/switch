@@ -167,6 +167,9 @@ export type IMcpBehavior = {
    * The advanced settings this provider applies at session start, beside the
    * model and instructions — the keys of the server's advanced configuration
    * fields that feed {@link launchProfile}, by the shape of value each takes.
+   * A provider with no launch profile declares here the ones its session
+   * adapter applies itself (Antigravity), which reach it as the session's
+   * `settings`.
    *
    * This is the launch-profile counterpart of `repoAgents.advancedSettings()`:
    * a provider keeps its per-agent settings either in a repo-agent definition or

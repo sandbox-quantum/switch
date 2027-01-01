@@ -356,6 +356,7 @@ export class AcpAdapter implements ProviderAdapter {
       runtimeMode: input.runtimeMode,
       mcpServers: input.mcpServers,
       ...(skillsDir && input.nativeSkillsDir ? { skillsDir } : {}),
+      ...(input.settings ? { settings: input.settings } : {}),
     });
     let client: StdioJsonRpcClient;
     try {
@@ -511,8 +512,22 @@ export class AcpAdapter implements ProviderAdapter {
         throw new Error(
           `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
         );
-      if (input.model) await this.setModel(state.id, input.model);
-      else await this.selectLaunchModel(state, hooks.launchModel?.(input.env));
+      const optionSettings = Object.fromEntries(
+        (hooks.modelOptionSettings ?? []).flatMap((key) => {
+          const value = input.settings?.[key];
+          return value ? [[key, value]] : [];
+        })
+      );
+      if (input.model) await this.selectModel(state, input.model, optionSettings);
+      else {
+        await this.selectLaunchModel(state, hooks.launchModel?.(input.env));
+        await this.setModelOptions(
+          state,
+          this.currentModelId(state) ?? 'its model',
+          {},
+          optionSettings
+        );
+      }
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
       this.emit(state, { type: 'session.state.changed', status: 'ready' });
@@ -997,12 +1012,22 @@ export class AcpAdapter implements ProviderAdapter {
     return this.require(id).models;
   }
 
-  /**
-   * Selects the model, then the reasoning effort it was chosen with. The
-   * model goes first because selecting one can change the levels on offer.
-   */
   async setModel(id: string, model: ModelSelection): Promise<void> {
-    const state = this.require(id);
+    await this.selectModel(this.require(id), model, {});
+  }
+
+  /**
+   * Selects the model, then the reasoning effort it runs at: the one it was
+   * chosen with, or else the one among `settings`, the agent's advanced
+   * settings that are model options. The model goes first because selecting
+   * one can change the levels on offer.
+   */
+  private async selectModel(
+    state: State,
+    chosen: ModelSelection,
+    settings: Record<string, string>
+  ): Promise<void> {
+    const model = this.selectionOf(state, chosen);
     const modelId = this.sessionModelId(state, model);
     if (!modelConfigOption(state.configOptions)) {
       await state.client.request('session/set_model', {
@@ -1012,19 +1037,61 @@ export class AcpAdapter implements ProviderAdapter {
       state.currentModelId = modelId;
     } else {
       if (!state.models.some((choice) => choice.id === modelId))
-        throw new ProviderSessionError(this.provider, id, `Unavailable model: ${model.id}`);
+        throw new ProviderSessionError(this.provider, state.id, `Unavailable model: ${chosen.id}`);
       await this.requestConfigOption(state, 'model', modelId);
     }
-    for (const [key, value] of Object.entries(model.options ?? {})) {
-      const configId = this.optionConfigId(key);
+    await this.setModelOptions(state, chosen.id, model.options ?? {}, settings);
+  }
+
+  /**
+   * Sets the options the model named `model` runs with: `chosen`, those it was
+   * chosen with, over `settings`, the agent's advanced settings that are model
+   * options.
+   */
+  private async setModelOptions(
+    state: State,
+    model: string,
+    chosen: Record<string, string>,
+    settings: Record<string, string>
+  ): Promise<void> {
+    const fromSettings = this.optionsByConfigId(settings);
+    const options = new Map([...fromSettings, ...this.optionsByConfigId(chosen)]);
+    for (const [configId, option] of options) {
       if (effortConfigOption(state.configOptions)?.id !== configId)
         throw new ProviderSessionError(
           this.provider,
-          id,
-          `${this.hooks.label} offers no '${key}' option for ${model.id}. Choose the model again.`
+          state.id,
+          fromSettings.get(configId) === option
+            ? `${this.hooks.label} offers no '${option.key}' option for ${model}. Clear the agent's ${option.key} setting, or choose a model that takes it.`
+            : `${this.hooks.label} offers no '${option.key}' option for ${model}. Choose the model again.`
         );
-      await this.setConfigOption(state, configId, value);
+      await this.setConfigOption(state, configId, option.value);
     }
+  }
+
+  /**
+   * Model options by the session config option each sets, with the key it was
+   * saved under. Where two keys set the same one, the later wins.
+   */
+  private optionsByConfigId(
+    options: Record<string, string>
+  ): Map<string, { key: string; value: string }> {
+    return new Map(
+      Object.entries(options).map(([key, value]) => [this.optionConfigId(key), { key, value }])
+    );
+  }
+
+  /** `model` as the session selects it (`hooks.modelSelection`). */
+  private selectionOf(state: State, model: ModelSelection): ModelSelection {
+    const selection = this.hooks.modelSelection?.(model.id, state.models, state.env);
+    return selection
+      ? { id: selection.id, options: { ...selection.options, ...model.options } }
+      : model;
+  }
+
+  /** The id of the model the session runs now, where it has said. */
+  private currentModelId(state: State): string | undefined {
+    return modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
   }
 
   /**
@@ -1034,8 +1101,7 @@ export class AcpAdapter implements ProviderAdapter {
    */
   private async selectLaunchModel(state: State, model: string | undefined): Promise<void> {
     if (!model || state.models.some((choice) => choice.id === model)) return;
-    const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
-    if (current === model) return;
+    if (this.currentModelId(state) === model) return;
     if (modelConfigOption(state.configOptions)) {
       await this.requestConfigOption(state, 'model', model);
       return;
@@ -1049,19 +1115,18 @@ export class AcpAdapter implements ProviderAdapter {
     return this.hooks.modelOptionAliases?.[key] ?? key;
   }
 
-  /** Whether `model` is what the session runs now, options included. */
   /** The session's own id for `model` (`hooks.sessionModelId`). */
   private sessionModelId(state: State, model: ModelSelection): string {
     return this.hooks.sessionModelId?.(model.id, state.models, state.env) ?? model.id;
   }
 
-  private isCurrentModel(state: State, model: ModelSelection): boolean {
-    const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
-    if (current !== this.sessionModelId(state, model)) return false;
-    return Object.entries(model.options ?? {}).every(
-      ([key, value]) =>
-        state.configOptions.find((option) => option.id === this.optionConfigId(key))
-          ?.currentValue === value
+  /** Whether `chosen` is what the session runs now, options included. */
+  private isCurrentModel(state: State, chosen: ModelSelection): boolean {
+    const model = this.selectionOf(state, chosen);
+    if (this.currentModelId(state) !== this.sessionModelId(state, model)) return false;
+    return [...this.optionsByConfigId(model.options ?? {})].every(
+      ([configId, { value }]) =>
+        state.configOptions.find((option) => option.id === configId)?.currentValue === value
     );
   }
 

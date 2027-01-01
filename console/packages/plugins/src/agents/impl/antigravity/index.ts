@@ -104,4 +104,14 @@ export const provider = registerPluginBehavior(plugin, {
       throw new Error('Antigravity runs through the ACP session host.');
     },
   },
+  mcp: {
+    // agy takes its MCP servers over the ACP session, not a config file, so
+    // there is no file for these to read or write.
+    readServers: async () => [],
+    writeServers: async () => {},
+    removeServer: async () => {},
+    // Applied by the adapter as a session starts: the effort as a session
+    // option, the sandbox as a flag of `agy acp`.
+    launchProfileSettings: () => ({ effort: 'text', sandbox: 'text' }),
+  },
 });

@@ -26,6 +26,8 @@ const acp = {
   noModels: false,
   /** Whether starting the process throws at once, as spawning can for a bad argument. */
   spawnThrows: false,
+  /** The config options `session/new` comes back with, in place of the one model. */
+  configOptions: undefined as unknown[] | undefined,
 };
 const spawned: Array<{ command: string; args: string[] }> = [];
 vi.mock('node:child_process', () => ({
@@ -59,13 +61,13 @@ vi.mock('node:child_process', () => ({
                 sessionId: 'native',
                 configOptions: acp.noModels
                   ? []
-                  : [
+                  : (acp.configOptions ?? [
                       {
                         id: 'model',
                         type: 'select',
                         options: [{ value: 'model-a', name: 'Model A' }],
                       },
-                    ],
+                    ]),
               },
             }
       );
@@ -80,8 +82,10 @@ vi.mock('node:child_process', () => ({
 }));
 const {
   ANTIGRAVITY_GATEWAY_MODEL_GONE,
+  ANTIGRAVITY_GATEWAY_NO_EFFORT,
   ANTIGRAVITY_VERTEX_NO_MODELS,
   antigravityAcp,
+  antigravityModelSelection,
   createAntigravityAdapter,
 } = await import('./antigravity-adapter');
 const { antigravityGatewayEnvironment } = await import('./gateway');
@@ -94,6 +98,7 @@ beforeEach(() => {
   acp.http = true;
   acp.noModels = false;
   acp.spawnThrows = false;
+  acp.configOptions = undefined;
   vi.restoreAllMocks();
 });
 async function setup(
@@ -980,6 +985,163 @@ describe('a model chosen before Antigravity ran on a box’s gateway', () => {
     expect(
       antigravityAcp.explainFailure!('Unavailable model: gemini-4-neon-high', {})
     ).toBeUndefined();
+  });
+});
+
+describe('an agent’s reasoning effort and terminal sandbox', () => {
+  /** What a signed-in agy offers: its models, and the current one's reasoning efforts. */
+  const signedIn = (levels: string[]) => [
+    {
+      id: 'model',
+      type: 'select',
+      currentValue: 'gemini-4-neon',
+      options: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' },
+      ],
+    },
+    {
+      id: 'thought_level',
+      type: 'select',
+      category: 'thought_level',
+      currentValue: 'medium',
+      options: levels.map((value) => ({ value, name: value })),
+    },
+  ];
+  const start = (
+    input: {
+      model?: { id: string; options?: Record<string, string> };
+      settings?: Record<string, string>;
+      env?: Record<string, string>;
+    },
+    binaryPath?: string
+  ) =>
+    createAntigravityAdapter(binaryPath ? { binaryPath } : {}).startSession({
+      sessionId: 's',
+      cwd: '/work',
+      runtimeMode: 'approval-required',
+      env: {},
+      mcpServers: {},
+      connectorMcpServers: [],
+      ...input,
+    });
+  const configSet = () =>
+    servers
+      .at(-1)!
+      .received.filter((m) => m.method === 'session/set_config_option')
+      .map((m) => m.params);
+
+  it('sets the effort as agy’s thought level when a session starts on agy’s own model', async () => {
+    acp.configOptions = signedIn(['low', 'medium', 'high', 'xhigh']);
+    await start({ settings: { effort: 'xhigh' } });
+    expect(configSet()).toEqual([
+      { sessionId: 'native', configId: 'thought_level', value: 'xhigh' },
+    ]);
+  });
+
+  it('sets it after the model the agent runs', async () => {
+    acp.configOptions = signedIn(['low', 'medium', 'high', 'xhigh']);
+    await start({
+      model: { id: 'gemini-4-neon', options: { effort: 'high' } },
+      settings: { effort: 'high' },
+    });
+    expect(configSet()).toEqual([
+      { sessionId: 'native', configId: 'model', value: 'gemini-4-neon' },
+      { sessionId: 'native', configId: 'thought_level', value: 'high' },
+    ]);
+  });
+
+  it('keeps the effort a model was picked with over the agent’s setting', async () => {
+    acp.configOptions = signedIn(['low', 'medium', 'high', 'xhigh']);
+    await start({
+      model: { id: 'gemini-4-neon', options: { thought_level: 'low' } },
+      settings: { effort: 'high' },
+    });
+    expect(configSet()).toEqual([
+      { sessionId: 'native', configId: 'model', value: 'gemini-4-neon' },
+      { sessionId: 'native', configId: 'thought_level', value: 'low' },
+    ]);
+  });
+
+  it('does not start on an effort the model does not take, and says which it takes', async () => {
+    acp.configOptions = signedIn(['low', 'high']);
+    await expect(start({ settings: { effort: 'xhigh' } })).rejects.toThrow(
+      "Antigravity does not offer 'xhigh' for its 'thought_level' option; it offers low, high."
+    );
+  });
+
+  it('runs a model agy lists as a variant as that model at the variant’s effort', async () => {
+    acp.configOptions = signedIn(['low', 'medium', 'high', 'xhigh']);
+    const adapter = createAntigravityAdapter();
+    await adapter.startSession({
+      sessionId: 's',
+      cwd: '/work',
+      runtimeMode: 'approval-required',
+      env: {},
+      mcpServers: {},
+      connectorMcpServers: [],
+      model: { id: 'gemini-4-neon-high' },
+    });
+    expect(configSet()).toEqual([
+      { sessionId: 'native', configId: 'model', value: 'gemini-4-neon' },
+      { sessionId: 'native', configId: 'thought_level', value: 'high' },
+    ]);
+    await adapter.setModel('s', { id: 'gemini-3.1-pro-low' });
+    expect(configSet().slice(2)).toEqual([
+      { sessionId: 'native', configId: 'model', value: 'gemini-3.1-pro' },
+      { sessionId: 'native', configId: 'thought_level', value: 'low' },
+    ]);
+  });
+
+  it('reads a model as a variant only when agy offers its base and not the model itself', () => {
+    const offered = [
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', options: {} },
+      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', options: {} },
+      { id: 'gemini-3.1-flash-high', label: 'Gemini 3.1 Flash High', options: {} },
+    ];
+    expect(antigravityModelSelection('gemini-4-neon-xhigh', offered, {})).toEqual({
+      id: 'gemini-4-neon',
+      options: { effort: 'xhigh' },
+    });
+    expect(antigravityModelSelection('gemini-4-neon', offered, {})).toBeUndefined();
+    expect(antigravityModelSelection('gemini-3.1-flash-high', offered, {})).toBeUndefined();
+    expect(antigravityModelSelection('gemini-3.1-flash-lite', offered, {})).toBeUndefined();
+    expect(antigravityModelSelection('gemini-5-high', offered, {})).toBeUndefined();
+    expect(
+      antigravityModelSelection(
+        'gemini-4-neon-high',
+        offered,
+        antigravityGatewayEnvironment('http://127.0.0.1:8091', 'agent-token')
+      )
+    ).toBeUndefined();
+  });
+
+  it('does not start on a box’s gateway, where a session has no effort to set, and says so', async () => {
+    const started = start({
+      settings: { effort: 'high' },
+      env: antigravityGatewayEnvironment('http://127.0.0.1:8091', 'agent-token'),
+    });
+    await expect(started).rejects.toThrow("Antigravity offers no 'effort' option for");
+    await expect(started).rejects.toThrow(ANTIGRAVITY_GATEWAY_NO_EFFORT);
+  });
+
+  it('starts agy with its sandbox on or off, and without the flag when the agent sets neither', async () => {
+    await start({ settings: { sandbox: 'true' } });
+    await start({ settings: { sandbox: 'false' } });
+    await start({});
+    expect(spawned.map((process) => process.args)).toEqual([
+      ['acp', '--sandbox'],
+      ['acp', '--sandbox=false'],
+      ['acp'],
+    ]);
+    expect(configSet()).toEqual([]);
+  });
+
+  it('does not start the legacy runtime with a sandbox setting it cannot apply', async () => {
+    await expect(
+      start({ settings: { sandbox: 'true' } }, '/home/u/.local/bin/antigravity-acp')
+    ).rejects.toThrow('which only Google’s agy CLI takes');
+    expect(spawned).toEqual([]);
   });
 });
 

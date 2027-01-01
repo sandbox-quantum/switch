@@ -72,6 +72,13 @@ export interface ProviderSessionStartInput {
   /** Resume the vendor's own session/thread instead of starting a fresh one. */
   resume?: { nativeSessionId: string };
   model?: ModelSelection;
+  /**
+   * The agent's advanced settings the provider's adapter applies itself as the
+   * session starts, by key (Antigravity's `effort` and `sandbox`). Absent when
+   * it has none: most providers take theirs as a profile, an agent definition
+   * or {@link model}'s options.
+   */
+  settings?: Record<string, string>;
   /** Complete environment for any spawned process. Not merged with `process.env`. */
   env: Record<string, string>;
   /** MCP servers the session must expose to the agent, keyed by server name. */

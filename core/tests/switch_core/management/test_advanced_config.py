@@ -128,7 +128,10 @@ def test_the_served_schema() -> None:
     assert [field["key"] for field in providers["pi"]["fields"]] == ["compactAtTokens"]
     assert providers["cursor"] == {"fields": []}
     assert providers["deepseek-harness"] == {"fields": []}
-    assert providers["antigravity"] == {"fields": []}
+    assert [field["key"] for field in providers["antigravity"]["fields"]] == [
+        "effort",
+        "sandbox",
+    ]
     assert providers["copilot"] == {"fields": []}
     assert providers["kiro"] == {"fields": []}
     assert providers["goose"] == {"fields": []}
@@ -199,6 +202,8 @@ def test_the_served_schema() -> None:
                 "smallModel": "ollama/gemma4:latest",
             },
         ),
+        ("antigravity", {}),
+        ("antigravity", {"effort": "xhigh", "sandbox": "true"}),
         ("cursor", {}),
         ("kiro", {}),
         ("droid", {}),
@@ -220,6 +225,21 @@ def test_valid_settings_pass(provider: str, config: dict[str, Any]) -> None:
         ("claude", {"effort": None}, "leave the field out to leave it unset"),
         ("claude", {"tools": []}, "leave the field out to leave it unset"),
         ("codex", {"webSearch": True}, "codex setting 'webSearch' must be one of"),
+        (
+            "antigravity",
+            {"effort": "max"},
+            'antigravity setting \'effort\' must be one of "low", "medium", "high", "xhigh"',
+        ),
+        (
+            "antigravity",
+            {"sandbox": True},
+            "antigravity setting 'sandbox' must be one of",
+        ),
+        (
+            "antigravity",
+            {"compactAtTokens": 150000},
+            "antigravity has no setting 'compactAtTokens' (it takes effort, sandbox)",
+        ),
         ("claude", {"maxTurns": "10"}, "claude setting 'maxTurns' must be a number"),
         ("claude", {"maxTurns": True}, "must be a number"),
         ("opencode", {"temperature": float("nan")}, "must be a finite number"),

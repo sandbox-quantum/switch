@@ -406,6 +406,8 @@ export function forRoom(template: SharedHostConfig, roomId: string | null): Shar
   const next = withSkills === template ? structuredClone(template) : withSkills;
   if (room.model) next.start.input.model = structuredClone(room.model);
   else delete next.start.input.model;
+  if (room.settings) next.start.input.settings = structuredClone(room.settings);
+  else delete next.start.input.settings;
   if (room.agentName) next.start.input.agentName = room.agentName;
   else delete next.start.input.agentName;
   if (room.agentDefinition)
@@ -448,6 +450,9 @@ export function withDefinitionOf(
   const model = template.start.input.model;
   if (model) next.start.input.model = structuredClone(model);
   else delete next.start.input.model;
+  const settings = template.start.input.settings;
+  if (settings) next.start.input.settings = structuredClone(settings);
+  else delete next.start.input.settings;
   next.start.input.runtimeMode = template.start.input.runtimeMode;
   if (template.compactAtTokens === undefined) delete next.compactAtTokens;
   else next.compactAtTokens = template.compactAtTokens;
