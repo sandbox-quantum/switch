@@ -529,6 +529,7 @@ export async function runController(
     dataDir: deps.dataDir,
     workspaces,
     policy: deps.devicePolicy?.current() ?? null,
+    consolePrompts: deps.tellConsentNeeds !== undefined,
     offered: offered(),
   });
   /** Opens `agentId`'s secrets: bound to this controller and agent as the controller runs them, never as Switch names them. */
