@@ -1103,7 +1103,7 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
     passes: list[float] = []
     calls = {"n": 0}
 
-    def fake_reconcile(kube, boxes, proxy, rules):
+    def fake_reconcile(kube, boxes, proxy, rules, **_):
         calls["n"] += 1
         if calls["n"] in fail_passes:
             raise RuntimeError("API down")
@@ -1161,6 +1161,98 @@ def test_a_refused_map_is_logged_once_per_interval_not_every_check(monkeypatch, 
         None, load, PROXY, stop=lambda: clock["now"] >= 66, sleep=sleep, clock=lambda: clock["now"]
     )
     assert caplog.text.count("refused, nothing changed") == 3  # at 0, 30 and 60 s
+
+
+# ---- a box just given to its person gets its login at once, however long a pass is ----
+
+
+def test_a_pass_does_the_named_boxes_first():
+    kube = FakeKube({"agents-user-ada": {}, "agents-user-bo": {}, "agents-user-cy": {}})
+    boxes = [BoxEgress(f"agents-user-{name}", ()) for name in ("ada", "bo", "cy")]
+    pw, salt = fixed()
+    reconcile_once(kube, boxes, PROXY, pw, salt, first={"agents-user-cy"})
+    logins = [write[1] for write in kube.writes if write[0] == "login"]
+    assert logins == ["agents-user-cy", "agents-user-ada", "agents-user-bo"]
+
+
+def test_a_box_that_appears_during_a_pass_gets_its_login_next_and_is_in_that_pass():
+    kube = FakeKube({"agents-user-ada": {}, "agents-user-bo": {}, "agents-user-cy": {}})
+    ada, bo, cy = (BoxEgress(f"agents-user-{name}", ()) for name in ("ada", "bo", "cy"))
+    asked = count()
+
+    def newcomers():
+        # cy is claimed after ada's login was written; ada, already in the pass, isn't done twice.
+        return [] if next(asked) == 0 else [ada, bo, cy]
+
+    pw, salt = fixed()
+    result = reconcile_once(kube, [ada, bo], PROXY, pw, salt, newcomers=newcomers)
+    logins = [write[1] for write in kube.writes if write[0] == "login"]
+    assert logins == ["agents-user-ada", "agents-user-cy", "agents-user-bo"]
+    assert (result.boxes, result.logins_made) == (3, 3)
+    # Squid has its files and its hash from this same pass, so the next pass keeps its login.
+    assert "cy.conf" in kube.files and "box-cy:" in kube.passwd_text
+    before = dict(kube.logins["agents-user-cy"])
+    again = reconcile_once(kube, [ada, bo, cy], PROXY, pw, salt)
+    assert again.logins_made == 0 and kube.logins["agents-user-cy"] == before
+
+
+def test_a_matched_login_is_hashed_once_and_a_wrong_one_every_time(monkeypatch):
+    from switch_hosted_controller import egress_lists
+
+    line_hash = sha512_crypt("right", "abcdefghijklmnop")
+    hashed = []
+    real = egress_lists.sha512_crypt
+    monkeypatch.setattr(egress_lists, "sha512_crypt", lambda *a: hashed.append(a[0]) or real(*a))
+    matches = egress_lists.MatchedLogins()
+    assert matches("right", line_hash) and matches("right", line_hash)
+    assert hashed == ["right"]
+    assert not matches("wrong", line_hash) and not matches("wrong", line_hash)
+    assert hashed == ["right", "wrong", "wrong"]
+    # Another hash for the same password (its box got a new login) is checked afresh.
+    assert not matches("right", sha512_crypt("other", "abcdefghijklmnop"))
+
+
+def test_a_box_claimed_while_a_pass_runs_has_its_login_before_the_pass_ends():
+    from switch_hosted_controller import egress_lists
+
+    clock = {"now": 0.0}
+    names = [f"agents-user-n{i}" for i in range(20)]
+    claimed = "agents-user-claimed"
+
+    class SlowKube(FakeKube):
+        def __init__(self):
+            super().__init__({name: {} for name in [*names, claimed]})
+            self.login_at: dict[str, float] = {}
+            self.pass_ended: list[float] = []
+
+        def login(self, namespace):
+            clock["now"] += 2.0  # a pass over 20 boxes takes 40 s
+            return super().login(namespace)
+
+        def set_login(self, namespace, values):
+            self.login_at.setdefault(namespace, clock["now"])
+            super().set_login(namespace, values)
+
+        def patch_boxes_files(self, changes):
+            self.pass_ended.append(clock["now"])
+            super().patch_boxes_files(changes)
+
+    kube = SlowKube()
+
+    def load():
+        # The warm pool box is claimed 10 s in, a quarter of the way through the first pass.
+        boxes = [BoxEgress(name, ()) for name in names]
+        return boxes + ([BoxEgress(claimed, ())] if clock["now"] >= 10 else [])
+
+    def sleep(seconds):
+        clock["now"] += seconds
+
+    egress_lists.run(
+        kube, load, PROXY, stop=lambda: clock["now"] >= 60, sleep=sleep, clock=lambda: clock["now"]
+    )
+    assert kube.pass_ended[0] >= 40
+    assert kube.login_at[claimed] <= 10 + egress_lists.CHECK_S + 2.0
+    assert f"box-{claimed.removeprefix('agents-user-')}:" in kube.passwd_text
 
 
 # ---- the open web (SWITCH_EGRESS_OPEN) ----

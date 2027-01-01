@@ -29,7 +29,7 @@ import re
 import secrets
 import signal
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -729,6 +729,29 @@ def hash_matches(password: str, line_hash: str) -> bool:
     return hmac.compare_digest(sha512_crypt(password, salt, rounds), line_hash)
 
 
+class MatchedLogins:
+    """`hash_matches` that remembers the logins it has matched, so a full pass hashes a box's password once and
+    not again on every pass: `sha512_crypt` is 5000 rounds in Python, and a pass over hundreds of boxes ran it
+    hundreds of times on the pod's small CPU share. Only a keyed SHA-256 of each matched password and hash is kept, under a key made when the process
+    starts, never the password. A login that doesn't match is hashed again each time it is asked about."""
+
+    def __init__(self, limit: int = 20_000):
+        self._key = secrets.token_bytes(32)
+        self._matched: set[bytes] = set()
+        self._limit = limit
+
+    def __call__(self, password: str, line_hash: str) -> bool:
+        mark = hmac.new(self._key, f"{line_hash}\0{password}".encode(), hashlib.sha256).digest()
+        if mark in self._matched:
+            return True
+        if not hash_matches(password, line_hash):
+            return False
+        if len(self._matched) >= self._limit:
+            self._matched.clear()  # logins of boxes long gone: start again rather than grow for ever
+        self._matched.add(mark)
+        return True
+
+
 def login_from_url(url: object, user: str, proxy: str) -> str | None:
     """The password in a box's proxy URL, when the URL is exactly the form this generator writes for `user` and
     `proxy`; None otherwise (another user, another proxy, anything hand-edited)."""
@@ -851,6 +874,7 @@ def _ensure_login(
     known: Mapping[str, str],
     make_password: Callable[[], str],
     make_salt: Callable[[], str],
+    matches: Callable[[str, str], bool] = hash_matches,
 ) -> tuple[dict[str, str], bool, dict[str, str]] | None:
     """The box's login Secret as it should be (only the URL keys P7 allows), whether that changes it, and each of
     its users' hashes for `squid-passwd`. A login is kept while its URL is ours for that user and `known` (today's
@@ -865,7 +889,7 @@ def _ensure_login(
     for key, user in wanted:
         password = login_from_url(current.get(key), user, proxy)
         line_hash = known.get(user)
-        if password is not None and line_hash is not None and hash_matches(password, line_hash):
+        if password is not None and line_hash is not None and matches(password, line_hash):
             values[key] = current[key]
             hashes[user] = line_hash
         else:
@@ -884,18 +908,38 @@ def reconcile_once(
     make_password: Callable[[], str] = new_password,
     make_salt: Callable[[], str] = new_salt,
     rules: HostRules = NO_RULES,
+    matches: Callable[[str, str], bool] = hash_matches,
+    first: Collection[str] = (),
+    newcomers: Callable[[], list[BoxEgress]] | None = None,
 ) -> EgressResult:
-    result = EgressResult(boxes=len(boxes))
+    """One full pass: each box's login, then squid's files and password hashes.
+
+    A box's starter waits for its login, and a pass over hundreds of boxes takes tens of seconds, so a box that
+    has just been given to its person must not wait for its turn. `first` names the namespaces to do before the
+    rest (the boxes new since the last pass). `newcomers`, asked before each box, returns the boxes as they are
+    now: one that isn't in this pass yet (a warm pool box claimed since the pass began) is done next, and is in
+    this pass's files and hashes like any other. A box removed or changed since the pass began is left to the
+    next pass. `matches` is `hash_matches`, or one that remembers (`MatchedLogins`)."""
+    queue = sorted(boxes, key=lambda box: box.namespace not in first) if first else list(boxes)
+    queued = {box.namespace for box in queue}
+    result = EgressResult()
     files: dict[str, str] = host_rule_files(rules) | shared_files()
     passwd_lines: list[str] = []
     current = kube.boxes_files()
     current_passwd = kube.passwd()
     known = passwd_hashes(current_passwd)
-    for box in boxes:
+    done = 0
+    while done < len(queue):
+        if newcomers is not None:
+            late = [box for box in newcomers() if box.namespace not in queued]
+            queue[done:done] = late
+            queued.update(box.namespace for box in late)
+        box = queue[done]
+        done += 1
         # One box's Secret failing never stops the others, and its error is named by type only, never its text,
         # which could quote what was being written.
         try:
-            ensured = _ensure_login(kube, box, proxy, known, make_password, make_salt)
+            ensured = _ensure_login(kube, box, proxy, known, make_password, make_salt, matches)
             if ensured is not None and ensured[1]:
                 kube.set_login(box.namespace, ensured[0])
                 result.logins_made += 1
@@ -931,6 +975,7 @@ def reconcile_once(
             continue
         files.update(box_files(box))
         passwd_lines += [f"{user}:{line_hash}" for user, line_hash in ensured[2].items()]
+    result.boxes = len(queue)
     changes: dict[str, str | None] = {k: v for k, v in files.items() if current.get(k) != v}
     changes.update({k: None for k in current if k not in files})
     if changes:
@@ -1265,7 +1310,23 @@ def run(
     squid's files) runs at once when what they say changed, so a new or removed box reaches squid within
     seconds, and otherwise every `interval`, as before. A failed pass is retried after a wait that doubles
     from `check` up to `interval`. A read that is refused leaves squid's current files as they are: the error
-    says which part, and nothing is rewritten; it is logged once, then again each `interval` while it lasts."""
+    says which part, and nothing is rewritten; it is logged once, then again each `interval` while it lasts.
+
+    The same read goes on every `check` inside a full pass too (`reconcile_once`'s `newcomers`), so a box that
+    appears while a pass is running gets its login then, not after that pass and most of the next. A pass does
+    the boxes new since the last one first."""
+    matches = MatchedLogins()
+    looked = {"at": clock()}
+
+    def newcomers() -> list[BoxEgress]:
+        if clock() - looked["at"] < check:
+            return []
+        looked["at"] = clock()
+        try:
+            return load()
+        except (EgressConfigError, ScalerConfigError, OSError, ValueError):
+            return []  # the loop's own read reports a refused one after the pass
+
     last: tuple[list[BoxEgress], HostRules] | None = None
     last_pass: float | None = None
     retry_at = 0.0
@@ -1286,8 +1347,18 @@ def run(
             refused_logged = None
             due = last_pass is None or (boxes, rules) != last or now - last_pass >= interval
             if due and now >= retry_at:
+                before = {box.namespace for box in last[0]} if last is not None else set()
+                looked["at"] = now  # the pass has this read: the next is a `check` into it
                 try:
-                    reconcile_once(kube, boxes, proxy, rules=rules)
+                    reconcile_once(
+                        kube,
+                        boxes,
+                        proxy,
+                        rules=rules,
+                        matches=matches,
+                        first={box.namespace for box in boxes} - before,
+                        newcomers=newcomers,
+                    )
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
                     retry_at = now + backoff

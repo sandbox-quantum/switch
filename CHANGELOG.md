@@ -600,6 +600,15 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A new person's hosted box no longer waits on the egress lists' full
+  pass for its proxy login.** A warm pool box given to its person starts once
+  its login is in its Secret, and the egress lists wrote it only when a full
+  pass over every box reached that box, after the pass already running had
+  finished. With hundreds of boxes a pass takes most of a minute, and a first
+  start waited that long. A pass now looks for new boxes every 3 seconds
+  while it runs and does them next, does the boxes new since the last pass
+  first, and hashes a login it has already matched once instead of on every
+  pass.
 - **Connecting Linear works again.** Linear renamed its MCP tools, and every
   connect failed after sign-in with "the server lists no single tool with the
   catalog's name". Switch now reads the account from Linear's
