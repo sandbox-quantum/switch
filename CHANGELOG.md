@@ -600,6 +600,10 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **An unknown agent id no longer makes creating a room fail with a server
+  error.** Creating a room, or adding agents to one, with an agent id the
+  workspace has no agent for answered 500. Both now answer 404 and name the
+  ids that were not found, before anything is created.
 - **Connecting Linear works again.** Linear renamed its MCP tools, and every
   connect failed after sign-in with "the server lists no single tool with the
   catalog's name". Switch now reads the account from Linear's
