@@ -6,6 +6,6 @@ properties:
       at 1, with no gaps and no overflow wrap-around.
     kind: safety
     levels: [model, verus, code]
-    spec: properties/specs/bootstrap.qnt
-    verus: crates/switch-logic/verus/smoke.rs
+    spec: properties/specs/bootstrap.qnt::inv_dense_monotonic
+    verus: crates/switch-logic/src/lib.rs::next_seq
     status: checked

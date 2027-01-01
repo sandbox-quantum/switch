@@ -16,6 +16,7 @@ license = "Apache-2.0"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(verus_keep_ghost)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
