@@ -2270,6 +2270,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/rooms/{room_id}/claim-ownership",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/rooms/{room_id}/documents/{document_id}",
       "auth": "session",
       "flags": []

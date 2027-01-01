@@ -230,6 +230,9 @@ class RoomCreateConfig(BaseModel):
     created_by: str | None = None
     # Set when an agent operation creates the room; see the `Room` columns.
     created_by_agent_id: str | None = None
+    # Platform user id of the external account that brought Switch into an
+    # auto-bridged channel; see `Room.created_by_external_user_id`.
+    created_by_external_user_id: str | None = None
     parent_room_id: str | None = None
     run_id: str | None = None
     kickoff_hash: str | None = None
@@ -1732,6 +1735,7 @@ class RoomService:
                 observe_config=config.observe_config,
                 created_by=config.created_by,
                 created_by_agent_id=config.created_by_agent_id,
+                created_by_external_user_id=config.created_by_external_user_id,
                 parent_room_id=config.parent_room_id,
                 run_id=config.run_id,
                 kickoff_hash=config.kickoff_hash,

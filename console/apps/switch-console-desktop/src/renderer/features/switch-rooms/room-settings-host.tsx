@@ -65,6 +65,12 @@ export function useRoomSettingsHost(workspaceId: string, roomId: string): RoomSe
       void chatsStore.refreshSummaries();
       return updated;
     },
+    claimOwnership: async () => {
+      const updated = store(await rpc.workspaces.claimRoomOwnership({ workspaceId, roomId }));
+      await switchRoomsStore.refreshRoomState();
+      void refreshSidebarRoomState(true);
+      return updated;
+    },
     setAgentRoomSettings: async (agentId, settings) =>
       store(await rpc.workspaces.setRoomAgentSettings({ workspaceId, roomId, agentId, settings })),
     setGroup: async (groupId) => {

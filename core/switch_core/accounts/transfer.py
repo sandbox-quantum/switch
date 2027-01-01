@@ -457,6 +457,61 @@ async def transfer_ownership(
     )
 
 
+async def claim_room_ownership(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    room_id: str,
+    caller: Principal,
+) -> Transferred:
+    """Make a workspace admin the owner of an ownerless room they can see.
+
+    A room that already has an owner, or a private room the caller cannot see,
+    is never claimable here: workspace admins cannot discover or take over
+    someone else's room. Raises `TransferRefused` and changes nothing
+    otherwise.
+    """
+    resource = await _load(session, tenant_id, "room", room_id)
+    if resource is None or not isinstance(resource, Room):
+        raise TransferRefused(404, "No such room in this workspace.")
+    if not await _seen_by(session, caller, resource):
+        raise TransferRefused(404, "No such room in this workspace.")
+    if not caller.is_admin or caller.id is None:
+        raise TransferRefused(
+            403, "Only a workspace admin can claim an ownerless room."
+        )
+    refusal = kind_refusal(resource)
+    if refusal is not None:
+        raise TransferRefused(409, refusal)
+    if resource.owner_id is not None:
+        raise TransferRefused(409, "This room already has an owner.")
+
+    resource.owner_id = caller.id
+    await session.flush()
+    await RoomStore().remove_admin(session, resource.id, caller.id)
+    await record_audit_event(
+        session,
+        tenant_id=tenant_id,
+        actor_user_id=caller.id,
+        action=AuditAction.OWNERSHIP_TRANSFERRED,
+        target_type="room",
+        target_id=resource.id,
+        details={
+            "from": None,
+            "to": caller.id,
+            "reason": "claimed_ownerless_room",
+            "agent_key_reissued": False,
+        },
+    )
+    return Transferred(
+        kind="room",
+        resource_id=resource.id,
+        previous_owner_id=None,
+        new_owner_id=caller.id,
+        retired_key_hash=None,
+    )
+
+
 # What passes to an heir when its owner leaves the workspace, in the order
 # handed over. Agents are not here: removing a member who owns one is refused
 # until it is transferred or deleted with it in front of an admin.

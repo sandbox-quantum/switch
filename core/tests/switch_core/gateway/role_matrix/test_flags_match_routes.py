@@ -250,6 +250,12 @@ CHECKS: dict[str, Check] = {
                     _transfer("room", f"{{{room}}}"),
                 ),
                 Check(
+                    "can_claim_ownership",
+                    _get(f"{G}/rooms/{{{room}}}"),
+                    _act("POST", f"{G}/rooms/{{{room}}}/claim-ownership"),
+                    refused=REFUSED | {409},
+                ),
+                Check(
                     "can_attach",
                     _get(f"{G}/rooms/{{{room}}}"),
                     _act("POST", f"{G}/rooms/{{{room}}}/documents/{{public_document}}"),

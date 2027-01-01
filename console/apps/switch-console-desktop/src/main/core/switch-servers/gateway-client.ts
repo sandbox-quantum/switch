@@ -4552,6 +4552,7 @@ type RoomSummaryJson = {
   /** Absent from a server that predates room admins. */
   can_manage_admins?: boolean;
   can_unlink?: boolean;
+  can_claim_ownership?: boolean;
   group_id?: string | null;
   group_name?: string | null;
   owner_name?: string | null;
@@ -4604,6 +4605,9 @@ function mapRoomSummary(r: RoomSummaryJson): RemoteRoomSummary {
             canManageAdmins: r.can_manage_admins ?? false,
             // Detaching took write access until the server said otherwise.
             canUnlink: r.can_unlink ?? r.can_write,
+            ...(r.can_claim_ownership !== undefined
+              ? { canClaimOwnership: r.can_claim_ownership }
+              : {}),
           },
         }
       : {}),
@@ -4724,6 +4728,18 @@ export async function syncRoomName(
   roomId: string
 ): Promise<RemoteRoomDetail> {
   const res = await gatewayFetch(server, `/rooms/${encodeURIComponent(roomId)}/sync-name`, {
+    authenticated: true,
+    method: 'POST',
+  });
+  return mapRoomDetail((await res.json()) as RoomDetailJson);
+}
+
+/** Claim ownership of an ownerless room (`POST /rooms/{id}/claim-ownership`). */
+export async function claimRoomOwnership(
+  server: SwitchServer,
+  roomId: string
+): Promise<RemoteRoomDetail> {
+  const res = await gatewayFetch(server, `/rooms/${encodeURIComponent(roomId)}/claim-ownership`, {
     authenticated: true,
     method: 'POST',
   });

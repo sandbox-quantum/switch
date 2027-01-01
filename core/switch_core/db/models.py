@@ -2207,6 +2207,15 @@ class Room(TenantScoped, Base):
             unique=True,
             postgresql_where=text("metadata ? 'chat_operation_id'"),
         ),
+        Index(
+            "ix_rooms_ownerless_created_by_external_user",
+            "tenant_id",
+            "bridge_id",
+            "created_by_external_user_id",
+            postgresql_where=text(
+                "owner_id IS NULL AND created_by_external_user_id IS NOT NULL"
+            ),
+        ),
         UniqueConstraint(
             "tenant_id", "matrix_room_id", name="uq_rooms_tenant_matrix_room_id"
         ),
@@ -2261,6 +2270,11 @@ class Room(TenantScoped, Base):
     # The agent that created the room through an agent operation. NULL for a
     # room a person created. `created_by` is the agent's owner in both cases.
     created_by_agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Platform user id (matching `ExternalUser.external_user_id` on `bridge_id`)
+    # of the external account that brought Switch into an auto-bridged channel.
+    # Kept so confirming a link for that account assigns ownership while the
+    # room still has no owner.
+    created_by_external_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Where an agent-created room sits in its run (see `agent_runs`): the
     # room the agent was working in when it asked, and the root of the chain,
     # a room a person made. NULL for a person's room, which is its own root.

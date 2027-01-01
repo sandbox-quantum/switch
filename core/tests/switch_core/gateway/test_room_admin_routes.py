@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,6 +24,9 @@ from tests.switch_core.gateway.test_room_auto_route import _as, _user
 def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app = _rooms_app(session_factory)
     app.dependency_overrides[gw_deps.get_room_group_store] = RoomGroupStore
+    app.dependency_overrides[gw_deps.get_room_service] = lambda: SimpleNamespace(
+        room_changed=lambda *_args, **_kwargs: None
+    )
     return app
 
 
@@ -222,3 +226,55 @@ async def test_the_room_list_says_when_each_room_last_had_a_message(
         2026, 11, 13, 17, 30, tzinfo=UTC
     )
     assert rooms[quiet]["last_message_at"] is None
+
+
+async def test_a_workspace_admin_can_claim_an_ownerless_room_through_the_gateway(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    ada = await _user(session_factory, f"ada-{uuid.uuid4().hex[:4]}", "admin")
+    other_admin = await _user(
+        session_factory, f"admin2-{uuid.uuid4().hex[:4]}", "admin"
+    )
+    member = await _user(session_factory, f"mem-{uuid.uuid4().hex[:4]}", "member")
+    async with session_factory() as session:
+        room = Room(
+            transport_room_id=f"!orphan-{uuid.uuid4().hex[:8]}:test",
+            name="Slack: sales",
+            description="Auto-bridged",
+            owner_id=None,
+            read_visibility="public",
+            write_visibility="private",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+
+    app = _app(session_factory)
+    async with _as(app, member) as client:
+        detail = (await client.get(f"/rooms/{room_id}")).json()
+        refused = await client.post(f"/rooms/{room_id}/claim-ownership")
+    assert detail["can_claim_ownership"] is False
+    assert refused.status_code == 403
+
+    async with _as(app, ada) as client:
+        listed = {r["id"]: r for r in (await client.get("/rooms")).json()}
+        before = (await client.get(f"/rooms/{room_id}")).json()
+        claimed = await client.post(f"/rooms/{room_id}/claim-ownership")
+    assert listed[room_id]["can_claim_ownership"] is True
+    assert before["owner_id"] is None
+    assert before["can_claim_ownership"] is True
+    assert before["can_manage"] is False
+    assert before["can_write"] is False
+
+    assert claimed.status_code == 200, claimed.text
+    body = claimed.json()
+    assert body["owner_id"] == ada.id
+    assert body["can_claim_ownership"] is False
+    assert body["can_write"] is True
+    assert body["can_manage"] is True
+    assert body["can_manage_admins"] is True
+
+    async with _as(app, other_admin) as client:
+        second = await client.post(f"/rooms/{room_id}/claim-ownership")
+    assert second.status_code == 409
+    assert "already has an owner" in second.json()["detail"]

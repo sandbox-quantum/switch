@@ -66,6 +66,8 @@ export type RoomPermissions = {
   canArchive: boolean;
   canManageAdmins: boolean;
   canUnlink: boolean;
+  /** Whether a workspace admin may claim ownership while the room has no owner. */
+  canClaimOwnership?: boolean;
   /** Putting skills on the room or taking them off (owner or room admin).
    * Absent where the server has skills off or predates skills on rooms: the
    * room's skills aren't shown at all then. */

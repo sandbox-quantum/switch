@@ -969,6 +969,11 @@ ROUTES: dict[str, Case] = {
         hidden(owner_or_operator(ok=409)),
         why="Let through, then refused: the room has no platform channel to name.",
     ),
+    "POST /gateway/rooms/{room_id}/claim-ownership": post(
+        f"{G}/rooms/{{readable_room}}/claim-ownership",
+        admins(ok=409),
+        why="Workspace admins and the operator; let through, then refused because the room already has an owner.",
+    ),
     "GET /gateway/rooms/{room_id}/roles": get(
         f"{G}/rooms/{{room}}/roles", owner_or_operator(refused=404)
     ),

@@ -640,9 +640,28 @@ class ErasureStore:
         """Delete the identity row; its claims go with it by cascade. The
         client behind it is the caller's to delete afterwards, since the
         identity points at it."""
+        tenant_id = require_tenant_id()
+        identity = (
+            await session.execute(
+                select(ExternalUser.bridge_id, ExternalUser.external_user_id).where(
+                    ExternalUser.tenant_id == tenant_id,
+                    ExternalUser.id == external_user_id,
+                )
+            )
+        ).first()
+        if identity is not None:
+            await session.execute(
+                update(Room)
+                .where(
+                    Room.tenant_id == tenant_id,
+                    Room.bridge_id == identity.bridge_id,
+                    Room.created_by_external_user_id == identity.external_user_id,
+                )
+                .values(created_by_external_user_id=None)
+            )
         await session.execute(
             delete(ExternalUser).where(
-                ExternalUser.tenant_id == require_tenant_id(),
+                ExternalUser.tenant_id == tenant_id,
                 ExternalUser.id == external_user_id,
             )
         )

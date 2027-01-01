@@ -16,7 +16,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const updateRoom = vi.hoisted(() => vi.fn());
 const getRoomDetail = vi.hoisted(() => vi.fn());
 const syncRoomName = vi.hoisted(() => vi.fn());
+const claimRoomOwnership = vi.hoisted(() => vi.fn());
+const refreshRoomState = vi.hoisted(() => vi.fn(async () => {}));
 const manages = vi.hoisted(() => ({ value: false }));
+const canWrite = vi.hoisted(() => ({ value: true }));
+const canClaimOwnership = vi.hoisted(() => ({ value: false }));
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -33,6 +37,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       updateRoom,
       getRoomDetail,
       syncRoomName,
+      claimRoomOwnership,
       listAgents: vi.fn(() => Promise.resolve([])),
       listRoomGroups: vi.fn(() => Promise.resolve([])),
     },
@@ -45,7 +50,12 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
     roomWorkspaceId: () => 'ws-1',
     roomServerId: () => 'server-1',
     canDeleteRoom: () => manages.value,
-    roomPermissions: () => ({ canWrite: true, canManage: manages.value }),
+    refreshRoomState,
+    roomPermissions: () => ({
+      canWrite: canWrite.value,
+      canManage: manages.value,
+      canClaimOwnership: canClaimOwnership.value,
+    }),
   },
 }));
 
@@ -98,7 +108,11 @@ beforeEach(() => {
   getRoomDetail.mockReset();
   getRoomDetail.mockResolvedValue(ROOM);
   syncRoomName.mockReset();
+  claimRoomOwnership.mockReset();
+  refreshRoomState.mockClear();
   manages.value = false;
+  canWrite.value = true;
+  canClaimOwnership.value = false;
 });
 
 afterEach(async () => {
@@ -298,6 +312,40 @@ describe('a room’s description and instructions', () => {
       getRoomDetail.mockResolvedValue({ ...BRIDGED, name: 'qa-adopted-renamed' });
       const el = await renderPanel();
       expect(el.textContent).not.toContain('Linked channel');
+    });
+  });
+
+  describe('an ownerless room', () => {
+    const ORPHAN = { ...ROOM, ownerName: null };
+    const claimButton = (el: HTMLElement) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Claim ownership');
+
+    it('lets a workspace admin claim ownership from the read-only banner', async () => {
+      canWrite.value = false;
+      canClaimOwnership.value = true;
+      getRoomDetail.mockResolvedValue(ORPHAN);
+      claimRoomOwnership.mockResolvedValue(ROOM);
+      const el = await renderPanel();
+      expect(el.textContent).toContain(
+        'This room has no owner. As a workspace admin, you can claim ownership'
+      );
+      expect(claimButton(el)).toBeDefined();
+
+      await act(async () => claimButton(el)!.click());
+      for (let i = 0; i < 5; i++) await act(async () => await Promise.resolve());
+
+      expect(claimRoomOwnership).toHaveBeenCalledWith({ workspaceId: 'ws-1', roomId: 'room-1' });
+      expect(refreshRoomState).toHaveBeenCalled();
+      expect(refreshSidebarRoomState).toHaveBeenCalledWith(true);
+    });
+
+    it('tells a non-admin to ask a workspace admin to claim ownership', async () => {
+      canWrite.value = false;
+      canClaimOwnership.value = false;
+      getRoomDetail.mockResolvedValue(ORPHAN);
+      const el = await renderPanel();
+      expect(el.textContent).toContain('This room has no owner. Ask a workspace admin');
+      expect(claimButton(el)).toBeUndefined();
     });
   });
 });

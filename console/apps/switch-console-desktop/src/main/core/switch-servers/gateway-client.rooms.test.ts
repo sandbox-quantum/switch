@@ -19,6 +19,7 @@ const {
   AGENT_ROOMS_PER_REQUEST,
   addLinkedRoom,
   addRoomUsers,
+  claimRoomOwnership,
   fetchLibrary,
   fetchLinkedRooms,
   fetchRoomDocument,
@@ -388,6 +389,23 @@ describe('room writes', () => {
     expect(lastCall().url).toMatch(/\/rooms\/room-1\/archive$/);
     await setRoomArchived(SERVER, 'room-1', false);
     expect(lastCall().url).toMatch(/\/rooms\/room-1\/unarchive$/);
+  });
+
+  it('claims an ownerless room and reads back its updated permissions', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({
+        ...ROOM,
+        owner_id: 'u1',
+        can_write: true,
+        can_manage: true,
+        can_claim_ownership: false,
+      })
+    );
+    const claimed = await claimRoomOwnership(SERVER, 'room-1');
+    expect(lastCall()).toMatchObject({ method: 'POST' });
+    expect(lastCall().url).toMatch(/\/rooms\/room-1\/claim-ownership$/);
+    expect(claimed.serverPermissions?.canClaimOwnership).toBe(false);
+    expect(claimed.serverPermissions?.canManage).toBe(true);
   });
 });
 

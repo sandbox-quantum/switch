@@ -100,6 +100,7 @@ function useWebRoomSettingsHost(
     updateRoom: async (changes) =>
       store(await client.updateRoom(roomId, changes), changes.name !== undefined),
     syncRoomName: async () => store(await client.syncRoomName(roomId), true),
+    claimOwnership: async () => store(await client.claimOwnership(roomId), false),
     setAgentRoomSettings: async (agentId, settings) =>
       store(await client.setAgentRoomSettings(roomId, agentId, settings), false),
     setGroup: async (groupId) => store(await client.setGroup(roomId, groupId), false),

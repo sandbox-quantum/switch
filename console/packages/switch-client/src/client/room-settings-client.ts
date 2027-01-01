@@ -92,6 +92,7 @@ type RoomJson = {
   can_archive: boolean;
   can_manage_admins: boolean;
   can_unlink: boolean;
+  can_claim_ownership?: boolean;
   can_attach_skills?: boolean | null;
 };
 
@@ -232,6 +233,9 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
       canArchive: json.can_archive,
       canManageAdmins: json.can_manage_admins,
       canUnlink: json.can_unlink,
+      ...(typeof json.can_claim_ownership === 'boolean'
+        ? { canClaimOwnership: json.can_claim_ownership }
+        : {}),
       ...(typeof json.can_attach_skills === 'boolean'
         ? { canAttachSkills: json.can_attach_skills }
         : {}),
@@ -319,6 +323,8 @@ export function createRoomSettingsClient({ call }: RoomSettingsClientDeps) {
       });
     },
     syncRoomName: (roomId: string) => room(`${roomPath(roomId)}/sync-name`, { method: 'POST' }),
+    claimOwnership: (roomId: string) =>
+      room(`${roomPath(roomId)}/claim-ownership`, { method: 'POST' }),
     setAgentRoomSettings: (roomId: string, agentId: string, settings: RoomAgentSettings) =>
       room(`${roomPath(roomId)}/agents/${encodeURIComponent(agentId)}/settings`, {
         method: 'PUT',

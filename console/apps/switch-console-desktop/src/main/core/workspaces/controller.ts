@@ -123,6 +123,7 @@ import {
   updateAgentIcon,
   setRoomAgentSettings,
   syncRoomName,
+  claimRoomOwnership,
   updateRoom,
   updateTemplate,
   addLinkedRoom,
@@ -310,6 +311,7 @@ import type {
   UpdateBridgeResult,
   SetRoomAgentSettingsParams,
   SyncRoomNameParams,
+  ClaimRoomOwnershipParams,
   UpdateRoomParams,
   LinkedRoom,
   RoomDocumentContent,
@@ -1318,6 +1320,11 @@ export const workspacesController = createRPCController({
   syncRoomName: (params: SyncRoomNameParams): Promise<RemoteRoomDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       syncRoomName(server, params.roomId)
+    ),
+
+  claimRoomOwnership: (params: ClaimRoomOwnershipParams): Promise<RemoteRoomDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      claimRoomOwnership(server, params.roomId)
     ),
 
   /** Set what an agent runs with in one room. Refusals propagate in the gateway's own words. */

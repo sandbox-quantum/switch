@@ -147,6 +147,11 @@ class TestAPrivateRoom:
                     "/ownership/transfer",
                     {"kind": "room", "id": room, "new_owner_id": me},
                 ),
+                "claim it": await asker.ask(
+                    persona,
+                    "POST",
+                    f"/rooms/{room}/claim-ownership",
+                ),
                 "rename it": await asker.ask(
                     persona, "PATCH", f"/rooms/{room}", {"name": "mine now"}
                 ),
