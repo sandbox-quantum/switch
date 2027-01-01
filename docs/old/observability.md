@@ -245,6 +245,15 @@ of the line; the audit row still has it. The usual
 context fields (`tenant_id`, `request_id`, `user_id`, ...) ride alongside as on
 any line and describe the request that made the change.
 
+`security.room.member_added` carries `security_details.room_just_created`:
+true when the person or agent who made the room adds to it within two minutes
+of making it, which is how a room is filled as it is created (a template, a
+chat, an agent making a room for its work), and false for an addition to a
+room that already existed. It is read from the room's own row when the
+addition is recorded, so a caller cannot set it. A monitor that counts one
+actor's additions can leave the true ones out to watch only rooms that
+already existed.
+
 A few events are written to the log only, at once, with `switch.scope` =
 `log`, because they have no transaction to ride on or come too often for a row
 each:

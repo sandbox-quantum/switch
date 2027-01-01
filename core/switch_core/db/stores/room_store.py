@@ -74,6 +74,16 @@ AUTO_ROUTE_FALLBACK_KEY = "auto_route_fallback_agent"
 # most once an hour however many processes and restarts there are.
 DECISION_NOTICE_AT_KEY = "decision_notice_at"
 
+#: How long after a room's row was written an addition to it by whoever made it
+#: still counts as part of making it (`details.room_just_created` on
+#: `AuditAction.ROOM_MEMBER_ADDED`). Making a room commits the row first and
+#: then adds its agents and people in transactions of their own, some of them
+#: after a messaging app has answered, so this is longer than any of that
+#: takes. It is far shorter than the ten minutes a monitor counts additions
+#: over, so a room made now and filled with other people ten minutes later
+#: reads as additions to a room that already existed.
+ROOM_CREATION_WINDOW_SECONDS = 120
+
 #: The key in a detached room's metadata saying which bridge it was on and what
 #: kind of channel it was there (`RoomStore.clear_bridge`).
 DETACHED_FROM = "detached_from"
@@ -1453,11 +1463,15 @@ class RoomStore:
         transaction. Agents and people only: a bridge's or Switch's own
         client joining a room is plumbing. Attributed to whoever the request
         acts for, since membership has writers at every level and only the
-        request knows who asked."""
+        request knows who asked.
+
+        An addition also says whether it was part of making the room
+        (`room_just_created`), so a monitor counting one actor's additions
+        can leave out the rooms that actor has just made and filled."""
         client = await session.get(Client, client_id)
         if client is None:
             raise ValueError(f"Client {client_id} not found")
-        details: dict[str, str | None] = {
+        details: dict[str, str | bool | None] = {
             "client_type": client.type,
             "client_id": client_id,
         }
@@ -1479,6 +1493,10 @@ class RoomStore:
         actor_user_id, acting_agent_id = request_actor()
         if acting_agent_id is not None:
             details["acting_agent_id"] = acting_agent_id
+        if action is AuditAction.ROOM_MEMBER_ADDED:
+            details["room_just_created"] = await self._just_created_by(
+                session, room_id, actor_user_id, acting_agent_id
+            )
         await record_audit_event(
             session,
             tenant_id=client.tenant_id,
@@ -1488,6 +1506,53 @@ class RoomStore:
             target_id=room_id,
             details=details,
         )
+
+    async def _just_created_by(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        actor_user_id: str | None,
+        acting_agent_id: str | None,
+    ) -> bool:
+        """Whether the room's row was written in the last
+        `ROOM_CREATION_WINDOW_SECONDS`, by the database's clock, by whoever
+        the current request acts for.
+
+        Read from the room's row rather than passed down by whoever is making
+        the room. Rooms are made from many places (the gateway, templates,
+        chats, an agent's operation, a bridge adopting a channel), each adds
+        members in several steps after the row has committed, and a caller
+        cannot set the row's `created_at`, `created_by` or
+        `created_by_agent_id`.
+
+        An agent calling is matched on `created_by_agent_id` alone: a request
+        made with the agent's own key binds the agent and not its owner
+        (`bridges/agent/auth.py`), while `created_by` is the owner. A person
+        is matched on `created_by`, for a room no agent made. Anyone else
+        adding to a room made a moment ago is adding to a room that is not
+        theirs, and reads as false. A room a bridge adopted has no creator,
+        and the additions the bridge makes to it have no actor, so those
+        match.
+        """
+        row = (
+            await session.execute(
+                select(
+                    Room.created_by,
+                    Room.created_by_agent_id,
+                    sa_func.extract(
+                        "epoch", sa_func.clock_timestamp() - Room.created_at
+                    ),
+                ).where(Room.id == room_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return False
+        created_by, created_by_agent_id, age_seconds = row
+        if float(age_seconds) >= ROOM_CREATION_WINDOW_SECONDS:
+            return False
+        if acting_agent_id is not None:
+            return bool(created_by_agent_id == acting_agent_id)
+        return bool(created_by_agent_id is None and created_by == actor_user_id)
 
     async def get_for_client(self, session: AsyncSession, client_id: str) -> list[Room]:
         """The rooms a client is a member of.

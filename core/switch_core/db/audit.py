@@ -176,6 +176,10 @@ class AuditAction(StrEnum):
     # A client joined or left a room (`client_rooms`): an agent, a person in
     # Switch Console, or a person on a bridged platform. Bridges and Switch's
     # own system clients are not recorded. `details.client_type` says which.
+    # On an addition, `details.room_just_created` is true when whoever made
+    # the room is adding to it within moments of making it
+    # (`RoomStore._just_created_by`), and false for an addition to a room
+    # that already existed.
     ROOM_MEMBER_ADDED = "room.member_added"
     ROOM_MEMBER_REMOVED = "room.member_removed"
     AGENT_REGISTERED = "agent.registered"
