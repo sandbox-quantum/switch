@@ -1696,6 +1696,31 @@ class AgentSessionActivityPublisher:
                 self._live_turns[key] = agent_id
             return
 
+        # The post that carried the status is cleared before the stored row
+        # names the new one: the row is the only record that survives a
+        # restart or a handover, and a status nothing names is never cleared.
+        previous = drawing.drawn_on
+        if previous is not None and previous != anchor:
+            if previous not in drawn.refused_posts:
+                try:
+                    await self._adapter.show_status_on_post(channel, previous, None)
+                except RichContentThrottled:
+                    raise
+                except Exception as error:
+                    if self._adapter.classify_refusal(error) != "permanent":
+                        raise
+                    logger.warning(
+                        "%s will not take turn %s's status off %s in %s; it stays "
+                        "there: %s",
+                        self._adapter.platform_name,
+                        turn_id,
+                        previous,
+                        channel,
+                        error,
+                    )
+            drawing.drawn_on = None
+            if previous == drawing.alone:
+                drawing.alone = None
         if post is None:
             post = marked
             post.external_post_id = anchor
@@ -1716,24 +1741,7 @@ class AgentSessionActivityPublisher:
                 )
                 if stored is not None:
                     stored.external_post_id = anchor
-        previous = drawing.drawn_on
-        if previous is not None and previous != anchor:
-            if previous not in drawn.refused_posts:
-                try:
-                    await self._adapter.show_status_on_post(channel, previous, None)
-                except RichContentThrottled:
-                    raise
-                except Exception:
-                    logger.warning(
-                        "Could not take turn %s's status off %s in %s; it stays there.",
-                        turn_id,
-                        previous,
-                        channel,
-                        exc_info=True,
-                    )
-            drawing.drawn_on = None
-            if previous == drawing.alone:
-                drawing.alone = None
+            post.external_post_id = anchor
 
         state = f"{anchor}|{shown}"
         # A turn still at work in the background keeps its status, and its
