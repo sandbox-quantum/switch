@@ -57,6 +57,16 @@ export const catalogData: Record<string, CatalogEntryDef> = {
     docsUrl: 'https://vercel.com/docs/agent-resources/vercel-mcp',
     credentialKeys: [],
   },
+  floo: {
+    config: {
+      type: 'http',
+      url: 'https://api.getfloo.com/mcp',
+    },
+    name: 'Floo',
+    description: 'Build and run production web apps with your agent',
+    docsUrl: 'https://getfloo.com/docs/guides/mcp',
+    credentialKeys: [{ key: 'FLOO_KEY', required: false }],
+  },
   sentry: {
     config: {
       type: 'http',
