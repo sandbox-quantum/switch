@@ -65,6 +65,7 @@ describe('buildAgentProviderCatalogue', () => {
           browserSignIn: null,
           cloud: null,
         },
+        supportsSubscriptionUsage: false,
       },
       expect.objectContaining({ id: 'alpha', loginCommand: 'alpha login' }),
     ]);

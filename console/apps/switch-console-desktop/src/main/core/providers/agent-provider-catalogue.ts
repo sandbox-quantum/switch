@@ -29,6 +29,7 @@ export function buildAgentProviderCatalogue(
     | 'localSignIn'
     | 'browserSignIn'
     | 'box'
+    | 'readSubscriptionUsage'
   >[]
 ): AgentProviderDefinition[] {
   const pluginIds = plugins.map((plugin) => plugin.metadata.id);
@@ -60,6 +61,7 @@ export function buildAgentProviderCatalogue(
     newAgentAutoApprove: runtimeById.get(metadata.id)!.newAgentAutoApprove,
     newAgentAutoApproveOnCloud: runtimeById.get(metadata.id)!.newAgentAutoApproveOnCloud,
     support: providerSupportOf(metadata.id, runtimeById.get(metadata.id)!),
+    supportsSubscriptionUsage: Boolean(runtimeById.get(metadata.id)!.readSubscriptionUsage),
   }));
 }
 
