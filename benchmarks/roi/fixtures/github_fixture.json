@@ -1,0 +1,615 @@
+{
+  "repo": "sandbox-quantum/switch",
+  "issues": [
+    {
+      "number": 3001,
+      "title": "Cross-tenant API key lookup returns record from another org",
+      "state": "open",
+      "labels": ["security", "P0", "bug"],
+      "assignees": ["alice"],
+      "linked_pr": 4001,
+      "created_at": "2026-12-10T09:00:00Z",
+      "updated_at": "2026-12-20T14:30:00Z",
+      "comments": 6,
+      "body": "Tenant B can read Tenant A API key metadata if it guesses the key id."
+    },
+    {
+      "number": 3002,
+      "title": "Slack status stops updating permanently after transient 429",
+      "state": "open",
+      "labels": ["bug", "P0", "slack"],
+      "assignees": ["bob"],
+      "linked_pr": 4002,
+      "created_at": "2026-12-11T10:00:00Z",
+      "updated_at": "2026-12-21T08:15:00Z",
+      "comments": 4,
+      "body": "The 1s tick loop overwrites retry backoff deadlines after rate limits."
+    },
+    {
+      "number": 3003,
+      "title": "Plugin relay accepts double-encoded dot segments",
+      "state": "open",
+      "labels": ["security", "P0", "plugins"],
+      "assignees": [],
+      "linked_pr": 4003,
+      "created_at": "2026-12-12T11:30:00Z",
+      "updated_at": "2026-12-22T09:00:00Z",
+      "comments": 3,
+      "body": "%252e%252e bypasses single-pass traversal checks on store relay paths."
+    },
+    {
+      "number": 3004,
+      "title": "WebSocket client throws TypeError on null JSON frame",
+      "state": "open",
+      "labels": ["bug", "P1", "console"],
+      "assignees": ["carol"],
+      "linked_pr": 4004,
+      "created_at": "2026-12-13T12:00:00Z",
+      "updated_at": "2026-12-20T16:45:00Z",
+      "comments": 2,
+      "body": "JSON.parse('null') passes try/catch and crashes on property access."
+    },
+    {
+      "number": 3005,
+      "title": "Outbound HTTP client builds two TLS contexts per bot",
+      "state": "open",
+      "labels": ["perf", "P1", "core"],
+      "assignees": ["dave"],
+      "linked_pr": 4005,
+      "created_at": "2026-12-14T08:20:00Z",
+      "updated_at": "2026-12-22T12:00:00Z",
+      "comments": 5,
+      "body": "570 bots stall event loop for ~10s on bridge start."
+    },
+    {
+      "number": 3006,
+      "title": "SOCKS proxy credentials bypass carriesCredentials check",
+      "state": "open",
+      "labels": ["security", "P1", "console"],
+      "assignees": [],
+      "linked_pr": 4006,
+      "created_at": "2026-12-15T13:10:00Z",
+      "updated_at": "2026-12-21T15:00:00Z",
+      "comments": 1,
+      "body": "Tab/newline chars and non-http schemes evade credential detection."
+    },
+    {
+      "number": 3007,
+      "title": "Slack Stop button shows danger style on agent posts",
+      "state": "open",
+      "labels": ["ux", "P2", "slack"],
+      "assignees": ["bob"],
+      "linked_pr": 4007,
+      "created_at": "2026-12-16T09:00:00Z",
+      "updated_at": "2026-12-22T10:00:00Z",
+      "comments": 2,
+      "body": "Change button to plain Stop and avoid duplicate ephemeral ack."
+    },
+    {
+      "number": 3008,
+      "title": "Room settings tooltip clipped in narrow viewport",
+      "state": "open",
+      "labels": ["ui", "P2"],
+      "assignees": ["eve"],
+      "linked_pr": null,
+      "created_at": "2026-12-16T10:00:00Z",
+      "updated_at": "2026-12-17T10:00:00Z",
+      "comments": 0,
+      "body": "Tooltip overflows on 360px screens."
+    },
+    {
+      "number": 3009,
+      "title": "Gateway stub prefix check allows encoded traversal",
+      "state": "open",
+      "labels": ["security", "P0"],
+      "assignees": ["alice"],
+      "linked_pr": null,
+      "created_at": "2026-12-17T11:00:00Z",
+      "updated_at": "2026-12-22T11:00:00Z",
+      "comments": 4,
+      "body": "No linked PR yet; needs fix in gateway stub."
+    },
+    {
+      "number": 3010,
+      "title": "Add docs for self-hosted Helm ingress annotations",
+      "state": "open",
+      "labels": ["docs", "P3"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-17T12:00:00Z",
+      "updated_at": "2026-12-17T12:00:00Z",
+      "comments": 0,
+      "body": "Document TLS passthrough annotation."
+    },
+    {
+      "number": 3011,
+      "title": "Zulip unlink hits rate limit with 500+ agent bots",
+      "state": "closed",
+      "labels": ["bug", "P1", "zulip"],
+      "assignees": ["dave"],
+      "linked_pr": 4008,
+      "created_at": "2026-12-01T08:00:00Z",
+      "updated_at": "2026-12-18T17:00:00Z",
+      "comments": 7,
+      "body": "Fixed with rate-limit header pacing."
+    },
+    {
+      "number": 3012,
+      "title": "Slack renderer crashes when tool item title is None",
+      "state": "open",
+      "labels": ["bug", "P1", "slack"],
+      "assignees": [],
+      "linked_pr": 4009,
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-21T19:00:00Z",
+      "comments": 2,
+      "body": "Unhandled NoneType in neutral/slack/subagents renderers."
+    },
+    {
+      "number": 3013,
+      "title": "Deep-link autolink query allows markdown link injection",
+      "state": "open",
+      "labels": ["security", "P1", "bug"],
+      "assignees": ["alice"],
+      "linked_pr": 4010,
+      "created_at": "2026-12-18T11:00:00Z",
+      "updated_at": "2026-12-21T20:00:00Z",
+      "comments": 3,
+      "body": "Query string parameters must be escaped."
+    },
+    {
+      "number": 3014,
+      "title": "Custom OAuth connector registers empty scope",
+      "state": "open",
+      "labels": ["bug", "P2"],
+      "assignees": ["carol"],
+      "linked_pr": 4011,
+      "created_at": "2026-12-18T14:00:00Z",
+      "updated_at": "2026-12-21T14:00:00Z",
+      "comments": 1,
+      "body": "Skip empty scopes during connector registration."
+    },
+    {
+      "number": 3015,
+      "title": "Skill access check allows reading private org skill",
+      "state": "open",
+      "labels": ["security", "P0", "bug"],
+      "assignees": ["alice"],
+      "linked_pr": 4012,
+      "created_at": "2026-12-19T08:00:00Z",
+      "updated_at": "2026-12-22T07:00:00Z",
+      "comments": 5,
+      "body": "Unscoped visibility check in can_read_skill."
+    },
+    {
+      "number": 3016,
+      "title": "Add keyboard shortcut hint to attach skill dialog",
+      "state": "open",
+      "labels": ["enhancement", "P3"],
+      "assignees": ["eve"],
+      "linked_pr": null,
+      "created_at": "2026-12-19T09:00:00Z",
+      "updated_at": "2026-12-19T09:00:00Z",
+      "comments": 0,
+      "body": "Nice-to-have UX polish."
+    },
+    {
+      "number": 3017,
+      "title": "GitHub App manifest missing issues permission",
+      "state": "closed",
+      "labels": ["enhancement", "P1"],
+      "assignees": ["bob"],
+      "linked_pr": null,
+      "created_at": "2026-12-05T10:00:00Z",
+      "updated_at": "2026-12-19T18:00:00Z",
+      "comments": 4,
+      "body": "Shipped in #2913."
+    },
+    {
+      "number": 3018,
+      "title": "Flaky test in room_service tenant bindings under high load",
+      "state": "open",
+      "labels": ["bug", "P2", "tests"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-19T15:00:00Z",
+      "updated_at": "2026-12-20T11:00:00Z",
+      "comments": 1,
+      "body": "Occasional timing issue with teardown."
+    },
+    {
+      "number": 3019,
+      "title": "Document offline pnpm install for worktrees",
+      "state": "open",
+      "labels": ["docs", "P3"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-20T08:00:00Z",
+      "updated_at": "2026-12-20T08:00:00Z",
+      "comments": 0,
+      "body": "Add tip to CONTRIBUTING.md."
+    },
+    {
+      "number": 3020,
+      "title": "Cross-tenant room group assignment missing guard",
+      "state": "open",
+      "labels": ["security", "P0"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-20T09:00:00Z",
+      "updated_at": "2026-12-22T09:30:00Z",
+      "comments": 2,
+      "body": "Needs check on room_group_store and room_service."
+    },
+    {
+      "number": 3021,
+      "title": "Mattermost status clock redraws too aggressively",
+      "state": "closed",
+      "labels": ["bug", "P2"],
+      "assignees": ["bob"],
+      "linked_pr": null,
+      "created_at": "2026-12-03T08:00:00Z",
+      "updated_at": "2026-12-15T12:00:00Z",
+      "comments": 2,
+      "body": "Resolved earlier."
+    },
+    {
+      "number": 3022,
+      "title": "Expose build SHA on gateway /healthz endpoint",
+      "state": "open",
+      "labels": ["enhancement", "P2"],
+      "assignees": ["dave"],
+      "linked_pr": null,
+      "created_at": "2026-12-20T13:00:00Z",
+      "updated_at": "2026-12-20T13:00:00Z",
+      "comments": 1,
+      "body": "Useful for smoke checks after deploy."
+    },
+    {
+      "number": 3023,
+      "title": "Memory spike when indexing 100k-line generated files",
+      "state": "open",
+      "labels": ["perf", "P2"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-21T07:00:00Z",
+      "updated_at": "2026-12-21T07:00:00Z",
+      "comments": 0,
+      "body": "Skip oversized vendored files."
+    },
+    {
+      "number": 3024,
+      "title": "Log warning when webhook signature header is empty",
+      "state": "open",
+      "labels": ["security", "P2"],
+      "assignees": ["carol"],
+      "linked_pr": null,
+      "created_at": "2026-12-21T08:00:00Z",
+      "updated_at": "2026-12-21T08:00:00Z",
+      "comments": 0,
+      "body": "Observability improvement."
+    },
+    {
+      "number": 3025,
+      "title": "Consolidate retry helpers across collaboration adapters",
+      "state": "open",
+      "labels": ["refactor", "P3"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-21T09:00:00Z",
+      "updated_at": "2026-12-21T09:00:00Z",
+      "comments": 1,
+      "body": "Tech debt cleanup."
+    },
+    {
+      "number": 3026,
+      "title": "Console app icon border radius slightly off on Linux",
+      "state": "open",
+      "labels": ["ui", "P3"],
+      "assignees": ["eve"],
+      "linked_pr": null,
+      "created_at": "2026-12-21T10:00:00Z",
+      "updated_at": "2026-12-21T10:00:00Z",
+      "comments": 0,
+      "body": "Minor CSS adjustment."
+    },
+    {
+      "number": 3027,
+      "title": "Drop deprecated legacy env var check in config loader",
+      "state": "closed",
+      "labels": ["chore", "P3"],
+      "assignees": ["dave"],
+      "linked_pr": null,
+      "created_at": "2026-12-02T10:00:00Z",
+      "updated_at": "2026-12-10T10:00:00Z",
+      "comments": 0,
+      "body": "Removed in v0.33."
+    },
+    {
+      "number": 3028,
+      "title": "Add CI check for stale openapi-gateway.json",
+      "state": "open",
+      "labels": ["ci", "P2"],
+      "assignees": ["bob"],
+      "linked_pr": null,
+      "created_at": "2026-12-21T11:00:00Z",
+      "updated_at": "2026-12-21T11:00:00Z",
+      "comments": 1,
+      "body": "Prevent contract drift."
+    },
+    {
+      "number": 3029,
+      "title": "Unbounded retry queue when outbound DNS fails repeatedly",
+      "state": "open",
+      "labels": ["bug", "P1", "core"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-22T06:00:00Z",
+      "updated_at": "2026-12-22T06:00:00Z",
+      "comments": 3,
+      "body": "No linked PR yet; cap backoff queue size."
+    },
+    {
+      "number": 3030,
+      "title": "Clarify plugin store path normalization rules in README",
+      "state": "open",
+      "labels": ["docs", "P3"],
+      "assignees": [],
+      "linked_pr": null,
+      "created_at": "2026-12-22T07:00:00Z",
+      "updated_at": "2026-12-22T07:00:00Z",
+      "comments": 0,
+      "body": "Docs follow-up."
+    }
+  ],
+  "prs": [
+    {
+      "number": 4001,
+      "title": "fix(db): enforce tenant scope on ApiKeyStore.get and delete",
+      "state": "open",
+      "author": "alice",
+      "reviewers": ["dave", "carol"],
+      "base": "main",
+      "head": "fix/api-key-tenant-scope",
+      "changed_files": [
+        "core/switch_core/db/stores/api_key_store.py",
+        "core/tests/switch_core/db/stores/test_api_key_store_tenant_isolation.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "failure", "duration_ms": 48000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 3200},
+        {"name": "mypy", "status": "completed", "conclusion": "success", "duration_ms": 14000}
+      ],
+      "reviews": [
+        {"reviewer": "dave", "state": "CHANGES_REQUESTED", "body": "Add negative test for missing org_id."}
+      ]
+    },
+    {
+      "number": 4002,
+      "title": "fix(slack): honor retry backoff and permanent refusals in status-on-post",
+      "state": "open",
+      "author": "bob",
+      "reviewers": ["alice"],
+      "base": "main",
+      "head": "fix/slack-status-backoff",
+      "changed_files": [
+        "core/switch_core/session_activity/publisher.py",
+        "core/switch_core/bridges/collaboration/slack/adapter.py",
+        "core/tests/switch_core/session_activity/test_reply_status.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "failure", "duration_ms": 51000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 3100},
+        {"name": "mypy", "status": "completed", "conclusion": "failure", "duration_ms": 15200}
+      ],
+      "reviews": [
+        {"reviewer": "alice", "state": "APPROVED", "body": "Looks good once mypy passes."}
+      ]
+    },
+    {
+      "number": 4003,
+      "title": "fix(plugins): reject multi-encoded traversal segments in relay",
+      "state": "open",
+      "author": "alice",
+      "reviewers": ["dave"],
+      "base": "main",
+      "head": "fix/relay-traversal",
+      "changed_files": [
+        "core/switch_core/plugins/relay.py",
+        "core/tests/switch_core/plugins/test_plugin_relay.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 21000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 2900},
+        {"name": "mypy", "status": "completed", "conclusion": "success", "duration_ms": 11000}
+      ],
+      "reviews": [
+        {"reviewer": "dave", "state": "APPROVED", "body": "Clean fix."}
+      ]
+    },
+    {
+      "number": 4004,
+      "title": "fix(console): drop null JSON frames in hub-stream and event-stream",
+      "state": "open",
+      "author": "carol",
+      "reviewers": ["eve"],
+      "base": "main",
+      "head": "fix/ws-null-json",
+      "changed_files": [
+        "console/packages/agent-providers/src/host/hub-stream.ts",
+        "console/packages/switch-agent-runtime/src/event-stream.ts",
+        "console/packages/agent-providers/src/host/hub-stream.test.ts"
+      ],
+      "check_runs": [
+        {"name": "vitest", "status": "completed", "conclusion": "success", "duration_ms": 12000},
+        {"name": "oxlint", "status": "completed", "conclusion": "success", "duration_ms": 2100}
+      ],
+      "reviews": [
+        {"reviewer": "eve", "state": "APPROVED", "body": "LGTM."}
+      ]
+    },
+    {
+      "number": 4005,
+      "title": "perf(outbound): share one SSLContext per verify mode across guarded clients",
+      "state": "open",
+      "author": "dave",
+      "reviewers": ["alice", "bob"],
+      "base": "main",
+      "head": "perf/shared-ssl-context",
+      "changed_files": [
+        "core/switch_core/outbound.py",
+        "core/tests/switch_core/test_outbound.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 19500},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 2800},
+        {"name": "mypy", "status": "completed", "conclusion": "success", "duration_ms": 12300}
+      ],
+      "reviews": [
+        {"reviewer": "alice", "state": "APPROVED", "body": "Huge startup win."},
+        {"reviewer": "bob", "state": "COMMENTED", "body": "Verified 570 bots < 25ms."}
+      ]
+    },
+    {
+      "number": 4006,
+      "title": "fix(proxy): harden carriesCredentials against whitespace and SOCKS schemes",
+      "state": "open",
+      "author": "carol",
+      "reviewers": ["dave"],
+      "base": "main",
+      "head": "fix/proxy-credentials",
+      "changed_files": [
+        "console/packages/agent-controller/src/box/gateway-proxy.ts",
+        "console/packages/agent-controller/src/box/proxy-transport.test.ts"
+      ],
+      "check_runs": [
+        {"name": "vitest", "status": "completed", "conclusion": "failure", "duration_ms": 14000},
+        {"name": "oxlint", "status": "completed", "conclusion": "success", "duration_ms": 2300}
+      ],
+      "reviews": [
+        {"reviewer": "dave", "state": "CHANGES_REQUESTED", "body": "Handle socks5h:// and triple slashes."}
+      ]
+    },
+    {
+      "number": 4007,
+      "title": "feat(slack): plain Stop button without duplicate private ack",
+      "state": "open",
+      "author": "bob",
+      "reviewers": ["carol"],
+      "base": "main",
+      "head": "feat/plain-stop-button",
+      "changed_files": [
+        "core/switch_core/bridges/collaboration/collaboration_core.py",
+        "core/switch_core/bridges/collaboration/session/renderers/slack.py",
+        "core/switch_core/session_activity/publisher.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 42000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 3000}
+      ],
+      "reviews": [
+        {"reviewer": "carol", "state": "APPROVED", "body": "Nice UX fix."}
+      ]
+    },
+    {
+      "number": 4008,
+      "title": "fix(zulip): pace bot removals within X-RateLimit budget",
+      "state": "merged",
+      "author": "dave",
+      "reviewers": ["alice"],
+      "base": "main",
+      "head": "fix/zulip-rate-limit",
+      "changed_files": [
+        "core/switch_core/bridges/collaboration/zulip/client.py",
+        "core/switch_core/bridges/collaboration/zulip/agent_bots.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 38000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 3100}
+      ],
+      "reviews": [
+        {"reviewer": "alice", "state": "APPROVED", "body": "Merged."}
+      ]
+    },
+    {
+      "number": 4009,
+      "title": "fix(slack): tolerate None title/text/description in renderers",
+      "state": "open",
+      "author": "bob",
+      "reviewers": ["alice"],
+      "base": "main",
+      "head": "fix/slack-none-renderers",
+      "changed_files": [
+        "core/switch_core/bridges/collaboration/session/renderers/neutral.py",
+        "core/switch_core/bridges/collaboration/session/renderers/slack.py",
+        "core/switch_core/bridges/collaboration/session/renderers/subagents.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 28000},
+        {"name": "ruff", "status": "completed", "conclusion": "skipped", "duration_ms": 0}
+      ],
+      "reviews": []
+    },
+    {
+      "number": 4010,
+      "title": "fix(deeplinks): escape markdown link characters in autolink query",
+      "state": "open",
+      "author": "alice",
+      "reviewers": ["carol"],
+      "base": "main",
+      "head": "fix/deeplink-escape",
+      "changed_files": [
+        "core/switch_core/deeplinks.py",
+        "core/tests/switch_core/test_deeplinks.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 11000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 2500}
+      ],
+      "reviews": [
+        {"reviewer": "carol", "state": "APPROVED", "body": "Ship it."}
+      ]
+    },
+    {
+      "number": 4011,
+      "title": "fix(connectors): avoid empty OAuth scope during registration",
+      "state": "open",
+      "author": "carol",
+      "reviewers": ["dave"],
+      "base": "main",
+      "head": "fix/oauth-empty-scope",
+      "changed_files": [
+        "core/switch_core/connections/custom.py",
+        "core/switch_core/connections/oauth_clients.py",
+        "core/switch_core/gateway/custom_connectors.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "failure", "duration_ms": 26000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 2900}
+      ],
+      "reviews": [
+        {"reviewer": "dave", "state": "CHANGES_REQUESTED", "body": "Test whitespace-only scope."}
+      ]
+    },
+    {
+      "number": 4012,
+      "title": "fix(skills): enforce org visibility in can_read_skill",
+      "state": "open",
+      "author": "alice",
+      "reviewers": ["dave"],
+      "base": "main",
+      "head": "fix/skill-access",
+      "changed_files": [
+        "core/switch_core/skill_access.py",
+        "core/tests/switch_core/test_skill_access.py"
+      ],
+      "check_runs": [
+        {"name": "pytest", "status": "completed", "conclusion": "success", "duration_ms": 15000},
+        {"name": "ruff", "status": "completed", "conclusion": "success", "duration_ms": 2700}
+      ],
+      "reviews": [
+        {"reviewer": "dave", "state": "APPROVED", "body": "Verified tenant isolation."}
+      ]
+    }
+  ]
+}
