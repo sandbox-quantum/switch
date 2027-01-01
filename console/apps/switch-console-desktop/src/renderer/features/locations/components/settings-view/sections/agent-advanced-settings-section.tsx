@@ -12,7 +12,10 @@ import {
   type FormState,
   type FormValue,
 } from '@renderer/features/locations/components/agent-definition-fields';
-import { type ModelCatalogueResult } from '@renderer/features/locations/components/agent-model-catalogue';
+import {
+  clearUnsupportedVariants,
+  type ModelCatalogueResult,
+} from '@renderer/features/locations/components/agent-model-catalogue';
 import { choicesNotOffered } from '@renderer/features/locations/components/local-advanced-fields';
 import { useAgentEdit } from '@renderer/features/locations/components/main-panel/agent-edits';
 import { useLocalAdvancedFields } from '@renderer/features/locations/components/use-local-advanced-fields';
@@ -184,7 +187,7 @@ export const AgentAdvancedSettingsSection = observer(function AgentAdvancedSetti
       JSON.stringify(attributesFromForm(fields, savedForm));
 
   const setField = (key: string, value: FormValue) =>
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => clearUnsupportedVariants(fields, { ...prev, [key]: value }, catalogue));
 
   // Saved from the page's bar rather than a button here: an edit to these and an
   // edit to the instructions above are one set of pending changes to the reader.

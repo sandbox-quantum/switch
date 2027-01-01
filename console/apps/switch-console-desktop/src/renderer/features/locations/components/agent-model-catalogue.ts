@@ -137,3 +137,32 @@ export function fieldWithCatalogue(
   if (!state.options) return field;
   return { ...field, type: 'select', options: state.options };
 }
+
+/**
+ * Clear any `model-variant` field whose bound model is known to accept no
+ * variants (`variants.length === 0`). When a user switches from a model that
+ * supports reasoning variants to one that does not, the variant input becomes
+ * disabled — clearing its value here ensures the stale variant is not kept in
+ * form state and saved.
+ */
+export function clearUnsupportedVariants(
+  fields: RepoAgentField[],
+  form: FormState,
+  catalogue: ModelCatalogueResult | undefined
+): FormState {
+  if (catalogue?.kind !== 'available') return form;
+  let next: FormState | null = null;
+  for (const field of fields) {
+    if (field.catalogue?.kind !== 'model-variant') continue;
+    const currentValue = String(form[field.key] ?? '').trim();
+    if (!currentValue) continue;
+    const modelValue = String(form[field.catalogue.modelField] ?? '').trim();
+    if (!modelValue) continue;
+    const model = catalogue.models.find((candidate) => candidate.id === modelValue);
+    if (model && model.variants !== null && model.variants.length === 0) {
+      next ??= { ...form };
+      next[field.key] = '';
+    }
+  }
+  return next ?? form;
+}
