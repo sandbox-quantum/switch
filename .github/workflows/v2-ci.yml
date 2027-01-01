@@ -23,6 +23,7 @@ permissions:
 
 env:
   VERUS_VERSION: 0.2026.12.20.7c69201
+  VERUS_SHA256: eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
   VERUS_RUST_TOOLCHAIN: 1.100.1
 
 jobs:
@@ -37,7 +38,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.97.1
           components: rustfmt, clippy
@@ -79,7 +80,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install Verus Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.VERUS_RUST_TOOLCHAIN }}
 
@@ -107,6 +108,7 @@ jobs:
           mkdir -p "$HOME/.local/share/verus"
           curl -fsSL -o /tmp/verus.zip \
             "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          echo "${VERUS_SHA256}  /tmp/verus.zip" | sha256sum -c -
           unzip -q /tmp/verus.zip -d "$HOME/.local/share/verus"
           rm -f /tmp/verus.zip
 

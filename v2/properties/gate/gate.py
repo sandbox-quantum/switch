@@ -27,10 +27,13 @@ VALID_CONTRACT_KINDS = {"hand_authored", "generated"}
 HIGH_RISK_PREFIXES = (
     "v2/properties/gate/",
     "v2/properties/specs/replay/",
+    "v2/properties/specs/run.py",
     "v2/properties/divergences.yaml",
     "v2/crates/switch-store-conformance/",
     "v2/crates/switch-store-sqlite/migrations/",
     "v2/crates/switch-store-postgres/migrations/",
+    "v2/justfile",
+    ".github/workflows/v2-ci.yml",
 )
 HIGH_RISK_SUBSTRINGS = ("/auth/", "/authz/", "/keyring", "/vault")
 HIGH_RISK_TCK_RE = re.compile(r"^v2/crates/[^/]+-tck/")
@@ -40,13 +43,32 @@ PROPERTY_TAG_RE = re.compile(
 )
 TEST_ATTR_RE = re.compile(r"^\s*#\[(?:tokio::)?test(?:\s*\(.*\))?\]\s*$|^\s*#\[rstest\]\s*$")
 IGNORE_ATTR_RE = re.compile(r"^\s*#\[ignore(?:\s*=|\s*\(|\s*\])")
+CFG_ATTR_RE = re.compile(r"^\s*#\[cfg(?:_attr)?\s*\(")
+ALLOWED_TEST_EXTRA_ATTR_RE = re.compile(
+    r"^\s*#\[(?:allow\([^]]*\)|should_panic(?:\s*\([^]]*\))?)\]\s*$"
+)
 OTHER_ATTR_RE = re.compile(r"^\s*#\[")
 
 VERUS_FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("#[verifier::external_body]", re.compile(r"#\[\s*verifier\s*::\s*external_body\s*\]")),
+    ("#[verifier(external_body)]", re.compile(r"#\[\s*verifier\s*\(\s*external_body\s*\)\s*\]")),
+    ("#[verifier::external]", re.compile(r"#\[\s*verifier\s*::\s*external\s*\]")),
+    ("#[verifier(external)]", re.compile(r"#\[\s*verifier\s*\(\s*external\s*\)\s*\]")),
+    (
+        "#[verifier::external_fn_specification]",
+        re.compile(r"#\[\s*verifier\s*::\s*external_fn_specification\s*\]"),
+    ),
+    (
+        "#[verifier(external_fn_specification)]",
+        re.compile(r"#\[\s*verifier\s*\(\s*external_fn_specification\s*\)\s*\]"),
+    ),
     (
         "#[verifier::assume_specification]",
         re.compile(r"#\[\s*verifier\s*::\s*assume_specification\s*\]"),
+    ),
+    (
+        "assume_specification[...]",
+        re.compile(r"\bassume_specification\s*\["),
     ),
     ("admit()", re.compile(r"\badmit\s*\(")),
     ("assume()", re.compile(r"\bassume\s*\(")),
@@ -218,7 +240,11 @@ def _extract_verus_contracts(text: str) -> tuple[dict[str, str], dict[str, str]]
     the frozen contract.
     """
     cleaned = _strip_rust_comments(text)
-    cleaned = re.sub(r"#\[\s*verifier\s*::\s*external_body\s*\]", "", cleaned)
+    cleaned = re.sub(
+        r"#\[\s*verifier\s*(?:::\s*external_body|\(\s*external_body\s*\))\s*\]",
+        "",
+        cleaned,
+    )
 
     spec_fns: dict[str, str] = {}
     spec_re = re.compile(
@@ -490,17 +516,29 @@ def _is_high_risk(rel: str) -> bool:
 
 
 def _scan_property_tags(v2_root: Path) -> tuple[set[tuple[str, str]], list[str]]:
-    """Scan Rust source and test files for `// property: <id> [<level>]` tags."""
+    """Scan Rust source and test files for `// property: <id> [<level>]` tags.
+
+    Property tests must live under `v2/crates/*/tests/*.rs` so the non-vacuity
+    runner can isolate them cleanly against `<base_sha>`.
+    """
     found: set[tuple[str, str]] = set()
     errors: list[str] = []
     crates_dir = v2_root / "crates"
     if not crates_dir.is_dir():
         return found, errors
 
-    rs_files = sorted(crates_dir.glob("*/src/**/*.rs")) + sorted(
-        crates_dir.glob("*/tests/**/*.rs")
-    )
-    for path in rs_files:
+    src_files = sorted(crates_dir.glob("*/src/**/*.rs"))
+    for path in src_files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        rel = path.relative_to(v2_root)
+        for idx, line in enumerate(lines):
+            if PROPERTY_TAG_RE.match(line):
+                errors.append(
+                    f"{rel}:{idx + 1}: property tests must live under tests/, not src/"
+                )
+
+    test_files = sorted(crates_dir.glob("*/tests/**/*.rs"))
+    for path in test_files:
         lines = path.read_text(encoding="utf-8").splitlines()
         rel = path.relative_to(v2_root)
         for idx, line in enumerate(lines):
@@ -510,7 +548,7 @@ def _scan_property_tags(v2_root: Path) -> tuple[set[tuple[str, str]], list[str]]
             prop_id, level = match.group(1), match.group(2)
             # Look forward across adjacent comment/attribute lines until `fn` or blank/other line.
             saw_test_attr = False
-            saw_ignore = False
+            rejected_attr = False
             for nxt in lines[idx + 1 :]:
                 stripped = nxt.strip()
                 if not stripped or stripped.startswith("//"):
@@ -519,23 +557,57 @@ def _scan_property_tags(v2_root: Path) -> tuple[set[tuple[str, str]], list[str]]
                     saw_test_attr = True
                     continue
                 if IGNORE_ATTR_RE.match(nxt):
-                    saw_ignore = True
+                    errors.append(
+                        f"{rel}:{idx + 1}: property test for '{prop_id} [{level}]' must not be marked #[ignore]"
+                    )
+                    rejected_attr = True
+                    continue
+                if CFG_ATTR_RE.match(nxt):
+                    errors.append(
+                        f"{rel}:{idx + 1}: property test for '{prop_id} [{level}]' must not be gated by #[cfg(...)]"
+                    )
+                    rejected_attr = True
+                    continue
+                if ALLOWED_TEST_EXTRA_ATTR_RE.match(nxt):
                     continue
                 if OTHER_ATTR_RE.match(nxt):
+                    errors.append(
+                        f"{rel}:{idx + 1}: property test for '{prop_id} [{level}]' has unsupported attribute '{stripped}'"
+                    )
+                    rejected_attr = True
                     continue
                 break
+            if rejected_attr:
+                continue
             if not saw_test_attr:
                 errors.append(
                     f"{rel}:{idx + 1}: property tag '{prop_id} [{level}]' is not attached to a test function"
                 )
                 continue
-            if saw_ignore:
-                errors.append(
-                    f"{rel}:{idx + 1}: property test for '{prop_id} [{level}]' must not be marked #[ignore]"
-                )
-                continue
             found.add((prop_id, level))
     return found, errors
+
+
+def _validate_tag_targets(
+    found_tags: set[tuple[str, str]],
+    catalog_props: dict[str, dict[str, Any]],
+) -> list[str]:
+    errors: list[str] = []
+    for prop_id, level in sorted(found_tags):
+        if prop_id not in catalog_props:
+            errors.append(f"Property tag references unknown catalog ID '{prop_id}' [{level}]")
+            continue
+        if level not in TEST_TAG_LEVELS:
+            errors.append(
+                f"Property tag for '{prop_id}' uses invalid test level '{level}' (expected one of {sorted(TEST_TAG_LEVELS)})"
+            )
+            continue
+        declared = catalog_props[prop_id].get("levels", [])
+        if not isinstance(declared, list) or level not in declared:
+            errors.append(
+                f"Property tag '{prop_id} [{level}]' declares level '{level}' not listed in catalog levels {declared!r}"
+            )
+    return errors
 
 
 def _check_verus_phase2(v2_root: Path, repo_root: Path, base_sha: str, changed: list[str]) -> list[str]:
@@ -692,9 +764,14 @@ def check_freeze(base_sha: str, v2_root: Path | None = None) -> tuple[list[str],
             escalations.append(f"High-risk path touched (requires human review): {rel}")
 
         if rel.startswith("v2/properties/specs/") and (
-            rel.endswith(".qnt") or rel == "v2/properties/specs/manifest.json"
+            rel.endswith(".qnt")
+            or rel == "v2/properties/specs/manifest.json"
+            or rel == "v2/properties/specs/run.py"
         ):
-            errors.append(f"Freeze broken: Quint spec artifact modified in Phase 2: {rel}")
+            if rel == "v2/properties/specs/run.py":
+                errors.append(f"Freeze broken: Quint runner modified in Phase 2: {rel}")
+            else:
+                errors.append(f"Freeze broken: Quint spec artifact modified in Phase 2: {rel}")
         elif rel == "v2/properties/divergences.yaml":
             errors.append(f"Freeze broken: divergences.yaml modified in Phase 2: {rel}")
 
@@ -707,6 +784,10 @@ def check_freeze(base_sha: str, v2_root: Path | None = None) -> tuple[list[str],
     errors.extend(tag_errors)
 
     catalog_entries, _ = _load_catalog(root)
+    catalog_props = {
+        str(prop["id"]): prop for _, prop in catalog_entries if "id" in prop
+    }
+    errors.extend(_validate_tag_targets(found_tags, catalog_props))
     for path, prop in catalog_entries:
         prop_id = str(prop.get("id", "<unknown>"))
         status = prop.get("status")

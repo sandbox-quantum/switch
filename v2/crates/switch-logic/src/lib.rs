@@ -46,7 +46,6 @@ pub const fn next_fencing_token(current: u64) -> (res: Option<u64>)
 mod tests {
     use super::*;
 
-    // property: bus.seq-monotonic-dense [code]
     #[test]
     fn next_seq_advances_monotonically_and_guards_overflow() {
         assert_eq!(next_seq(0), Some(1));

@@ -1,4 +1,4 @@
-set shell := ["zsh", "-cu"]
+set shell := ["bash", "-cu"]
 
 # Default: run all fast local checks
 default: check test verus quint gate-spec gate-test
@@ -18,7 +18,7 @@ test:
 
 # Run Verus deductive verification directly on switch-logic (fails loudly if cargo-verus is not installed)
 verus:
-    #!/usr/bin/env zsh
+    #!/usr/bin/env bash
     set -euo pipefail
     if ! command -v cargo-verus >/dev/null 2>&1; then
         echo "ERROR: 'cargo-verus' not found on PATH. Install from https://github.com/verus-lang/verus/releases and add it to PATH." >&2

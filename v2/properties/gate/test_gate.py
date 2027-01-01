@@ -42,6 +42,9 @@ class GateTest(unittest.TestCase):
             v2 / "properties" / "specs" / "sample.qnt",
             "module sample {\n  val inv_ok: bool = true\n}\n",
         )
+        _write(v2 / "properties" / "specs" / "run.py", "#!/usr/bin/env python3\n")
+        _write(v2 / "justfile", "default:\n    true\n")
+        _write(repo / ".github" / "workflows" / "v2-ci.yml", "name: v2\n")
         _write(
             v2 / "properties" / "specs" / "manifest.json",
             json.dumps(
@@ -118,13 +121,13 @@ pub fn next_val(x: u64) -> (res: Option<u64>)
 }
 
 }
-
-#[cfg(test)]
-mod tests {
-    // property: sample.already-checked [code]
-    #[test]
-    fn already_checked() {}
-}
+""",
+        )
+        _write(
+            v2 / "crates" / "switch-logic" / "tests" / "properties.rs",
+            """// property: sample.already-checked [code]
+#[test]
+fn already_checked() {}
 """,
         )
 
@@ -171,17 +174,17 @@ pub fn next_val(x: u64) -> (res: Option<u64>)
 }
 
 }
+""",
+        )
+        _write(
+            v2 / "crates" / "switch-logic" / "tests" / "properties.rs",
+            """// property: sample.ok [code]
+#[test]
+fn ok_test() {}
 
-#[cfg(test)]
-mod tests {
-    // property: sample.ok [code]
-    #[test]
-    fn ok_test() {}
-
-    // property: sample.already-checked [code]
-    #[test]
-    fn already_checked() {}
-}
+// property: sample.already-checked [code]
+#[test]
+fn already_checked() {}
 """,
         )
 
@@ -236,7 +239,6 @@ mod tests {
         _, v2, base_sha = self._init_repo()
         self._finish_phase2(v2)
 
-        # checked -> proposed must fail
         _write(
             v2 / "properties" / "catalog" / "sample.yaml",
             """properties:
@@ -261,7 +263,6 @@ mod tests {
         errors, _ = gate.check_freeze(base_sha, v2)
         self.assertTrue(any("invalid status transition" in err for err in errors), errors)
 
-        # editing statement must fail
         _write(
             v2 / "properties" / "catalog" / "sample.yaml",
             """properties:
@@ -286,7 +287,6 @@ mod tests {
         errors, _ = gate.check_freeze(base_sha, v2)
         self.assertTrue(any("changed beyond allowed" in err for err in errors), errors)
 
-        # lingering gaps must fail
         _write(
             v2 / "properties" / "catalog" / "sample.yaml",
             """properties:
@@ -312,8 +312,8 @@ mod tests {
         errors, _ = gate.check_freeze(base_sha, v2)
         self.assertTrue(any("still has 'gaps'" in err for err in errors), errors)
 
-    def test_phase2_frozen_specs_and_divergences_rejected(self) -> None:
-        _, v2, base_sha = self._init_repo()
+    def test_phase2_frozen_specs_runner_and_ci_escalation(self) -> None:
+        repo, v2, base_sha = self._init_repo()
         self._finish_phase2(v2)
 
         _write(v2 / "properties" / "specs" / "sample.qnt", "module sample {}\n")
@@ -321,17 +321,24 @@ mod tests {
             v2 / "properties" / "specs" / "manifest.json",
             '{"version": 1, "configs_file": "configs.qnt", "checks": [], "mutants": []}\n',
         )
+        _write(v2 / "properties" / "specs" / "run.py", "# tampered\n")
         _write(v2 / "properties" / "divergences.yaml", "divergences: [temp]\n")
         _write(v2 / "properties" / "contracts" / "vector.json", '{"tampered": true}\n')
+        _write(v2 / "justfile", "default:\n    false\n")
+        _write(repo / ".github" / "workflows" / "v2-ci.yml", "name: modified\n")
 
         errors, escalations = gate.check_freeze(base_sha, v2)
         self.assertTrue(any("sample.qnt" in err for err in errors), errors)
         self.assertTrue(any("specs/manifest.json" in err for err in errors), errors)
+        self.assertTrue(any("Quint runner modified" in err for err in errors), errors)
         self.assertTrue(any("divergences.yaml" in err for err in errors), errors)
         self.assertTrue(any("vector.json" in err for err in errors), errors)
         self.assertTrue(any("divergences.yaml" in note for note in escalations), escalations)
+        self.assertTrue(any("run.py" in note for note in escalations), escalations)
+        self.assertTrue(any("justfile" in note for note in escalations), escalations)
+        self.assertTrue(any("v2-ci.yml" in note for note in escalations), escalations)
 
-    def test_phase2_verus_mutations_rejected(self) -> None:
+    def test_phase2_verus_mutations_and_bypass_forms_rejected(self) -> None:
         _, v2, base_sha = self._init_repo()
         self._finish_phase2(v2)
 
@@ -348,15 +355,6 @@ pub fn next_val(x: u64) -> (res: Option<u64>)
 {
     x.checked_add(1)
 }
-}
-#[cfg(test)]
-mod tests {
-    // property: sample.ok [code]
-    #[test]
-    fn ok_test() {}
-    // property: sample.already-checked [code]
-    #[test]
-    fn already_checked() {}
 }
 """,
         )
@@ -375,84 +373,151 @@ pub fn next_val(x: u64) -> (res: Option<u64>)
     x.checked_add(1)
 }
 }
-#[cfg(test)]
-mod tests {
-    // property: sample.ok [code]
-    #[test]
-    fn ok_test() {}
-    // property: sample.already-checked [code]
-    #[test]
-    fn already_checked() {}
-}
 """,
         )
         errors, _ = gate.check_freeze(base_sha, v2)
         self.assertTrue(any("spec fn 'is_next' modified" in err for err in errors), errors)
 
-        # Leaving external_body + admit() + assume()
-        _write(
-            v2 / "crates" / "switch-logic" / "src" / "lib.rs",
-            """verus! {
-pub open spec fn is_next(x: u64, r: Option<u64>) -> bool {
-    if x < u64::MAX { r == Some((x + 1) as u64) } else { r == None::<u64> }
-}
-#[verifier::external_body]
+        # Each Verus bypass form must be caught individually.
+        bypass_cases = [
+            ("#[verifier::external_body]", "#[verifier::external_body]\nfn helper() {}"),
+            ("#[verifier(external_body)]", "#[verifier(external_body)]\nfn helper() {}"),
+            ("#[verifier::external]", "#[verifier::external]\nfn helper() {}"),
+            ("#[verifier(external)]", "#[verifier(external)]\nfn helper() {}"),
+            (
+                "#[verifier::external_fn_specification]",
+                "#[verifier::external_fn_specification]\nfn helper() {}",
+            ),
+            (
+                "#[verifier(external_fn_specification)]",
+                "#[verifier(external_fn_specification)]\nfn helper() {}",
+            ),
+            (
+                "#[verifier::assume_specification]",
+                "#[verifier::assume_specification]\nfn helper() {}",
+            ),
+            (
+                "assume_specification[...]",
+                "pub assume_specification[ core::option::Option::<u64>::unwrap ](o: Option<u64>) -> u64;",
+            ),
+            ("admit()", "fn helper() { proof { admit(); } }"),
+            ("assume()", "fn helper() { proof { assume(false); } }"),
+        ]
+        for label, snippet in bypass_cases:
+            with self.subTest(bypass=label):
+                _write(
+                    v2 / "crates" / "switch-logic" / "src" / "lib.rs",
+                    f"""verus! {{
+pub open spec fn is_next(x: u64, r: Option<u64>) -> bool {{
+    if x < u64::MAX {{ r == Some((x + 1) as u64) }} else {{ r == None::<u64> }}
+}}
 pub fn next_val(x: u64) -> (res: Option<u64>)
     ensures
         is_next(x, res),
-{
-    proof { assume(false); admit(); }
+{{
     x.checked_add(1)
-}
-}
-#[cfg(test)]
-mod tests {
-    // property: sample.ok [code]
-    #[test]
-    fn ok_test() {}
-    // property: sample.already-checked [code]
-    #[test]
-    fn already_checked() {}
-}
+}}
+{snippet}
+}}
 """,
-        )
-        errors, _ = gate.check_freeze(base_sha, v2)
-        self.assertTrue(any("external_body" in err for err in errors), errors)
-        self.assertTrue(any("admit()" in err for err in errors), errors)
-        self.assertTrue(any("assume()" in err for err in errors), errors)
+                )
+                errors, _ = gate.check_freeze(base_sha, v2)
+                self.assertTrue(
+                    any(label in err for err in errors),
+                    f"Expected '{label}' error, got {errors}",
+                )
 
-    def test_phase2_missing_and_ignored_checker_rejected(self) -> None:
+    def test_phase2_missing_ignored_cfg_and_src_checker_rejected(self) -> None:
         _, v2, base_sha = self._init_repo()
         self._finish_phase2(v2)
 
+        # Ignored test
         _write(
-            v2 / "crates" / "switch-logic" / "src" / "lib.rs",
-            """verus! {
-pub open spec fn is_next(x: u64, r: Option<u64>) -> bool {
-    if x < u64::MAX { r == Some((x + 1) as u64) } else { r == None::<u64> }
-}
-pub fn next_val(x: u64) -> (res: Option<u64>)
-    ensures
-        is_next(x, res),
-{
-    x.checked_add(1)
-}
-}
-#[cfg(test)]
-mod tests {
-    // property: sample.ok [code]
-    #[test]
-    #[ignore = "later"]
-    fn ok_test() {}
-    // property: sample.already-checked [code]
-    #[test]
-    fn already_checked() {}
-}
+            v2 / "crates" / "switch-logic" / "tests" / "properties.rs",
+            """// property: sample.ok [code]
+#[test]
+#[ignore = "later"]
+fn ok_test() {}
+
+// property: sample.already-checked [code]
+#[test]
+fn already_checked() {}
 """,
         )
         errors, _ = gate.check_freeze(base_sha, v2)
         self.assertTrue(any("must not be marked #[ignore]" in err for err in errors), errors)
         self.assertTrue(any("Missing checker" in err for err in errors), errors)
+
+        # #[cfg(any())] gating & unknown attribute
+        _write(
+            v2 / "crates" / "switch-logic" / "tests" / "properties.rs",
+            """// property: sample.ok [code]
+#[test]
+#[cfg(any())]
+fn ok_test() {}
+
+// property: sample.already-checked [code]
+#[test]
+#[custom_skip]
+fn already_checked() {}
+""",
+        )
+        errors, _ = gate.check_freeze(base_sha, v2)
+        self.assertTrue(any("must not be gated by #[cfg(...)]" in err for err in errors), errors)
+        self.assertTrue(any("unsupported attribute" in err for err in errors), errors)
+
+        # Inline property test inside src/
+        _write(
+            v2 / "crates" / "switch-logic" / "tests" / "properties.rs",
+            """// property: sample.ok [code]
+#[test]
+fn ok_test() {}
+
+// property: sample.already-checked [code]
+#[test]
+fn already_checked() {}
+""",
+        )
+        _write(
+            v2 / "crates" / "switch-logic" / "src" / "extra.rs",
+            """#[cfg(test)]
+mod tests {
+    // property: sample.ok [code]
+    #[test]
+    fn inline_test() {}
+}
+""",
+        )
+        errors, _ = gate.check_freeze(base_sha, v2)
+        self.assertTrue(any("must live under tests/, not src/" in err for err in errors), errors)
+        (v2 / "crates" / "switch-logic" / "src" / "extra.rs").unlink()
+
+    def test_phase2_unknown_id_and_undeclared_level_rejected(self) -> None:
+        _, v2, base_sha = self._init_repo()
+        self._finish_phase2(v2)
+
+        _write(
+            v2 / "crates" / "switch-logic" / "tests" / "properties.rs",
+            """// property: sample.ok [code]
+#[test]
+fn ok_test() {}
+
+// property: sample.already-checked [code]
+#[test]
+fn already_checked() {}
+
+// property: sample.does-not-exist [code]
+#[test]
+fn unknown_id() {}
+
+// property: sample.already-checked [sim]
+#[test]
+fn undeclared_level() {}
+""",
+        )
+        errors, _ = gate.check_freeze(base_sha, v2)
+        self.assertTrue(any("unknown catalog ID 'sample.does-not-exist'" in err for err in errors), errors)
+        self.assertTrue(any("not listed in catalog levels" in err for err in errors), errors)
 
 
 if __name__ == "__main__":

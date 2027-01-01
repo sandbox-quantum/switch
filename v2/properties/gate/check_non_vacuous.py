@@ -19,7 +19,7 @@ V2_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = V2_ROOT.parent
 
 
-def _changed_property_test_files(base_sha: str) -> list[str]:
+def _changed_property_test_files(base_sha: str) -> tuple[list[str], list[str]]:
     tracked = subprocess.run(
         ["git", "diff", "--name-only", "--diff-filter=AM", base_sha, "--", "v2/crates"],
         cwd=REPO_ROOT,
@@ -42,16 +42,18 @@ def _changed_property_test_files(base_sha: str) -> list[str]:
         }
     )
     selected: list[str] = []
+    unisolatable: list[str] = []
     for rel in candidates:
         full = REPO_ROOT / rel
         if not full.is_file():
             continue
         if "// property:" not in full.read_text(encoding="utf-8"):
             continue
-        # Only copy test-only files into the base worktree so production code stays at base_sha.
         if "/tests/" in rel:
             selected.append(rel)
-    return selected
+        else:
+            unisolatable.append(rel)
+    return selected, unisolatable
 
 
 def main() -> int:
@@ -59,7 +61,17 @@ def main() -> int:
     parser.add_argument("base_sha", help="Approved Phase 1 spec SHA")
     args = parser.parse_args()
 
-    test_files = _changed_property_test_files(args.base_sha)
+    test_files, unisolatable = _changed_property_test_files(args.base_sha)
+    if unisolatable:
+        print(
+            "ERROR: Found property-tagged Rust tests outside tests/ that cannot be isolated against base SHA:",
+            file=sys.stderr,
+        )
+        for rel in unisolatable:
+            print(f"  - {rel}", file=sys.stderr)
+        print("Move property tests under v2/crates/<crate>/tests/.", file=sys.stderr)
+        return 1
+
     if not test_files:
         print(f"OK: No new or modified property-tagged Rust tests since {args.base_sha}.")
         return 0
