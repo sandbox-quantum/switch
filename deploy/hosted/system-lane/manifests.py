@@ -200,6 +200,9 @@ def _secrets(state: Path) -> dict[str, str]:
     path = state / "secrets.json"
     if path.exists():
         return dict(json.loads(path.read_text()))
+    keyed_id_key = secrets.token_bytes(32)
+    while keyed_id_key[-1:] in (b"\n", b"\r", b" ", b"\t"):
+        keyed_id_key = secrets.token_bytes(32)
     made = {name: secrets.token_hex(24) for name in TOKENS}
     made |= {
         "db_owner_password": secrets.token_hex(16),
@@ -208,7 +211,7 @@ def _secrets(state: Path) -> dict[str, str]:
         "secret_key": secrets.token_hex(32),
         "controller_token_secret": secrets.token_hex(24),
         "admin_password": secrets.token_urlsafe(18),
-        "keyed_id_key": secrets.token_hex(32),
+        "keyed_id_key": keyed_id_key.hex(),
     }
     path.write_text(json.dumps(made, indent=1))
     path.chmod(0o600)
