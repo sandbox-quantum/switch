@@ -343,7 +343,7 @@ class BearerAuthMiddleware:
             return
 
         headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode()
+        auth_header = _header_text(headers.get(b"authorization", b""))
 
         if self._controller_auth is not None and self._controller_auth.handles(path):
             await self._serve_controller(
@@ -351,7 +351,9 @@ class BearerAuthMiddleware:
             )
             return
 
-        if not auth_header.startswith("Bearer "):
+        # Every credential Switch issues is ASCII, so one that is not is no
+        # credential, and is refused here without a lookup.
+        if not auth_header.startswith("Bearer ") or not auth_header.isascii():
             await _unauthorized(
                 scope, receive, send, "Missing or invalid Authorization header"
             )
@@ -546,7 +548,7 @@ class BearerAuthMiddleware:
             )
             return
 
-        header = headers.get(AGENT_ID_HEADER, b"").decode() or None
+        header = _header_text(headers.get(AGENT_ID_HEADER, b"")) or None
         path_agent, rest = _path_agent(path)
         if header is not None and path_agent is not None and header != path_agent:
             await _controller_refusal(
@@ -910,6 +912,17 @@ async def _unauthorized(
         await send({"type": "websocket.close", "code": 4401, "reason": reason})
         return
     await Response(reason, status_code=401)(scope, receive, send)
+
+
+def _header_text(value: bytes) -> str:
+    """A request header's value as text, whatever bytes the client sent.
+
+    HTTP header bytes are read as Latin-1, as Starlette reads them, which
+    gives every byte a character and so never fails. Decoding them as UTF-8
+    raised on a header that was not UTF-8, and the request was answered with
+    a 500 where it should have been refused.
+    """
+    return value.decode("latin-1")
 
 
 def _is_public_path(path: str) -> bool:
