@@ -110,6 +110,9 @@ function ToolGroup({
   );
 }
 
+/** What a turn withdrawn from the queue says; it never ran, so it is not a failure. */
+export const CANCELLED_LABEL = 'Cancelled before the agent started';
+
 /**
  * A reply stopped by an update to its cloud device: a tinted row with a
  * warning bar at its left, as the reply's last row.
@@ -371,6 +374,7 @@ export function turnShown(
     isThinking(turn) ||
     turn.status === 'interrupted' ||
     turn.status === 'error' ||
+    turn.status === 'cancelled' ||
     turn.requests.length > 0 ||
     turnWarnings(turn).length > 0 ||
     turnDeliveries(turn).length > 0
@@ -507,6 +511,11 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
             )}
           </div>
         )}
+      {turn.status === 'cancelled' && (
+        <div role="status">
+          <WorkLogRow icon={<FailedIcon />} label={CANCELLED_LABEL} tone="passive" />
+        </div>
+      )}
       {requests.length > 0 && (
         <ChatRequests activity={activity} requests={requests} asker={asker} />
       )}

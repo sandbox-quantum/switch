@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Item, Origin, ServerEvent } from '@switch-console/shared/session-v1';
 import { afterEach, expect, it } from 'vitest';
 import { ChatProjector } from '../session-v1/chat-projector';
-import { ActivityReporter, type Report } from './activity-reporter';
+import { ActivityReporter, asInterrupted, type Report } from './activity-reporter';
 import type { TurnEnd } from './session-host';
 
 const roots: string[] = [];
@@ -59,7 +59,9 @@ function item(overrides: Partial<Item>): ServerEvent['body'] {
   };
 }
 
-const turn = (status: 'queued' | 'running' | 'completed' | 'error'): ServerEvent['body'] => ({
+const turn = (
+  status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled'
+): ServerEvent['body'] => ({
   type: 'turn.upsert',
   turnId: 'turn',
   status,
@@ -511,6 +513,33 @@ it('remembers how far it reported across a restart', async () => {
   const again = await ActivityReporter.load(root);
   expect(again.fresh).toBe(false);
   expect(again.cursor).toBe(7);
+});
+
+it('reports a cancelled turn as its own row', async () => {
+  const lines = await reporter();
+  const [row] = rows(lines.reports(event(2, turn('cancelled')), originOf, nothing));
+  expect(row).toMatchObject({ item_id: 'turn', status: 'cancelled', ...placed });
+});
+
+it('treats a cancelled turn as ended, so a notice right after it is drawn in it', async () => {
+  const lines = await reporter();
+  lines.reports(event(1, turn('queued')), originOf, nothing);
+  lines.reports(event(2, turn('cancelled')), originOf, nothing);
+  expect(rows(lines.reports(event(3, notice('Withdrawn')), originOf, nothing))[0]).toMatchObject({
+    turn_id: 'turn',
+  });
+});
+
+it('offers an older server a cancelled turn as interrupted, and no other report', async () => {
+  const lines = await reporter();
+  const [cancelled] = lines.reports(event(2, turn('cancelled')), originOf, nothing);
+  const retold = asInterrupted(cancelled!);
+  expect(retold).toEqual({
+    kind: 'activity',
+    row: { ...rows([cancelled!])[0], status: 'interrupted' },
+  });
+  for (const body of [turn('queued'), turn('error'), item({})])
+    expect(asInterrupted(lines.reports(event(3, body), originOf, nothing)[0]!)).toBeNull();
 });
 
 it('reports child progress with stable placement and identity through journal replay', async () => {

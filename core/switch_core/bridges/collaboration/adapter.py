@@ -245,6 +245,10 @@ class TurnActivity:
     # How long each tool call has run, or ran, by item id, measured when this
     # was drawn. Empty where nobody measured.
     step_seconds: dict[str, float] = field(default_factory=dict)
+    # The command that withdraws this turn, offered to be copied while it is
+    # still queued behind another. None once it has started: from then on only
+    # an interrupt can stop it.
+    cancel_command: str | None = None
 
 
 @dataclass(frozen=True)

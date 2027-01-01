@@ -2783,6 +2783,7 @@ class SlackAdapter(PlatformAdapter):
             interrupt_turn_id=content.interrupt_turn_id,
             awaiting=content.awaiting,
             step_seconds=content.step_seconds,
+            cancel_command=content.cancel_command,
         )
         blocks = drawn.blocks
         spent = drawn.spent_control
@@ -2924,6 +2925,7 @@ class SlackAdapter(PlatformAdapter):
                     interrupt_turn_id=content.interrupt_turn_id,
                     awaiting=content.awaiting,
                     step_seconds=content.step_seconds,
+                    cancel_command=content.cancel_command,
                 )
                 if not content.status_only
                 else render_activity(
