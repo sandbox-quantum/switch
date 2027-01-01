@@ -1,0 +1,135 @@
+name: Switch Base v2 CI
+
+on:
+  pull_request:
+    paths:
+      - 'v2/**'
+      - '.github/workflows/v2-ci.yml'
+      - '.github/actions/setup-quint/**'
+  push:
+    branches: [main, feat/switch-base-v2]
+    paths:
+      - 'v2/**'
+      - '.github/workflows/v2-ci.yml'
+      - '.github/actions/setup-quint/**'
+  workflow_dispatch:
+
+concurrency:
+  group: v2-ci-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || '' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERUS_VERSION: 0.2026.12.20.7c69201
+  VERUS_SHA256: eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
+  VERUS_RUST_TOOLCHAIN: 1.100.1
+
+jobs:
+  rust-and-gate:
+    name: Rust checks & spec gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            v2/target
+          key: ${{ runner.os }}-v2-cargo-${{ hashFiles('v2/Cargo.lock', 'v2/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-v2-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Run Phase 1 spec gate
+        run: python3 properties/gate/gate.py --spec-phase
+
+      - name: Run spec gate unit tests
+        run: python3 -m unittest discover -s properties/gate -p "test_*.py" -v
+
+  verus:
+    name: Verus verification
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Verus Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.VERUS_RUST_TOOLCHAIN }}
+
+      - name: Cache Cargo registry and target (Verus)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            v2/target
+          key: ${{ runner.os }}-v2-verus-cargo-${{ env.VERUS_VERSION }}-${{ hashFiles('v2/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-v2-verus-cargo-${{ env.VERUS_VERSION }}-
+
+      - name: Cache Verus release
+        id: verus-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local/share/verus
+          key: ${{ runner.os }}-verus-${{ env.VERUS_VERSION }}
+
+      - name: Install Verus
+        if: steps.verus-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/share/verus"
+          curl -fsSL -o /tmp/verus.zip \
+            "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          echo "${VERUS_SHA256}  /tmp/verus.zip" | sha256sum -c -
+          unzip -q /tmp/verus.zip -d "$HOME/.local/share/verus"
+          rm -f /tmp/verus.zip
+
+      - name: Add Verus to PATH
+        run: echo "$HOME/.local/share/verus/verus-x86-linux" >> "$GITHUB_PATH"
+
+      - name: Verify switch-logic with Verus
+        run: cargo verus verify -p switch-logic
+
+  quint:
+    name: Quint TLC & mutants
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Quint
+        uses: ./.github/actions/setup-quint
+
+      - name: Verify Quint specs and mutants
+        run: python3 properties/specs/run.py all

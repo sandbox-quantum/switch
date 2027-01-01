@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "configs_file": "configs.qnt",
+  "checks": [
+    {
+      "module": "bootstrap_check",
+      "spec_file": "bootstrap.qnt",
+      "invariants": ["inv_dense_monotonic"],
+      "temporal": []
+    }
+  ],
+  "mutants": [
+    {
+      "module": "mutant_skip_seq",
+      "spec_file": "bootstrap.qnt",
+      "invariant": "inv_dense_monotonic"
+    }
+  ]
+}

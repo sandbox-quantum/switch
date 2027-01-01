@@ -1,0 +1,14 @@
+[package]
+name = "switch-logic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vstd = "=0.0.0-2026-12-20-0236"
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

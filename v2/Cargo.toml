@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/switch-proto",
+    "crates/switch-logic",
+    "crates/switch-store",
+    "crates/switch-store-mem",
+    "crates/switch-kernel",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(verus_keep_ghost)"] }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

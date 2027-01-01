@@ -1,0 +1,55 @@
+set shell := ["bash", "-cu"]
+
+# Default: run all fast local checks
+default: check test verus quint gate-spec gate-test
+
+# Rust formatting & clippy
+check:
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Format Rust code
+format:
+    cargo fmt --all
+
+# Run all workspace unit/DST tests
+test:
+    cargo test --workspace
+
+# Run Verus deductive verification directly on switch-logic (fails loudly if cargo-verus is not installed)
+verus:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v cargo-verus >/dev/null 2>&1; then
+        echo "ERROR: 'cargo-verus' not found on PATH. Install from https://github.com/verus-lang/verus/releases and add it to PATH." >&2
+        exit 1
+    fi
+    cargo verus verify -p switch-logic
+
+# Typecheck & verify all Quint specs and mutants via TLC
+quint:
+    python3 properties/specs/run.py all
+
+# Run only Quint typecheck + TLC verification
+quint-verify:
+    python3 properties/specs/run.py verify
+
+# Run only Quint mutant verification
+quint-mutants:
+    python3 properties/specs/run.py mutants
+
+# Phase 1 spec gate (catalog YAML, unique IDs, manifests, Verus/Quint references)
+gate-spec:
+    python3 properties/gate/gate.py --spec-phase
+
+# Phase 2 full gate (requires all properties checked & freeze check against base SHA)
+gate-freeze base_sha:
+    python3 properties/gate/gate.py --check-freeze "{{base_sha}}"
+
+# Unit tests for the static spec gate
+gate-test:
+    python3 -m unittest discover -s properties/gate -p "test_*.py" -v
+
+# Red->green non-vacuity check for Phase 2 property-tagged Rust tests
+non-vacuous base_sha:
+    python3 properties/gate/check_non_vacuous.py "{{base_sha}}"
