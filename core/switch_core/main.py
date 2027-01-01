@@ -2317,6 +2317,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
 
     loop = asyncio.get_event_loop()
 
+    async def _report_released() -> None:
+        if observability is not None:
+            await observability.report_released()
+
     _begin_shutdown = _ShutdownOnSignal(
         lambda: _shutdown(
             server,
@@ -2333,6 +2337,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             teams_app,
             telegram_app,
             telegram_app_task,
+            _report_released,
         )
     )
 
@@ -3004,6 +3009,7 @@ async def _shutdown(
     # are, need not name it; `run` always passes both.
     telegram_app: TelegramAppClient | None = None,
     telegram_app_task: asyncio.Task[None] | None = None,
+    report_released: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     logger.info("Shutting down...")
     begin_draining()
@@ -3022,6 +3028,10 @@ async def _shutdown(
     # over the consumers and bridges it owned, so the sockets close straight
     # after and their clients reconnect to a process that holds them.
     await release()
+    # Straight after the release, so the last count of connected agents this
+    # process reports is zero (`Observability.report_released`).
+    if report_released is not None:
+        await report_released()
     server.should_exit = True
     await collab_lifecycle.stop_all()
     # The API log-in of a process that did not hold the socket; the socket

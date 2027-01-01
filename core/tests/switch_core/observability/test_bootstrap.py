@@ -522,6 +522,92 @@ async def test_without_hosted_agents_no_hosted_sampler_starts(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_process_that_released_its_work_reports_no_agents_at_once(
+    monkeypatch,
+):
+    """Not at the next interval, which a stopping process never reaches, and
+    not left to `aclose`, which a killed process never runs: the collector
+    would keep its last count, and the dashboards add that to the processes
+    the agents moved to."""
+    posted: list[dict] = []
+
+    async def fake_post(self, signal: str, payload: dict) -> None:
+        posted.append({"signal": signal, "payload": payload})
+
+    monkeypatch.setattr("switch_core.observability.otlp.OtlpClient.post", fake_post)
+    connected = {("websocket", "agent-runtime"): 2, ("controller", "other"): 5}
+    observability = start_observability(
+        config=_config(
+            monkeypatch,
+            OTLP_ENDPOINT="https://collector.example",
+            DEPLOYMENT_ID=DEPLOYMENT_ID,
+            OTLP_EXPORT_INTERVAL_SECONDS="3600",
+        ),
+        version="1.0.0",
+        session_factory=_session_factory(),
+        process_id="core-0-abcd1234",
+        optional_checks=[],
+        probes=_probes(agents_connected=lambda: dict(connected)),
+    )
+    try:
+        # One interval's report, so the kinds it held are known.
+        metrics().collect()
+
+        await observability.report_released()
+
+        assert [post["signal"] for post in posted] == ["metrics"]
+        reported = [
+            metric
+            for scope in posted[0]["payload"]["resourceMetrics"][0]["scopeMetrics"]
+            for metric in scope["metrics"]
+            if metric["name"] == "switch.agents.connected"
+        ]
+        values = [
+            point.get("asDouble", point.get("asInt"))
+            for metric in reported
+            for point in metric["gauge"]["dataPoints"]
+        ]
+        # The two kinds it held and the baseline, each at zero.
+        assert len(values) == 3
+        assert all(float(value) == 0.0 for value in values)
+    finally:
+        await observability.aclose()
+
+
+async def test_reporting_the_release_never_holds_up_or_fails_the_shutdown(
+    monkeypatch,
+):
+    async def never_answers(self, signal: str, payload: dict) -> None:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr("switch_core.observability.otlp.OtlpClient.post", never_answers)
+    monkeypatch.setattr(
+        "switch_core.observability.bootstrap.RELEASED_REPORT_SECONDS", 0.05
+    )
+    observability = start_observability(
+        config=_config(
+            monkeypatch,
+            OTLP_ENDPOINT="https://collector.example",
+            DEPLOYMENT_ID=DEPLOYMENT_ID,
+            OTLP_EXPORT_INTERVAL_SECONDS="3600",
+        ),
+        version="1.0.0",
+        session_factory=_session_factory(),
+        process_id="core-0-abcd1234",
+        optional_checks=[],
+        probes=_probes(),
+    )
+    try:
+        await asyncio.wait_for(observability.report_released(), timeout=2.0)
+    finally:
+        monkeypatch.setattr(
+            "switch_core.observability.otlp.OtlpClient.post",
+            lambda self, signal, payload: asyncio.sleep(0),
+        )
+        await observability.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_connection_kind_that_empties_out_is_reported_as_zero(monkeypatch):
     """Otherwise the dashboard keeps drawing its last count, which is exactly
     the line that has to reach zero before an old transport can be removed."""
