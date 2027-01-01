@@ -8,27 +8,20 @@
 
 #![cfg_attr(not(any(test, verus_keep_ghost)), no_std)]
 
+pub mod bus;
+
+pub use bus::{
+    DeliveryStatusLogic, IdempotencyCheck, MembershipCheck, MutationKind, MutationOutcome,
+    PayloadState, apply_event_mutation, check_idempotency, check_membership_version,
+    check_tenant_match, next_seq, transition_delivery_status,
+};
+
 use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn is_next_seq(current: u64, next: Option<u64>) -> bool {
-    if current < u64::MAX {
-        next == Some((current + 1) as u64)
-    } else {
-        next == None::<u64>
-    }
-}
-
-/// Next dense monotonic sequence number for a stream.
-#[inline]
-pub const fn next_seq(current: u64) -> (res: Option<u64>)
-    ensures
-        is_next_seq(current, res),
-        res.is_some() ==> res.unwrap() > current,
-{
-    current.checked_add(1)
-}
+#[cfg(verus_keep_ghost)]
+use crate::bus::is_next_seq;
 
 /// Strictly monotonic fencing token advancement.
 #[inline]

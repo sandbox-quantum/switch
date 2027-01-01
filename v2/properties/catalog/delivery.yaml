@@ -1,0 +1,46 @@
+properties:
+  - id: delivery.atomic-with-commit
+    title: Events commit atomically with deliveries or a pending decision
+    statement: >
+      A committed event routed directly commits with all of its decided
+      deliveries in the same atomic step; a deferred event holds a durable
+      PendingDecision if and only if it has not yet been resolved.
+    kind: safety
+    levels: [model, code, sim]
+    spec: properties/specs/bus_delivery.qnt::AtomicEventAndDelivery
+    status: proposed
+    gaps: Phase 2 store-mem and DST sim checkers pending
+  - id: delivery.addressed-exactly-once
+    title: Each decided recipient receives an event exactly once
+    statement: >
+      For any committed event, every decided recipient receives exactly one
+      delivery referencing that (stream, seq), with no duplicate deliveries for
+      the same principal and source event.
+    kind: safety
+    levels: [model, code, sim]
+    spec: properties/specs/bus_delivery.qnt::AddressedExactlyOnce
+    status: proposed
+    gaps: Phase 2 store-mem and DST sim checkers pending
+  - id: delivery.no-deliveries-after-leave
+    title: Principals removed from a stream hold no pending deliveries for it
+    statement: >
+      Once a principal leaves a stream, none of its pending deliveries reference
+      that stream; pending deliveries transition explicitly to Dropped, and
+      deferred resolution re-validates current stream membership.
+    kind: safety
+    levels: [model, code, sim]
+    spec: properties/specs/bus_delivery.qnt::NoDeliveriesAfterLeave
+    status: proposed
+    gaps: Phase 2 store-mem and DST sim checkers pending
+  - id: delivery.no-silent-loss
+    title: Owed deliveries are never silently deleted
+    statement: >
+      Every owed delivery remains tracked in explicit Pending, Acked, or Dropped
+      state; terminal states (Acked and Dropped) cannot transition further and
+      deliveries are never vanished silently.
+    kind: safety
+    levels: [model, verus, code, sim]
+    spec: properties/specs/bus_delivery.qnt::NoSilentLoss
+    verus: crates/switch-logic/src/bus.rs::transition_delivery_status
+    status: proposed
+    gaps: Phase 2 Verus proof body, store-mem, and DST sim checkers pending
