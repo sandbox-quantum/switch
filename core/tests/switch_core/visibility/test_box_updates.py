@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -249,8 +251,10 @@ class _Turns:
     def __init__(self, activity: TurnActivity = IDLE) -> None:
         self.activity = activity
 
-    async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
-        return self.activity
+    async def __call__(
+        self, machine_ids: Mapping[str, Any], now: datetime
+    ) -> dict[str, TurnActivity]:
+        return dict.fromkeys(machine_ids, self.activity)
 
 
 class _Notices:
@@ -1099,17 +1103,21 @@ class _TurnStartsBeforeTheLock:
         self.session_factory = session_factory
         self.under_lock: list[bool] = []
 
-    async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
-
-        async with self.session_factory() as session:
-            free = await session.scalar(
-                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"cloud-machine:{machine_id}"},
-            )
-            await session.rollback()
-        locked = not free
-        self.under_lock.append(locked)
-        return BUSY if locked else IDLE
+    async def __call__(
+        self, served: Mapping[str, Any], now: datetime
+    ) -> dict[str, TurnActivity]:
+        found = {}
+        for machine_id in served:
+            async with self.session_factory() as session:
+                free = await session.scalar(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": f"cloud-machine:{machine_id}"},
+                )
+                await session.rollback()
+            locked = not free
+            self.under_lock.append(locked)
+            found[machine_id] = BUSY if locked else IDLE
+        return found
 
 
 async def test_a_turn_that_starts_between_the_pass_s_read_and_the_stop_keeps_the_box_awake(
@@ -1122,7 +1130,9 @@ async def test_a_turn_that_starts_between_the_pass_s_read_and_the_stop_keeps_the
     result = await sweep_box_updates(
         session_factory, _Pending(_target(), [box]), turns, _Notices(), at
     )
-    assert turns.under_lock and all(turns.under_lock)  # every turns read under the lock
+    # The pass's first read (one for every box, #2798) is made without the
+    # lock and only skips a box; the read the stop decides on is under it.
+    assert turns.under_lock == [False, True]
     assert result.stopped == [] and result.waiting == [box.machine_id]
     assert await _state(session_factory, box.machine_id) == ("running", None)
 
@@ -1686,12 +1696,15 @@ async def test_every_idle_box_behind_on_critical_is_stopped_in_one_sweep_whateve
     busy_ids = {b.machine_id for b in busy}
 
     class Turns:
-        async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
-            return (
-                BUSY
+        async def __call__(
+            self, served: Mapping[str, Any], now: datetime
+        ) -> dict[str, TurnActivity]:
+            return {
+                machine_id: BUSY
                 if machine_id in busy_ids
                 else TurnActivity(False, now - timedelta(minutes=1))
-            )
+                for machine_id in served
+            }
 
     pending = _Pending(_target("critical"), idle + busy)
     limits = StopLimits(quiet=1, deadline=1)

@@ -9,7 +9,8 @@ error mapping are what runs; `FakeCluster.handle` answers the request as the API
   This is narrower than the deployment's RBAC, which can't name a namespace by pattern, so admission is judged
   first, as the policies narrow what RBAC grants.
 - **Admission** covers the policies the hosted properties rest on (`MODELED_POLICIES`), with the contract's
-  messages: the add-only lists, the box map's re-map rule, what the reaper and the remover may delete. Every
+  messages: the add-only lists and each of their shards, a list's next shard made, the box map's re-map rule, what
+  the reaper and the remover may delete (every shard of a list read, as the policies read each as a parameter). Every
   request one would refuse is kept in `policy_refusals`. With `enforce_policies` the request is refused (a 403),
   which is the system as deployed; without it the request goes through, so a checker sees what the code itself
   decided and finds a refusal in the list rather than a backstop hiding it.
@@ -41,18 +42,27 @@ from email.message import Message
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 
 from switch_hosted_controller.box_image_update import BoxImageKubeApi
 from switch_hosted_controller.box_names import BOX_KEYED_NAMESPACE_RE, BOX_NAMESPACE_RE
 from switch_hosted_controller.box_operator_main import OperatorKubeApi
 from switch_hosted_controller.box_scaler import KubeApi as ScalerKubeApi
+from switch_hosted_controller.list_shards import (
+    LISTS,
+    Shard,
+    ShardedList,
+    entries_bytes,
+    is_shard_name,
+    merged,
+    shard_names,
+)
 from switch_hosted_controller.reaper_main import ReaperKubeApi
 from switch_hosted_controller.remover_main import RemoverKubeApi
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contract"
 
 HOME = "switch-hosted"
-LISTS = ("box-map", "pool-map", "box-owners", "box-removals")
 LIST_LABELS = {"app.kubernetes.io/managed-by": "switch-hosted"}
 
 OPERATOR = "system:serviceaccount:switch-hosted:switch-hosted-provisioner"
@@ -69,6 +79,7 @@ MODELED_POLICIES = frozenset(
         "switch-v0-p5-pool-map",
         "switch-reaper-deletes-unclaimed-pool-boxes",
         "switch-remover-deletes-listed-boxes",
+        "switch-v0-p5-list-shards",
     }
 )
 
@@ -177,9 +188,17 @@ def _load_rbac() -> tuple[
     return raw["calls"], re.compile(raw["box_namespace"]), names
 
 
+def one_shard(base: str, entries: dict[str, str]) -> ShardedList:
+    """A list held in its base Secret alone, as every list is until its base is sealed."""
+    return merged(base, [Shard(base, 0, dict(entries), entries_bytes(entries), "1", {})])
+
+
 class FakeCluster:
-    def __init__(self, *, enforce_policies: bool) -> None:
+    def __init__(self, *, enforce_policies: bool, todays_rules: bool = False) -> None:
+        """`todays_rules`: the cluster as it is before its rules name the lists' shards: no account may read or
+        update `<list>-1` to `<list>-15`, and the provisioner's catch-all refuses making one."""
         self.enforce_policies = enforce_policies
+        self.todays_rules = todays_rules
         self.objects: dict[str, dict] = {}
         self.volumes: dict[
             str, str
@@ -191,11 +210,16 @@ class FakeCluster:
         self._version = 0
         self._interjections: list[_Interjection] = []
         self._rbac, self._box_namespace, self._names = _load_rbac()
+        if todays_rules:
+            self._rbac = {
+                account: [g for g in grants if not g["name"].endswith("-shard)")]
+                for account, grants in self._rbac.items()
+            }
 
     @classmethod
-    def deployed(cls, *, enforce_policies: bool) -> FakeCluster:
+    def deployed(cls, *, enforce_policies: bool, todays_rules: bool = False) -> FakeCluster:
         """The cluster as the deployment leaves it: the home namespace and its four empty lists."""
-        cluster = cls(enforce_policies=enforce_policies)
+        cluster = cls(enforce_policies=enforce_policies, todays_rules=todays_rules)
         cluster.admin_put(
             f"/api/v1/namespaces/{HOME}",
             {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": HOME}},
@@ -313,6 +337,8 @@ class FakeCluster:
                     for pv, ns in sorted(self.volumes.items())
                 ]
             }
+        if call.resource == "statefulsets" and call.verb == "list" and not call.namespace:
+            return self._statefulsets_everywhere(path)
         if call.subresource:
             return self._subresource(call, path, body)
         if call.verb == "get":
@@ -329,6 +355,30 @@ class FakeCluster:
         if call.verb == "delete":
             return self._delete(call, path)
         raise NotImplementedError(f"the fake cluster does not answer {method} {path}")
+
+    def _statefulsets_everywhere(self, path: str) -> dict[str, Any]:
+        """The box StatefulSet LIST across namespaces (`box_listing`), by its label selector, as an API server serving
+        it from its cache answers: every match in one reply, `limit` not honoured, no page token."""
+        query = parse_qs(path.partition("?")[2])
+        wanted = dict(
+            pair.split("=", 1)
+            for pair in ",".join(query.get("labelSelector", [])).split(",")
+            if "=" in pair
+        )
+        items = [
+            copy.deepcopy(obj)
+            for key, obj in sorted(self.objects.items())
+            if "/statefulsets/" in key
+            and all(
+                ((obj.get("metadata") or {}).get("labels") or {}).get(k) == v
+                for k, v in wanted.items()
+            )
+        ]
+        return {
+            "kind": "StatefulSetList",
+            "metadata": {"resourceVersion": str(self._version)},
+            "items": items,
+        }
 
     def _parse(self, account: str, method: str, path: str) -> Call:
         bare, _, query = path.partition("?")
@@ -502,30 +552,88 @@ class FakeCluster:
     def _admission(self, call: Call, body: Any) -> list[str]:
         if call.verb == "delete" and call.resource == "namespaces":
             return self._namespace_delete_refusals(call)
-        if (
-            call.verb == "update"
-            and call.resource == "secrets"
-            and call.namespace == HOME
-            and call.name in LISTS
-        ):
+        if call.resource != "secrets" or call.namespace != HOME:
+            return []
+        if call.verb == "update" and is_shard_name(call.name):
             current = self.objects.get(f"{call.collection}/{call.name}")
             if current is not None:
-                return self._list_update_refusals(call.name, current, body)
+                base = _base_of(call.name)
+                return self._list_update_refusals(
+                    base, current, body
+                ) + self._shard_update_refusals(base, call.name, current, body)
+        if call.verb == "create" and call.account != ADMIN:
+            name = (body.get("metadata") or {}).get("name", "")
+            if is_shard_name(name) and _base_of(name) != name:
+                if self.todays_rules:
+                    return ["the provisioner may only create a box's objects"]
+                return self._shard_create_refusals(_base_of(name), body)
         return []
+
+    def entries_anywhere(self, base: str) -> list[tuple[str, str]]:
+        """Every entry of every shard of a list there is, as the policies read them all (each shard a parameter)."""
+        return [
+            (key, value)
+            for name in shard_names(base)
+            for key, value in self.list_entries(name).items()
+        ]
 
     def _namespace_delete_refusals(self, call: Call) -> list[str]:
         name = call.name
         if call.account == REAPER:
             if not BOX_KEYED_NAMESPACE_RE.fullmatch(name):
                 return ["only a box-keyed namespace"]
-            if name in self.list_entries("box-owners"):
+            if name in {key for key, _ in self.entries_anywhere("box-owners")}:
                 return ["never a box that has an owner"]
+            if name in {value for _, value in self.entries_anywhere("box-map")}:
+                return ["never a box in the box map"]
         if call.account == REMOVER:
             if not BOX_NAMESPACE_RE.fullmatch(name):
                 return ["only a box namespace"]
-            if name not in self.list_entries("box-removals"):
+            if name not in {key for key, _ in self.entries_anywhere("box-removals")}:
                 return ["only a namespace listed in box-removals"]
         return []
+
+    def _shard_create_refusals(self, base: str, body: dict) -> list[str]:
+        """A list's next shard made: Opaque, labelled as the lists are, mutable, with no annotations, owner
+        references or finalizers, made only once the shard before it exists, and with its first entry only, of the
+        list's form and held by no other shard of the list."""
+        found: list[str] = []
+        meta = body.get("metadata") or {}
+        if (
+            body.get("type") != "Opaque"
+            or meta.get("labels") != LIST_LABELS
+            or body.get("immutable")
+        ):
+            found.append("a new list shard is Opaque, labelled as the lists are, and mutable")
+        if meta.get("annotations") or meta.get("ownerReferences") or meta.get("finalizers"):
+            found.append("a list shard has no annotations, owner references or finalizers")
+        name = meta.get("name", "")
+        index = shard_names(base).index(name)
+        if f"/api/v1/namespaces/{HOME}/secrets/{shard_names(base)[index - 1]}" not in self.objects:
+            found.append("a list shard is made only after the one before it")
+        entries = _decoded(body)
+        if len(entries) != 1:
+            found.append("a new list shard is made with its first entry only")
+        if set(entries) & {key for key, _ in self.entries_anywhere(base)}:
+            found.append("an id is held in one shard of its list only")
+        return found + _entry_form_refusals(base, entries)
+
+    def _shard_update_refusals(self, base: str, name: str, current: dict, body: dict) -> list[str]:
+        """What no shard of a list (its base included) may ever take on: owner references or finalizers, or an id
+        another of its shards holds; and a later shard (not the base) never an annotation, whichever list."""
+        found: list[str] = []
+        meta, before = body.get("metadata") or {}, current.get("metadata") or {}
+        if any(
+            meta.get(k) and meta.get(k) != before.get(k) for k in ("ownerReferences", "finalizers")
+        ) or (name != base and meta.get("annotations")):
+            found.append("a list shard has no annotations, owner references or finalizers")
+        added = set(_decoded(body)) - set(_decoded(current))
+        others = {
+            key for shard in shard_names(base) if shard != name for key in self.list_entries(shard)
+        }
+        if added & others:
+            found.append("an id is held in one shard of its list only")
+        return found
 
     def _list_update_refusals(self, name: str, current: dict, body: dict) -> list[str]:
         before, after = _decoded(current), _decoded(body)
@@ -540,7 +648,7 @@ class FakeCluster:
         removed = [k for k in before if k not in after]
 
         if name == "box-map":
-            removals = self.list_entries("box-removals")
+            removals = {key for key, _ in self.entries_anywhere("box-removals")}
             if removed:
                 found.append("an existing box map entry may never change or go")
             if changed:
@@ -551,33 +659,42 @@ class FakeCluster:
                     )
                 if len(changed) > 1:
                     found.append("a re-map changes exactly one entry")
-                live = set(before.values())
+                live = {value for _, value in self.entries_anywhere("box-map")}
                 if any(v in live or v in removals for v in changed.values()):
                     found.append(
                         "a re-mapped entry's new namespace is in neither the box map nor box-removals"
                     )
-            if any(
-                not UUID_RE.fullmatch(k) or not BOX_NAMESPACE_RE.fullmatch(v)
-                for k, v in added.items()
-            ):
-                found.append("a new entry is a machine id (UUID) to a box namespace")
-            return found
+            return found + _entry_form_refusals(name, added)
 
         if removed or changed:
             found.append("an entry in pool-map, box-owners or box-removals never changes or goes")
             if name in _LIST_NOUN:
                 found.append(f"an existing {_LIST_NOUN[name]} entry may never change or go")
-        if name == "pool-map" and any(
-            not UUID_RE.fullmatch(k) or not BOX_KEYED_NAMESPACE_RE.fullmatch(v)
-            for k, v in added.items()
-        ):
-            found.append("a new entry is a pool box id (UUID) to its box-keyed namespace")
-        if name == "box-owners" and any(
-            not BOX_KEYED_NAMESPACE_RE.fullmatch(k) or not KEYED_ID_RE.fullmatch(v)
-            for k, v in added.items()
-        ):
-            found.append("a new entry is a box-keyed namespace to its owner's keyed id")
-        return found
+        return found + _entry_form_refusals(name, added)
+
+
+def _base_of(name: str) -> str:
+    (base,) = [base for base in LISTS if name in shard_names(base)]
+    return base
+
+
+def _entry_form_refusals(base: str, added: dict[str, str]) -> list[str]:
+    """Each list's form for a new entry, in any of its shards."""
+    if base == "box-map" and any(
+        not UUID_RE.fullmatch(k) or not BOX_NAMESPACE_RE.fullmatch(v) for k, v in added.items()
+    ):
+        return ["a new entry is a machine id (UUID) to a box namespace"]
+    if base == "pool-map" and any(
+        not UUID_RE.fullmatch(k) or not BOX_KEYED_NAMESPACE_RE.fullmatch(v)
+        for k, v in added.items()
+    ):
+        return ["a new entry is a pool box id (UUID) to its box-keyed namespace"]
+    if base == "box-owners" and any(
+        not BOX_KEYED_NAMESPACE_RE.fullmatch(k) or not KEYED_ID_RE.fullmatch(v)
+        for k, v in added.items()
+    ):
+        return ["a new entry is a box-keyed namespace to its owner's keyed id"]
+    return []
 
 
 # ── The services' real clients, wired to a fake cluster ─────────────────────────────────────────────────────────

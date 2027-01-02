@@ -45,6 +45,7 @@ processes over the signal bus (`suspension_admin.py`).
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol, cast
@@ -58,6 +59,7 @@ from switch_core.db.audit import (
     record_audit_event,
     record_server_audit_event,
 )
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -127,6 +129,21 @@ async def owner_is_suspended(session: AsyncSession, user_id: str) -> bool:
     return (
         await session.scalar(select(User.suspended_at).where(User.id == user_id))
         is not None
+    )
+
+
+async def suspended_among(
+    session: AsyncSession, user_ids: Collection[str]
+) -> frozenset[str]:
+    """Which of `user_ids` are suspended, in one statement."""
+    if not user_ids:
+        return frozenset()
+    return frozenset(
+        await session.scalars(
+            select(User.id).where(
+                any_of(User.id, user_ids), User.suspended_at.is_not(None)
+            )
+        )
     )
 
 

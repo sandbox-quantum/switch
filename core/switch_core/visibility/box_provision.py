@@ -564,6 +564,9 @@ async def record_box_missing(session: AsyncSession, machine: CloudMachine) -> bo
             "revision": machine.revision,
         },
     )
+    # `box_expected` is now false: the row is written, so the machine list's
+    # cursor sends it again (`db/cloud_machine_changes_ddl.py`).
+    machine.change_xid = func.txid_current()  # type: ignore[assignment]
     return True
 
 

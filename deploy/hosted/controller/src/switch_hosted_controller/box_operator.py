@@ -85,6 +85,8 @@ SIZE_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")  # as Core checks it
 ZONE_RE = re.compile(r"[a-z]{2}-[a-z]+-[0-9][a-z]")
 DIGEST_IMAGE_RE = re.compile(r"[a-z0-9][a-z0-9./-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}")
 MAX_ALLOWED_IMAGES = 20
+# The most boxes `ceiling` may allow: Core's own limit (`hosted_box_ceiling`).
+MAX_CEILING = 50_000
 MAX_EARLIER_BOX_CAS = 4
 MAX_BOX_CA_BYTES = 64 * 1024
 PEM_BUNDLE_RE = re.compile(
@@ -403,8 +405,8 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
             )
         sizes[name] = BoxSize(**{k: size[k] for k in keys})
     ceiling = raw.get("ceiling")
-    if not isinstance(ceiling, int) or isinstance(ceiling, bool) or not 1 <= ceiling <= 10_000:
-        raise ConfigError("ceiling must be a whole number from 1 to 10000")
+    if not isinstance(ceiling, int) or isinstance(ceiling, bool) or not 1 <= ceiling <= MAX_CEILING:
+        raise ConfigError(f"ceiling must be a whole number from 1 to {MAX_CEILING}")
     default_size = raw.get("default_size")
     if not isinstance(default_size, str) or default_size not in sizes:
         raise ConfigError("default_size must name one of the sizes")
@@ -781,6 +783,40 @@ MAX_SAVED_MOVES = 6_000
 ROLLOUT_SAVE_MAX_BYTES = 900_000
 # How far the lists are cut, in turn, until everything fits: a share of each cap.
 SAVE_SCALES = (1.0, 0.5, 0.25, 0.1, 0.0)
+
+
+# The longest box lists a Core from before the raised caps takes in a claim (`boxes`, `rollout_movable`).
+OLDER_CORE_LIST_CAP = 20_000
+# The claim lists a 422 can be about.
+CLAIM_LISTS = ("boxes", MOVABLE_KEY)
+# How much of a refusal's body is read to tell why it was refused.
+REFUSAL_BODY_MAX = 64 * 1024
+
+
+def claim_too_long(error: HTTPError, report: Mapping[str, Any]) -> bool:
+    """Whether Core's 422 on a claim is about a list's length rather than a key or word it doesn't know: its body
+    names a `too_long` error on `boxes` or `rollout_movable`. With no readable body, a list longer than an older
+    Core's cap counts as the reason. Never a reason to drop the movable list: only the box list goes (`_claim_smaller`).
+    Only the error's type and field are read, never its input."""
+    try:
+        raw = error.read(REFUSAL_BODY_MAX) if error.fp is not None else b""
+        detail = json.loads(raw).get("detail") if raw else None
+    except (OSError, ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, list):
+        return any(
+            isinstance(item, dict)
+            and item.get("type") == "too_long"
+            and isinstance(item.get("loc"), list)
+            and any(field in CLAIM_LISTS for field in item["loc"])
+            for item in detail
+        )
+    return any(len(report.get(field) or ()) > OLDER_CORE_LIST_CAP for field in CLAIM_LISTS)
+
+
+class ClaimTooLarge(ValueError):
+    """A claim too large for Core or a proxy in front of it even without its box list: nothing was claimed (a
+    ValueError, so the run loop logs it and tries again after its pause)."""
 
 
 def rollout_to_json(
@@ -2171,19 +2207,21 @@ class OperatorKube(Protocol):
     def get_policy(
         self, namespace: str, name: str
     ) -> dict | None: ...  # a box's network policy, None when there is none
-    def box_map(self) -> tuple[dict[str, str], str]: ...  # the map and its resourceVersion
-    def write_box_map(
-        self, boxes: dict[str, str], resource_version: str
-    ) -> None: ...  # BoxMapConflict on 409
+    def box_map(
+        self,
+    ) -> tuple[dict[str, str], Any]: ...  # the map, and the map as read for the write
+    def write_box_map(self, boxes: dict[str, str], read: Any) -> None: ...  # BoxMapConflict on 409
     def admits(
         self, obj: dict
     ) -> bool | None: ...  # a dry-run create: True, False (refused), None (unknown)
     def read_list(
         self, name: str
-    ) -> tuple[dict[str, str], str]: ...  # an add-only list and its resourceVersion
+    ) -> tuple[
+        dict[str, str], Any
+    ]: ...  # an add-only list, every shard, and the list as read for the write
     def write_list(
-        self, name: str, data: dict[str, str], resource_version: str
-    ) -> None: ...  # BoxMapConflict on 409
+        self, name: str, data: dict[str, str], read: Any
+    ) -> None: ...  # one entry added or changed; BoxMapConflict on 409
     def get_namespace(self, name: str) -> dict | None: ...  # None when there's none
     def get_box(
         self, namespace: str
@@ -2297,6 +2335,7 @@ class BoxOperator:
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._movable_refused_until = 0.0
+        self._boxes_refused_until = 0.0
         self._removal: dict[str, Any] | None = (
             None  # the removal this operator holds: machine, namespace, token
         )
@@ -2344,6 +2383,10 @@ class BoxOperator:
         }
         if self._clock() >= self._inventory_refused_until:
             report.update(self._inventory())
+            if self._clock() < self._boxes_refused_until:
+                report.pop(
+                    "boxes", None
+                )  # too large for a proxy in front of Core (`_claim_smaller`)
             if self._rollout_summary is not None:
                 if self._clock() >= self._movable_refused_until:
                     report["rollout"] = self._rollout_summary
@@ -2409,6 +2452,9 @@ class BoxOperator:
                 self._rollout.movable_refused_alerted = False
             return claimed
         except HTTPError as error:
+            if error.code == 413 or (error.code == 422 and claim_too_long(error, report)):
+                # Too large, not too new: the box list goes, the movable list never does.
+                return self._claim_smaller(report, error.code)
             if error.code != 422 or not (
                 MOVABLE_KEY in report or any(key in report for key in INVENTORY_KEYS)
             ):
@@ -2460,6 +2506,36 @@ class BoxOperator:
                 " with deadlines from publication, until it takes them",
                 int((now - state.movable_refused_since) // 3600),
             )
+
+    def _claim_smaller(self, report: dict, status: int) -> dict | None:
+        """A claim too large for Core or a proxy in front of it (413), or with a list longer than Core takes (a 422
+        about length, `claim_too_long`): claimed again without `boxes`, the larger list, which isn't offered again for
+        an hour. The rollout and its movable list stay: without them Core would put every box behind the update to
+        sleep. Still too large, nothing is claimed (an ALERT, raised): a claim is never sent without the movable list
+        it had."""
+        if "boxes" in report:
+            logger.error(
+                "Box operator ALERT: the claim with its box lists was too large (%d): boxes=%d movable=%d;"
+                " claiming without the box list for an hour.",
+                status,
+                len(report["boxes"]),
+                len(report.get(MOVABLE_KEY) or []),
+            )
+            self._boxes_refused_until = self._clock() + INVENTORY_RETRY_S
+            report = {k: v for k, v in report.items() if k != "boxes"}
+            try:
+                return self._core.claim(report)
+            except HTTPError as error:
+                if not (error.code == 413 or (error.code == 422 and claim_too_long(error, report))):
+                    raise
+                status = error.code
+        logger.error(
+            "Box operator ALERT: the claim was too large even without its box list (%d): movable=%d; nothing"
+            " claimed.",
+            status,
+            len(report.get(MOVABLE_KEY) or []),
+        )
+        raise ClaimTooLarge()
 
     def run_once(self) -> bool:
         """Takes the held removal one step on, then claims and makes at most one box. False when Core had nothing
@@ -3268,7 +3344,7 @@ class BoxOperator:
         self._load_progress(loaded, now)
         self._rollout = loaded
         self._rollout_held = False
-        self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
+        self._rollout_saved = text
         logger.info(
             "Box image update progress read back: %d box(es) moved%s",
             len(self._rollout.moved),

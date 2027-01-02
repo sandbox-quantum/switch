@@ -6,8 +6,8 @@ Settings (its Deployment):
 - `SWITCH_REMOVER_TOKEN_FILE`: the remover's own Core credential (`remover_token`), read on every call. Core accepts
   it on the remover's two routes (the check, and the list report) and nowhere else.
 - `SWITCH_REMOVER_CORE_CA`: when set, the only CA trusted for Core.
-- Kubernetes: the pod's service account (projected token, read on every call). Its rights: `get` on `box-removals`
-  by name, and `get` and `delete` on namespaces, which the cluster's admission policy limits to namespaces listed in
+- Kubernetes: the pod's service account (projected token, read on every call). Its rights: `get` on `box-removals`'
+  shards by name, and `get` and `delete` on namespaces, which the cluster's admission policy limits to namespaces listed in
   `box-removals`.
 
 Neither credential nor the Core URL is ever logged.
@@ -15,7 +15,6 @@ Neither credential nor the Core URL is ever logged.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -30,9 +29,11 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request
 from uuid import UUID
 
+from . import list_shards
 from .box_names import BOX_NAMESPACE_RE, REMOVALS_SECRET
 from .box_operator_main import SA_DIR, opener, read_token
-from .remover import PASS_INTERVAL_S, remove_once
+from .list_shards import ShardedList
+from .remover import PASS_INTERVAL_S, UnreportedRemovals, remove_once
 from .workers_main import WorkersConfigError, check_core_url, in_cluster_server
 
 logger = logging.getLogger(__name__)
@@ -104,18 +105,24 @@ class RemoverKubeApi:
             raise ValueError("not a box namespace")
         return quote(namespace)
 
-    def removals(self) -> Mapping[str, str]:
-        """`box-removals`, by name. A list not made yet is empty; any other error is raised (nothing is deleted)."""
+    def removals(self) -> ShardedList:
+        """`box-removals`, every shard by name (`list_shards`), and only whole (`list_shards.require_complete`). A
+        list not made yet is empty; any other error is raised (nothing is deleted). A short list would only mean
+        fewer deletes, but the remover holds to the rule every reader does: past the base's seal, a list it can't
+        read whole is acted on not at all (a removal waits a pass; it's never decided from a part)."""
         try:
-            secret = self._call(
-                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{REMOVALS_SECRET}"
+            read = list_shards.read_list(
+                REMOVALS_SECRET,
+                lambda shard: self._call(
+                    "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"
+                ),
+                list_shards.decode_lenient,
             )
         except HTTPError as error:
             if error.code == 404:
-                return {}
+                return list_shards.merged(REMOVALS_SECRET, [])
             raise
-        data = (secret or {}).get("data") or {}
-        return {key: base64.b64decode(value).decode() for key, value in data.items()}
+        return list_shards.require_complete(read)
 
     def get_namespace(self, name: str) -> dict[str, Any] | None:
         try:
@@ -170,9 +177,10 @@ def main(
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
     logger.info("Remover on: every %gs", PASS_INTERVAL_S)
+    unreported = UnreportedRemovals()
     while not stop.is_set():
         try:
-            counts = remove_once(core, kube)
+            counts = remove_once(core, kube, unreported)
             if any(counts.values()):
                 logger.info("Remover pass: %s", " ".join(f"{k}={v}" for k, v in counts.items()))
         except Exception as exc:

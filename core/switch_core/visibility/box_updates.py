@@ -41,7 +41,7 @@ operator's own reported target as `low`, from when it first reported it.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -50,7 +50,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
+    AgentDefinition,
     AgentSessionActivityItem,
     CloudMachine,
     HostedOperatorReport,
@@ -71,13 +73,15 @@ from switch_core.db.stores.box_update_store import (
     restart_deadlines,
     seen_targets,
     update_record,
+    update_records,
 )
 from switch_core.db.stores.hosted_machine_store import (
     CloudMachineConflict,
     CloudMachineStore,
+    WorkspaceOnMachine,
     idle_sleeping,
-    managed_agent_ids,
-    workspaces_on,
+    workspaces_of,
+    workspaces_on_many,
 )
 from switch_core.db.stores.hosted_pool_store import operator
 from switch_core.gateway.cloud_controllers import FRESH_HEARTBEAT, controller_reports
@@ -222,41 +226,81 @@ class TurnActivity:
     last_at: datetime | None
 
 
+async def turn_activities(
+    session_factory: async_sessionmaker[AsyncSession],
+    served: Mapping[str, list[WorkspaceOnMachine]],
+    now: datetime,
+) -> dict[str, TurnActivity]:
+    """For each machine in `served` (its workspaces, as `workspaces_on_many`
+    read them), whether a turn runs on its agents, in every workspace it
+    serves, and when one last changed. A turn left `running` for
+    `TURN_STALE` isn't counted as running, only as the last activity. Each
+    workspace bound once, and the turns of every machine's agents there
+    read in one statement, by controller."""
+    on: dict[str, dict[str, list[str]]] = {}
+    for machine_id, workspaces in served.items():
+        for workspace in workspaces:
+            if workspace.controller_id is not None:
+                on.setdefault(workspace.tenant_id, {}).setdefault(
+                    workspace.controller_id, []
+                ).append(machine_id)
+    running: set[str] = set()
+    last: dict[str, datetime] = {}
+    for tenant_id, machines_of in on.items():
+        busy = AgentSessionActivityItem.status.in_(("queued", "running")) & (
+            AgentSessionActivityItem.updated_at > now - TURN_STALE
+        )
+        with tenant_scope(tenant_id):
+            async with session_factory() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            AgentDefinition.controller_id,
+                            func.max(AgentSessionActivityItem.updated_at),
+                            func.count().filter(busy),
+                        )
+                        .select_from(AgentSessionActivityItem)
+                        .join(
+                            AgentDefinition,
+                            (
+                                AgentDefinition.tenant_id
+                                == AgentSessionActivityItem.tenant_id
+                            )
+                            & (
+                                AgentDefinition.agent_id
+                                == AgentSessionActivityItem.agent_id
+                            ),
+                        )
+                        .where(
+                            AgentSessionActivityItem.tenant_id == tenant_id,
+                            AgentDefinition.tenant_id == tenant_id,
+                            any_of(AgentDefinition.controller_id, list(machines_of)),
+                            AgentSessionActivityItem.kind == "turn",
+                        )
+                        .group_by(AgentDefinition.controller_id)
+                    )
+                ).all()
+                await session.commit()
+        for controller_id, latest, count in rows:
+            for machine_id in machines_of.get(controller_id, []):
+                if count:
+                    running.add(machine_id)
+                if latest is not None and (
+                    machine_id not in last or latest > last[machine_id]
+                ):
+                    last[machine_id] = latest
+    return {
+        machine_id: TurnActivity(machine_id in running, last.get(machine_id))
+        for machine_id in served
+    }
+
+
 async def turn_activity(
     session_factory: async_sessionmaker[AsyncSession], machine_id: str, now: datetime
 ) -> TurnActivity:
-    """Whether a turn runs on the box's agents, in every workspace it serves,
-    and when one last changed. A turn left `running` for `TURN_STALE` isn't
-    counted as running, only as the last activity."""
-    running = False
-    last_at: datetime | None = None
-    for workspace in await workspaces_on(session_factory, machine_id):
-        with tenant_scope(workspace.tenant_id):
-            async with session_factory() as session:
-                agents = await managed_agent_ids(session, workspace.controller_id)
-                if not agents:
-                    continue
-                turns = select(AgentSessionActivityItem).where(
-                    AgentSessionActivityItem.tenant_id == workspace.tenant_id,
-                    AgentSessionActivityItem.agent_id.in_(agents),
-                    AgentSessionActivityItem.kind == "turn",
-                )
-                latest = await session.scalar(
-                    select(func.max(turns.subquery().c.updated_at))
-                )
-                busy = await session.scalar(
-                    select(func.count()).select_from(
-                        turns.where(
-                            AgentSessionActivityItem.status.in_(("queued", "running")),
-                            AgentSessionActivityItem.updated_at > now - TURN_STALE,
-                        ).subquery()
-                    )
-                )
-                await session.commit()
-        running = running or bool(busy)
-        if latest is not None and (last_at is None or latest > last_at):
-            last_at = latest
-    return TurnActivity(running, last_at)
+    """`turn_activities` for one box."""
+    served = await workspaces_on_many(session_factory, [machine_id])
+    return (await turn_activities(session_factory, served, now))[machine_id]
 
 
 def quiet(machine: CloudMachine, turns: TurnActivity, now: datetime) -> bool:
@@ -318,6 +362,22 @@ async def stop_for_update(
         return False
     store.stop(machine, "idle", now)
     return machine.desired_state == "stopped"
+
+
+def wake_may_change(
+    machine: CloudMachine | None, target: UpdateTarget, images: set[str]
+) -> bool:
+    """Whether `wake_after_update` could do anything for a box owed a wake for
+    `images`, as the pass read its row: wake it, now it runs the target or one
+    it was stopped for, or record its wakes no longer owed (gone, awake, or
+    held by another stop). A box still asleep for its update on an older
+    image, it leaves as it is."""
+    if machine is None or machine.state == "deleted" or not idle_sleeping(machine):
+        return True
+    running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+    return isinstance(running, str) and (
+        target.runs(running) or any(running.startswith(digest_of(i)) for i in images)
+    )
 
 
 async def wake_after_update(
@@ -509,6 +569,9 @@ class Pending:
     # The operator is only quiet (`OPERATOR_FRESH`), not holding: stops wait,
     # but each box's turn and notice stand.
     silent: bool = False
+    # What each box behind serves, as read to find them, by machine id, so the
+    # pass reads their turns without reading that again.
+    served: Mapping[str, list[WorkspaceOnMachine]] = field(default_factory=dict)
 
 
 class PendingUpdates(Protocol):
@@ -747,7 +810,7 @@ class StoredPendingUpdates:
                     )
                 ).all()
                 await session.commit()
-        behind: list[PendingBox] = []
+        candidates: list[tuple[str, str, str]] = []
         for machine_id, owner_id, heartbeat, generation in rows:
             running = ((heartbeat or {}).get(BOX_KEY) or {}).get("image")
             if not isinstance(running, str) or target.runs(running):
@@ -758,23 +821,31 @@ class StoredPendingUpdates:
                 )
                 if namespace not in movable:
                     continue  # its turn hasn't come: stopping it moves nothing
-            served = await workspaces_on(self.session_factory, machine_id)
-            if served:
-                behind.append(
-                    PendingBox(
-                        machine_id,
-                        owner_id,
-                        served[0].tenant_id,
-                        movable is not None and self.key is not None,
-                        running,
-                    )
-                )
-        return Pending(target, behind, held)
+            candidates.append((machine_id, owner_id, running))
+        # What every box behind serves, in one read.
+        served = await workspaces_on_many(
+            self.session_factory, [machine_id for machine_id, _, _ in candidates]
+        )
+        behind = [
+            PendingBox(
+                machine_id,
+                owner_id,
+                served[machine_id][0].tenant_id,
+                movable is not None and self.key is not None,
+                running,
+            )
+            for machine_id, owner_id, running in candidates
+            if served[machine_id]
+        ]
+        return Pending(target, behind, held, served=served)
 
 
-#: The turns on a box (`turn_activity`, the session factory bound), by its
-#: machine id, as of now.
-TurnsOf = Callable[[str, datetime], Awaitable[TurnActivity]]
+#: The turns on each box (`turn_activities`, the session factory bound), from
+#: what each serves, by machine id, as of now: one read for every box in a pass.
+TurnsOf = Callable[
+    [Mapping[str, list[WorkspaceOnMachine]], datetime],
+    Awaitable[Mapping[str, TurnActivity]],
+]
 
 #: The owner notice (`box_update_notice.notify_box_update`, the session factory
 #: and mailer bound): called after the sweep has committed, holding nothing.
@@ -1039,18 +1110,36 @@ async def sweep_box_updates(
     generation = await rollout_generation(session_factory, target)
     seen = await _seen(session_factory, target, now)
     target = _with_seen_urgency(target, seen)
-    for box in [] if found.held else found.boxes:
-        try:
-            with no_tenant():
-                async with session_factory() as session:
-                    record = await update_record(
-                        session,
-                        box.machine_id,
-                        target.image,
-                        generation=generation,
-                        stale_before=now - NOTICE_STALE,
+    boxes = [] if found.held else found.boxes
+    # What every box's first look rests on, read once for all of them: its
+    # update record and machine row in one statement each, and its turns in
+    # one a workspace, from what each serves as `pending` read it. These only
+    # skip a box; a stop is still decided under its lock (`decide`).
+    ids = [box.machine_id for box in boxes]
+    records: dict[str, BoxUpdateRecord] = {}
+    machines: dict[str, CloudMachine] = {}
+    activity: Mapping[str, TurnActivity] = {}
+    if boxes:
+        with no_tenant():
+            async with session_factory() as session:
+                records = await update_records(
+                    session,
+                    ids,
+                    target.image,
+                    generation=generation,
+                    stale_before=now - NOTICE_STALE,
+                )
+                machines = {
+                    machine.id: machine
+                    for machine in await session.scalars(
+                        select(CloudMachine).where(any_of(CloudMachine.id, ids))
                     )
-                    await session.commit()
+                }
+                await session.commit()
+        activity = await turns_of({i: found.served.get(i, []) for i in ids}, now)
+    for box in boxes:
+        try:
+            record = records.get(box.machine_id)
             mine = await box_target(
                 session_factory,
                 box,
@@ -1075,6 +1164,18 @@ async def sweep_box_updates(
             if over:
                 result.waiting.append(box.machine_id)  # over this sweep's limit
                 continue
+            # As the pass read it: a box that wouldn't be stopped isn't locked.
+            # Not when a notice was recorded just now, which the record read
+            # before it doesn't show (critical's stop counts from it).
+            seen_machine = machines.get(box.machine_id)
+            early = activity.get(box.machine_id)
+            if seen_machine is not None and early is not None and action != "notify":
+                told = None if record is None else record.notified_at
+                if not (
+                    may_stop(mine, early, now, told) or quiet(seen_machine, early, now)
+                ):
+                    result.waiting.append(box.machine_id)
+                    continue
             decided: dict[str, Any] = {}
 
             async def decide(machine: CloudMachine, box: PendingBox = box) -> bool:
@@ -1113,7 +1214,10 @@ async def sweep_box_updates(
                     now,
                 )
                 told = None if record is None else record.notified_at
-                turns = await turns_of(box.machine_id, now)
+                # Read again for the stop itself, on the row held under the lock,
+                # so a turn that started since the pass's first read is never cut.
+                served = {box.machine_id: await workspaces_of(session_factory, machine)}
+                turns = (await turns_of(served, now))[box.machine_id]
                 at_deadline = may_stop(mine, turns, now, told)
                 budget = (
                     "critical"
@@ -1167,11 +1271,27 @@ async def sweep_box_updates(
             owed = [(m, target.image) for m in await owed_wakes(session, target.image)]
             owed += await owed_wakes_elsewhere(session, target.image)
             await session.commit()
+    owed_for: dict[str, set[str]] = {}
+    for machine_id, image in owed:
+        owed_for.setdefault(machine_id, set()).add(image)
+    with no_tenant():
+        async with session_factory() as session:
+            asleep = {
+                machine.id: machine
+                for machine in await session.scalars(
+                    select(CloudMachine).where(any_of(CloudMachine.id, list(owed_for)))
+                )
+            }
+            await session.commit()
     tried: set[str] = set()
     for machine_id, _ in owed:
         if machine_id in tried:
             continue
         tried.add(machine_id)
+        # Still asleep on its old image: nothing to do until the operator has
+        # moved it, so it isn't locked to be asked.
+        if not wake_may_change(asleep.get(machine_id), target, owed_for[machine_id]):
+            continue
         try:
             with no_tenant():
                 async with session_factory() as session:
@@ -1200,8 +1320,10 @@ def box_update_pass(
     `key` turns them into its namespaces)."""
     pending = StoredPendingUpdates(session_factory, target, key)
 
-    async def turns_of(machine_id: str, now: datetime) -> TurnActivity:
-        return await turn_activity(session_factory, machine_id, now)
+    async def turns_of(
+        served: Mapping[str, list[WorkspaceOnMachine]], now: datetime
+    ) -> Mapping[str, TurnActivity]:
+        return await turn_activities(session_factory, served, now)
 
     async def run(now: datetime) -> SweepResult:
         return await sweep_box_updates(

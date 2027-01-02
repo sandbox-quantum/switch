@@ -500,6 +500,22 @@
         ]
       }
     },
+    "/agents/{agent_id}/sandbox-isolation": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/agents/{agent_id}/service-grants": {
       "GET": {
         "has_request_body": false,
@@ -1528,6 +1544,11 @@
             "in": "query",
             "name": "limit",
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "rootsOnly",
+            "required": false
           }
         ],
         "responses": [
@@ -2438,9 +2459,16 @@
     "/hosted-controller/machines": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       }
     },
@@ -4257,6 +4285,36 @@
         ]
       }
     },
+    "/plugins/{slug}/public": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/plugins/{slug}/secret": {
       "POST": {
         "has_request_body": false,
@@ -4480,6 +4538,57 @@
         "responses": [
           "200",
           "422"
+        ]
+      }
+    },
+    "/public/apps/{tenant_id}/{slug}/config": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/public/apps/{tenant_id}/{slug}/session": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/public/sandboxes/current": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
         ]
       }
     },
@@ -7273,5 +7382,5 @@
       }
     }
   },
-  "route_count": 493
+  "route_count": 499
 }

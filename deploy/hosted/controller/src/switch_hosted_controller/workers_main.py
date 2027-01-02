@@ -72,11 +72,13 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping, MutableMapping
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from . import list_shards
 from .box_names import REMOVALS_SECRET, is_legacy, live_boxes
 from .box_operator_main import BOX_MAP_SECRET, HOME_NAMESPACE, SA_DIR, read_token
 from .box_scaler import (
@@ -84,10 +86,14 @@ from .box_scaler import (
     KUBE_CALL_TIMEOUT_S,
     NAMESPACE_RE,
     START_LIMIT_S,
+    STOP_LIMIT_S,
+    BoxMapRead,
     CoreApi,
     KubeApi,
     RoomSignal,
+    ScalerConfigError,
     boxes_from_secret,
+    full_round,
     load_boxes,
     reconcile_once,
     removals_from_secret,
@@ -101,6 +107,7 @@ from .cluster_watch import (
     cluster_watch_from_env,
 )
 from .evictions import Eviction, EvictionWatch
+from .list_shards import ShardedList
 from .registration_codes import RegistrationCodes
 from .restart_actions import RestartCoreApi, RestartKubeApi, RestartWorker
 from .start_steps import StartStepWatch
@@ -196,22 +203,40 @@ class InClusterKubeApi(KubeApi):
         self._token = read_token(self._token_file)
         return super()._call(method, path, body, timeout)
 
-    def box_map(self) -> dict[str, str]:
-        """`box-map`, read by name: the account's `get` on that one Secret, never a list."""
-        return boxes_from_secret(
-            self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{BOX_MAP_SECRET}")
+    def open_list(self, path: str, timeout: float) -> AbstractContextManager[IO[bytes]]:
+        self._token = read_token(self._token_file)
+        return super().open_list(path, timeout)
+
+    def _list(self, base: str, decode: Callable[[Any], dict[str, str]]) -> ShardedList:
+        """One of the add-only lists, every shard by name (`list_shards`): the account's `get` on those names,
+        never a list. Any error but a later shard's 404 is raised as it is."""
+        return list_shards.read_list(
+            base,
+            lambda shard: self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"),
+            decode,
         )
 
-    def box_removals(self) -> dict[str, str]:
-        """`box-removals`, read by name: retired namespace to machine id. A list not made yet is empty."""
+    def box_map(self) -> BoxMapRead:
+        """`box-map`, every shard read by name, and only whole (`list_shards.require_complete`): past its base's
+        seal, a map whose shards this account may not read isn't used. A machine id in two shards with different
+        namespaces is left out, so it's served by nobody, and named `unsure`, so it's never reported missing; a
+        namespace listed twice refuses the map, as within one shard."""
+        read = list_shards.require_complete(self._list(BOX_MAP_SECRET, boxes_from_secret))
+        boxes = BoxMapRead(read.entries, frozenset(read.conflicts))
+        if len(set(boxes.values())) != len(boxes):
+            raise ScalerConfigError("a namespace is listed more than once")
+        return boxes
+
+    def box_removals(self) -> set[str]:
+        """`box-removals`, every shard read by name: the retired namespaces, one in two shards (whatever their
+        machine ids) included. A list not made yet is empty."""
         try:
-            return removals_from_secret(
-                self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{REMOVALS_SECRET}")
-            )
+            read = self._list(REMOVALS_SECRET, removals_from_secret)
         except HTTPError as error:
             if error.code == 404:
-                return {}
+                return set()
             raise
+        return list_shards.require_complete(read).keys_anywhere()
 
     def write_egress_held(self, namespaces: set[str]) -> bool:
         """`egress-held`, by name: its keys become exactly `namespaces` (box namespaces, empty values). Read first, so
@@ -382,6 +407,8 @@ class Workers:
         self._load = load
         self.boxes: dict[str, str] = {}
         self._waiting: dict[str, float] = {}
+        # Boxes being stopped whose pod isn't gone yet, and since when: the fast passes look at them too.
+        self._stopping: dict[str, float] = {}
         self._scaled = 0
         # What Core last listed for each machine (the fast passes), what Core took for each box last (every pass:
         # an unchanged box isn't reported again), and when the next check is due (backing off after a failed one).
@@ -470,12 +497,17 @@ class Workers:
         target.update(boxes)
 
     def _scale(self) -> None:
+        with full_round(self.kube):
+            self._scale_every_box()
+
+    def _scale_every_box(self) -> None:
         held: set[str] = set()
         steps = reconcile_once(
             self.core,
             self.kube,
             self.boxes,
             self._waiting,
+            stopping=self._stopping,
             codes=self.codes,
             watch=self.watch,
             box_facts=self.box_facts,
@@ -545,7 +577,9 @@ class Workers:
             ),  # a count only, never a name (`box_names`)
             self._scaled,
             0 if self.watch is None else self.watch.found,
-            " ".join(f"{name}={state}" for name, state in outcome.items()),
+            " ".join(f"{name}={state}" for name, state in outcome.items())
+            # How the round read the boxes, where the client reads them in one LIST (`box_listing`).
+            + (f" list={mode}" if (mode := getattr(self.kube, "list_mode", None)) else ""),
             took,
             " ".join(f"{name.replace(' ', '_')}={secs:.1f}s" for name, secs in self._took.items()),
         )
@@ -554,11 +588,16 @@ class Workers:
     # ---- the fast passes, between full rounds ----
 
     def starting(self, now: float) -> set[str]:
-        """The boxes starting or waking, inside the start limit: the ones the 2 s passes look at."""
+        """The boxes starting or waking, inside the start limit, and those stopping, inside the stop limit: the ones
+        the 2 s passes look at, so Core hears each has come up or gone within one of them."""
         return {
             machine_id
             for machine_id, since in self._waiting.items()
             if machine_id in self.boxes and now - since <= START_LIMIT_S
+        } | {
+            machine_id
+            for machine_id, since in self._stopping.items()
+            if machine_id in self.boxes and now - since <= STOP_LIMIT_S
         }
 
     def _changed(self, listed: list[dict[str, Any]]) -> tuple[set[str], bool]:
@@ -629,7 +668,13 @@ class Workers:
                     fresh["map"] = None
                 if fresh["map"] is not None:
                     self._replace(self.boxes, fresh["map"])
-            return fresh["map"] is not None and machine_id not in fresh["map"]
+            found = fresh["map"]
+            # An id the map can't say for (held in two shards) is never missing: its box may well be there.
+            return (
+                found is not None
+                and machine_id not in found
+                and machine_id not in getattr(found, "unsure", ())
+            )
 
         return still_unmapped
 
@@ -639,6 +684,7 @@ class Workers:
             self.kube,
             self.boxes,
             self._waiting,
+            stopping=self._stopping,
             codes=self.codes,
             listed=listed,
             only=targets,

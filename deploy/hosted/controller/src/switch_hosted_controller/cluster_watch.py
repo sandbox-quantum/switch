@@ -58,7 +58,9 @@ CALL_TIMEOUT_S = 5.0
 METRICS_TIMEOUT_S = 2.0
 METRICS_BUDGET_S = 3.0
 FAILED_ANNOTATION = "switch.dev/gate-result"
-MAX_NODES = 200
+# Core's own limit (`ClusterReport.nodes`): 50,000 boxes at ten or more a node. 5,000 nodes at the longest names
+# are about 2.3 MB, under Core's 3 MiB cap on this report.
+MAX_NODES = 5_000
 
 ENV_SWITCH = "SWITCH_CLUSTER_REPORT"
 ENV_PROXY_NS = "SWITCH_CLUSTER_PROXY_NAMESPACE"
@@ -287,14 +289,30 @@ class ClusterWatch:
         if self._last is not None and now - self._last < self._interval:
             return False
         self._last = now
+        report: dict[str, Any] = {}
         try:
             report = self.build()
             self._core.report_cluster(report)
             return True
         except Exception as exc:
-            logger.warning(
-                "Cluster report failed (%s); trying again next round.", type(exc).__name__
-            )
+            if isinstance(exc, HTTPError) and exc.code == 413:
+                logger.error(
+                    "Cluster report ALERT: too large for Core or a proxy in front of it (413): nodes=%d;"
+                    " trying again next round.",
+                    len(report.get("nodes") or []),
+                )
+            elif isinstance(exc, HTTPError) and exc.code == 422:
+                # Core refuses the report whole (more nodes than an older Core takes, or a field it
+                # doesn't know): it would be refused every round, so the Machines tab goes stale.
+                logger.error(
+                    "Cluster report ALERT: Core refused it (422): nodes=%d;"
+                    " trying again next round.",
+                    len(report.get("nodes") or []),
+                )
+            else:
+                logger.warning(
+                    "Cluster report failed (%s); trying again next round.", type(exc).__name__
+                )
             return False
 
     def _note_metrics(self, failed: str | None) -> None:

@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 
 from switch_core.db.models import CloudMachine
-from switch_core.gateway import hosted_controller
+from switch_core.gateway import hosted_controller, hosted_network
 from switch_core.gateway.dependencies import get_session_factory
 from switch_core.gateway.hosted_network import router as network_router
 from switch_core.logging_context import structured_fields
@@ -242,3 +242,68 @@ async def test_a_boxs_usage_is_logged_at_most_once_a_minute(
     event, details = lines[0]
     assert event["target_id"] == app.machine_id
     assert details["cpu_ratio"] == 0.967 and details["memory_ratio"] == 0.25
+
+
+async def _post(app, boxes: list[str]) -> None:
+    sent = await app.client.post(
+        "/hosted-network/report",
+        headers=_bearer(NETWORK),
+        json={
+            "window_seconds": 60,
+            "boxes": [_box(b) for b in boxes],
+            "unattributed_requests": 0,
+        },
+    )
+    assert sent.status_code == 204, sent.text
+
+
+async def test_a_windows_posts_read_the_boxes_once(
+    network_app, session_factory, monkeypatch, caplog
+) -> None:
+    """A window's report comes in many posts: the boxes' squid ids are built for the first and used for the rest,
+    built again a minute on, and sooner (at most every 10 s) for a box made since."""
+    app = network_app
+    clock = SimpleNamespace(now=1000.0)
+    names = hosted_network.BoxNames(clock=lambda: clock.now)
+    app.client._transport.app.state.hosted_network_box_names = names
+    reads = []
+    real = hosted_network._all_box_names
+
+    async def counted(session, key):
+        reads.append(1)
+        return await real(session, key)
+
+    monkeypatch.setattr(hosted_network, "_all_box_names", counted)
+    by_box = "box-" + box_keyed_id_at(KEY, app.machine_id, 0)
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    for _ in range(30):  # a 60,000-box window, in posts of 2,000
+        await _post(app, [by_box])
+    assert len(reads) == 1
+    assert all(
+        e["target_id"] == app.machine_id
+        for e, _ in _logged(caplog, "hosted.box_network")
+    )
+
+    # A box made since: within 10 s of the build it waits (logged by its id alone), then the ids are built again.
+    _, other = await _owner_and_machine(session_factory, email="f@example.com")
+    newer = "box-" + box_keyed_id_at(KEY, other, 0)
+    clock.now += 5
+    await _post(app, [newer])
+    assert len(reads) == 1
+    clock.now += 6
+    caplog.clear()
+    await _post(app, [newer])
+    assert len(reads) == 2
+    [(event, _)] = _logged(caplog, "hosted.box_network")
+    assert event["target_id"] == other
+
+    # A minute on, built again whatever the posts name; a box deleted meanwhile no longer resolves.
+    async with session_factory() as session:
+        (await session.get(CloudMachine, other)).state = "deleted"
+        await session.commit()
+    clock.now += hosted_network.BOX_NAMES_TTL_S
+    caplog.clear()
+    await _post(app, [newer])
+    assert len(reads) == 3
+    [(event, _)] = _logged(caplog, "hosted.box_network")
+    assert event["target_id"] is None

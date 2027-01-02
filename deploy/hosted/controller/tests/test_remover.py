@@ -6,10 +6,12 @@ import base64
 import io
 import logging
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
+from fake_cluster import one_shard
 
+from switch_hosted_controller.list_shards import ShardedList
 from switch_hosted_controller.remover import remove_once
 
 M1 = "11111111-1111-4111-8111-111111111111"
@@ -48,10 +50,10 @@ class Kube:
         self._removals, self.namespaces = removals, namespaces
         self.deleted: list[str] = []
 
-    def removals(self) -> dict[str, str]:
+    def removals(self) -> ShardedList:
         if isinstance(self._removals, Exception):
             raise self._removals
-        return self._removals
+        return one_shard("box-removals", self._removals)
 
     def get_namespace(self, name: str) -> dict[str, Any] | None:
         return self.namespaces.get(name)
@@ -119,6 +121,78 @@ def test_a_failed_report_or_one_failing_box_doesnt_stop_the_others():
     assert counts["failed"] == 1 and counts["deleted"] == 1 and kube.deleted == [NS2]
 
 
+def _paging(caplog) -> list[str]:  # type: ignore[no-untyped-def]
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.ERROR and r.getMessage().startswith("Remover ALERT")
+    ]
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_a_report_core_refuses_pages_at_once(status, caplog):
+    """Past Core's cap on the report (422, 413) or refused outright, the next pass sends the same and is refused the
+    same: that pages on the first pass, and deleting goes on under each entry's own check."""
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    with caplog.at_level(logging.WARNING):
+        counts = remove_once(Core(listed_error=HTTPError("u", status, "x", None, None)), kube)  # type: ignore[arg-type]
+    (alert,) = _paging(caplog)
+    assert "not reported to Core" in alert and str(status) in alert
+    assert counts["deleted"] == 1 and kube.deleted == [NS1]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        URLError("refused"),
+        TimeoutError(),
+        HTTPError("u", 503, "x", None, None),
+        HTTPError("u", 429, "x", None, None),
+    ],  # type: ignore[arg-type]
+)
+def test_a_report_failing_while_core_restarts_warns_then_pages_after_three_passes(error, caplog):
+    """A Core restart fails a call or two: a warning, as on main, and a page only once it has failed three passes
+    in a row. A pass that reports resets it."""
+    from switch_hosted_controller.remover import UnreportedRemovals
+
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    unreported = UnreportedRemovals(lambda: 0.0)
+    failing = Core(listed_error=error)
+    with caplog.at_level(logging.WARNING):
+        remove_once(failing, kube, unreported)
+        remove_once(failing, kube, unreported)
+        assert _paging(caplog) == []
+        assert sum("not reported to Core" in r.getMessage() for r in caplog.records) == 2
+        remove_once(Core(), kube, unreported)  # Core back: reported
+        remove_once(failing, kube, unreported)
+        remove_once(failing, kube, unreported)
+        assert _paging(caplog) == []
+        remove_once(failing, kube, unreported)
+    (alert,) = _paging(caplog)
+    assert "Failed 3 pass(es) in a row" in alert
+
+
+def test_a_report_failing_for_ten_minutes_pages_however_few_the_passes():
+    from switch_hosted_controller.remover import UnreportedRemovals
+
+    now = {"t": 0.0}
+    unreported = UnreportedRemovals(lambda: now["t"])
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    failing = Core(listed_error=URLError("down"))
+    remove_once(failing, kube, unreported)
+    now["t"] = 600.0
+    logs = logging.getLogger("switch_hosted_controller.remover")
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    logs.addHandler(handler)
+    try:
+        remove_once(failing, kube, unreported)
+    finally:
+        logs.removeHandler(handler)
+    assert any(r.levelno == logging.ERROR and "Remover ALERT" in r.getMessage() for r in records)
+
+
 # ---- the clients ----
 
 
@@ -150,8 +224,13 @@ def test_the_kube_client_touches_only_box_namespaces_and_reads_the_list_by_name(
 
     api = object.__new__(remover_main.RemoverKubeApi)
     calls: list[tuple[str, str]] = []
+
+    def refused() -> HTTPError:  # today's cluster: no account may read a list's shards
+        return HTTPError("u", 403, "x", None, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+
     answers: list[Any] = [
         {"data": {NS1: base64.b64encode(M1.encode()).decode()}},
+        refused(),
         HTTPError("u", 404, "x", None, io.BytesIO(b"{}")),  # type: ignore[arg-type]
     ]
 
@@ -163,11 +242,12 @@ def test_the_kube_client_touches_only_box_namespaces_and_reads_the_list_by_name(
         return answer
 
     api._call = call  # type: ignore[method-assign]
-    assert dict(api.removals()) == {NS1: M1}
-    assert dict(api.removals()) == {}  # not made yet
+    assert api.removals().entries == {NS1: M1}
+    assert api.removals().entries == {}  # not made yet
     api.delete_namespace(NS1)
     assert calls == [
         ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals"),
+        ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals-1"),
         ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals"),
         ("DELETE", f"/api/v1/namespaces/{NS1}"),
     ]

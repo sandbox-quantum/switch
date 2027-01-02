@@ -23,7 +23,7 @@ compiled anywhere else):
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 KEYED_ID = r"k1-[0-9a-f]{16}"
 KEYED_ID_RE = re.compile(KEYED_ID)
@@ -82,6 +82,6 @@ def is_legacy(namespace: str) -> bool:
 REMOVALS_SECRET = "box-removals"
 
 
-def live_boxes(box_map: Mapping[str, str], removals: Mapping[str, str]) -> dict[str, str]:
+def live_boxes(box_map: Mapping[str, str], removals: Collection[str]) -> dict[str, str]:
     """The box map without its retired boxes: machine id -> namespace, for every namespace not in `box-removals`."""
     return {machine: ns for machine, ns in box_map.items() if ns not in removals}

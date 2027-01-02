@@ -66,14 +66,16 @@ def test_every_call_the_contract_records_is_granted() -> None:
     for name in lane_rbac.SERVICES:
         account = lane_rbac._account(name)
         granted = _granted(account)
-        missing = [c for c in CONTRACT["calls"][account] if not _allows(granted, c)]
+        # A list shard's placeholder stands for each of its fifteen names, and each must be granted.
+        calls = lane_rbac._named_shards(CONTRACT["calls"][account])
+        missing = [c for c in calls if not _allows(granted, c)]
         assert missing == [], (name, missing)
 
 
 def test_nothing_is_granted_that_no_recorded_call_needs() -> None:
     for name in lane_rbac.SERVICES:
         account = lane_rbac._account(name)
-        calls = CONTRACT["calls"][account]
+        calls = lane_rbac._named_shards(CONTRACT["calls"][account])
         for where, rule in _granted(account):
             for group in rule["apiGroups"]:
                 for resource in rule["resources"]:

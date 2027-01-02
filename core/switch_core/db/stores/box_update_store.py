@@ -9,6 +9,7 @@ machine row it belongs to. Nothing here commits; the caller does.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -17,6 +18,7 @@ from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 from switch_core.db.models import BoxUpdateTarget
 
@@ -50,8 +52,13 @@ async def update_record(
             BoxUpdateRow.machine_id == machine_id, BoxUpdateRow.image == image
         )
     )
-    if row is None:
-        return None
+    return None if row is None else _record(row, generation, stale_before)
+
+
+def _record(
+    row: BoxUpdateRow, generation: int, stale_before: datetime | None
+) -> BoxUpdateRecord:
+    """A row as it counts now (`update_record`)."""
     current = (row.generation or 0) == generation
     notified_at = row.notified_at if current else None
     if (
@@ -68,6 +75,24 @@ async def update_record(
         woken_at=row.woken_at,
         movable_at=row.movable_at if current else None,
     )
+
+
+async def update_records(
+    session: AsyncSession,
+    machine_ids: Collection[str],
+    image: str,
+    *,
+    generation: int = 0,
+    stale_before: datetime | None = None,
+) -> dict[str, BoxUpdateRecord]:
+    """`update_record` for many machines in one statement, by machine id: a
+    machine nothing was done about is left out."""
+    rows = await session.scalars(
+        select(BoxUpdateRow).where(
+            any_of(BoxUpdateRow.machine_id, machine_ids), BoxUpdateRow.image == image
+        )
+    )
+    return {row.machine_id: _record(row, generation, stale_before) for row in rows}
 
 
 async def record_notified(

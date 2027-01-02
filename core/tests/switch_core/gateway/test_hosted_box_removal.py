@@ -19,6 +19,7 @@ from switch_core.db.stores.hosted_machine_store import (
     box_deleted,
     lock_claims,
 )
+from switch_core.gateway.hosted_provisioner import MAX_REPORTED_BOXES
 from switch_core.visibility.alerts import Condition, open_alerts
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import (
@@ -546,7 +547,7 @@ async def test_the_operators_report_is_kept_and_alerts_near_its_ceiling(app) -> 
     too_many = await app.client.post(
         "/hosted-provisioner/claim",
         headers=_bearer(PROVISIONER),
-        json={"boxes": ["agents-box-k1-0123456789abcdef"] * 20_001},
+        json={"boxes": ["agents-box-k1-0123456789abcdef"] * (MAX_REPORTED_BOXES + 1)},
     )
     assert too_many.status_code == 422
     async with app.factory() as session:

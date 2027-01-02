@@ -6,8 +6,8 @@ Settings (its Deployment):
 - `SWITCH_REAPER_TOKEN_FILE`: the reaper's own Core credential (`reaper_token`), read on every call. Core accepts it
   on the reaper's two routes and nowhere else, and refuses every other bearer there.
 - `SWITCH_REAPER_CORE_CA`: when set, the only CA trusted for Core.
-- Kubernetes: the pod's service account (projected token, read on every call). Its rights: `get` on the three lists
-  by name, `get` on namespaces, `list` on persistent volumes (read only, to see the disks are gone), and `delete` on
+- Kubernetes: the pod's service account (projected token, read on every call). Its rights: `get` on the three lists'
+  shards by name, `get` on namespaces, `list` on persistent volumes (read only, to see the disks are gone), and `delete` on
   namespaces, which the cluster's admission policy limits to unclaimed pool boxes.
 
 Neither credential nor the Core URL is ever logged.
@@ -15,7 +15,6 @@ Neither credential nor the Core URL is ever logged.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -30,8 +29,10 @@ from urllib.parse import quote
 from urllib.request import Request
 from uuid import UUID
 
+from . import list_shards
 from .box_names import BOX_KEYED_NAMESPACE_RE
 from .box_operator_main import SA_DIR, opener, read_token
+from .list_shards import ShardedList
 from .reaper import BOX_MAP_SECRET, BOX_OWNERS_SECRET, PASS_INTERVAL_S, POOL_MAP_SECRET, reap_once
 from .workers_main import WorkersConfigError, check_core_url, in_cluster_server
 
@@ -109,12 +110,16 @@ class ReaperKubeApi:
             raise ValueError("not a box-keyed namespace")
         return quote(namespace)
 
-    def read_list(self, name: str) -> Mapping[str, str]:
+    def read_list(self, name: str) -> ShardedList:
+        """Every shard of one of the three lists, by name (`list_shards`). Any error but a later shard's 404 is
+        raised, so the pass deletes nothing."""
         if name not in _LISTS:
             raise ValueError("not one of the lists")
-        secret = self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{name}")
-        data = (secret or {}).get("data") or {}
-        return {key: base64.b64decode(value).decode() for key, value in data.items()}
+        return list_shards.read_list(
+            name,
+            lambda shard: self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"),
+            list_shards.decode_lenient,
+        )
 
     def namespace_exists(self, name: str) -> bool:
         try:

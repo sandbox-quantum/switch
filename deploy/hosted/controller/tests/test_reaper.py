@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 import pytest
+from fake_cluster import one_shard
 
 from switch_hosted_controller.reaper import reap_once, reapable
 
@@ -33,7 +34,7 @@ class Kube:
         self.deleted: list[str] = []
 
     def read_list(self, name):  # type: ignore[no-untyped-def]
-        return self.lists[name]
+        return one_shard(name, self.lists[name])
 
     def namespace_exists(self, name):  # type: ignore[no-untyped-def]
         return name in self.namespaces
@@ -87,7 +88,16 @@ def test_a_reaper_crash_after_the_delete_reports_gone_on_the_next_pass() -> None
 def test_nothing_of_a_persons_and_nothing_outside_the_pool_is_ever_deleted(
     namespace, pool_map, box_map, owners, why, caplog
 ):  # type: ignore[no-untyped-def]
-    assert reapable(namespace, P1, pool_map, box_map, owners) == why
+    assert (
+        reapable(
+            namespace,
+            P1,
+            one_shard("pool-map", pool_map),
+            one_shard("box-map", box_map),
+            one_shard("box-owners", owners),
+        )
+        == why
+    )
     core = Core([{"pool_box_id": P1, "namespace": namespace}])
     kube = Kube(pool_map, box_map, owners, namespaces={namespace})
     with caplog.at_level(logging.ERROR):

@@ -18,6 +18,7 @@ from switch_core.gateway.cloud_controllers import (
     record_controller_status,
     set_cloud_enrollment,
 )
+from switch_core.gateway.hosted_controller import MAX_CLUSTER_REPORT_BYTES
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, open_alerts
 from switch_core.visibility.cluster_report import (
@@ -103,7 +104,7 @@ async def test_a_bad_report_is_refused_without_echoing_it(harness: Harness) -> N
         )
         huge = await hosted.post(
             "/hosted-controller/cluster",
-            content=json.dumps(_report()) + " " * 70_000,
+            content=json.dumps(_report()) + " " * MAX_CLUSTER_REPORT_BYTES,
             headers={**HEADERS, "content-type": "application/json"},
         )
         unauthenticated = await hosted.post(

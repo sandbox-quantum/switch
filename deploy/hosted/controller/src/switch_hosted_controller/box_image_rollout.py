@@ -73,6 +73,9 @@ URGENCIES = ("critical", "high", "low")
 # A stage the operator once had, as kept in a saved rollout from before: what it stands for now (the canaries it once
 # moved first are gone: a box moved as one is just one of the rest).
 OLD_STAGES = {"tenth": "rest", "canary": "rest"}
+# Boxes a pass reads by name although the list gave them (`_rechecked`, and moved boxes still waking): the list may be
+# a pass old, and these may have changed since. At most this many a pass, taken in turn.
+RECHECK_MAX = 500
 
 
 class PassFailed(Exception):
@@ -86,6 +89,9 @@ class RolloutKube(Protocol):
     def update_image(
         self, namespace: str, image: str, sts: dict | None = None
     ) -> Any: ...  # BoxChanged if `sts` is out of date
+
+    # Optional: every box's StatefulSet by namespace in one read, or None to read box by box (`box_listing`).
+    # def statefulsets(self) -> dict[str, dict] | None: ...
 
 
 @dataclass
@@ -255,6 +261,7 @@ class Rollout:
     # What's been said once for this target (`capacity`, `rolled_back`, `rollback_failed`), saved so a restart
     # doesn't page again.
     said: set[str] = field(default_factory=set)
+    recheck_from: int = 0  # where the next pass's turn of `_rechecked` starts (not saved)
 
 
 def _images(sts: dict) -> list[Any]:
@@ -558,15 +565,35 @@ def rollout_pass(
     current: dict[str, dict] = {}
     unreadable: set[str] = set()
     last_error = ""
+    was_movable = state.movable
+    # Every box at once where the client can (one LIST, `box_listing`); box by box otherwise, as before. Either way
+    # each write below reads its box again by name first.
+    listing = getattr(kube, "statefulsets", None)
+    listed = listing() if listing is not None else None
+    by_name: set[str] = set()
     for namespace in namespaces:
-        try:
-            sts = kube.statefulset(namespace)
-        except Exception as error:  # one box's read never decides for the others
-            unreadable.add(namespace)
-            last_error = type(error).__name__
-            continue
-        if sts is not None:
+        sts = listed.get(namespace) if listed is not None else None
+        if sts is None:  # not listed: no LIST this pass, or a box made since it
+            last_error = _read_by_name(kube, namespace, current, unreadable) or last_error
+            by_name.add(namespace)
+        else:
             current[namespace] = sts
+    if listed is not None:
+        # The list may be a pass old. Read by name again, a bounded number a pass: the boxes the last pass would have
+        # moved that the list shows awake (Core puts those to sleep for the update, so one asleep since moves on this
+        # pass), and the moved boxes and wakes still being watched (so a wake is judged as soon as it's ready, not a
+        # list later).
+        awake = sorted(ns for ns, sts in current.items() if ns not in by_name and not _asleep(sts))
+        watched = sorted(
+            {m.namespace for m in state.moved.values() if not m.ready} | set(state.checks)
+        )
+        # Two budgets of `RECHECK_MAX`, so a long watch list never crowds out a box Core just put to sleep.
+        watching = [ns for ns in watched if ns in current and ns not in by_name][:RECHECK_MAX]
+        again = _rechecked(awake, was_movable, state) | set(watching)
+        for namespace in sorted(again):
+            current.pop(namespace, None)
+            last_error = _read_by_name(kube, namespace, current, unreadable) or last_error
+            by_name.add(namespace)
     if unreadable:
         if len(unreadable) == len(namespaces):
             raise PassFailed(last_error)
@@ -648,6 +675,34 @@ def rollout_pass(
         at = max(waiting, key=STAGES.index, default=None)
     state.stage = at or ("done" if current else "idle")
     return state
+
+
+def _read_by_name(
+    kube: RolloutKube, namespace: str, current: dict[str, dict], unreadable: set[str]
+) -> str | None:
+    """One box read by name into `current` (left out when it's gone); a failed read puts it in `unreadable` and
+    returns the error's name."""
+    try:
+        sts = kube.statefulset(namespace)
+    except Exception as error:  # one box's read never decides for the others
+        unreadable.add(namespace)
+        return type(error).__name__
+    if sts is not None:
+        current[namespace] = sts
+    return None
+
+
+def _rechecked(awake: list[str], was_movable: frozenset[str], state: Rollout) -> set[str]:
+    """Of the boxes the list shows awake, those to read by name all the same: the ones the last pass would have moved,
+    which Core puts to sleep for the update, so one that went to sleep since the list began moves on this pass. At
+    most `RECHECK_MAX`, taken in turn across passes."""
+    candidates = [ns for ns in awake if ns in was_movable]
+    if len(candidates) <= RECHECK_MAX:
+        return set(candidates)
+    start = state.recheck_from % len(candidates)
+    turn = (candidates[start:] + candidates[:start])[:RECHECK_MAX]
+    state.recheck_from = start + RECHECK_MAX
+    return set(turn)
 
 
 def _roll_back(

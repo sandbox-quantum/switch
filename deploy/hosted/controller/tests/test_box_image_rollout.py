@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from switch_hosted_controller.box_image_rollout import (
     Moved,
     Rollout,
@@ -462,6 +464,106 @@ def test_a_critical_summary_for_an_older_core_counts_its_boxes_as_rest():
     assert older["stage"] == "rest"
     assert older["boxes"]["rest"] == {"moved": 2, "waiting_to_wake": 2, "ready": 0}
     assert older["blocked"] == summary["blocked"] and older["image"] == summary["image"]
+
+
+# ---- a box gone to sleep since the list began ----
+
+
+class ListedKube(Kube):
+    """With the list: `listed` is the list as it began, which can be older than the boxes are now. Every read by name
+    is counted."""
+
+    def __init__(self, boxes, awake=None):  # type: ignore[no-untyped-def]
+        super().__init__(boxes, awake)
+        self.listed = copy.deepcopy(self.sts)
+        self.by_name: list[str] = []
+
+    def statefulsets(self):  # type: ignore[no-untyped-def]
+        return copy.deepcopy(self.listed)
+
+    def statefulset(self, namespace):  # type: ignore[no-untyped-def]
+        self.by_name.append(namespace)
+        return super().statefulset(namespace)
+
+    def sleep(self, namespace):  # type: ignore[no-untyped-def]
+        self.sts[namespace]["spec"]["replicas"] = 0
+        self.sts[namespace]["status"] = {}
+
+
+@pytest.mark.parametrize("urgency", ["critical", "high"])
+def test_a_box_that_went_to_sleep_after_the_list_began_moves_on_the_next_pass(urgency):
+    """Core puts a box the pass would move to sleep for the update; the list behind the next pass began before that,
+    so it still shows the box awake. It is read by name all the same and moved on that pass, as on main, rather than
+    a list later."""
+    boxes = {ns(i): OLD for i in range(1, 6)}
+    kube = ListedKube(boxes, awake=set(boxes))
+    over = {"urgency": urgency}
+    state = rollout_pass(kube, kube.sts, settings(**over), Rollout(), 0)
+    assert kube.updated == [] and ns(3) in state.movable  # all awake: nothing to move, all movable
+    kube.sleep(ns(3))  # Core puts it to sleep for the update; the list still says awake
+    state = rollout_pass(kube, kube.sts, settings(**over), state, 60)
+    assert kube.updated == [ns(3)]
+
+
+def test_boxes_the_list_shows_awake_and_nobody_moves_are_never_read_by_name():
+    boxes = {ns(i): OLD for i in range(1, 50)}
+    kube = ListedKube(boxes, awake=set(boxes))
+    kube.listed[ns(7)]["spec"]["replicas"] = 0
+    kube.sleep(ns(7))
+    rollout_pass(kube, kube.sts, settings(urgency="critical"), Rollout(), 0)
+    assert kube.by_name == [ns(7)] and kube.updated == [ns(7)]  # only the box the list shows asleep
+
+
+def test_the_boxes_read_again_as_possibly_asleep_are_bounded_and_taken_in_turn(monkeypatch):
+    from switch_hosted_controller import box_image_rollout
+
+    monkeypatch.setattr(box_image_rollout, "RECHECK_MAX", 10)
+    boxes = {ns(i): OLD for i in range(1, 26)}
+    kube = ListedKube(boxes, awake=set(boxes))
+    over = settings(urgency="critical")
+    state = rollout_pass(kube, kube.sts, over, Rollout(), 0)
+    seen: set[str] = set()
+    for t in range(1, 4):
+        kube.by_name.clear()
+        state = rollout_pass(kube, kube.sts, over, state, 60 * t)
+        assert len(kube.by_name) == 10
+        seen |= set(kube.by_name)
+    assert seen == set(boxes)  # in three passes every movable box was looked at
+
+
+def test_a_long_watch_list_never_crowds_out_a_box_core_put_to_sleep(monkeypatch):
+    """The moved boxes still watched and the awake boxes Core may have put to sleep have a `RECHECK_MAX` each: with
+    far more boxes watched than that, a movable box asleep since the list began is still read by name and moved."""
+    from switch_hosted_controller import box_image_rollout
+
+    monkeypatch.setattr(box_image_rollout, "RECHECK_MAX", 5)
+    boxes = {ns(i): OLD for i in range(1, 34)}
+    awake = {ns(31), ns(32), ns(33)}
+    kube = ListedKube(boxes, awake=awake)
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert len(kube.updated) == 30 and awake <= state.movable  # 30 moved, none ready: all watched
+    kube.listed = copy.deepcopy(kube.sts)  # a list taken now
+    kube.sleep(ns(33))  # Core puts it to sleep after the list began
+    kube.by_name.clear()
+    rollout_pass(kube, kube.sts, settings(), state, 60)
+    assert kube.updated[-1] == ns(33)
+    assert len(set(kube.by_name)) <= 2 * 5  # both budgets, nothing more
+
+
+def test_a_moved_box_that_came_ready_after_the_list_began_counts_as_ready_that_pass():
+    """A moved box woke and came ready after the list began: the list still shows it asleep on the new image. It's
+    read by name (moved, not yet ready), so its wake counts on that pass, as on main, rather than a list later."""
+    boxes = {ns(i): OLD for i in range(1, 6)}
+    kube = ListedKube(boxes)
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert sorted(kube.updated) == sorted(boxes)  # no canary stage: every asleep box moves
+    kube.listed = copy.deepcopy(kube.sts)  # a list taken now: every box moved, asleep
+    kube.wake(ns(1))  # it wakes and comes ready on the new image, after the list began
+    kube.by_name.clear()
+    state = rollout_pass(kube, kube.sts, settings(), state, 60)
+    assert ns(1) in kube.by_name
+    assert state.moved[ns(1)].ready
+    assert not state.moved[ns(2)].ready
 
 
 # --- No waiting between moves: each box moves the first pass it's asleep. ---
