@@ -100,9 +100,9 @@ export const PAGES: readonly MatrixPage[] = [
   page("/agents/:agentId/manage", EVERYONE),
   page("/connectors", EVERYONE),
   page("/connectors/:connectorId", EVERYONE),
-  page("/apps", EVERYONE, "plugins"),
-  page("/apps/new", EVERYONE, "plugins"),
-  page("/apps/:slug", EVERYONE, "plugins"),
+  page("/apps", EVERYONE, "apps"),
+  page("/apps/new", EVERYONE, "apps"),
+  page("/apps/:slug", EVERYONE, "apps"),
 
   page("/settings/general", EVERYONE),
   page("/settings/general/private-channel-rooms", ADMINS),
@@ -161,7 +161,7 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/platform/workspaces", to: "/settings/org/workspaces" },
   { from: "/platform/users", to: "/settings/org/users" },
   { from: "/platform/connectors", to: "/settings/org/connector-apps" },
-  { from: "/settings/plugins", to: "/apps" },
+  { from: "/settings/apps", to: "/apps" },
 ];
 
 // The ecosystem graph has no rail item of its own: Home links to it. Nor does Get
@@ -188,7 +188,7 @@ export const RAIL: Record<Persona, readonly string[]> = {
 
 /** The rail items that need a flag beyond the ones every page assumes, by
  * label, and the flag: where it is off, the rail leaves the item out. */
-export const RAIL_FLAGS: Readonly<Record<string, string>> = { Apps: "plugins" };
+export const RAIL_FLAGS: Readonly<Record<string, string>> = { Apps: "apps" };
 
 /** A role's rail on a server with `flags` on. */
 export function rail(persona: Persona, flags: ReadonlySet<string>): readonly string[] {

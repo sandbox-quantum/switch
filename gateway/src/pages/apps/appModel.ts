@@ -1,49 +1,49 @@
 import { useCallback } from "react";
 import type {
-  Plugin,
-  PluginAbout,
-  PluginDraft,
-  PluginPublisher,
-  PluginSetup,
-} from "@switch-console/switch-client/contracts/plugins";
+  App,
+  AppAbout,
+  AppDraft,
+  AppPublisher,
+  AppSetup,
+} from "@switch-console/switch-client/contracts/apps";
 import { useAuth } from "../../data/AuthContext";
-import { pluginsClient } from "../../data/clients";
+import { appsClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 
 /**
  * An app as the Apps pages show it: one that is live for the workspace
- * (`plugin`), or one uploaded and not live yet (`draft`), which only its
+ * (`app`), or one uploaded and not live yet (`draft`), which only its
  * maker and the workspace's admins are given.
  */
 export interface AppEntry {
   slug: string;
   name: string;
   description: string | null;
-  about: PluginAbout;
+  about: AppAbout;
   /** What it asks the workspace to fill in, and how many required ones are still empty. */
-  setup: PluginSetup[];
+  setup: AppSetup[];
   needsSetup: number;
-  madeBy: PluginPublisher | null;
+  madeBy: AppPublisher | null;
   /** The signed-in person may rename it, remove it and work on its versions. */
   canManage: boolean;
-  plugin: Plugin | null;
-  draft: PluginDraft | null;
+  app: App | null;
+  draft: AppDraft | null;
 }
 
-export function appEntries(plugins: Plugin[], drafts: PluginDraft[]): AppEntry[] {
-  const live = new Set(plugins.map((plugin) => plugin.slug));
+export function appEntries(apps: App[], drafts: AppDraft[]): AppEntry[] {
+  const live = new Set(apps.map((app) => app.slug));
   return [
-    ...plugins.map(
-      (plugin): AppEntry => ({
-        slug: plugin.slug,
-        name: plugin.name,
-        description: plugin.description,
-        about: plugin.about,
-        setup: plugin.setup,
-        needsSetup: plugin.needsSetup,
-        madeBy: plugin.madeBy,
-        canManage: plugin.canManage,
-        plugin,
+    ...apps.map(
+      (app): AppEntry => ({
+        slug: app.slug,
+        name: app.name,
+        description: app.description,
+        about: app.about,
+        setup: app.setup,
+        needsSetup: app.needsSetup,
+        madeBy: app.madeBy,
+        canManage: app.canManage,
+        app,
         draft: null,
       }),
     ),
@@ -60,7 +60,7 @@ export function appEntries(plugins: Plugin[], drafts: PluginDraft[]): AppEntry[]
           madeBy: draft.madeBy,
           // The server lists a draft only to those who manage it.
           canManage: true,
-          plugin: null,
+          app: null,
           draft,
         }),
       ),
@@ -71,8 +71,8 @@ export function appEntries(plugins: Plugin[], drafts: PluginDraft[]): AppEntry[]
 export function useApps() {
   const { session } = useAuth();
   const load = useCallback(async () => {
-    const [plugins, drafts] = await Promise.all([pluginsClient.plugins(), pluginsClient.drafts()]);
-    return appEntries(plugins, drafts);
+    const [apps, drafts] = await Promise.all([appsClient.apps(), appsClient.drafts()]);
+    return appEntries(apps, drafts);
   }, [session?.tenant?.id]);
   return useLoad(load);
 }

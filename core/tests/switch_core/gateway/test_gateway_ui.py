@@ -188,7 +188,7 @@ def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
         agent_open_limit = 8
         request_max_bytes = 4 * 1024 * 1024
         upload_max_bytes = 64 * 1024 * 1024
-        plugin_relay_max_bytes = 50 * 1024 * 1024
+        app_relay_max_bytes = 50 * 1024 * 1024
         skill_limits = DEFAULT_SKILL_LIMITS
         skill_piece_digest_cache_entries = 20_000
         skill_storage_settings = SkillStorageSettings()

@@ -39,7 +39,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.plugins.packages import Brings, GoingLive
+from switch_core.apps.packages import Brings, GoingLive
 
 
 class _Admin:
@@ -291,7 +291,7 @@ HOLDS: dict[str, Hold] = {
         settings={"model": "opus"},
         was=None,
     ),
-    "plugin_version_live": lambda w: acr.hold_plugin_version_live(
+    "app_version_live": lambda w: acr.hold_app_version_live(
         w.protocol,  # type: ignore[arg-type]
         **_common(w),
         going=GoingLive(

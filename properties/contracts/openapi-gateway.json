@@ -4067,7 +4067,7 @@
         ]
       }
     },
-    "/plugins": {
+    "/apps": {
       "GET": {
         "has_request_body": false,
         "parameters": [],
@@ -4084,7 +4084,7 @@
         ]
       }
     },
-    "/plugins/drafts": {
+    "/apps/drafts": {
       "GET": {
         "has_request_body": false,
         "parameters": [],
@@ -4093,7 +4093,7 @@
         ]
       }
     },
-    "/plugins/packages": {
+    "/apps/packages": {
       "POST": {
         "has_request_body": true,
         "parameters": [],
@@ -4102,7 +4102,7 @@
         ]
       }
     },
-    "/plugins/{slug}": {
+    "/apps/{slug}": {
       "DELETE": {
         "has_request_body": false,
         "parameters": [
@@ -4160,7 +4160,7 @@
         ]
       }
     },
-    "/plugins/{slug}/actions/{name}": {
+    "/apps/{slug}/actions/{name}": {
       "POST": {
         "has_request_body": true,
         "parameters": [
@@ -4181,7 +4181,7 @@
         ]
       }
     },
-    "/plugins/{slug}/cover": {
+    "/apps/{slug}/cover": {
       "DELETE": {
         "has_request_body": false,
         "parameters": [
@@ -4225,7 +4225,7 @@
         ]
       }
     },
-    "/plugins/{slug}/export": {
+    "/apps/{slug}/export": {
       "GET": {
         "has_request_body": false,
         "parameters": [
@@ -4241,7 +4241,7 @@
         ]
       }
     },
-    "/plugins/{slug}/manifest": {
+    "/apps/{slug}/manifest": {
       "GET": {
         "has_request_body": false,
         "parameters": [
@@ -4257,7 +4257,7 @@
         ]
       }
     },
-    "/plugins/{slug}/secret": {
+    "/apps/{slug}/secret": {
       "POST": {
         "has_request_body": false,
         "parameters": [
@@ -4273,7 +4273,7 @@
         ]
       }
     },
-    "/plugins/{slug}/setup": {
+    "/apps/{slug}/setup": {
       "PUT": {
         "has_request_body": true,
         "parameters": [
@@ -4289,7 +4289,7 @@
         ]
       }
     },
-    "/plugins/{slug}/versions": {
+    "/apps/{slug}/versions": {
       "GET": {
         "has_request_body": false,
         "parameters": [
@@ -4305,7 +4305,7 @@
         ]
       }
     },
-    "/plugins/{slug}/versions/{version}": {
+    "/apps/{slug}/versions/{version}": {
       "DELETE": {
         "has_request_body": false,
         "parameters": [
@@ -4326,7 +4326,7 @@
         ]
       }
     },
-    "/plugins/{slug}/versions/{version}/export": {
+    "/apps/{slug}/versions/{version}/export": {
       "GET": {
         "has_request_body": false,
         "parameters": [
@@ -4347,7 +4347,7 @@
         ]
       }
     },
-    "/plugins/{slug}/versions/{version}/live": {
+    "/apps/{slug}/versions/{version}/live": {
       "POST": {
         "has_request_body": false,
         "parameters": [

@@ -54,7 +54,7 @@ from switch_core.organization_directory import (
     DirectoryUnavailable,
     LocalDirectory,
 )
-from switch_core.plugins.urls import InstalledAppUrls
+from switch_core.apps.urls import InstalledAppUrls
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.workos_authkit import AuthKit
 from tests.switch_core.gateway.test_organization_directory_routes import (

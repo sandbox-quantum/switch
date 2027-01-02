@@ -364,7 +364,7 @@
     },
     {
       "id": "9c1e09",
-      "operation": "POST /plugins",
+      "operation": "POST /apps",
       "check": "response_schema_conformance",
       "failure": "JsonSchemaError",
       "signature": "x-bundled/schema000001/properties/detail/type",
@@ -373,7 +373,7 @@
     },
     {
       "id": "0d0f0a",
-      "operation": "PUT /plugins/{slug}",
+      "operation": "PUT /apps/{slug}",
       "check": "response_schema_conformance",
       "failure": "JsonSchemaError",
       "signature": "x-bundled/schema000001/properties/detail/type",
@@ -382,7 +382,7 @@
     },
     {
       "id": "1e2a0b",
-      "operation": "PATCH /plugins/{slug}",
+      "operation": "PATCH /apps/{slug}",
       "check": "response_schema_conformance",
       "failure": "JsonSchemaError",
       "signature": "x-bundled/schema000001/properties/detail/type",
@@ -391,7 +391,7 @@
     },
     {
       "id": "2f3b0c",
-      "operation": "PUT /plugins/{slug}/setup",
+      "operation": "PUT /apps/{slug}/setup",
       "check": "response_schema_conformance",
       "failure": "JsonSchemaError",
       "signature": "x-bundled/schema000001/properties/detail/type",

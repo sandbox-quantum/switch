@@ -443,7 +443,7 @@ in with Switch's own sign-in. Password sign-in needs only its origin to pass
 the Origin check; single sign-on also needs to know it may land back there.
 Both come from the app being installed: each app names the URLs its web app
 is served at (`screens.urls` in its manifest), installed by a workspace admin
-(`POST /gateway/plugins`, `just plugin-register`).
+(`POST /gateway/apps`, `just app-register`).
 
 An app has at most 20 URLs. Each is an absolute `http(s)://host[:port]/path/`
 URL ending with `/`, with no user, query or fragment; plain `http://` only

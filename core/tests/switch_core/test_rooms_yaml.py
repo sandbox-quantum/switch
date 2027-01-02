@@ -3328,7 +3328,7 @@ async def test_provision_attaches_own_and_shared_skills_and_exports_visible(env)
     bob_shared = await _seed_skill(
         env["session_factory"],
         bob.id,
-        "workspace-plugin",
+        "workspace-app",
         shared=True,
         files={"starter/unpack.py": "print('hi')\n"},
     )
@@ -3344,7 +3344,7 @@ room:
   skills:
     - name: my-guide
     - id: {own_skill.id}
-    - name: workspace-plugin
+    - name: workspace-app
 """
     )
     result = await _svc(env).provision(
@@ -3431,7 +3431,7 @@ room:
   name: studio-optional
   description: d
   skills:
-    - name: switch-workspace-plugin
+    - name: switch-workspace-app
       optional: true
 """
     )

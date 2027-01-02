@@ -29,7 +29,7 @@
     "get_agent_detail",
     "get_item_pass",
     "get_my_context",
-    "get_plugin_publish_pass",
+    "get_app_publish_pass",
     "get_role_detail",
     "get_room_detail",
     "get_room_group_detail",
@@ -49,8 +49,8 @@
     "list_managed_agents",
     "list_my_secrets",
     "list_participants",
-    "list_plugin_versions",
-    "list_plugins",
+    "list_app_versions",
+    "list_apps",
     "list_reference_types",
     "list_references",
     "list_roles",
@@ -75,10 +75,10 @@
     "request_agent_rule",
     "request_own_service",
     "request_own_settings",
-    "request_plugin_version_live",
+    "request_app_version_live",
     "request_room_settings",
     "request_secret",
-    "run_plugin_action",
+    "run_app_action",
     "run_template",
     "save_skill",
     "save_template",
@@ -158,7 +158,7 @@
       "route": "DELETE /gateway/chats/{room_id}/items/{item_id}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -290,24 +290,24 @@
       "flags": []
     },
     {
-      "route": "DELETE /gateway/plugins/{slug}",
+      "route": "DELETE /gateway/apps/{slug}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "DELETE /gateway/plugins/{slug}/cover",
+      "route": "DELETE /gateway/apps/{slug}/cover",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
+      "route": "DELETE /gateway/apps/{slug}/versions/{version}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -640,7 +640,7 @@
       "route": "GET /gateway/chats/{room_id}/items",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -1002,59 +1002,59 @@
       "flags": []
     },
     {
-      "route": "GET /gateway/plugins",
+      "route": "GET /gateway/apps",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/drafts",
+      "route": "GET /gateway/apps/drafts",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/{slug}",
+      "route": "GET /gateway/apps/{slug}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/{slug}/cover",
+      "route": "GET /gateway/apps/{slug}/cover",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/{slug}/export",
+      "route": "GET /gateway/apps/{slug}/export",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/{slug}/manifest",
+      "route": "GET /gateway/apps/{slug}/manifest",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/{slug}/versions",
+      "route": "GET /gateway/apps/{slug}/versions",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "GET /gateway/plugins/{slug}/versions/{version}/export",
+      "route": "GET /gateway/apps/{slug}/versions/{version}/export",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -1498,10 +1498,10 @@
       "flags": []
     },
     {
-      "route": "PATCH /gateway/plugins/{slug}",
+      "route": "PATCH /gateway/apps/{slug}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -1726,14 +1726,14 @@
       "route": "POST /gateway/chats/{room_id}/items",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
       "route": "POST /gateway/chats/{room_id}/items/{item_id}/pass",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -2165,38 +2165,38 @@
       "flags": []
     },
     {
-      "route": "POST /gateway/plugins",
+      "route": "POST /gateway/apps",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "POST /gateway/plugins/packages",
+      "route": "POST /gateway/apps/packages",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "POST /gateway/plugins/{slug}/actions/{name}",
+      "route": "POST /gateway/apps/{slug}/actions/{name}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "POST /gateway/plugins/{slug}/secret",
+      "route": "POST /gateway/apps/{slug}/secret",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "POST /gateway/plugins/{slug}/versions/{version}/live",
+      "route": "POST /gateway/apps/{slug}/versions/{version}/live",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -2674,24 +2674,24 @@
       "flags": []
     },
     {
-      "route": "PUT /gateway/plugins/{slug}",
+      "route": "PUT /gateway/apps/{slug}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "PUT /gateway/plugins/{slug}/cover",
+      "route": "PUT /gateway/apps/{slug}/cover",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
-      "route": "PUT /gateway/plugins/{slug}/setup",
+      "route": "PUT /gateway/apps/{slug}/setup",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {

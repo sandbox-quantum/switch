@@ -210,16 +210,16 @@ EXPORTED: dict[str, Scope] = {
     # Connectors and messaging integrations.
     "service_connections": "workspace",
     "custom_connectors": "workspace",
-    "plugins": "workspace",
-    # The packages of plug-ins Switch hosts and the items it keeps for them:
+    "apps": "workspace",
+    # The packages of apps Switch hosts and the items it keeps for them:
     # each version, its files, and the files' bytes (base64 in the row).
-    "plugin_versions": "workspace",
-    "plugin_looks": "workspace",
-    "plugin_files": "workspace",
-    "plugin_blobs": "workspace",
-    "plugin_item_files": "workspace",
-    "plugin_uploads": "workspace",
-    "plugin_object_deletions": "workspace",
+    "app_versions": "workspace",
+    "app_looks": "workspace",
+    "app_files": "workspace",
+    "app_blobs": "workspace",
+    "app_item_files": "workspace",
+    "app_uploads": "workspace",
+    "app_object_deletions": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
@@ -385,7 +385,7 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
     "machine_workspaces": {"enrollment_code_encrypted": _CREDENTIAL},
     "provider_connections": {"encrypted_credential": _CREDENTIAL},
     "service_connections": {"encrypted_secret": _CREDENTIAL},
-    "plugins": {"encrypted_secret": _CREDENTIAL},
+    "apps": {"encrypted_secret": _CREDENTIAL},
     "service_token_issuances": {
         "token_sha256": _HASH,
         "encrypted_token": _CREDENTIAL,

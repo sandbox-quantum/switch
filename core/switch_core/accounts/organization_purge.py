@@ -84,6 +84,7 @@ from switch_core.accounts.workspace_deletion import (
     live_service_tokens,
     purge_workspace,
 )
+from switch_core.apps.object_storage import best_effort_delete_workspace_objects
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.protocol.connection_rows import (
     CHANGED_SIGNAL as AGENT_CONNECTIONS_CHANGED_SIGNAL,
@@ -135,7 +136,6 @@ from switch_core.db.tenant_lookup import (
     tenants_of_organization,
     tenants_of_user,
 )
-from switch_core.plugins.object_storage import best_effort_delete_workspace_objects
 from switch_core.skill_storage import best_effort_delete_workspace_skill_objects
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.box_removal import removal_state

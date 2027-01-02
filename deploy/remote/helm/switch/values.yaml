@@ -35,9 +35,9 @@ ingress:
   host: ""
   # Extra annotations, merged over the managed defaults below (yours win).
   # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from the
-  # larger of `switchCore.skills.uploadMaxBytes` and `plugins.relayMaxBytes`
+  # larger of `switchCore.skills.uploadMaxBytes` and `apps.relayMaxBytes`
   # (+ 1 MiB; "51m" by default) so skill uploads and agents' uploads to a
-  # plug-in's store aren't rejected by ingress-nginx's 1 MB default.
+  # app's store aren't rejected by ingress-nginx's 1 MB default.
   # For cert-manager TLS, add e.g.:
   #   cert-manager.io/cluster-issuer: letsencrypt-prod
   annotations: {}
@@ -78,12 +78,12 @@ ingress:
     - /oauth
     - /.well-known
     - /messaging
-    # Plug-ins telling Switch one of their items changed, signed with the
-    # secret each shares with Switch, and agents reaching plug-ins' stores
+    # Apps telling Switch one of their items changed, signed with the
+    # secret each shares with Switch, and agents reaching apps' stores
     # through Switch's relay, with a pass.
-    - /plugins
-    # The screens of plug-ins Switch hosts. switch-core answers them only on
-    # the apps address (plugins.appsUrl) and 404 on any other host.
+    - /apps
+    # The screens of apps Switch hosts. switch-core answers them only on
+    # the apps address (apps.appsUrl) and 404 on any other host.
     - /apps
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
@@ -123,13 +123,13 @@ networkPolicy:
   #         matchLabels: {app.kubernetes.io/name: ingress-nginx}
   ingressFrom: []
 
-# ── Plug-ins ──────────────────────────────────────────────────────────────────
-# What the plug-ins a workspace installs from the dashboard need of this
-# release (docs/design/plugins-v1.md). Plug-ins need the `plugins` feature
+# ── Apps ──────────────────────────────────────────────────────────────────
+# What the apps a workspace installs from the dashboard need of this
+# release (docs/design/apps-v1.md). Apps need the `apps` feature
 # flag (switchCore.featureFlags.enabled).
-plugins:
+apps:
   # NetworkPolicyPeer entries admitted to switch-core's API port, for the
-  # pods of plug-ins whose services run outside this chart, such as another
+  # pods of apps whose services run outside this chart, such as another
   # release in the namespace: their stores send change notices there, and
   # their web apps forward /gateway to it. E.g., pods of another release here:
   #   ingressFrom:
@@ -138,23 +138,23 @@ plugins:
   # Takes effect where switch-core's NetworkPolicy renders
   # (networkPolicy.ingressFrom set).
   ingressFrom: []
-  # The largest body an agent may send a plug-in's store through Switch's
-  # relay, and the largest answer passed back (PLUGIN_RELAY_MAX_BYTES; 50
+  # The largest body an agent may send a app's store through Switch's
+  # relay, and the largest answer passed back (APP_RELAY_MAX_BYTES; 50
   # MiB). The managed Ingress's proxy-body-size is raised to fit it. A store
   # the relay reaches at a private address must be listed in
   # switchCore.outbound.allowedPrivateHosts, and its own NetworkPolicy must
   # admit switch-core.
   relayMaxBytes: 52428800
-  # The apps address (PLUGIN_APPS_URL): the public https origin, on a host
+  # The apps address (APPS_URL): the public https origin, on a host
   # that is NOT the dashboard's, at which switch-core serves to browsers the
-  # screens of plug-ins it hosts and the items of plug-ins whose store it
-  # keeps, e.g. https://apps.example.com (no path). A plug-in with hosted
+  # screens of apps it hosts and the items of apps whose store it
+  # keeps, e.g. https://apps.example.com (no path). A app with hosted
   # screens or a kept store is refused while this is empty. The chart renders
-  # no Ingress for that host: route every path on it (/apps, /plugins and
+  # no Ingress for that host: route every path on it (/apps, /apps and
   # /gateway) to switch-core's API port.
   appsUrl: ""
   # Optional object store for the files of items of kind `files` that Switch
-  # keeps for plug-ins (PLUGIN_S3_*). With a bucket, such a file is an object
+  # keeps for apps (APP_S3_*). With a bucket, such a file is an object
   # there: switch-core signs a link to put it and one to get it, and browsers
   # and agents talk to the bucket, so a file may be several GiB. Empty, files
   # are kept in the database and one is at most relayMaxBytes.
@@ -565,7 +565,7 @@ switchCore:
   # something that sends no forwarded headers it trusts (a load balancer
   # passing plain TCP, a private link, a tailnet proxy), as host names
   # (TLS_TERMINATED_HOSTS). Addresses Switch hands an agent from the address
-  # it called (the plug-in relay's) use https on these hosts. The host of an
+  # it called (the app relay's) use https on these hosts. The host of an
   # https gatewayPublicUrl counts without being listed.
   tlsTerminatedHosts: []
   # switch-core serves the operator dashboard on its own port beside the API,
@@ -796,8 +796,8 @@ switchCore:
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
   # servers as connectors), agent_secrets (people give their agents secrets
-  # sealed in Switch Console), plugins (what a workspace installs on top of
-  # Switch: Settings → Plug-ins and their agent tools), local_apps (Local App
+  # sealed in Switch Console), apps (what a workspace installs on top of
+  # Switch: Settings → Apps and their agent tools), local_apps (Local App
   # Connectors for Blender and Unreal Engine in Switch Console) and
   # hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
@@ -1315,7 +1315,7 @@ clientIdentity:
 #
 # The model server needs one NVIDIA GPU (an L4 answers in well under a
 # second): it requests nvidia.com/gpu, so the cluster needs the NVIDIA device
-# plugin and a GPU node; point nodeSelector/tolerations at it. Strands Decider
+# app and a GPU node; point nodeSelector/tolerations at it. Strands Decider
 # 4B also requests 24Gi of memory, so the node needs 32 GiB (a g6.2xlarge).
 decision:
   enabled: false

@@ -47,8 +47,8 @@ method and the rule, never the origin, the cookie or the body.
 The server's own origins are those config names, built once at start
 (`gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
 to, and `gateway_extra_origins` for local development; with none, the server
-doesn't start), and the origin of each URL a plug-in installed in any workspace is
-served at (`plugins/urls.py`), asked only when a request names an origin config
+doesn't start), and the origin of each URL a app installed in any workspace is
+served at (`apps/urls.py`), asked only when a request names an origin config
 does not, and as fresh as that cache keeps it.
 """
 

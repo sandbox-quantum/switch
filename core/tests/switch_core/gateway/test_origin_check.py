@@ -157,7 +157,7 @@ def test_an_installed_apps_origin_is_asked_only_when_config_refuses_one() -> Non
     assert _refused(client.post("/change", headers=elsewhere))
 
 
-def test_an_installed_plugins_screens_may_sign_in_and_make_changes() -> None:
+def test_an_installed_apps_screens_may_sign_in_and_make_changes() -> None:
     async def installed() -> frozenset[str]:
         return frozenset({"http://localhost:5174"})
 

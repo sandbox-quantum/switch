@@ -104,7 +104,7 @@ describe('ChatsClient items and routing', () => {
     const item = {
       itemId: 'i1',
       roomId: 'r1',
-      plugin: {
+      app: {
         slug: 'design-store',
         name: 'Design store',
         baseUrl: 'http://store',
@@ -126,14 +126,14 @@ describe('ChatsClient items and routing', () => {
     );
     expect(await chats.listItems('r1')).toEqual([item]);
     expect(
-      await chats.createItem('r1', { plugin: 'design-store', type: 'design', title: 'Landing' })
+      await chats.createItem('r1', { app: 'design-store', type: 'design', title: 'Landing' })
     ).toEqual(item);
     expect((await chats.itemPass('r1', 'i1', 'read')).pass).toBe('v1.a.b');
     expect(
       calls.map((call) => [call.path, call.request.method ?? 'GET', call.request.body ?? null])
     ).toEqual([
       ['/chats/r1/items', 'GET', null],
-      ['/chats/r1/items', 'POST', { plugin: 'design-store', type: 'design', title: 'Landing' }],
+      ['/chats/r1/items', 'POST', { app: 'design-store', type: 'design', title: 'Landing' }],
       ['/chats/r1/items/i1/pass', 'POST', { access: 'read' }],
     ]);
   });

@@ -19,7 +19,7 @@ from __future__ import annotations
 # arrival from something someone said.
 MEMBERSHIP_EVENT_TYPE = "m.room.member"
 
-# A change to one of the room's items (`plugins/items.py`): recorded, so it
+# A change to one of the room's items (`apps/items.py`): recorded, so it
 # has a place in the room's order that a client's chat stream resumes from,
 # and shown to no one as conversation. The chat stream sends it as an `item`
 # frame; agents, messaging platforms and the conversation read past it.

@@ -1,4 +1,4 @@
-import type { Plugin } from "vite";
+import type { App } from "vite";
 
 export interface DevRequest {
   socket: { remoteAddress?: string };
@@ -12,4 +12,4 @@ export interface DevResponse {
 }
 
 export function serveDevRoleAccounts(file: URL): (req: DevRequest, res: DevResponse) => Promise<void>;
-export function devRoleAccounts(file: URL): Plugin;
+export function devRoleAccounts(file: URL): App;

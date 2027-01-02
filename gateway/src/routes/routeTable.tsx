@@ -24,7 +24,7 @@ import {
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
-  plugins,
+  apps,
   skills,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -280,10 +280,10 @@ export const ROUTES: readonly AppRoute[] = [
   settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
-  page("/apps", plugins, <AppsPage />),
-  page("/apps/new", plugins, <NewAppPage />),
-  page("/apps/:slug", plugins, <AppPage />),
-  redirect("/settings/plugins", "/apps"),
+  page("/apps", apps, <AppsPage />),
+  page("/apps/new", apps, <NewAppPage />),
+  page("/apps/:slug", apps, <AppPage />),
+  redirect("/settings/apps", "/apps"),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),

@@ -193,16 +193,16 @@ _ALLOWED_MODULES = {
     # the tenant it produced, so a wrong answer here is a miss rather than a
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
-    # A plugin's change notice: signed with the secret it shares with Switch,
-    # and naming the plugin by id, or by its slug with the item it is about.
-    # Which workspace holds the plugin (or the item) is read before its secret
-    # can be, and the plugin is then re-read scoped to that workspace, so a
+    # A app's change notice: signed with the secret it shares with Switch,
+    # and naming the app by id, or by its slug with the item it is about.
+    # Which workspace holds the app (or the item) is read before its secret
+    # can be, and the app is then re-read scoped to that workspace, so a
     # wrong answer is a miss.
-    "switch_core.plugins.items",
-    # The URLs installed plug-ins' screens are served at, read before any
+    "switch_core.apps.items",
+    # The URLs installed apps' screens are served at, read before any
     # workspace is known (the Origin check, single sign-on's landing): every
     # workspace listed, each read scoped to it, only URLs kept.
-    "switch_core.plugins.urls",
+    "switch_core.apps.urls",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
     # state, and may reach any process. The state is the one thing that names
@@ -297,6 +297,9 @@ _ALLOWED_MODULES = {
     # workspaces, then revoke each one's links with it bound. The WorkOS
     # mirror calls this with nothing bound at all.
     "switch_core.invitation_revocation",
+    # Public apps resolve an unauthenticated visitor's slug/origin across
+    # tenants before binding that tenant for the guest sandbox session.
+    "switch_core.gateway.public_apps",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,

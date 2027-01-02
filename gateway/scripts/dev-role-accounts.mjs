@@ -1,5 +1,5 @@
 /* The Vite dev server's side of the dev role switcher (`src/dev/`): it hands
- * the switcher the logins `just seed-dev-roles` wrote. A plugin rather than
+ * the switcher the logins `just seed-dev-roles` wrote. A app rather than
  * something bundled, so the logins never become part of the page's code, and
  * `apply: "serve"`, so no build carries the route at all.
  */

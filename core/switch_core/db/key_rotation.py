@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.encrypted_json import reencrypt_stale_values
 from switch_core.db.models import (
     ApiKey,
+    App,
     CollaborationBridge,
     DecisionSettings,
     IdentitySession,
@@ -40,7 +41,6 @@ from switch_core.db.models import (
     MessagingInstall,
     OrganizationAppCredential,
     OrganizationTrustSettings,
-    Plugin,
     ProviderConnection,
     ServiceAppCredential,
     ServiceConnection,
@@ -67,7 +67,7 @@ _ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (MessagingInstall, "encrypted_bot_token"),
     (ProviderConnection, "encrypted_credential"),
     (MachineWorkspace, "enrollment_code_encrypted"),
-    (Plugin, "encrypted_secret"),
+    (App, "encrypted_secret"),
     (ServiceConnection, "encrypted_secret"),
     (ServiceTokenIssuance, "encrypted_token"),
     (SignInFlow, "encrypted_verifier"),

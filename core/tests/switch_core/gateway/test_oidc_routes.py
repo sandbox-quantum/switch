@@ -35,7 +35,7 @@ from switch_core.gateway.sign_in_flow import challenge_of
 from switch_core.organization_directory import (
     LocalDirectory,
 )
-from switch_core.plugins.urls import InstalledAppUrls
+from switch_core.apps.urls import InstalledAppUrls
 from switch_core.telemetry.attribution import attributed
 from tests.telemetry_records import recording_telemetry
 

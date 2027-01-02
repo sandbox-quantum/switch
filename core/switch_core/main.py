@@ -37,6 +37,24 @@ from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.accounts.workos_offboarding import WorkOSOffboarding
 from switch_core.announcer import Announcer
+from switch_core.apps.hosted import create_hosted_router, workspace_admins
+from switch_core.apps.item_files import (
+    FileLimits,
+    ItemFiles,
+    create_item_files_router,
+)
+from switch_core.apps.items import RoomItems
+from switch_core.apps.kept_store import create_kept_store_router
+from switch_core.apps.notices import create_app_notice_router
+from switch_core.apps.object_storage import (
+    object_store_of,
+    set_active_object_store,
+)
+from switch_core.apps.packages import AppPackages
+from switch_core.apps.publishing import create_package_publish_router
+from switch_core.apps.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
+from switch_core.apps.relay import create_app_relay_router
+from switch_core.apps.service import Apps
 from switch_core.box_cluster import box_cluster_at_boot
 from switch_core.bridges.agent.agent_change_requests import own_agent_change_lapses
 from switch_core.bridges.agent.app import create_agent_bridge_app
@@ -237,7 +255,7 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS, plugins_enabled
+from switch_core.feature_flags import CUSTOM_CONNECTORS, apps_enabled
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -272,24 +290,6 @@ from switch_core.organization_directory import LocalDirectory, OrganizationDirec
 from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
-from switch_core.plugins.hosted import create_hosted_router, workspace_admins
-from switch_core.plugins.item_files import (
-    FileLimits,
-    ItemFiles,
-    create_item_files_router,
-)
-from switch_core.plugins.items import RoomItems
-from switch_core.plugins.kept_store import create_kept_store_router
-from switch_core.plugins.notices import create_plugin_notice_router
-from switch_core.plugins.object_storage import (
-    object_store_of,
-    set_active_object_store,
-)
-from switch_core.plugins.packages import PluginPackages
-from switch_core.plugins.publishing import create_package_publish_router
-from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
-from switch_core.plugins.relay import create_plugin_relay_router
-from switch_core.plugins.service import Plugins
 from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
@@ -1684,62 +1684,62 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         ),
         tags=["bridge-webhooks"],
     )
-    # Beside the webhooks, for the same reason: a plugin reaches Switch from
+    # Beside the webhooks, for the same reason: an app reaches Switch from
     # outside, with no session, and proves itself with its own secret.
     room_items = RoomItems(
         session_factory=session_factory,
         router=router,
         keyring=config.keyring,
-        apps_url=config.plugin_apps_url,
+        apps_url=config.apps_url,
     )
     gateway_app.state.room_items = room_items
     protocol.room_items = room_items
-    plugin_object_store = object_store_of(config.plugin_object_store_settings)
-    set_active_object_store(plugin_object_store)
+    app_object_store = object_store_of(config.app_object_store_settings)
+    set_active_object_store(app_object_store)
     item_files = ItemFiles(
         room_items=room_items,
         session_factory=session_factory,
-        object_store=plugin_object_store,
+        object_store=app_object_store,
         limits=FileLimits(
-            through_switch_max_bytes=config.plugin_relay_max_bytes,
-            object_max_bytes=config.plugin_file_max_bytes,
-            item_max_files=config.plugin_item_max_files,
+            through_switch_max_bytes=config.app_relay_max_bytes,
+            object_max_bytes=config.app_file_max_bytes,
+            item_max_files=config.app_item_max_files,
         ),
     )
     gateway_app.state.item_files = item_files
     protocol.item_files = item_files
     protocol.decisions = DecisionAvailability.from_config(config)
-    plugins = Plugins(
+    apps = Apps(
         session_factory=session_factory,
         keyring=config.keyring,
         urls=gateway_app.state.app_urls,
-        apps_url=config.plugin_apps_url,
+        apps_url=config.apps_url,
     )
-    gateway_app.state.plugins = plugins
-    plugin_packages = PluginPackages(
-        plugins=plugins,
+    gateway_app.state.apps = apps
+    app_packages = AppPackages(
+        apps=apps,
         keyring=config.keyring,
-        apps_url=config.plugin_apps_url,
-        max_bytes=config.plugin_relay_max_bytes,
-        object_store=plugin_object_store,
+        apps_url=config.apps_url,
+        max_bytes=config.app_relay_max_bytes,
+        object_store=app_object_store,
     )
-    gateway_app.state.plugin_packages = plugin_packages
-    protocol.plugins = plugins
-    protocol.plugin_packages = plugin_packages
-    if plugins_enabled(config.feature_flags):
+    gateway_app.state.app_packages = app_packages
+    protocol.apps = apps
+    protocol.app_packages = app_packages
+    if apps_enabled(config.feature_flags):
         agent_bridge_app.include_router(
-            create_plugin_notice_router(room_items), tags=["plugins"]
+            create_app_notice_router(room_items), tags=["apps"]
         )
-        # Agents reach plug-ins' stores through here, wherever they run.
+        # Agents reach apps' stores through here, wherever they run.
         agent_bridge_app.include_router(
-            create_plugin_relay_router(
+            create_app_relay_router(
                 room_items,
                 guarded_async_client(
                     config.outbound_policy, timeout=RELAY_TIMEOUT_SECONDS
                 ),
-                config.plugin_relay_max_bytes,
+                config.app_relay_max_bytes,
             ),
-            tags=["plugins"],
+            tags=["apps"],
         )
         # The stores Switch keeps itself, and the screens it hosts: the
         # second only ever answers on the apps address.
@@ -1747,36 +1747,37 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             create_kept_store_router(
                 room_items,
                 session_factory,
-                apps_url=config.plugin_apps_url,
-                max_bytes=config.plugin_relay_max_bytes,
+                apps_url=config.apps_url,
+                max_bytes=config.app_relay_max_bytes,
             ),
-            tags=["plugins"],
+            tags=["apps"],
         )
         agent_bridge_app.include_router(
             create_item_files_router(
-                item_files, room_items, apps_url=config.plugin_apps_url
+                item_files, room_items, apps_url=config.apps_url
             ),
-            tags=["plugins"],
+            tags=["apps"],
         )
-        agent_bridge_app.include_router(
-            create_hosted_router(
-                session_factory,
-                apps_url=config.plugin_apps_url,
-                keyring=config.keyring,
-                viewer_of=workspace_admins(session_factory, user_store, config),
-            ),
-            tags=["plugins"],
-        )
-        # An agent's upload of a hosted plug-in's package, with a publish
-        # pass in place of a session.
+        # An agent's upload of a hosted app's package, with a publish
+        # pass in place of a session. Mounted before hosted screens so
+        # `/apps/v1/*` always takes precedence over `/apps/{tenant_id}/{slug}/*`.
         agent_bridge_app.include_router(
             create_package_publish_router(
-                plugin_packages,
+                app_packages,
                 session_factory,
                 keyring=config.keyring,
                 user_store=user_store,
             ),
-            tags=["plugins"],
+            tags=["apps"],
+        )
+        agent_bridge_app.include_router(
+            create_hosted_router(
+                session_factory,
+                apps_url=config.apps_url,
+                keyring=config.keyring,
+                viewer_of=workspace_admins(session_factory, user_store, config),
+            ),
+            tags=["apps"],
         )
 
     management.install(
@@ -1811,7 +1812,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     agent_bridge_app.add_middleware(
         PublicAppsCORSMiddleware,
         origins=gateway_app.state.public_app_origins.origins,
-        path_prefixes=("/plugins/v1/kept/",),
+        path_prefixes=("/apps/v1/kept/",),
     )
 
     # ── Ensure system clients exist ────────────────────────────────────────
@@ -1820,7 +1821,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
     # Read once now, so a database that cannot answer stops the start rather
-    # than the first browser request that needs a plug-in's origin.
+    # than the first browser request that needs a app's origin.
     await gateway_app.state.app_urls.urls()
 
     probes = RuntimeProbes(
@@ -1925,7 +1926,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.authkit = authkit
     identity_sessions = IdentitySessions(session_factory, authkit, config.keyring)
     gateway_app.state.identity_sessions = identity_sessions
-    # A hosted plug-in's preview reads the session cookie on the root app.
+    # A hosted app's preview reads the session cookie on the root app.
     agent_bridge_app.state.identity_sessions = identity_sessions
     gateway_app.state.decision_client = decision_client
     # A custom connector added, changed or removed, seen by every process.

@@ -1,16 +1,16 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Plugin, PluginDraft } from "@switch-console/switch-client/contracts/plugins";
+import type { App, AppDraft } from "@switch-console/switch-client/contracts/apps";
 import { answer, signedInAs } from "../../test/signedIn";
 import AppPage from "./AppPage";
 import AppsPage from "./AppsPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
+function makeApp(overrides: Partial<App> = {}): App {
   return {
-    pluginId: "p1",
+    appId: "p1",
     slug: "playground",
     name: "Design playground",
     description: "Design web pages live.",
@@ -33,7 +33,7 @@ function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
   };
 }
 
-const DRAFT: PluginDraft = {
+const DRAFT: AppDraft = {
   slug: "release-notes",
   name: "Release notes",
   description: null,
@@ -75,8 +75,8 @@ describe("the Apps pages", () => {
   it("lists live apps and the person's drafts as cards that open the app", async () => {
     signedInAs("member");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [DRAFT] }],
-      "GET /plugins": [200, { plugins: [makePlugin()] }],
+      "GET /apps/drafts": [200, { drafts: [DRAFT] }],
+      "GET /apps": [200, { apps: [makeApp()] }],
     });
     renderAt("/apps");
 
@@ -90,8 +90,8 @@ describe("the Apps pages", () => {
   it("shows someone who does not manage an app its About and no tab to change it", async () => {
     signedInAs("member");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [] }],
-      "GET /plugins": [200, { plugins: [makePlugin({ hosted: true, liveVersion: 3 })] }],
+      "GET /apps/drafts": [200, { drafts: [] }],
+      "GET /apps": [200, { apps: [makeApp({ hosted: true, liveVersion: 3 })] }],
     });
     renderAt("/apps/playground");
 
@@ -107,9 +107,9 @@ describe("the Apps pages", () => {
   it("gives its maker the versions and lets them make one live", async () => {
     signedInAs("member");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [DRAFT] }],
-      "GET /plugins": [200, { plugins: [] }],
-      "GET /plugins/release-notes/versions": [200, { versions: [DRAFT.latest], liveVersion: null }],
+      "GET /apps/drafts": [200, { drafts: [DRAFT] }],
+      "GET /apps": [200, { apps: [] }],
+      "GET /apps/release-notes/versions": [200, { versions: [DRAFT.latest], liveVersion: null }],
     });
     renderAt("/apps/release-notes?tab=versions");
 
@@ -121,8 +121,8 @@ describe("the Apps pages", () => {
   it("does not open an address that is not http or https", async () => {
     signedInAs("admin");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [] }],
-      "GET /plugins": [200, { plugins: [makePlugin({ urls: ["javascript:alert(document.domain)"], canManage: true })] }],
+      "GET /apps/drafts": [200, { drafts: [] }],
+      "GET /apps": [200, { apps: [makeApp({ urls: ["javascript:alert(document.domain)"], canManage: true })] }],
     });
     renderAt("/apps/playground?tab=advanced");
 

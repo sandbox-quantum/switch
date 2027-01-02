@@ -76,8 +76,8 @@ def delete(
 
 
 G = "/gateway"
-# A plug-in's manifest, as `POST /gateway/plugins` takes one.
-PLUGIN = {"slug": "no-such-plugin", "name": "Matrix"}
+# A app's manifest, as `POST /gateway/apps` takes one.
+APP = {"slug": "no-such-app", "name": "Matrix"}
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
 CC_PATH = f"{G}/custom-connectors/custom-00000000"
@@ -1849,109 +1849,109 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Overview ─────────────────────────────────────────────────────────
     "GET /gateway/ecosystem/graph": get(f"{G}/ecosystem/graph", anyone()),
-    # ── Plug-ins ─────────────────────────────────────────────────────────
-    "GET /gateway/plugins": get(f"{G}/plugins", anyone()),
-    "GET /gateway/plugins/{slug}": get(
-        f"{G}/plugins/no-such-plugin",
+    # ── Apps ─────────────────────────────────────────────────────────
+    "GET /gateway/apps": get(f"{G}/apps", anyone()),
+    "GET /gateway/apps/{slug}": get(
+        f"{G}/apps/no-such-app",
         anyone(ok=404),
-        why="Anyone in the workspace reads one; there is no such plug-in here.",
+        why="Anyone in the workspace reads one; there is no such app here.",
     ),
-    "GET /gateway/plugins/{slug}/manifest": get(
-        f"{G}/plugins/no-such-plugin/manifest",
+    "GET /gateway/apps/{slug}/manifest": get(
+        f"{G}/apps/no-such-app/manifest",
         admins(ok=404),
-        why="An admin or its maker reads a plug-in's manifest; there is no such plug-in here.",
+        why="An admin or its maker reads a app's manifest; there is no such app here.",
     ),
-    "GET /gateway/plugins/{slug}/cover": get(
-        f"{G}/plugins/no-such-plugin/cover",
+    "GET /gateway/apps/{slug}/cover": get(
+        f"{G}/apps/no-such-app/cover",
         admins(ok=404),
-        why="A plug-in not installed shows its cover to an admin or its maker; there is no such plug-in here.",
+        why="A app not installed shows its cover to an admin or its maker; there is no such app here.",
     ),
-    "GET /gateway/plugins/{slug}/export": get(
-        f"{G}/plugins/no-such-plugin/export",
+    "GET /gateway/apps/{slug}/export": get(
+        f"{G}/apps/no-such-app/export",
         admins(ok=404),
-        why="A plug-in not installed exports its source only to an admin or its maker; there is no such plug-in here.",
+        why="A app not installed exports its source only to an admin or its maker; there is no such app here.",
     ),
-    "GET /gateway/plugins/{slug}/versions/{version}/export": get(
-        f"{G}/plugins/no-such-plugin/versions/1/export",
+    "GET /gateway/apps/{slug}/versions/{version}/export": get(
+        f"{G}/apps/no-such-app/versions/1/export",
         admins(ok=404),
-        why="A non-live version exports its source only to an admin or its maker; there is no such plug-in here.",
+        why="A non-live version exports its source only to an admin or its maker; there is no such app here.",
     ),
-    "PATCH /gateway/plugins/{slug}": patch(
-        f"{G}/plugins/no-such-plugin",
+    "PATCH /gateway/apps/{slug}": patch(
+        f"{G}/apps/no-such-app",
         admins(ok=404),
         json={"name": "Renamed", "description": None, "color": None},
-        why="An admin or its maker renames one; there is no such plug-in here.",
+        why="An admin or its maker renames one; there is no such app here.",
     ),
-    "PUT /gateway/plugins/{slug}/setup": put(
-        f"{G}/plugins/no-such-plugin/setup",
+    "PUT /gateway/apps/{slug}/setup": put(
+        f"{G}/apps/no-such-app/setup",
         admins(ok=404),
         json={"values": {}},
-        why="An admin or its maker fills in what one needs; there is no such plug-in here.",
+        why="An admin or its maker fills in what one needs; there is no such app here.",
     ),
-    "PUT /gateway/plugins/{slug}/cover": put(
-        f"{G}/plugins/no-such-plugin/cover",
+    "PUT /gateway/apps/{slug}/cover": put(
+        f"{G}/apps/no-such-app/cover",
         admins(ok=415),
         json={"not": "multipart"},
         why="An admin or its maker sets one's cover; refused then, the body being no multipart form.",
     ),
-    "DELETE /gateway/plugins/{slug}/cover": delete(
-        f"{G}/plugins/no-such-plugin/cover",
+    "DELETE /gateway/apps/{slug}/cover": delete(
+        f"{G}/apps/no-such-app/cover",
         admins(ok=404),
-        why="An admin or its maker removes one's cover; there is no such plug-in here.",
+        why="An admin or its maker removes one's cover; there is no such app here.",
     ),
-    "POST /gateway/plugins": post(
-        f"{G}/plugins",
+    "POST /gateway/apps": post(
+        f"{G}/apps",
         admins(ok=422),
-        json={**PLUGIN, "slug": "Not A Slug"},
+        json={**APP, "slug": "Not A Slug"},
         why="Only an admin installs one; refused then, the slug being no slug.",
     ),
-    "PUT /gateway/plugins/{slug}": put(
-        f"{G}/plugins/no-such-plugin",
+    "PUT /gateway/apps/{slug}": put(
+        f"{G}/apps/no-such-app",
         admins(ok=404),
-        json=PLUGIN,
-        why="Only an admin changes one; there is no such plug-in here.",
+        json=APP,
+        why="Only an admin changes one; there is no such app here.",
     ),
-    "POST /gateway/plugins/{slug}/secret": post(
-        f"{G}/plugins/no-such-plugin/secret",
+    "POST /gateway/apps/{slug}/secret": post(
+        f"{G}/apps/no-such-app/secret",
         admins(ok=404),
-        why="Only an admin makes a new secret; there is no such plug-in here.",
+        why="Only an admin makes a new secret; there is no such app here.",
     ),
-    "DELETE /gateway/plugins/{slug}": delete(
-        f"{G}/plugins/no-such-plugin",
+    "DELETE /gateway/apps/{slug}": delete(
+        f"{G}/apps/no-such-app",
         admins(ok=404),
-        why="An admin or its maker removes one; there is no such plug-in here.",
+        why="An admin or its maker removes one; there is no such app here.",
     ),
-    "GET /gateway/plugins/drafts": get(
-        f"{G}/plugins/drafts",
+    "GET /gateway/apps/drafts": get(
+        f"{G}/apps/drafts",
         anyone(),
-        why="Anyone lists the plug-ins not installed yet that they manage.",
+        why="Anyone lists the apps not installed yet that they manage.",
     ),
-    "POST /gateway/plugins/packages": post(
-        f"{G}/plugins/packages",
+    "POST /gateway/apps/packages": post(
+        f"{G}/apps/packages",
         anyone(ok=415),
         json={"not": "multipart"},
         why="Anyone uploads a package; refused, the body being no multipart form.",
     ),
-    "GET /gateway/plugins/{slug}/versions": get(
-        f"{G}/plugins/no-such-plugin/versions",
+    "GET /gateway/apps/{slug}/versions": get(
+        f"{G}/apps/no-such-app/versions",
         admins(),
-        why="An admin or its maker lists a plug-in's versions; a slug with none has an empty list.",
+        why="An admin or its maker lists a app's versions; a slug with none has an empty list.",
     ),
-    "POST /gateway/plugins/{slug}/versions/{version}/live": post(
-        f"{G}/plugins/no-such-plugin/versions/1/live",
+    "POST /gateway/apps/{slug}/versions/{version}/live": post(
+        f"{G}/apps/no-such-app/versions/1/live",
         admins(ok=404),
         why="An admin or its maker makes a version live; there is no such version here.",
     ),
-    "DELETE /gateway/plugins/{slug}/versions/{version}": delete(
-        f"{G}/plugins/no-such-plugin/versions/1",
+    "DELETE /gateway/apps/{slug}/versions/{version}": delete(
+        f"{G}/apps/no-such-app/versions/1",
         admins(ok=404),
         why="An admin or its maker deletes a version; there is no such version here.",
     ),
-    "POST /gateway/plugins/{slug}/actions/{name}": post(
-        f"{G}/plugins/no-such-plugin/actions/start",
+    "POST /gateway/apps/{slug}/actions/{name}": post(
+        f"{G}/apps/no-such-app/actions/start",
         anyone(ok=404),
         json={"params": {}},
-        why="Anyone in the workspace runs an action; there is no such plug-in here.",
+        why="Anyone in the workspace runs an action; there is no such app here.",
     ),
 }
 
@@ -1990,8 +1990,8 @@ ROUTES.update(
         "POST /gateway/chats/{room_id}/items": post(
             f"{CHAT}/items",
             hidden(owner(ok=404, refused=403)),
-            json={"plugin": "no-such-plugin", "type": "design", "title": "Matrix"},
-            why="The people in it; there is no such plugin.",
+            json={"app": "no-such-app", "type": "design", "title": "Matrix"},
+            why="The people in it; there is no such app.",
         ),
         "DELETE /gateway/chats/{room_id}/items/{item_id}": delete(
             f"{CHAT}/items/no-such-item",

@@ -28,7 +28,7 @@ from switch_core.bridges.agent.auth import (
 from switch_core.bridges.agent.deeplink import router as deeplink_router
 from switch_core.bridges.agent.dependencies import get_protocol, init_dependencies
 from switch_core.bridges.agent.mcp import create_mcp_app
-from switch_core.bridges.agent.operations.definitions import PLUGIN_OPERATIONS
+from switch_core.bridges.agent.operations.definitions import APP_OPERATIONS
 from switch_core.bridges.agent.operations.registry import (
     disable_operation_group,
     enable_operation_group,
@@ -54,7 +54,7 @@ from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableEr
 from switch_core.db.stores.skill_store import SkillFilesMissingError
 from switch_core.feature_flags import (
     agent_secrets_enabled,
-    plugins_enabled,
+    apps_enabled,
     skills_enabled,
 )
 from switch_core.gateway.admission import WAIT_S
@@ -314,10 +314,10 @@ def create_agent_bridge_app(
         enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     else:
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
-    if plugins_enabled(config.feature_flags):
-        enable_operation_group(PLUGIN_OPERATIONS)
+    if apps_enabled(config.feature_flags):
+        enable_operation_group(APP_OPERATIONS)
     else:
-        disable_operation_group(PLUGIN_OPERATIONS)
+        disable_operation_group(APP_OPERATIONS)
     # Outermost, so an oversize body is refused before any layer reads it:
     # the refusal breaker reads a token exchange's body to name its caller.
     configure_skill_storage(config, session_factory)
@@ -326,7 +326,7 @@ def create_agent_bridge_app(
         request_max_bytes=config.request_max_bytes,
         upload_max_bytes=config.upload_max_bytes,
         skill_import_max_bytes=config.skill_limits.import_body_max_bytes,
-        plugin_relay_max_bytes=config.plugin_relay_max_bytes,
+        app_relay_max_bytes=config.app_relay_max_bytes,
     )
 
     return app, protocol

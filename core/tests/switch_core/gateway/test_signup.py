@@ -39,7 +39,7 @@ from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
 from switch_core.gateway.invite_mail import EmailConfirmationEmail
 from switch_core.keys import Keyring
-from switch_core.plugins.urls import installed_app_urls
+from switch_core.apps.urls import installed_app_urls
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import tenant_scope

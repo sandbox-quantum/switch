@@ -26,7 +26,7 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
-    # The larger of switchCore.skills.uploadMaxBytes and plugins.relayMaxBytes,
+    # The larger of switchCore.skills.uploadMaxBytes and apps.relayMaxBytes,
     # + 1 MiB ("51m" matches the 50 MiB relay default).
     nginx.ingress.kubernetes.io/proxy-body-size: "51m"
 spec:
@@ -75,14 +75,14 @@ spec:
           - path: /messaging
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
-          # Plug-ins telling Switch one of their items changed, and agents
-          # reaching plug-ins' stores through Switch's relay. Needed only with
-          # plug-ins; notices are signed, relayed requests carry a pass.
-          - path: /plugins
+          # Apps telling Switch one of their items changed, and agents
+          # reaching apps' stores through Switch's relay. Needed only with
+          # apps; notices are signed, relayed requests carry a pass.
+          - path: /apps
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
-          # The screens of plug-ins Switch hosts, answered only on the apps
-          # address (plugins.appsUrl): a host of its own, whose every path
+          # The screens of apps Switch hosts, answered only on the apps
+          # address (apps.appsUrl): a host of its own, whose every path
           # goes to switch-core.
           - path: /apps
             pathType: Prefix

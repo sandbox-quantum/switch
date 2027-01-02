@@ -1,4 +1,4 @@
-"""`/chats/{room_id}/items`: the items plugins keep in a room, and passes to
+"""`/chats/{room_id}/items`: the items apps keep in a room, and passes to
 them.
 
 Every route requires the caller's membership of the room, as every other
@@ -18,13 +18,13 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field
 
+from switch_core.apps.item_files import ItemFiles
+from switch_core.apps.items import RoomItems
+from switch_core.apps.views import RoomItemView
 from switch_core.chats.views import CamelModel
 from switch_core.db.models import require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.chats import CurrentUser, Service
-from switch_core.plugins.item_files import ItemFiles
-from switch_core.plugins.items import RoomItems
-from switch_core.plugins.views import RoomItemView
 
 router = APIRouter()
 
@@ -49,9 +49,9 @@ class ItemEnvelope(CamelModel):
 
 
 class CreateItemRequest(CamelModel):
-    plugin: str
+    app: str
     type: str
-    # The plugin's own id for the item; a new one is made when none is given.
+    # The app's own id for the item; a new one is made when none is given.
     ref: str | None = None
     title: str
     summary: dict[str, Any] = Field(default_factory=dict)
@@ -77,8 +77,8 @@ async def list_items(
         room, _ = await service.require_member(session, tenant_id, user, room_id)
         return ItemList(
             items=[
-                RoomItemView.of(item, plugin)
-                for item, plugin in await items.list_items(session, room.id)
+                RoomItemView.of(item, app)
+                for item, app in await items.list_items(session, room.id)
             ]
         )
 
@@ -94,17 +94,17 @@ async def create_item(
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
-    item, plugin = await items.create_item(
+    item, app = await items.create_item(
         tenant_id,
         room,
-        plugin_slug=body.plugin,
+        app_slug=body.app,
         type_=body.type,
         ref=body.ref,
         title=body.title,
         summary=body.summary,
         created_by=user.id,
     )
-    return ItemEnvelope(item=RoomItemView.of(item, plugin))
+    return ItemEnvelope(item=RoomItemView.of(item, app))
 
 
 @router.delete("/{room_id}/items/{item_id}", status_code=204)
@@ -134,14 +134,14 @@ async def item_pass(
     items: Items,
 ) -> PassResponse:
     """A pass to the item for the caller, who is in its room, to hand to the
-    plugin at `url`: its store's address, or, for a plug-in whose items Switch
+    app at `url`: its store's address, or, for a app whose items Switch
     keeps, the kept store on the apps address. It lasts five minutes."""
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
-        item, plugin = await items.item_in_room(session, room.id, item_id)
+        item, app = await items.item_in_room(session, room.id, item_id)
     issued = items.issue_pass(
-        item, plugin, access=body.access, subject=user.id, subject_kind="user"
+        item, app, access=body.access, subject=user.id, subject_kind="user"
     )
     return PassResponse(
         pass_=issued.token, url=issued.url, expires_at=issued.expires_at.isoformat()

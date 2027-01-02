@@ -30,16 +30,16 @@ from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.chats import chat_error_response
 from switch_core.gateway.chats import router as chats_router
 from switch_core.gateway.dependencies import get_config
-from switch_core.gateway.plugins import plugin_error_response
+from switch_core.gateway.apps import app_error_response
 from switch_core.gateway.room_items import router as room_items_router
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
-from switch_core.plugins.bundle import PluginManifest
-from switch_core.plugins.item_files import FileLimits, ItemFiles
-from switch_core.plugins.items import KnownPlugin, RoomItems
-from switch_core.plugins.manifest import PluginError
-from switch_core.plugins.passes import verify_pass
-from switch_core.plugins.service import Plugins
-from switch_core.plugins.urls import installed_app_urls
+from switch_core.apps.bundle import AppManifest
+from switch_core.apps.item_files import FileLimits, ItemFiles
+from switch_core.apps.items import KnownApp, RoomItems
+from switch_core.apps.manifest import AppError
+from switch_core.apps.passes import verify_pass
+from switch_core.apps.service import Apps
+from switch_core.apps.urls import installed_app_urls
 from switch_core.transport import InboundCustomEvent, RoomRef
 from tests.conftest import TEST_KEYRING
 from tests.routing import router_on
@@ -60,7 +60,7 @@ class _World(SimpleNamespace):
     chats: _Harness
     client: httpx.AsyncClient
     items: RoomItems
-    plugin: KnownPlugin
+    app: KnownApp
 
     def as_user(self, user: User) -> dict[str, str]:
         return {"x-user": user.id}
@@ -68,7 +68,7 @@ class _World(SimpleNamespace):
     async def create(self, user: User, room_id: str, **body: Any) -> httpx.Response:
         return await self.client.post(
             f"/chats/{room_id}/items",
-            json={"plugin": "store", "type": "design", "title": "Home", **body},
+            json={"app": "store", "type": "design", "title": "Home", **body},
             headers=self.as_user(user),
         )
 
@@ -88,7 +88,7 @@ class _World(SimpleNamespace):
 
     async def change(self, item_id: str, revision: int, **fields: Any) -> bool:
         return await self.items.apply_change(
-            self.plugin,
+            self.app,
             item_id=item_id,
             revision=revision,
             summary=fields.get("summary"),
@@ -115,7 +115,7 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
         keyring=TEST_KEYRING,
         apps_url=None,
     )
-    plugins = Plugins(
+    apps = Apps(
         session_factory=chats.factory,
         keyring=TEST_KEYRING,
         urls=installed_app_urls(chats.factory, enabled=True, apps_url=None),
@@ -129,9 +129,9 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
                 display_name="admin",
             )
         )
-        installed = await plugins.install(
+        installed = await apps.install(
             session,
-            PluginManifest.model_validate(
+            AppManifest.model_validate(
                 {
                     "slug": "store",
                     "name": "Store",
@@ -141,7 +141,7 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
             created_by=chats.admin.id,
         )
         await session.commit()
-        known = items.known(installed.plugin)
+        known = items.known(installed.app)
         assert known is not None
 
     app = FastAPI()
@@ -158,7 +158,7 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
         ),
     )
     app.add_exception_handler(ChatError, chat_error_response)
-    app.add_exception_handler(PluginError, plugin_error_response)
+    app.add_exception_handler(AppError, app_error_response)
     app.include_router(chats_router, prefix="/chats")
     app.include_router(room_items_router, prefix="/chats")
 
@@ -173,7 +173,7 @@ async def world(chats: _Harness) -> AsyncIterator[_World]:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://switch.test"
     ) as client:
-        yield _World(chats=chats, client=client, items=items, plugin=known)
+        yield _World(chats=chats, client=client, items=items, app=known)
 
 
 async def _room(world: _World) -> str:
@@ -201,7 +201,7 @@ async def test_the_people_in_a_room_place_list_and_remove_its_items(
     item = created.json()["item"]
     assert {k: v for k, v in item.items() if k not in ("itemId", "updatedAt")} == {
         "roomId": room_id,
-        "plugin": {
+        "app": {
             "slug": "store",
             "name": "Store",
             "baseUrl": "http://127.0.0.1:8100",
@@ -264,12 +264,12 @@ async def test_someone_outside_the_room_can_do_nothing_with_its_items(
     assert len((await world.listed(chats.alice, room_id)).json()["items"]) == 1
 
 
-async def test_an_unknown_plugin_type_or_taken_ref_is_refused(world: _World) -> None:
+async def test_an_unknown_app_type_or_taken_ref_is_refused(world: _World) -> None:
     chats = world.chats
     room_id = await _room(world)
 
-    no_plugin = await world.create(chats.alice, room_id, plugin="nothing")
-    assert (no_plugin.status_code, _code(no_plugin)) == (404, "NO_SUCH_PLUGIN")
+    no_app = await world.create(chats.alice, room_id, app="nothing")
+    assert (no_app.status_code, _code(no_app)) == (404, "NO_SUCH_APP")
     no_type = await world.create(chats.alice, room_id, type="molecule")
     assert (no_type.status_code, _code(no_type)) == (422, "NO_SUCH_ITEM_TYPE")
     assert (await world.create(chats.alice, room_id, ref="r1")).status_code == 200
@@ -279,7 +279,7 @@ async def test_an_unknown_plugin_type_or_taken_ref_is_refused(world: _World) -> 
     assert (too_big.status_code, _code(too_big)) == (413, "SUMMARY_TOO_LARGE")
 
 
-async def test_a_member_gets_a_pass_the_plugin_can_check(world: _World) -> None:
+async def test_a_member_gets_a_pass_the_app_can_check(world: _World) -> None:
     chats = world.chats
     room_id = await _room(world)
     item = (await world.create(chats.alice, room_id, ref="d1")).json()["item"]
@@ -290,9 +290,9 @@ async def test_a_member_gets_a_pass_the_plugin_can_check(world: _World) -> None:
         body = response.json()
         assert set(body) == {"pass", "url", "expiresAt"}
         assert body["url"] == "http://127.0.0.1:8100"
-        claims = verify_pass(world.plugin.secret, body["pass"], int(time.time()))
+        claims = verify_pass(world.app.secret, body["pass"], int(time.time()))
         assert (
-            claims.plugin,
+            claims.app,
             claims.tenant,
             claims.room,
             claims.item,
@@ -302,7 +302,7 @@ async def test_a_member_gets_a_pass_the_plugin_can_check(world: _World) -> None:
             claims.sub,
             claims.sub_kind,
         ) == (
-            world.plugin.id,
+            world.app.id,
             TENANT,
             room_id,
             item["itemId"],

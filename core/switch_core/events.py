@@ -81,8 +81,8 @@ class LlmCallReport(SwitchEvent):
 
 
 class ItemChange(SwitchEvent):
-    """One of the room's items was placed, changed by its plugin, or removed
-    (`plugins/items.py`). Shown only to the room's clients, as an `item`
+    """One of the room's items was placed, changed by its app, or removed
+    (`apps/items.py`). Shown only to the room's clients, as an `item`
     frame on their chat stream; no consumer acts on it."""
 
     item_id: str

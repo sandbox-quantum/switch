@@ -173,20 +173,20 @@ def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
     return flags.get(AGENT_SECRETS, False)
 
 
-# Plug-ins: what a workspace installs on top of Switch from one manifest (a
+# Apps: what a workspace installs on top of Switch from one manifest (a
 # store keeping items in rooms, a web app's screens, room kinds and their
-# actions, agents, settings). Off, the gateway's `/plugins` and room-item
+# actions, agents, settings). Off, the gateway's `/apps` and room-item
 # routes and the stores' change notices are not mounted (`gateway/app.py`,
-# `main.py`), the agent tools for plug-ins and room items are not offered
-# (`bridges/agent/app.py`), and a plug-in's screens are no place for sign-in
-# to hand back to (`plugins/urls.py`). Nothing saved is deleted, and rooms of
-# a plug-in's kind still refuse to be made any other way.
-PLUGINS = "plugins"
+# `main.py`), the agent tools for apps and room items are not offered
+# (`bridges/agent/app.py`), and a app's screens are no place for sign-in
+# to hand back to (`apps/urls.py`). Nothing saved is deleted, and rooms of
+# a app's kind still refuse to be made any other way.
+APPS = "apps"
 
 
-def plugins_enabled(flags: Mapping[str, bool]) -> bool:
-    """Whether this deployment turned plug-ins on: every plug-in gate asks this."""
-    return flags.get(PLUGINS, False)
+def apps_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned apps on: every app gate asks this."""
+    return flags.get(APPS, False)
 
 
 # Local app connectors in Switch Console (Blender, Unreal Engine): Settings →
@@ -277,7 +277,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         CUSTOM_CONNECTORS,
         SKILLS,
         AGENT_SECRETS,
-        PLUGINS,
+        APPS,
         LOCAL_APPS,
     }
 )

@@ -24,6 +24,8 @@ from switch_core.accounts.suspension import (
     AGENT_SUSPENDED_CODE,
     agent_suspended_message,
 )
+from switch_core.apps.apps_address import HOSTED_PREFIX
+from switch_core.apps.notices import PUBLIC_PATH_PREFIX as APP_PATH_PREFIX
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.admission import (
@@ -61,8 +63,6 @@ from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
 from switch_core.open_gate import refuse_busy
-from switch_core.plugins.apps_address import HOSTED_PREFIX
-from switch_core.plugins.notices import PUBLIC_PATH_PREFIX as PLUGIN_PATH_PREFIX
 from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
@@ -113,14 +113,14 @@ PUBLIC_PATH_PREFIXES: tuple[str, ...] = (
     # Slack event carries no credential of ours — so each route proves its own
     # origin from the platform's signature before it does anything else.
     MESSAGING_INSTALL_PREFIX,
-    # A plugin's change notices: proved by the signature made with the secret
-    # the plugin shares with Switch (`plugins/notices.py`). And agents'
-    # requests to a plug-in's store through the relay, each carrying a pass
-    # Switch signed (`plugins/relay.py`), or to a store Switch keeps itself
-    # (`plugins/kept_store.py`).
-    PLUGIN_PATH_PREFIX,
-    # The screens of plug-ins Switch hosts, loaded by browsers and answered
-    # only on the apps address (`plugins/hosted.py`).
+    # A app's change notices: proved by the signature made with the secret
+    # the app shares with Switch (`apps/notices.py`). And agents'
+    # requests to a app's store through the relay, each carrying a pass
+    # Switch signed (`apps/relay.py`), or to a store Switch keeps itself
+    # (`apps/kept_store.py`).
+    APP_PATH_PREFIX,
+    # The screens of apps Switch hosts, loaded by browsers and answered
+    # only on the apps address (`apps/hosted.py`).
     HOSTED_APPS_PREFIX,
 )
 

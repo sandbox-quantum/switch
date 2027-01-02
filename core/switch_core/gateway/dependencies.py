@@ -49,13 +49,13 @@ from switch_core.user_changes import LocalUserChanges
 
 if TYPE_CHECKING:
     # The bridges import the gateway's routes, which import this module.
+    from switch_core.apps.urls import InstalledAppUrls
     from switch_core.bridges.collaboration.install_service import (
         MessagingInstallService,
     )
     from switch_core.bridges.collaboration.lifecycle_service import (
         CollaborationBridgeLifecycleService,
     )
-    from switch_core.plugins.urls import InstalledAppUrls
 
 logger = logging.getLogger(__name__)
 

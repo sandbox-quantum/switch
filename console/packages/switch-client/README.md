@@ -2,10 +2,10 @@
 
 A client for Switch's gateway with no UI: what a web or desktop app needs to
 show Switch rooms and take part in them. Switch Console, the web dashboard and
-plug-ins' web apps (the design playground) all use it; there is no other
+apps' web apps (the design playground) all use it; there is no other
 implementation of these calls.
 
-The chats, rooms, agents and plug-ins the server answers are parsed against the
+The chats, rooms, agents and apps the server answers are parsed against the
 zod contracts in `src/contracts/` before the app sees them; a reply that
 does not match is an error, not a quiet gap. The rest (agent management,
 cloud machines, templates, skills, library resources, messaging apps, connectors, workspace and account, room
@@ -41,7 +41,7 @@ Every client takes a `call(path, request)` that reaches a gateway route as the
 signed-in person and throws for a refusal. Paths are relative to the gateway
 (`/chats`, `/auth/session`).
 
-- In a page served on Switch's own address (the dashboard, a plug-in's web
+- In a page served on Switch's own address (the dashboard, a app's web
   app behind a proxy forwarding `/gateway`), use `browserGateway({ base: '/gateway', headers })`
   from `client/browser-gateway`. It signs in with the browser's cookie and
   throws a `GatewayRequestError` (`kind`: `network`, `unauthorized`, `http`;
@@ -130,11 +130,11 @@ its own cookie, from its own origins.
   routes with the gateway's `{"detail", "code"}`, so an app's `call` reads
   both.
 
-`PluginsClient` (`client/plugins-client`): `plugins()`, `plugin(slug)`,
+`AppsClient` (`client/apps-client`): `apps()`, `app(slug)`,
 `manifest`, `install`, `replace`, `rotateSecret`, `remove`, and `runAction`
-for a plug-in's actions; for a plug-in Switch hosts, `publishPackage`,
+for a app's actions; for a app Switch hosts, `publishPackage`,
 `versions`, `makeLive`, `deleteVersion` and `drafts` (types in
-`contracts/plugins`).
+`contracts/apps`).
 
 `TemplateLibraryClient` (`client/template-library-client`): the saved
 templates, `list`, `get`, `create`, `update`, `delete`, `content` (the stored
