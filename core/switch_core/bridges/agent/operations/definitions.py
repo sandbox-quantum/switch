@@ -2493,9 +2493,7 @@ async def _provision_as_agent(
         require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
-    check_room_setup(
-        room_specs_of(parsed), kickoff=parsed.kickoff, app_run=app_run
-    )
+    check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, app_run=app_run)
     room_specs = (
         [(r, r.kickoff or brief_of(r)) for r in parsed.spec.rooms]
         if isinstance(parsed.spec, GroupSpec)
@@ -2677,8 +2675,7 @@ async def list_apps() -> list[dict[str, Any]]:
             ],
             "room_kinds": list(app.room_kinds),
             "agents": [
-                {"key": a["key"], "description": a["description"]}
-                for a in app.agents
+                {"key": a["key"], "description": a["description"]} for a in app.agents
             ],
             "settings": dict(app.settings),
             "actions": [
@@ -2848,9 +2845,7 @@ async def get_app_publish_pass(app: str) -> dict[str, Any]:
     """
     await _require_workspace_apps_enabled()
     protocol = get_protocol()
-    agent, owner, is_admin = await protocol.app_maker(
-        get_agent_id(), "publish a app"
-    )
+    agent, owner, is_admin = await protocol.app_maker(get_agent_id(), "publish a app")
     if not SLUG_PATTERN.fullmatch(app) or app in RESERVED_SLUGS:
         raise ValueError(
             f"{app!r} is not a app's slug: a lowercase letter, then up "

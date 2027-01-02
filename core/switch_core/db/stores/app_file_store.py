@@ -236,9 +236,7 @@ class AppFileStore:
                 size=len(data),
                 data=data,
             )
-            .on_conflict_do_nothing(
-                index_elements=[AppBlob.tenant_id, AppBlob.sha256]
-            )
+            .on_conflict_do_nothing(index_elements=[AppBlob.tenant_id, AppBlob.sha256])
         )
         return digest
 
@@ -385,9 +383,7 @@ class AppFileStore:
         )
         await self.sweep(session)
 
-    async def delete_items_of_app(
-        self, session: AsyncSession, app_id: str
-    ) -> None:
+    async def delete_items_of_app(self, session: AsyncSession, app_id: str) -> None:
         """Delete the files of every item the app keeps, ahead of the
         items themselves going with it."""
         await self.lock(session)
@@ -537,13 +533,9 @@ class AppVersionStore:
                 | (AppVersion.source_sha256.is_not(None)),
             )
         )
-        return {
-            (slug, ver) for slug, ver in rows.tuples() if (slug, ver) in wanted
-        }
+        return {(slug, ver) for slug, ver in rows.tuples() if (slug, ver) in wanted}
 
-    async def create(
-        self, session: AsyncSession, version: AppVersion
-    ) -> AppVersion:
+    async def create(self, session: AsyncSession, version: AppVersion) -> AppVersion:
         session.add(version)
         await session.flush()
         await session.refresh(version)
@@ -561,9 +553,7 @@ class AppVersionStore:
         )
         return found
 
-    async def list_for_slug(
-        self, session: AsyncSession, slug: str
-    ) -> list[AppVersion]:
+    async def list_for_slug(self, session: AsyncSession, slug: str) -> list[AppVersion]:
         """The versions uploaded for `slug`, newest first."""
         return list(
             await session.scalars(

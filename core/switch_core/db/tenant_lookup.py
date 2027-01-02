@@ -903,9 +903,7 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "tenants_with_custom_connectors": text(
         "SELECT tenant_id FROM tenants_with_custom_connectors() AS tenant_id"
     ),
-    "tenant_of_app": text(
-        "SELECT tenant_id FROM tenant_of_app(:app_id) AS tenant_id"
-    ),
+    "tenant_of_app": text("SELECT tenant_id FROM tenant_of_app(:app_id) AS tenant_id"),
     "tenant_of_room_item": text(
         "SELECT tenant_id FROM tenant_of_room_item(:item_id) AS tenant_id"
     ),

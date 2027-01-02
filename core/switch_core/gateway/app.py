@@ -449,7 +449,9 @@ def create_gateway_app(
         app.include_router(apps_access_operator_router)
         if public_apps_on:
             app.include_router(
-                create_public_apps_router(session_factory=session_factory, config=config)
+                create_public_apps_router(
+                    session_factory=session_factory, config=config
+                )
             )
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])

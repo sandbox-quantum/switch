@@ -670,7 +670,7 @@ async def current_tenant(
     workspace_apps_enabled = (
         await apps_gate.is_enabled(tenant_id)
         if apps_gate is not None
-        else apps_flag_enabled(config.feature_flags)
+        else apps_flag_enabled(getattr(config, "feature_flags", None))
     )
     return CurrentTenantResponse(
         id=tenant.id,

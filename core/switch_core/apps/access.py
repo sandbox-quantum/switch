@@ -88,7 +88,7 @@ class AppsAccessGate:
         self.invalidate()
         if self._signal_bus is not None:
             try:
-                await self._signal_bus.publish(APPS_ACCESS_CHANGED_SIGNAL, payload)
+                self._signal_bus.publish(APPS_ACCESS_CHANGED_SIGNAL, **payload)
             except Exception:
                 logger.warning(
                     "Could not broadcast %s on signal bus",
@@ -100,17 +100,14 @@ class AppsAccessGate:
         """Subscribe to cross-replica invalidation signals if a bus is attached."""
         if self._signal_bus is None:
             return
-        self._signal_bus.subscribe(
+        self._signal_bus.handle(
             APPS_ACCESS_CHANGED_SIGNAL,
             lambda _payload: self.invalidate(),
         )
 
     async def get_rollout_mode(self) -> RolloutMode:
         now = self._clock()
-        if (
-            self._rollout_mode is not None
-            and now - self._rollout_read_at < self._ttl
-        ):
+        if self._rollout_mode is not None and now - self._rollout_read_at < self._ttl:
             return self._rollout_mode
         async with self._lock:
             now = self._clock()
@@ -207,9 +204,7 @@ class AppsAccessGate:
                 )
                 payload = {"mode": mode, "reason": reason.strip()}
                 if row is None:
-                    session.add(
-                        ServerSetting(key=APPS_ROLLOUT_MODE_KEY, value=payload)
-                    )
+                    session.add(ServerSetting(key=APPS_ROLLOUT_MODE_KEY, value=payload))
                 else:
                     row.value = payload
                 await record_server_audit_event(
@@ -304,9 +299,7 @@ class AppsAccessGate:
                 select(App).where(App.tenant_id == tenant_id, App.slug == slug)
             )
             if app is None:
-                raise LookupError(
-                    f"App {slug!r} not found in workspace {tenant_id!r}"
-                )
+                raise LookupError(f"App {slug!r} not found in workspace {tenant_id!r}")
             app.disabled_by_operator = disabled
             app.disabled_reason = reason.strip() or None if disabled else None
             await record_server_audit_event(

@@ -236,9 +236,7 @@ DESCRIPTION_MAX_CHARS = 500
 
 
 def no_such_version(slug: str, version: int) -> AppError:
-    return AppError(
-        404, "NO_SUCH_VERSION", f"App {slug!r} has no version {version}."
-    )
+    return AppError(404, "NO_SUCH_VERSION", f"App {slug!r} has no version {version}.")
 
 
 def _manifest_in(files: list[PackedFile]) -> dict[str, Any]:
@@ -536,9 +534,7 @@ class AppPackages:
         pruned = False
         for old in removable[:excess]:
             if await self._versions.delete(session, slug, old.version):
-                await self._files.delete_version(
-                    session, ui_owner(slug), old.version
-                )
+                await self._files.delete_version(session, ui_owner(slug), old.version)
                 pruned = True
         if pruned:
             await self._files.sweep(session)
@@ -689,8 +685,7 @@ class AppPackages:
             raise AppError(
                 403,
                 "NOT_A_MANAGER",
-                "Only a workspace admin or the person who made this app "
-                "can do this.",
+                "Only a workspace admin or the person who made this app can do this.",
             )
 
     async def require_maker(
@@ -713,8 +708,7 @@ class AppPackages:
             raise AppError(
                 403,
                 "NOT_A_MANAGER",
-                "Only a workspace admin or the person who made this app "
-                "can do this.",
+                "Only a workspace admin or the person who made this app can do this.",
             )
 
     async def cover(self, session: AsyncSession, slug: str) -> StoredFile | None:

@@ -280,9 +280,7 @@ class ItemFiles:
                 url = f"{KEPT_PREFIX}{app.id}/uploads/{upload_id}"
                 headers = {"Content-Type": content_type}
             else:
-                key = new_object_key(
-                    self.object_store.prefix, app.tenant_id, item.id
-                )
+                key = new_object_key(self.object_store.prefix, app.tenant_id, item.id)
                 signed = await self.object_store.sign_upload(
                     key, size=size, content_type=content_type, seconds=UPLOAD_SECONDS
                 )
@@ -333,9 +331,7 @@ class ItemFiles:
             raise Refused(410, "This upload has lapsed; start another.")
         return upload
 
-    async def take_bytes(
-        self, app: KnownApp, upload_id: str, data: bytes
-    ) -> None:
+    async def take_bytes(self, app: KnownApp, upload_id: str, data: bytes) -> None:
         """Store the bytes of an upload sent to Switch itself."""
         async with tenant_session(self._session_factory, app.tenant_id) as session:
             await self._blobs.lock(session)
@@ -403,9 +399,7 @@ class ItemFiles:
                 409, "The file's bytes have not been sent to the upload's url yet."
             )
         if size != expected:
-            async with tenant_session(
-                self._session_factory, app.tenant_id
-            ) as session:
+            async with tenant_session(self._session_factory, app.tenant_id) as session:
                 await self._files.delete_upload(session, upload_id)
                 await self._files.queue_deletion(session, key)
                 await session.commit()

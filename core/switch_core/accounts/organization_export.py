@@ -148,6 +148,7 @@ EXPORTED: dict[str, Scope] = {
     "workspace_service_settings": "workspace",
     "decision_settings": "workspace",
     "hidden_official_templates": "workspace",
+    "hidden_official_apps": "workspace",
     "person_erasures": "workspace",
     "audit_events": "workspace",
     "api_keys": "workspace",
@@ -357,6 +358,21 @@ EXCLUDED_TABLES: dict[str, str] = {
     "schema_expand_only_revisions": (
         "Migration bookkeeping. The schema revision is in the manifest."
     ),
+    "official_app_blobs": (
+        "Global content-addressed blobs of official apps distributed by Switch, not owned by any organization."
+    ),
+    "official_app_files": (
+        "Global file listings of official app releases distributed by Switch, not owned by any organization."
+    ),
+    "official_app_releases": (
+        "Global catalog of official app releases distributed by Switch, not owned by any organization."
+    ),
+    "oidc_exchange_nonces": (
+        "Short-lived one-time OIDC exchange nonces for hosted apps, expiring within minutes: security internals."
+    ),
+    "public_sandboxes": (
+        "Ephemeral anonymous guest sandboxes for public apps, expiring within hours: transient state."
+    ),
 }
 
 _CREDENTIAL = "A credential, kept encrypted; useless outside this server."
@@ -494,6 +510,9 @@ SECRET_NAME = re.compile(
 NOT_SECRET: dict[str, dict[str, str]] = {
     "rooms": {
         "kickoff_hash": "A digest of a template run's kickoff, to recognise it.",
+    },
+    "app_versions": {
+        "content_hash": "A SHA-256 digest of the app version's package files, not a credential.",
     },
     "sealed_provider_logins": {
         "sealed_by": "Who sealed the login: an account id.",

@@ -99,7 +99,11 @@ export const appSetupSchema = z.object({
   /** Whether actions auto-invite the designated agent into rooms. */
   autoInvite: z.boolean().optional().default(false),
   /** Live presence of the bound agent ('online' | 'offline' | 'sleeping' | 'missing' | null). */
-  agentStatus: z.enum(['online', 'offline', 'sleeping', 'missing']).nullable().optional().default(null),
+  agentStatus: z
+    .enum(['online', 'offline', 'sleeping', 'missing'])
+    .nullable()
+    .optional()
+    .default(null),
 });
 export type AppSetup = z.infer<typeof appSetupSchema>;
 

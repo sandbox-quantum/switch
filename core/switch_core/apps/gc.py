@@ -58,9 +58,7 @@ async def sweep_tenant_apps(
                     Room.sandbox_id.in_(expired_ids),
                 )
             )
-            await session.execute(
-                delete(User).where(User.sandbox_id.in_(expired_ids))
-            )
+            await session.execute(delete(User).where(User.sandbox_id.in_(expired_ids)))
             await session.execute(
                 delete(PublicSandbox).where(
                     PublicSandbox.tenant_id == tenant_id,

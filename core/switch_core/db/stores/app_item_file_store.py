@@ -29,9 +29,7 @@ from switch_core.db.models import (
 
 
 class AppItemFileStore:
-    async def files_of(
-        self, session: AsyncSession, item_id: str
-    ) -> list[AppItemFile]:
+    async def files_of(self, session: AsyncSession, item_id: str) -> list[AppItemFile]:
         rows = await session.scalars(
             select(AppItemFile)
             .where(

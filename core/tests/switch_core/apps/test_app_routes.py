@@ -216,9 +216,7 @@ async def test_an_admin_installs_a_app_and_sees_its_secret_once(
         "disabledByOperator": False,
     }
     async with harness.session_factory() as session:
-        stored = await session.scalar(
-            select(App).where(App.id == app["appId"])
-        )
+        stored = await session.scalar(select(App).where(App.id == app["appId"]))
         assert stored is not None
         assert stored.encrypted_secret is not None
         assert registered["secret"] not in stored.encrypted_secret
@@ -435,9 +433,7 @@ async def test_a_app_cannot_change_another_apps_item(
         cookies=cookies_for(admin),
     )
     assert other.status_code == 201
-    notices = _Notices(
-        client, other.json()["app"]["appId"], other.json()["secret"]
-    )
+    notices = _Notices(client, other.json()["app"]["appId"], other.json()["secret"])
 
     refused = await notices.send({"item": item_id, "revision": 9})
     assert (refused.status_code, _code(refused)) == (404, "NO_SUCH_ITEM")

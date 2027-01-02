@@ -153,9 +153,7 @@ async def sync_official_apps_from_directory(
                     await session.execute(
                         pg_insert(OfficialAppBlob)
                         .values(blob_rows[start : start + 200])
-                        .on_conflict_do_nothing(
-                            index_elements=[OfficialAppBlob.sha256]
-                        )
+                        .on_conflict_do_nothing(index_elements=[OfficialAppBlob.sha256])
                     )
                 await session.execute(
                     update(OfficialAppRelease)
@@ -213,9 +211,7 @@ async def ensure_workspace_official_apps(
         return False
     releases = list(
         await session.scalars(
-            select(OfficialAppRelease).where(
-                OfficialAppRelease.is_current.is_(True)
-            )
+            select(OfficialAppRelease).where(OfficialAppRelease.is_current.is_(True))
         )
     )
     if not releases:
@@ -370,9 +366,7 @@ async def list_hidden_official_apps(session: AsyncSession) -> list[dict[str, Any
     tenant_id = require_tenant_id()
     hidden = list(
         await session.scalars(
-            select(HiddenOfficialApp).where(
-                HiddenOfficialApp.tenant_id == tenant_id
-            )
+            select(HiddenOfficialApp).where(HiddenOfficialApp.tenant_id == tenant_id)
         )
     )
     if not hidden:

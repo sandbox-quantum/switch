@@ -47,9 +47,7 @@ export class AppsClient {
 
   /** The manifest a app was installed from, to change and install again. */
   async manifest(slug: string): Promise<AppManifest> {
-    return (await (
-      await this.deps.call(`${appPath(slug)}/manifest`, {})
-    ).json()) as AppManifest;
+    return (await (await this.deps.call(`${appPath(slug)}/manifest`, {})).json()) as AppManifest;
   }
 
   /** Installs a app; one with a store answers the secret it shares with Switch, this once. */
@@ -279,15 +277,11 @@ export class AppsClient {
   }
 
   /** Operator-only: enable, disable, or inherit Apps for a workspace. */
-  async setWorkspaceAccess(
-    tenantId: string,
-    enabled: boolean | null,
-    reason = ''
-  ): Promise<void> {
-    await this.deps.call(
-      `/shared-cloud/apps-access/workspaces/${encodeURIComponent(tenantId)}`,
-      { method: 'PUT', body: { enabled, reason } }
-    );
+  async setWorkspaceAccess(tenantId: string, enabled: boolean | null, reason = ''): Promise<void> {
+    await this.deps.call(`/shared-cloud/apps-access/workspaces/${encodeURIComponent(tenantId)}`, {
+      method: 'PUT',
+      body: { enabled, reason },
+    });
   }
 
   /** Operator-only: emergency kill-switch for a single app in a workspace. */

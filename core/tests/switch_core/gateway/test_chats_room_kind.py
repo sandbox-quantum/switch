@@ -115,9 +115,7 @@ async def _lab_installed(chats: _Harness) -> Apps:
     return apps
 
 
-async def _with_apps(
-    chats: _Harness, apps: Apps
-) -> AsyncIterator[httpx.AsyncClient]:
+async def _with_apps(chats: _Harness, apps: Apps) -> AsyncIterator[httpx.AsyncClient]:
     """The chat routes as the gateway serves them, with the apps installed."""
     app = FastAPI()
     app.state.chat_service = chats.service

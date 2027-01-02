@@ -29,9 +29,7 @@ from switch_core.gateway.chats import CurrentUser, Service
 from switch_core.tenant_context import current_tenant_id
 
 
-async def _require_workspace_apps_enabled(
-    request: Request, _user: CurrentUser
-) -> None:
+async def _require_workspace_apps_enabled(request: Request, _user: CurrentUser) -> None:
     gate = getattr(request.app.state, "apps_access", None)
     tenant_id = current_tenant_id()
     if gate is not None and tenant_id is not None:

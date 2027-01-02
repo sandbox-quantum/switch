@@ -658,9 +658,7 @@ async def test_the_example_app_is_a_package_whose_folders_take_files(
         headers=admin,
     )
     assert uploaded.status_code == 201, uploaded.text
-    live = await world.client.post(
-        "/apps/shared-files/versions/1/live", headers=admin
-    )
+    live = await world.client.post("/apps/shared-files/versions/1/live", headers=admin)
     assert live.status_code == 200, live.text
 
     started = await world.client.post(

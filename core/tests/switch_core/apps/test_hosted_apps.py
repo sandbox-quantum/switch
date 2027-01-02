@@ -261,13 +261,9 @@ async def test_a_package_is_kept_as_a_version_and_changes_nothing_live(
         "hasSource": False,
     }
     # No app yet: it is a draft, and its versions are listed all the same.
-    missing = await world.client.get(
-        "/apps/studio", headers=world.as_user(world.admin)
-    )
+    missing = await world.client.get("/apps/studio", headers=world.as_user(world.admin))
     assert missing.status_code == 404
-    drafts = await world.client.get(
-        "/apps/drafts", headers=world.as_user(world.admin)
-    )
+    drafts = await world.client.get("/apps/drafts", headers=world.as_user(world.admin))
     assert drafts.status_code == 200, drafts.text
     [draft] = drafts.json()["drafts"]
     assert (draft["slug"], draft["name"], draft["versions"]) == ("studio", "Studio", 1)
@@ -309,9 +305,7 @@ async def test_making_a_version_live_installs_the_app_from_its_manifest(
     assert [t["name"] for t in app["store"]["itemTypes"]] == ["page"]
     assert app["settings"] == {"colour": "green"}
 
-    drafts = await world.client.get(
-        "/apps/drafts", headers=world.as_user(world.admin)
-    )
+    drafts = await world.client.get("/apps/drafts", headers=world.as_user(world.admin))
     assert drafts.json() == {"drafts": []}
     listed = await world.client.get(
         "/apps/studio/versions", headers=world.as_user(world.admin)
@@ -349,9 +343,7 @@ async def test_a_later_version_changes_the_app_and_an_older_one_goes_back(
     await _upload(world, package(renamed, ui={"index.html": b"<p>two"}))
 
     # Uploaded, not live: nothing served or shown changed.
-    shown = await world.client.get(
-        "/apps/studio", headers=world.as_user(world.alice)
-    )
+    shown = await world.client.get("/apps/studio", headers=world.as_user(world.alice))
     assert (shown.json()["name"], shown.json()["liveVersion"]) == ("Studio", 1)
     assert (await _apps(world, f"{STUDIO_PATH}/")).content == INDEX
 
@@ -451,9 +443,7 @@ async def test_a_member_starts_a_app_and_makes_it_live(
     versions = await world.client.get("/apps/studio/versions", headers=alice)
     assert [v["version"] for v in versions.json()["versions"]] == [1]
 
-    refused_bob = await world.client.post(
-        "/apps/studio/versions/1/live", headers=bob
-    )
+    refused_bob = await world.client.post("/apps/studio/versions/1/live", headers=bob)
     assert (refused_bob.status_code, _code(refused_bob)) == (403, "NOT_AN_ADMIN")
     # Publishing live to the whole workspace requires a workspace admin (SEC-04).
     refused_alice = await world.client.post(
@@ -518,9 +508,7 @@ async def test_a_package_brings_how_the_app_is_shown(world: World) -> None:
     ui = {"index.html": b"<p>one", "cover.png": b"\x89PNG picture"}
     assert (await _upload(world, package(manifest, ui=ui))).status_code == 201
     shown = {"howItWorks": about["howItWorks"], "color": "pink", "cover": "v1"}
-    drafts = await world.client.get(
-        "/apps/drafts", headers=world.as_user(world.admin)
-    )
+    drafts = await world.client.get("/apps/drafts", headers=world.as_user(world.admin))
     assert drafts.json()["drafts"][0]["about"] == shown
 
     assert (await _make_live(world, 1)).status_code == 200
@@ -843,9 +831,7 @@ async def test_the_gateway_gives_an_admin_a_ticket_and_an_agents_address_has_non
 ) -> None:
     uploaded = await _upload(world, package())
     await _upload(world, package(ui={"index.html": b"<p>two"}))
-    drafts = await world.client.get(
-        "/apps/drafts", headers=world.as_user(world.admin)
-    )
+    drafts = await world.client.get("/apps/drafts", headers=world.as_user(world.admin))
     listed = await world.client.get(
         "/apps/studio/versions", headers=world.as_user(world.admin)
     )
@@ -1100,9 +1086,7 @@ async def test_how_a_app_is_shown_is_the_workspaces_and_outlives_a_version(
             headers=bob,
         ),
         await world.client.delete("/apps/studio/cover", headers=bob),
-        await world.client.put(
-            "/apps/studio/setup", json={"values": {}}, headers=bob
-        ),
+        await world.client.put("/apps/studio/setup", json={"values": {}}, headers=bob),
     ]
     assert [ask.status_code for ask in refused] == [403, 403, 403]
 
@@ -1175,9 +1159,7 @@ async def test_malformed_multipart_uploads_are_refused_with_415(world: World) ->
     pkg = await world.client.post("/apps/packages", content=body, headers=headers)
     assert (pkg.status_code, _code(pkg)) == (415, "NOT_A_PACKAGE"), pkg.text
 
-    cover = await world.client.put(
-        "/apps/studio/cover", content=body, headers=headers
-    )
+    cover = await world.client.put("/apps/studio/cover", content=body, headers=headers)
     assert (cover.status_code, _code(cover)) == (415, "NOT_AN_IMAGE"), cover.text
 
 
@@ -1298,9 +1280,7 @@ async def test_package_source_falls_back_to_app_blobs_without_object_store(
     assert up.status_code == 201, up.text
     assert up.json()["hasSource"] is True
 
-    exported = await world.client.get(
-        "/apps/studio/versions/1/export", headers=admin
-    )
+    exported = await world.client.get("/apps/studio/versions/1/export", headers=admin)
     assert exported.status_code == 200, exported.text
     with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
         assert archive.read("source/src/main.ts") == b"console.log(1)\n"

@@ -31,17 +31,23 @@ def _apps_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", help="Show server rollout mode, organizations, and workspaces")
+    sub.add_parser(
+        "status", help="Show server rollout mode, organizations, and workspaces"
+    )
 
     mode = sub.add_parser("rollout-mode", help="Set the server default rollout mode")
     mode.add_argument("mode", choices=["allowlist", "enabled_by_default"])
     mode.add_argument("--reason", default="")
 
     for action in ("enable", "disable", "inherit"):
-        cmd = sub.add_parser(action, help=f"{action.capitalize()} Apps for an org or workspace")
+        cmd = sub.add_parser(
+            action, help=f"{action.capitalize()} Apps for an org or workspace"
+        )
         target = cmd.add_mutually_exclusive_group(required=True)
         target.add_argument("--org", dest="org_id", help="Organization id")
-        target.add_argument("--workspace", dest="tenant_id", help="Workspace (tenant) id")
+        target.add_argument(
+            "--workspace", dest="tenant_id", help="Workspace (tenant) id"
+        )
         cmd.add_argument("--reason", default="")
 
     for action in ("disable-app", "enable-app"):

@@ -98,8 +98,7 @@ def _check_path(name: str) -> str:
         )
     if len(name.split("/")) > MAX_PATH_DEPTH:
         raise refused(
-            f"The zip holds a path deeper than {MAX_PATH_DEPTH} folders: "
-            f"{name[:80]!r}…"
+            f"The zip holds a path deeper than {MAX_PATH_DEPTH} folders: {name[:80]!r}…"
         )
     return name
 

@@ -36,7 +36,8 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from switch_core.chats.views import CamelModel
-from switch_core.db.models import App, PublicSandbox, TenantMember, User
+from switch_core.db.models import App, PublicSandbox, User
+from switch_core.db.stores.user_store import UserStore
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.gateway.origin_check import (
@@ -410,9 +411,7 @@ class PublicAppOrigins:
         for tenant_id in await all_tenant_ids(self._session_factory):
             async with tenant_session(self._session_factory, tenant_id) as session:
                 rows = await session.scalars(
-                    select(App.public_config).where(
-                        App.public_config.is_not(None)
-                    )
+                    select(App.public_config).where(App.public_config.is_not(None))
                 )
                 for raw in rows:
                     cfg = parse_public_config(raw)
@@ -647,13 +646,7 @@ def create_public_apps_router(
             session.add(guest_user)
             await session.flush()
 
-            session.add(
-                TenantMember(
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    role="member",
-                )
-            )
+            await UserStore().ensure_membership(session, guest_user)
             sandbox = PublicSandbox(
                 id=sandbox_id,
                 tenant_id=tenant_id,

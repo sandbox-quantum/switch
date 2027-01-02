@@ -194,9 +194,7 @@ async def kept_app_of(
         )
     app = await room_items.app_by_id(app_id)
     if app is None or not app.kept:
-        raise Refused(
-            404, f"There is no app {app_id!r} whose items Switch keeps."
-        )
+        raise Refused(404, f"There is no app {app_id!r} whose items Switch keeps.")
     return app
 
 
@@ -438,9 +436,7 @@ def create_kept_store_router(
                 return refusal(request, 404, f"This version has no file {path!r}.")
             etag = f'"{meta.sha256}"'
             asked = request.headers.get("if-none-match", "")
-            if any(
-                c.strip().removeprefix("W/") == etag for c in asked.split(",")
-            ):
+            if any(c.strip().removeprefix("W/") == etag for c in asked.split(",")):
                 return Response(
                     status_code=304,
                     headers={

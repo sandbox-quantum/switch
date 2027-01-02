@@ -198,9 +198,7 @@ def _write_official_app(root: Path, slug: str, html: str) -> None:
     (folder / "ui" / "index.html").write_text(html, encoding="utf-8")
 
 
-async def test_official_apps_catalog_lifecycle(
-    world: World, tmp_path: Path
-) -> None:
+async def test_official_apps_catalog_lifecycle(world: World, tmp_path: Path) -> None:
     _write_official_app(tmp_path, "buzz-demo", "<!doctype html><h1>v1</h1>")
 
     # Sync v1 -> published.
@@ -215,9 +213,7 @@ async def test_official_apps_catalog_lifecycle(
     r1_again = await sync_official_apps_from_directory(
         world.factory, tmp_path, actor_user_id=world.admin.id
     )
-    assert r1_again == [
-        {"slug": "buzz-demo", "version": 1, "status": "unchanged"}
-    ]
+    assert r1_again == [{"slug": "buzz-demo", "version": 1, "status": "unchanged"}]
 
     # Materialize lazily into workspace.
     async with tenant_session(world.factory, TENANT) as session:
@@ -232,9 +228,7 @@ async def test_official_apps_catalog_lifecycle(
     assert changed is True
 
     # Served from global official blobs on the apps host with CSP!
-    page_v1 = await world.client.get(
-        f"/apps/{TENANT}/buzz-demo/", headers=APPS_HOST
-    )
+    page_v1 = await world.client.get(f"/apps/{TENANT}/buzz-demo/", headers=APPS_HOST)
     assert page_v1.status_code == 200, page_v1.text
     assert b"<h1>v1</h1>" in page_v1.content
     assert "content-security-policy" in page_v1.headers
@@ -258,9 +252,7 @@ async def test_official_apps_catalog_lifecycle(
         await session.commit()
     assert changed2 is True
 
-    page_v2 = await world.client.get(
-        f"/apps/{TENANT}/buzz-demo/", headers=APPS_HOST
-    )
+    page_v2 = await world.client.get(f"/apps/{TENANT}/buzz-demo/", headers=APPS_HOST)
     assert page_v2.status_code == 200
     assert b"<h1>v2</h1>" in page_v2.content
 
@@ -436,7 +428,10 @@ async def test_version_numbers_stay_monotonic_after_deleting_latest(
 
 
 def test_content_hash_is_deterministic() -> None:
-    f1 = [NewFile("a.txt", "text/plain", b"hello"), NewFile("b.txt", "text/plain", b"world")]
+    f1 = [
+        NewFile("a.txt", "text/plain", b"hello"),
+        NewFile("b.txt", "text/plain", b"world"),
+    ]
     f2 = list(reversed(f1))
     assert compute_content_hash({"b": 2, "a": 1}, f1) == compute_content_hash(
         {"a": 1, "b": 2}, f2

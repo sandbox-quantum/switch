@@ -430,9 +430,7 @@ def _check_urls(screens: ScreensPart | None) -> list[str]:
             '`"hosted": true` for Switch to serve them.'
         )
     if len(screens.urls) > MAX_CLIENT_APPS:
-        raise invalid(
-            f"A app's screens are served at most at {MAX_CLIENT_APPS} URLs."
-        )
+        raise invalid(f"A app's screens are served at most at {MAX_CLIENT_APPS} URLs.")
     try:
         urls = [check_app_url(url) for url in screens.urls]
     except ValueError as error:

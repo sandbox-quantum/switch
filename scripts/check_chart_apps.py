@@ -104,9 +104,7 @@ def check_the_files_bucket_is_passed_when_set() -> None:
     assert "APP_S3_ENDPOINT_URL" not in env, env
     # Without a bucket nothing else is passed: the rest means nothing alone.
     unset = env_of(
-        core(documents({"apps": {"files": {"s3": {"prefix": "x"}}}}))["containers"][
-            0
-        ]
+        core(documents({"apps": {"files": {"s3": {"prefix": "x"}}}}))["containers"][0]
     )
     assert not [name for name in unset if name.startswith("APP_S3_")], unset
 

@@ -278,9 +278,7 @@ class Publishing(SimpleNamespace):
     async def versions(self) -> list[AppVersion]:
         async with self.world.factory() as session:
             return list(
-                await session.scalars(
-                    select(AppVersion).order_by(AppVersion.version)
-                )
+                await session.scalars(select(AppVersion).order_by(AppVersion.version))
             )
 
     async def studio(self) -> App | None:
@@ -393,9 +391,7 @@ async def test_a_members_agent_starts_a_app_as_its_owners_draft(
 ) -> None:
     world = publishing.world
     alice = world.as_user(world.alice)
-    issued = await publishing.as_agent(
-        world.buddy, get_app_publish_pass, app="studio"
-    )
+    issued = await publishing.as_agent(world.buddy, get_app_publish_pass, app="studio")
     assert (await publishing.upload(package(), issued["pass"])).status_code == 201
 
     [version] = await publishing.versions()
@@ -410,9 +406,7 @@ async def test_a_members_agent_starts_a_app_as_its_owners_draft(
     assert listed.status_code == 200, listed.text
     seen = await publishing.as_agent(world.buddy, list_app_versions, app="studio")
     assert [each["version"] for each in seen["versions"]] == [1]
-    again = await publishing.as_agent(
-        world.buddy, get_app_publish_pass, app="studio"
-    )
+    again = await publishing.as_agent(world.buddy, get_app_publish_pass, app="studio")
     assert (await publishing.upload(package(), again["pass"])).status_code == 201
     # Nothing is installed: going live stays an admin's.
     assert await publishing.studio() is None
@@ -508,9 +502,7 @@ async def test_no_pass_for_a_slug_no_package_may_carry(
     publishing: Publishing, slug: str
 ) -> None:
     with pytest.raises(ValueError):
-        await publishing.as_agent(
-            publishing.builder, get_app_publish_pass, app=slug
-        )
+        await publishing.as_agent(publishing.builder, get_app_publish_pass, app=slug)
 
 
 async def test_versions_are_listed_with_who_published_and_which_is_live(

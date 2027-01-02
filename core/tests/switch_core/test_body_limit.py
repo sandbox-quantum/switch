@@ -182,9 +182,7 @@ async def test_a_kept_store_and_a_package_upload_take_the_relays_cap() -> None:
             assert within.json() == {"size": 12 * 1024}, path
             assert over.status_code == 413, path
         # No other gateway route is given the room.
-        elsewhere = await client.post(
-            "/gateway/apps/other", content=b"x" * 12 * 1024
-        )
+        elsewhere = await client.post("/gateway/apps/other", content=b"x" * 12 * 1024)
     assert elsewhere.status_code == 413
 
 

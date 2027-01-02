@@ -105,9 +105,7 @@ def _checked_labels(value: Any) -> dict[str, str]:
     try:
         return check_labels(value)
     except Refused as refused:
-        raise AppError(
-            refused.status, "INVALID_LABELS", refused.message
-        ) from refused
+        raise AppError(refused.status, "INVALID_LABELS", refused.message) from refused
 
 
 def _checked_content_type(value: Any, path: str) -> str:

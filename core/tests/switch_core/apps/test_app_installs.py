@@ -91,9 +91,7 @@ async def test_anyone_in_the_workspace_sees_the_apps_and_what_their_actions_take
     world: World,
 ) -> None:
     listed = await world.client.get("/apps", headers=world.as_user(world.bob))
-    one = await world.client.get(
-        "/apps/playground", headers=world.as_user(world.bob)
-    )
+    one = await world.client.get("/apps/playground", headers=world.as_user(world.bob))
 
     assert listed.status_code == 200, listed.text
     assert listed.json()["apps"] == [one.json()]
@@ -173,18 +171,14 @@ async def test_an_admin_installs_changes_and_removes_a_app(world: World) -> None
     changed = await _replace(world, _lab(name="Laboratory"))
     assert changed.status_code == 200, changed.text
     assert changed.json()["app"]["name"] == "Laboratory"
-    assert (
-        changed.json()["app"]["appId"] == installed.json()["app"]["appId"]
-    )
+    assert changed.json()["app"]["appId"] == installed.json()["app"]["appId"]
 
     renamed = await world.client.put(
         "/apps/lab", json=_lab(slug="other"), headers=world.as_user(world.admin)
     )
     assert (renamed.status_code, _code(renamed)) == (422, "SLUG_CHANGED")
 
-    removed = await world.client.delete(
-        "/apps/lab", headers=world.as_user(world.admin)
-    )
+    removed = await world.client.delete("/apps/lab", headers=world.as_user(world.admin))
     assert removed.status_code == 204
     gone = await world.client.get("/apps/lab", headers=world.as_user(world.bob))
     assert (gone.status_code, _code(gone)) == (404, "NO_SUCH_APP")

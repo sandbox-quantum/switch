@@ -7801,7 +7801,9 @@ class OfficialAppRelease(Base):
     __tablename__ = "official_app_releases"
     __table_args__ = (
         PrimaryKeyConstraint("slug", "version"),
-        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_official_apps_slug"),
+        CheckConstraint(
+            "slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_official_apps_slug"
+        ),
         CheckConstraint("version >= 1", name="ck_official_apps_version"),
         Index("ix_official_app_releases_current", "slug", "is_current"),
     )

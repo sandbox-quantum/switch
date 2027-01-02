@@ -111,9 +111,7 @@ async def resolve_agent_sandbox_scope(
                 select(PublicSandbox).where(PublicSandbox.id == sandbox_id)
             )
             if sandbox is not None:
-                app = await db.scalar(
-                    select(App).where(App.slug == sandbox.app_slug)
-                )
+                app = await db.scalar(select(App).where(App.slug == sandbox.app_slug))
                 if app is not None:
                     pub = parse_public_config(app.public_config)
                     if pub.allowed_agents:

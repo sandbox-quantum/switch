@@ -1781,9 +1781,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             tags=["apps"],
         )
         agent_bridge_app.include_router(
-            create_item_files_router(
-                item_files, room_items, apps_url=config.apps_url
-            ),
+            create_item_files_router(item_files, room_items, apps_url=config.apps_url),
             tags=["apps"],
         )
         # An agent's upload of a hosted app's package, with a publish

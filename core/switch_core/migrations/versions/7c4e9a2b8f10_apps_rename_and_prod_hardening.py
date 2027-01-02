@@ -188,7 +188,9 @@ def upgrade() -> None:
     op.execute(CREATE_TENANT_OF_APP)
 
     # 3. Add rollout toggle columns to organizations and tenants.
-    op.add_column("organizations", sa.Column("apps_enabled", sa.Boolean(), nullable=True))
+    op.add_column(
+        "organizations", sa.Column("apps_enabled", sa.Boolean(), nullable=True)
+    )
     op.add_column("tenants", sa.Column("apps_enabled", sa.Boolean(), nullable=True))
 
     # 4. Add official provenance, visibility, and operator kill-switch columns to apps.
@@ -373,7 +375,9 @@ def downgrade() -> None:
     op.drop_table("hidden_official_apps")
 
     op.drop_table("official_app_files")
-    op.drop_index("ix_official_app_releases_current", table_name="official_app_releases")
+    op.drop_index(
+        "ix_official_app_releases_current", table_name="official_app_releases"
+    )
     op.drop_table("official_app_releases")
     op.drop_table("official_app_blobs")
 

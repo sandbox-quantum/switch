@@ -50,9 +50,7 @@ def new_secret() -> str:
 
 
 def no_such_app(slug: str) -> AppError:
-    return AppError(
-        404, "NO_SUCH_APP", f"There is no app {slug!r} in this workspace."
-    )
+    return AppError(404, "NO_SUCH_APP", f"There is no app {slug!r} in this workspace.")
 
 
 @dataclass(frozen=True)
@@ -255,9 +253,7 @@ class Apps:
                 f"App {slug!r} keeps no items, so it shares no secret.",
             )
         secret = new_secret()
-        app = await self._apps.set_secret(
-            session, slug, self._keyring.encrypt(secret)
-        )
+        app = await self._apps.set_secret(session, slug, self._keyring.encrypt(secret))
         if app is None:
             raise no_such_app(slug)
         # Never reveal the internal kept-store signing secret to callers;

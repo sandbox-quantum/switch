@@ -173,9 +173,7 @@ _AFTER_SEVENTEENTH = (
 _TARGET_ROOM_ID = "c8f1a2b4d903"
 _TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
 _EIGHTEENTH_MERGE = "9a4e7c2f1b86"
-_MAIN_NINETEENTH = (
-    "c9e2f5a7d314"  # apps hosted by Switch: files, versions, kept stores
-)
+_MAIN_NINETEENTH = "c9e2f5a7d314"  # apps hosted by Switch: files, versions, kept stores
 _NINETEENTH_MERGE = "b3d6f1a8c420"
 _AFTER_NINETEENTH = (
     "f6a1b4c7d508",  # session_activity_items context and compactions

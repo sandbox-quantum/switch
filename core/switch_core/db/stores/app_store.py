@@ -43,17 +43,13 @@ class AppStore:
 
     async def get(self, session: AsyncSession, app_id: str) -> App | None:
         app: App | None = await session.scalar(
-            select(App).where(
-                App.tenant_id == require_tenant_id(), App.id == app_id
-            )
+            select(App).where(App.tenant_id == require_tenant_id(), App.id == app_id)
         )
         return app
 
     async def get_by_slug(self, session: AsyncSession, slug: str) -> App | None:
         app: App | None = await session.scalar(
-            select(App).where(
-                App.tenant_id == require_tenant_id(), App.slug == slug
-            )
+            select(App).where(App.tenant_id == require_tenant_id(), App.slug == slug)
         )
         return app
 
@@ -142,9 +138,7 @@ class AppStore:
         await _FILES.delete_items_of_app(session, app.id)
         await _VERSIONS.delete_slug(session, slug)
         await session.execute(
-            delete(App).where(
-                App.tenant_id == require_tenant_id(), App.slug == slug
-            )
+            delete(App).where(App.tenant_id == require_tenant_id(), App.slug == slug)
         )
         await _LOOKS.delete(session, slug)
         await _FILES.delete_owner(session, ui_owner(slug))
@@ -161,8 +155,7 @@ class RoomItemStore:
             select(RoomItem, App)
             .join(
                 App,
-                (App.tenant_id == RoomItem.tenant_id)
-                & (App.id == RoomItem.app_id),
+                (App.tenant_id == RoomItem.tenant_id) & (App.id == RoomItem.app_id),
             )
             .where(
                 RoomItem.tenant_id == require_tenant_id(), RoomItem.room_id == room_id
@@ -179,8 +172,7 @@ class RoomItemStore:
                 select(RoomItem, App)
                 .join(
                     App,
-                    (App.tenant_id == RoomItem.tenant_id)
-                    & (App.id == RoomItem.app_id),
+                    (App.tenant_id == RoomItem.tenant_id) & (App.id == RoomItem.app_id),
                 )
                 .where(
                     RoomItem.tenant_id == require_tenant_id(), RoomItem.id == item_id
@@ -198,8 +190,7 @@ class RoomItemStore:
             select(RoomItem, App)
             .join(
                 App,
-                (App.tenant_id == RoomItem.tenant_id)
-                & (App.id == RoomItem.app_id),
+                (App.tenant_id == RoomItem.tenant_id) & (App.id == RoomItem.app_id),
             )
             .where(RoomItem.tenant_id == require_tenant_id(), RoomItem.id.in_(item_ids))
         )

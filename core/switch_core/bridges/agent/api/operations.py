@@ -50,6 +50,7 @@ from switch_core.bridges.agent.protocol.agent_core import (
     AgentClientNotRunning,
     AgentCore,
 )
+from switch_core.tenant_context import current_tenant_id
 from switch_core.bridges.agent.sandbox_isolation import (
     enforce_sandbox_before_operation,
     filter_sandbox_result,
@@ -547,7 +548,7 @@ async def post_operation(
             client_txn_id=key,
             switch_url=switch_url_of(request.url.scheme, request.url.netloc),
             session_factory=factory,
-            tenant_id=agent.tenant_id,
+            tenant_id=getattr(agent, "tenant_id", None) or current_tenant_id(),
             active_room_id=effective_room_id,
         )
     except Exception as exc:

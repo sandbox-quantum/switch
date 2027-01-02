@@ -281,7 +281,9 @@ class PurgeElsewhere:
             )
             leftover = None
         skill_storage = await self._erase_skill_storage(plan)
-        for workspace_id in plan.purged_workspace_ids or [w.id for w in plan.workspaces]:
+        for workspace_id in plan.purged_workspace_ids or [
+            w.id for w in plan.workspaces
+        ]:
             await best_effort_delete_workspace_objects(workspace_id)
         outcome = ElsewhereOutcome(
             workos=workos,

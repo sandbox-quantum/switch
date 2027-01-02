@@ -200,7 +200,7 @@ SKILL = (
     Path(__file__).parents[5]
     / "console"
     / "packages"
-    / "apps"
+    / "plugins"
     / "src"
     / "switch-skill"
     / "SKILL.md"

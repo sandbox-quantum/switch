@@ -442,9 +442,7 @@ class AppView(CamelModel):
             has_source=has_source,
             preview_url_template=apps.preview_url_template(app),
             about=AboutView.of(look_now),
-            setup=SetupView.of(
-                app.setup, app.settings, agent_statuses=agent_statuses
-            ),
+            setup=SetupView.of(app.setup, app.settings, agent_statuses=agent_statuses),
             needs_setup=len(setup_missing(app.setup, app.settings)),
             made_by=_made_by(first),
             can_manage=can_manage,
@@ -730,9 +728,7 @@ async def _installed(
     apps.written()
     await session.refresh(installed.app)
     return InstalledApp(
-        app=await _view(
-            session, installed.app, apps, packages, user, is_admin
-        ),
+        app=await _view(session, installed.app, apps, packages, user, is_admin),
         secret=installed.secret,
     )
 
@@ -755,20 +751,14 @@ async def list_apps(
         apps_url=getattr(config, "apps_url", None),
     )
     all_apps = await apps.list_apps(session)
-    visible = [
-        p
-        for p in all_apps
-        if is_admin or p.visibility != "admins"
-    ]
+    visible = [p for p in all_apps if is_admin or p.visibility != "admins"]
     if not visible:
         return AppList(apps=[])
     slugs = [p.slug for p in visible]
     looks = await packages.looks(session)
     firsts = await packages.first_versions_for_slugs(session, slugs)
     live_pairs = [
-        (p.slug, p.live_version)
-        for p in visible
-        if p.live_version is not None
+        (p.slug, p.live_version) for p in visible if p.live_version is not None
     ]
     sourced = await packages.versions_with_source(session, live_pairs)
     agent_statuses = await _workspace_agent_statuses(session, protocol)
@@ -777,9 +767,7 @@ async def list_apps(
         first = firsts.get(p.slug)
         can_manage = await _manages(session, packages, user, is_admin, first)
         has_source = (
-            (p.slug, p.live_version) in sourced
-            if p.live_version is not None
-            else False
+            (p.slug, p.live_version) in sourced if p.live_version is not None else False
         )
         views.append(
             AppView.of(
@@ -1046,7 +1034,11 @@ async def restore_official(
     return await _view(session, app, apps, packages, user, is_admin, protocol=protocol)
 
 
-@router.post("/{slug}/setup/create-agent", response_model=CreateSetupAgentResponse, status_code=201)
+@router.post(
+    "/{slug}/setup/create-agent",
+    response_model=CreateSetupAgentResponse,
+    status_code=201,
+)
 async def create_setup_agent(
     slug: str,
     body: CreateSetupAgentRequest,

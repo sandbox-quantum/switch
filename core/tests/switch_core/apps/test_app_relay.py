@@ -295,8 +295,7 @@ async def test_an_unknown_app_and_dot_segments_are_refused(
         assert refused.status_code == 400
     assert seen == []
     assert (
-        let_through(APP, "GET", "/v/%2e%2e/admin", None, int(time.time()))
-        is not None
+        let_through(APP, "GET", "/v/%2e%2e/admin", None, int(time.time())) is not None
     )
 
 

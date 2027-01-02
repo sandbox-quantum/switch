@@ -93,9 +93,7 @@ def no_such_app() -> AppError:
 
 
 def item_type_of(app: App, name: str) -> ItemType | None:
-    return next(
-        (t for t in stored_item_types(app.item_types) if t.name == name), None
-    )
+    return next((t for t in stored_item_types(app.item_types) if t.name == name), None)
 
 
 def agent_item(item: RoomItem, app: App) -> dict[str, Any]:

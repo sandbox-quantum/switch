@@ -105,9 +105,7 @@ def _changed_body(body: bytes) -> tuple[str, int, dict[str, Any] | None, str | N
     if not isinstance(item, str) or not item:
         raise AppError(422, "INVALID_NOTICE", "`item` is the room item's id.")
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
-        raise AppError(
-            422, "INVALID_NOTICE", "`revision` is a non-negative integer."
-        )
+        raise AppError(422, "INVALID_NOTICE", "`revision` is a non-negative integer.")
     if summary is not None and not isinstance(summary, dict):
         raise AppError(422, "INVALID_NOTICE", "`summary` is a JSON object.")
     if title is not None and not isinstance(title, str):
@@ -154,9 +152,7 @@ def create_app_notice_router(items: RoomItems) -> APIRouter:
         except AppError as error:
             return _refused(error.status, error.code, error.message)
         try:
-            check_notice(
-                app.secret, timestamp, signature, body, now=int(time.time())
-            )
+            check_notice(app.secret, timestamp, signature, body, now=int(time.time()))
         except NoticeUnauthenticated as error:
             logger.warning(
                 "Refused a change notice for app %s (%s) in workspace %s: %s",

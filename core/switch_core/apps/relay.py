@@ -104,9 +104,7 @@ def address_on_switch(switch_url: str, https_hosts: frozenset[str]) -> str:
 def relay_url(switch_url: str, app_id: str, https_hosts: frozenset[str]) -> str:
     """Where an agent that reached Switch at `switch_url` reaches the store
     of the app `app_id`."""
-    return (
-        f"{address_on_switch(switch_url, https_hosts)}{APP_RELAY_PREFIX}{app_id}"
-    )
+    return f"{address_on_switch(switch_url, https_hosts)}{APP_RELAY_PREFIX}{app_id}"
 
 
 def kept_store_url(switch_url: str, app_id: str, https_hosts: frozenset[str]) -> str:
@@ -290,8 +288,7 @@ def create_app_relay_router(
         if declared is not None and declared.isdigit() and int(declared) > max_bytes:
             await answer.aclose()
             logger.warning(
-                "App %s's store answered %s bytes to the relay, over its "
-                "limit of %d",
+                "App %s's store answered %s bytes to the relay, over its limit of %d",
                 app.slug,
                 declared,
                 max_bytes,
@@ -301,9 +298,7 @@ def create_app_relay_router(
         prefix = APP_RELAY_PREFIX + app_id
         out_headers = {
             name: (
-                _location(value, app.relay_url, prefix)
-                if name == "location"
-                else value
+                _location(value, app.relay_url, prefix) if name == "location" else value
             )
             for name, value in answer.headers.items()
             if name in FORWARDED_ANSWER_HEADERS
