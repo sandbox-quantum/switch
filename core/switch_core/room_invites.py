@@ -13,7 +13,8 @@ restricted agent a view of a room its owner never chose.
 
 - *In the room* is `RoomStore.involved_room_ids`: the inviter owns the room,
   is in it (in Switch Console or through a platform account they claimed), or
-  owns an agent in it. Workspace and organisation admins always count.
+  owns an agent in it. The operator always counts; a workspace admin is in the
+  rooms they take part in, as anyone is.
 - *Allowed to address* is the target's own addressing policy, read exactly as
   it would be for a message from the inviter.
 - An agent inviting through its tool is judged as its owner. It also passes

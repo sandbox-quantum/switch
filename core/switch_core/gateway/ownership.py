@@ -1,8 +1,7 @@
 """Handing an owned thing to another member of the workspace.
 
-One route for every kind, because the rule is the same for all of them: the
-current owner or a workspace admin, to a current member of this workspace.
-What differs per kind lives in `accounts/transfer.py`.
+One route for every kind; who may transfer what, and what differs per kind,
+lives in `accounts/transfer.py`.
 """
 
 from __future__ import annotations
