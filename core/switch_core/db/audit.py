@@ -209,6 +209,18 @@ class AuditAction(StrEnum):
     AGENT_KEY_ROTATED = "agent.key_rotated"
     USER_SUSPENDED = "user.suspended"
     USER_UNSUSPENDED = "user.unsuspended"
+    # Workspace Apps lifecycle and configuration events.
+    APP_INSTALLED = "app.installed"
+    APP_UPDATED = "app.updated"
+    APP_VERSION_LIVE = "app.version_live"
+    APP_REMOVED = "app.removed"
+    APP_SECRET_ROTATED = "app.secret_rotated"
+    APP_PUBLIC_CONFIG_CHANGED = "app.public_config_changed"
+    APP_EXPORTED = "app.exported"
+    APP_SETUP_UPDATED = "app.setup_updated"
+    APP_VISIBILITY_CHANGED = "app.visibility_changed"
+    APP_OFFICIAL_HIDDEN = "app.official_hidden"
+    APP_OFFICIAL_RESTORED = "app.official_restored"
 
 
 class OrganizationAuditAction(StrEnum):
@@ -308,6 +320,12 @@ class ServerAuditAction(StrEnum):
     # The operator lifted the lock failed password sign-ins put on an account's
     # email address, so its owner could try again at once.
     USER_SIGN_IN_LOCK_CLEARED = "user.sign_in_lock_cleared"
+    # Platform-operator Apps rollout and emergency kill-switch controls.
+    APPS_ACCESS_CHANGED = "apps.access_changed"
+    APPS_ROLLOUT_MODE_CHANGED = "apps.rollout_mode_changed"
+    APP_OPERATOR_DISABLED = "apps.operator_disabled"
+    APP_OPERATOR_ENABLED = "apps.operator_enabled"
+    OFFICIAL_APPS_SYNCED = "apps.official_synced"
     # The operator recorded that an account owns its e-mail address
     # (`switch-accounts verify-email`).
     USER_EMAIL_VERIFIED = "user.email_verified"
@@ -416,6 +434,18 @@ class ServerAuditAction(StrEnum):
     # whoever did it; `details.reason` says why.
     USER_SUSPENDED = "user.suspended"
     USER_UNSUSPENDED = "user.unsuspended"
+    # Workspace Apps lifecycle and configuration events.
+    APP_INSTALLED = "app.installed"
+    APP_UPDATED = "app.updated"
+    APP_VERSION_LIVE = "app.version_live"
+    APP_REMOVED = "app.removed"
+    APP_SECRET_ROTATED = "app.secret_rotated"
+    APP_PUBLIC_CONFIG_CHANGED = "app.public_config_changed"
+    APP_EXPORTED = "app.exported"
+    APP_SETUP_UPDATED = "app.setup_updated"
+    APP_VISIBILITY_CHANGED = "app.visibility_changed"
+    APP_OFFICIAL_HIDDEN = "app.official_hidden"
+    APP_OFFICIAL_RESTORED = "app.official_restored"
 
 
 def request_actor() -> tuple[str | None, str | None]:

@@ -82,7 +82,7 @@ def test_generated_modules_are_current() -> None:
 
 
 def test_the_registry_agrees_with_every_file_it_records() -> None:
-    """pyproject, the package.jsons, the plugin.jsons and both app-identity twins.
+    """pyproject, the package.jsons, the app.jsons and both app-identity twins.
 
     These are owned by their packaging ecosystems, so the registry is checked
     against them rather than generating into them.

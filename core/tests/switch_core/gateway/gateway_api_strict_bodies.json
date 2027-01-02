@@ -168,7 +168,7 @@
       "enabled",
       "locked"
     ],
-    "switch_core.gateway.plugins.RunActionRequest": [
+    "switch_core.gateway.apps.RunActionRequest": [
       "params"
     ],
     "switch_core.gateway.rooms.TemplateAgentBody": [

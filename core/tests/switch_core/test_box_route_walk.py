@@ -30,7 +30,7 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS, PLUGINS
+from switch_core.feature_flags import AGENT_SECRETS, APPS, CUSTOM_CONNECTORS
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
@@ -190,27 +190,27 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/custom-connectors/{slug}/connect"),
     ("gateway", "GET", "/custom-connectors/{slug}/tools"),
     ("gateway", "PATCH", "/organizations/current/guardrails"),
-    # Plug-ins and the items they keep in rooms (the `plugins` flag).
-    ("gateway", "GET", "/plugins"),
-    ("gateway", "POST", "/plugins"),
-    ("gateway", "GET", "/plugins/{slug}"),
-    ("gateway", "PUT", "/plugins/{slug}"),
-    ("gateway", "PATCH", "/plugins/{slug}"),
-    ("gateway", "GET", "/plugins/{slug}/cover"),
-    ("gateway", "PUT", "/plugins/{slug}/cover"),
-    ("gateway", "DELETE", "/plugins/{slug}/cover"),
-    ("gateway", "PUT", "/plugins/{slug}/setup"),
-    ("gateway", "DELETE", "/plugins/{slug}"),
-    ("gateway", "GET", "/plugins/{slug}/manifest"),
-    ("gateway", "POST", "/plugins/{slug}/secret"),
-    ("gateway", "POST", "/plugins/{slug}/actions/{name}"),
-    ("gateway", "GET", "/plugins/drafts"),
-    ("gateway", "POST", "/plugins/packages"),
-    ("gateway", "GET", "/plugins/{slug}/versions"),
-    ("gateway", "POST", "/plugins/{slug}/versions/{version}/live"),
-    ("gateway", "DELETE", "/plugins/{slug}/versions/{version}"),
-    ("gateway", "GET", "/plugins/{slug}/export"),
-    ("gateway", "GET", "/plugins/{slug}/versions/{version}/export"),
+    # Apps and the items they keep in rooms (the `apps` flag).
+    ("gateway", "GET", "/apps"),
+    ("gateway", "POST", "/apps"),
+    ("gateway", "GET", "/apps/{slug}"),
+    ("gateway", "PUT", "/apps/{slug}"),
+    ("gateway", "PATCH", "/apps/{slug}"),
+    ("gateway", "GET", "/apps/{slug}/cover"),
+    ("gateway", "PUT", "/apps/{slug}/cover"),
+    ("gateway", "DELETE", "/apps/{slug}/cover"),
+    ("gateway", "PUT", "/apps/{slug}/setup"),
+    ("gateway", "DELETE", "/apps/{slug}"),
+    ("gateway", "GET", "/apps/{slug}/manifest"),
+    ("gateway", "POST", "/apps/{slug}/secret"),
+    ("gateway", "POST", "/apps/{slug}/actions/{name}"),
+    ("gateway", "GET", "/apps/drafts"),
+    ("gateway", "POST", "/apps/packages"),
+    ("gateway", "GET", "/apps/{slug}/versions"),
+    ("gateway", "POST", "/apps/{slug}/versions/{version}/live"),
+    ("gateway", "DELETE", "/apps/{slug}/versions/{version}"),
+    ("gateway", "GET", "/apps/{slug}/export"),
+    ("gateway", "GET", "/apps/{slug}/versions/{version}/export"),
     ("gateway", "GET", "/chats/{room_id}/items"),
     ("gateway", "POST", "/chats/{room_id}/items"),
     ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
@@ -247,7 +247,7 @@ def _gated(dependant: Dependant | None) -> bool:
 def _apps() -> dict[str, Any]:
     # Flags that mount routes are on, so the walk sees every route.
     gateway = _app(
-        feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS},{PLUGINS}"
+        feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS},{APPS}"
     )
     mount_gateway_routes(gateway)  # as `Management.install` does
     bridge_config = _bridge_config()

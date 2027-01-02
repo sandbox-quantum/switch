@@ -157,10 +157,10 @@ _AFTER_SEVENTEENTH = (
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "e7a41c9d2b63",  # the index for clearing a deleted client from messages
     "b5d2e8f1c7a4",  # session activity description, tool, tokens and background
-    "1700cccdd565",  # plugins and room_items
+    "1700cccdd565",  # apps and room_items
     "c4a1e7d2b9f3",  # apps
-    "a8f3c6d1e2b7",  # plugins absorb apps
-    "e3b9d4a7c612",  # plugins: what the relay needs to reach a store
+    "a8f3c6d1e2b7",  # apps absorb apps
+    "e3b9d4a7c612",  # apps: what the relay needs to reach a store
     "0aeb97186e99",  # hosted_operator_reports.rollout_movable_seen_at
     "100f586ab197",  # box_update_records.movable_at
     "5c1e7a9d2b40",  # box update rollout generation
@@ -173,9 +173,7 @@ _AFTER_SEVENTEENTH = (
 _TARGET_ROOM_ID = "c8f1a2b4d903"
 _TARGET_ROOM_ID_PARENT = "3b7e1c9a5d24"
 _EIGHTEENTH_MERGE = "9a4e7c2f1b86"
-_MAIN_NINETEENTH = (
-    "c9e2f5a7d314"  # plug-ins hosted by Switch: files, versions, kept stores
-)
+_MAIN_NINETEENTH = "c9e2f5a7d314"  # apps hosted by Switch: files, versions, kept stores
 _NINETEENTH_MERGE = "b3d6f1a8c420"
 _AFTER_NINETEENTH = (
     "f6a1b4c7d508",  # session_activity_items context and compactions
@@ -188,7 +186,7 @@ _AFTER_TWENTY_SECOND = (
     "6c2a9e4f1b37",  # service_grants.withheld_permissions
 )
 # Ours on a branch of its own from `52f9cd717c8f` (room_user_skills), the
-# merge joining it with main's hosted plug-ins revision, the twentieth merge
+# merge joining it with main's hosted apps revision, the twentieth merge
 # joining that with the nineteenth, the twenty-first, joining that with
 # main's revision after the nineteenth, the twenty-second, joining that
 # with main's two after it, and the twenty-third, joining that with main's
@@ -201,7 +199,7 @@ _TWENTY_SECOND_MERGE = "be7ac84f0b14"
 _TWENTY_THIRD_MERGE = "2ad7638fad12"
 _AFTER_TWENTY_THIRD = (
     "b7d2e9f4a1c8",  # the files an item holds, uploads and object deletions
-    "e3a9c4b1d7f2",  # the source archive a hosted plug-in version may carry
+    "e3a9c4b1d7f2",  # the source archive a hosted app version may carry
 )
 _HEAD = _AFTER_TWENTY_THIRD[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
@@ -478,7 +476,7 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     if "52f9cd717c8f" in ran:
         assert ran.index(_ROOM_USER_SKILLS) > ran.index("52f9cd717c8f")
     ran = [r for r in ran if r != _ROOM_USER_SKILLS]
-    # Ours after the nineteenth merge last, then that merge, with main's hosted-plugins revision once after
+    # Ours after the nineteenth merge last, then that merge, with main's hosted-apps revision once after
     # 52f9cd717c8f, then eighteenth merge, with target_room_id once after its
     # parent, then ours after the seventeenth merge in order.
     assert ran[-len(_AFTER_NINETEENTH) :] == list(_AFTER_NINETEENTH)

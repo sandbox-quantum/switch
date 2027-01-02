@@ -150,7 +150,7 @@ def _protocol(
 
 _ITEM = {
     "item_id": "item-1",
-    "plugin": "store",
+    "app": "store",
     "type": "design",
     "ref": "d1",
     "title": "Home",
@@ -159,7 +159,7 @@ _ITEM = {
     "updated_at": "2026-12-18T00:00:00+00:00",
 }
 _ITEM_TYPE = {
-    "plugin": "store",
+    "app": "store",
     "type": "design",
     "instructions": "Open it with a pass.",
     "accesses": ["read", "write"],

@@ -65,7 +65,8 @@ describe("featureFlagsFrom", () => {
       custom_connectors: false,
       skills: false,
       agent_secrets: false,
-      plugins: false,
+      apps: false,
+      public_apps: false,
     });
   });
 });

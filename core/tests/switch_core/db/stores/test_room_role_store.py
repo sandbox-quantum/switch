@@ -588,7 +588,7 @@ class TestOnlyTheHolderRenews:
     ) -> None:
         """A client too old to identify itself keeps working, within limits.
 
-        The connector plugins pin the runtime, so a release that does not send
+        The connector apps pin the runtime, so a release that does not send
         `X-Switch-Connection-Id` will still be beating against this server. It
         may hold its own connection-taken seat; it may not touch one an SDK
         session owns.

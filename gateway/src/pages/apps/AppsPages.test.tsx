@@ -1,16 +1,16 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Plugin, PluginDraft } from "@switch-console/switch-client/contracts/plugins";
+import type { App, AppDraft } from "@switch-console/switch-client/contracts/apps";
 import { answer, signedInAs } from "../../test/signedIn";
 import AppPage from "./AppPage";
 import AppsPage from "./AppsPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
+function makeApp(overrides: Partial<App> = {}): App {
   return {
-    pluginId: "p1",
+    appId: "p1",
     slug: "playground",
     name: "Design playground",
     description: "Design web pages live.",
@@ -28,12 +28,17 @@ function makePlugin(overrides: Partial<Plugin> = {}): Plugin {
     needsSetup: 0,
     madeBy: null,
     canManage: false,
+    official: false,
+    officialSlug: null,
+    officialPinnedVersion: null,
+    visibility: "workspace",
+    disabledByOperator: false,
     createdAt: "2026-01-01T00:00:00Z",
     ...overrides,
   };
 }
 
-const DRAFT: PluginDraft = {
+const DRAFT: AppDraft = {
   slug: "release-notes",
   name: "Release notes",
   description: null,
@@ -75,8 +80,8 @@ describe("the Apps pages", () => {
   it("lists live apps and the person's drafts as cards that open the app", async () => {
     signedInAs("member");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [DRAFT] }],
-      "GET /plugins": [200, { plugins: [makePlugin()] }],
+      "GET /apps/drafts": [200, { drafts: [DRAFT] }],
+      "GET /apps": [200, { apps: [makeApp()] }],
     });
     renderAt("/apps");
 
@@ -90,8 +95,8 @@ describe("the Apps pages", () => {
   it("shows someone who does not manage an app its About and no tab to change it", async () => {
     signedInAs("member");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [] }],
-      "GET /plugins": [200, { plugins: [makePlugin({ hosted: true, liveVersion: 3 })] }],
+      "GET /apps/drafts": [200, { drafts: [] }],
+      "GET /apps": [200, { apps: [makeApp({ hosted: true, liveVersion: 3 })] }],
     });
     renderAt("/apps/playground");
 
@@ -104,12 +109,12 @@ describe("the Apps pages", () => {
     expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
   });
 
-  it("gives its maker the versions and lets them make one live", async () => {
-    signedInAs("member");
+  it("gives its maker the versions and lets a workspace admin make one live", async () => {
+    signedInAs("admin");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [DRAFT] }],
-      "GET /plugins": [200, { plugins: [] }],
-      "GET /plugins/release-notes/versions": [200, { versions: [DRAFT.latest], liveVersion: null }],
+      "GET /apps/drafts": [200, { drafts: [DRAFT] }],
+      "GET /apps": [200, { apps: [] }],
+      "GET /apps/release-notes/versions": [200, { versions: [DRAFT.latest], liveVersion: null }],
     });
     renderAt("/apps/release-notes?tab=versions");
 
@@ -118,11 +123,32 @@ describe("the Apps pages", () => {
     expect(screen.getAllByRole("button", { name: "Make live" }).length).toBeGreaterThan(0);
   });
 
+  it("splits official apps and workspace apps and labels Apps as Beta", async () => {
+    signedInAs("member");
+    answer({
+      "GET /apps/drafts": [200, { drafts: [] }],
+      "GET /apps": [
+        200,
+        {
+          apps: [
+            makeApp({ slug: "designs", name: "Design Playground", official: true, officialSlug: "designs" }),
+            makeApp({ slug: "custom-app", name: "Custom App", official: false }),
+          ],
+        },
+      ],
+    });
+    renderAt("/apps");
+
+    expect(await screen.findByText("Official apps")).toBeTruthy();
+    expect(screen.getByText("Workspace apps")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About Apps Beta" })).toBeTruthy();
+  });
+
   it("does not open an address that is not http or https", async () => {
     signedInAs("admin");
     answer({
-      "GET /plugins/drafts": [200, { drafts: [] }],
-      "GET /plugins": [200, { plugins: [makePlugin({ urls: ["javascript:alert(document.domain)"], canManage: true })] }],
+      "GET /apps/drafts": [200, { drafts: [] }],
+      "GET /apps": [200, { apps: [makeApp({ urls: ["javascript:alert(document.domain)"], canManage: true })] }],
     });
     renderAt("/apps/playground?tab=advanced");
 

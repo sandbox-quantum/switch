@@ -93,7 +93,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
                 f"{dict(reached)}"
             )
     if problems:
-        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        reporter = session.config.pluginmanager.get_app("terminalreporter")
         if reporter is not None:
             reporter.section("what the machines' shards reached", red=True)
             for problem in problems:

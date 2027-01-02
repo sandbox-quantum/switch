@@ -14,9 +14,9 @@ import {
 } from "@mui/material";
 import { ExternalLink, Upload } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
-import type { PluginVersion } from "@switch-console/switch-client/contracts/plugins";
+import type { AppVersion } from "@switch-console/switch-client/contracts/apps";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { pluginsClient } from "../../data/clients";
+import { appsClient } from "../../data/clients";
 import { TABULAR_SX, absoluteTitle, formatRelative, pluralize } from "../../theme/format";
 import { formatBytes } from "../resources/templateFormat";
 import { useLoad } from "../workspace/useLoad";
@@ -27,14 +27,14 @@ function describe(cause: unknown): string {
 }
 
 /** Who uploaded a version, as the list names them: a person by name, an agent as "agent <name>". */
-export function publisherLabel(version: PluginVersion): string {
+export function publisherLabel(version: AppVersion): string {
   return version.publishedBy.kind === "agent" ? `agent ${version.publishedBy.name}` : version.publishedBy.name;
 }
 
 export type VersionState = "live" | "draft" | "earlier";
 
 /** Live, a draft (newer than the live one, or nothing is live yet), or one that came before the live one. */
-export function versionState(version: PluginVersion, liveVersion: number | null): VersionState {
+export function versionState(version: AppVersion, liveVersion: number | null): VersionState {
   if (liveVersion !== null && version.version === liveVersion) return "live";
   return liveVersion === null || version.version > liveVersion ? "draft" : "earlier";
 }
@@ -78,7 +78,7 @@ export function PackageFields({
   return (
     <Stack spacing={2}>
       <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        A package is a zip with the app's manifest, <code>plugin.json</code>, at the top, saying{" "}
+        A package is a zip with the app's manifest, <code>app.json</code>, at the top, saying{" "}
         <code>{'"screens": {"hosted": true}'}</code>, and the built web app under <code>ui/</code>, with{" "}
         <code>ui/index.html</code>.
       </Typography>
@@ -124,7 +124,7 @@ export function UploadVersionDialog({
 }: {
   name: string;
   onClose: () => void;
-  onDone: (version: PluginVersion) => void;
+  onDone: (version: AppVersion) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [note, setNote] = useState("");
@@ -136,7 +136,7 @@ export function UploadVersionDialog({
     setBusy(true);
     setError(null);
     try {
-      onDone(await pluginsClient.publishPackage(file, note.trim() || undefined));
+      onDone(await appsClient.publishPackage(file, note.trim() || undefined));
     } catch (failure) {
       setError(describe(failure));
       setBusy(false);
@@ -178,7 +178,7 @@ export function UploadedDialog({
   onMakeLive,
   onClose,
 }: {
-  version: PluginVersion;
+  version: AppVersion;
   name: string;
   /** The version people get now; null where the app is not live yet. */
   liveVersion: number | null;
@@ -243,12 +243,12 @@ export function VersionsPanel({
   /** Changes whenever a version was uploaded, made live or deleted anywhere on the page. */
   reloadKey: number;
   onUpload: () => void;
-  onMakeLive: (version: PluginVersion, liveVersion: number | null) => void;
+  onMakeLive: (version: AppVersion, liveVersion: number | null) => void;
   onDeleted: () => void;
 }) {
-  const load = useCallback(() => pluginsClient.versions(slug), [slug, reloadKey]);
+  const load = useCallback(() => appsClient.versions(slug), [slug, reloadKey]);
   const { data, error, loading } = useLoad(load);
-  const [deleting, setDeleting] = useState<PluginVersion | null>(null);
+  const [deleting, setDeleting] = useState<AppVersion | null>(null);
   // The version asked about outlives `deleting`, so the dialog still reads right while it closes.
   const asked = useRef<number | null>(null);
   if (deleting) asked.current = deleting.version;
@@ -392,7 +392,7 @@ export function VersionsPanel({
         tone="destructive"
         onConfirm={async () => {
           if (!deleting) return;
-          await pluginsClient.deleteVersion(deleting.slug, deleting.version);
+          await appsClient.deleteVersion(deleting.slug, deleting.version);
           setDeleting(null);
           onDeleted();
         }}

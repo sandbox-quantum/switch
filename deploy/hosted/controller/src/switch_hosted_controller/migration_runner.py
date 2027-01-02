@@ -441,7 +441,7 @@ class KubeHttp:
 
 class KubectlProxy:
     """The operator's way in: `kubectl proxy` on the named context, on a private Unix socket in a fresh 0700
-    folder, so the API is reached with the operator's own sign-in (kubectl's credential plugin) and no credential
+    folder, so the API is reached with the operator's own sign-in (kubectl's credential app) and no credential
     passes through this program. The proxy only forwards; the requests are `KubeHttp`'s."""
 
     def __init__(self, context: str):

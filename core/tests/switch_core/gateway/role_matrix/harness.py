@@ -43,6 +43,9 @@ from sqlalchemy.ext.asyncio import (
 from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
+from switch_core.apps.items import RoomItems
+from switch_core.apps.packages import AppPackages
+from switch_core.apps.service import Apps
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -103,9 +106,6 @@ from switch_core.management.wiring import (
 )
 from switch_core.organization_directory import LocalDirectory
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
-from switch_core.plugins.items import RoomItems
-from switch_core.plugins.packages import PluginPackages
-from switch_core.plugins.service import Plugins
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
 from switch_core.signals import SignalBus
@@ -457,14 +457,14 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         keyring=settings.keyring,
         apps_url=None,
     )
-    gateway.state.plugins = Plugins(
+    gateway.state.apps = Apps(
         session_factory=session_factory,
         keyring=settings.keyring,
         urls=gateway.state.app_urls,
         apps_url=None,
     )
-    gateway.state.plugin_packages = PluginPackages(
-        plugins=gateway.state.plugins,
+    gateway.state.app_packages = AppPackages(
+        apps=gateway.state.apps,
         keyring=settings.keyring,
         apps_url=None,
         max_bytes=1024 * 1024,

@@ -263,24 +263,24 @@ process keeps each workspace's custom connectors, so a service lookup by slug
 answers without a read, and loads them by binding each workspace that has one.
 It discloses which workspaces have added a connector of their own.
 
-**`tenant_of_plugin` is the twenty-eighth**, shape 3 reached from outside.
-A plugin (`plugins/`), an outside service keeping a type of item for a
+**`tenant_of_app` is the twenty-eighth**, shape 3 reached from outside.
+A app (`apps/`), an outside service keeping a type of item for a
 workspace's rooms, tells Switch an item changed over a public route
-(`plugins/notices.py`) that carries no credential of Switch's: the request
-names the plugin by id and is signed with the secret the two share. Which
-workspace holds that plugin has to be read before the secret can be, so the
+(`apps/notices.py`) that carries no credential of Switch's: the request
+names the app by id and is signed with the secret the two share. Which
+workspace holds that app has to be read before the secret can be, so the
 signature is checked only once the tenant is bound. It discloses which
-workspace a plugin id belongs to; ids are random, and only the plugin and the
+workspace a app id belongs to; ids are random, and only the app and the
 workspace's admins are told one.
 
 **`tenant_of_room_item` is the twenty-ninth**, the same route's other way
-in. A notice may name its plugin by slug, and a slug names a plugin in every
+in. A notice may name its app by slug, and a slug names a app in every
 workspace that has one by that name, so it names no workspace.
 The item the notice is about does: its workspace is read from the item's id,
-and the plugin with that slug is then read there, scoped, and its secret
+and the app with that slug is then read there, scoped, and its secret
 checked against the signature. It discloses which workspace a room item id
 belongs to; ids are random, and only the room's members, its agents and the
-plugin are told one.
+app are told one.
 
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
@@ -720,12 +720,12 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
     ),
     TenantLookup(
-        name="tenant_of_plugin",
-        arguments=("plugin_id",),
-        query="SELECT tenant_id FROM plugins WHERE id = p_plugin_id",
+        name="tenant_of_app",
+        arguments=("app_id",),
+        query="SELECT tenant_id FROM apps WHERE id = p_app_id",
         purpose=(
-            "Which tenant a plugin belongs to. Its change notices arrive over a "
-            "public route naming the plugin by id, signed with a secret that "
+            "Which tenant a app belongs to. Its change notices arrive over a "
+            "public route naming the app by id, signed with a secret that "
             "can only be read once the tenant is bound."
         ),
     ),
@@ -734,8 +734,8 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         arguments=("item_id",),
         query="SELECT tenant_id FROM room_items WHERE id = p_item_id",
         purpose=(
-            "Which tenant a room item belongs to. A plugin's change notice may "
-            "name the plugin by its slug, which names no workspace, so the "
+            "Which tenant a room item belongs to. A app's change notice may "
+            "name the app by its slug, which names no workspace, so the "
             "workspace is the item's, and the secret that signed the notice "
             "can only be read once it is bound."
         ),
@@ -903,9 +903,7 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "tenants_with_custom_connectors": text(
         "SELECT tenant_id FROM tenants_with_custom_connectors() AS tenant_id"
     ),
-    "tenant_of_plugin": text(
-        "SELECT tenant_id FROM tenant_of_plugin(:plugin_id) AS tenant_id"
-    ),
+    "tenant_of_app": text("SELECT tenant_id FROM tenant_of_app(:app_id) AS tenant_id"),
     "tenant_of_room_item": text(
         "SELECT tenant_id FROM tenant_of_room_item(:item_id) AS tenant_id"
     ),
@@ -1130,11 +1128,11 @@ async def tenant_of_collaboration_bridge(
     return _at_most_one(lookup, await _call(session_factory, lookup, bridge_id))
 
 
-async def tenant_of_plugin(
-    session_factory: async_sessionmaker[AsyncSession], plugin_id: str
+async def tenant_of_app(
+    session_factory: async_sessionmaker[AsyncSession], app_id: str
 ) -> str | None:
-    lookup = TENANT_LOOKUPS_BY_NAME["tenant_of_plugin"]
-    return _at_most_one(lookup, await _call(session_factory, lookup, plugin_id))
+    lookup = TENANT_LOOKUPS_BY_NAME["tenant_of_app"]
+    return _at_most_one(lookup, await _call(session_factory, lookup, app_id))
 
 
 async def tenant_of_room_item(

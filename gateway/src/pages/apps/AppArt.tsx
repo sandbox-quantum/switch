@@ -1,7 +1,7 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { LayoutGrid } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { pluginsClient } from "../../data/clients";
+import { appsClient } from "../../data/clients";
 import { type AppEntry, type TileColor, tileColor } from "./appModel";
 
 export const TILES: Record<TileColor, { background: string; ink: string }> = {
@@ -22,7 +22,7 @@ function useCover(slug: string, cover: string | null): string | null {
     }
     let made: string | null = null;
     let dropped = false;
-    pluginsClient
+    appsClient
       .cover(slug)
       .then((blob) => {
         if (dropped) return;

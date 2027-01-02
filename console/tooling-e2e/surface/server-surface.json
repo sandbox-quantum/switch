@@ -27,9 +27,9 @@
     "edit_role",
     "get_advanced_config",
     "get_agent_detail",
+    "get_app_publish_pass",
     "get_item_pass",
     "get_my_context",
-    "get_plugin_publish_pass",
     "get_role_detail",
     "get_room_detail",
     "get_room_group_detail",
@@ -42,6 +42,8 @@
     "list_agents",
     "list_all_references",
     "list_all_rooms",
+    "list_app_versions",
+    "list_apps",
     "list_bridges",
     "list_item_files",
     "list_linked_rooms",
@@ -49,8 +51,6 @@
     "list_managed_agents",
     "list_my_secrets",
     "list_participants",
-    "list_plugin_versions",
-    "list_plugins",
     "list_reference_types",
     "list_references",
     "list_roles",
@@ -73,12 +73,12 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_app_version_live",
     "request_own_service",
     "request_own_settings",
-    "request_plugin_version_live",
     "request_room_settings",
     "request_secret",
-    "run_plugin_action",
+    "run_app_action",
     "run_template",
     "save_skill",
     "save_template",
@@ -140,6 +140,27 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/apps/{slug}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/apps/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "DELETE /gateway/apps/{slug}/versions/{version}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
       "route": "DELETE /gateway/auth/me",
       "auth": "session",
       "flags": []
@@ -158,7 +179,7 @@
       "route": "DELETE /gateway/chats/{room_id}/items/{item_id}",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -288,27 +309,6 @@
       "route": "DELETE /gateway/packages/{package_id}/references/{reference_id}",
       "auth": "session",
       "flags": []
-    },
-    {
-      "route": "DELETE /gateway/plugins/{slug}",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "DELETE /gateway/plugins/{slug}/cover",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "DELETE /gateway/plugins/{slug}/versions/{version}",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
     },
     {
       "route": "DELETE /gateway/provider-connections/github",
@@ -552,6 +552,76 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/apps",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/drafts",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/official/hidden",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/export",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/manifest",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/public",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/versions",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/apps/{slug}/versions/{version}/export",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
       "route": "GET /gateway/auth/config",
       "auth": "none",
       "flags": []
@@ -640,7 +710,7 @@
       "route": "GET /gateway/chats/{room_id}/items",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -1002,62 +1072,6 @@
       "flags": []
     },
     {
-      "route": "GET /gateway/plugins",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/drafts",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/{slug}",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/{slug}/cover",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/{slug}/export",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/{slug}/manifest",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/{slug}/versions",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "GET /gateway/plugins/{slug}/versions/{version}/export",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
       "route": "GET /gateway/provider-connections/catalog",
       "auth": "session",
       "flags": []
@@ -1081,6 +1095,22 @@
       "route": "GET /gateway/provider-connections/github/flows/{flow_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/public/apps/{tenant_id}/{slug}/config",
+      "auth": "none",
+      "flags": [
+        "apps",
+        "public_apps"
+      ]
+    },
+    {
+      "route": "GET /gateway/public/sandboxes/current",
+      "auth": "none",
+      "flags": [
+        "apps",
+        "public_apps"
+      ]
     },
     {
       "route": "GET /gateway/redoc",
@@ -1238,6 +1268,13 @@
       "route": "GET /gateway/service-connections/{service}/workspace",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/shared-cloud/apps-access",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
     },
     {
       "route": "GET /gateway/shared-cloud/audit-events",
@@ -1435,6 +1472,13 @@
       "flags": []
     },
     {
+      "route": "PATCH /gateway/apps/{slug}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
       "route": "PATCH /gateway/auth/me",
       "auth": "session",
       "flags": []
@@ -1496,13 +1540,6 @@
       "route": "PATCH /gateway/packages/{package_id}",
       "auth": "session",
       "flags": []
-    },
-    {
-      "route": "PATCH /gateway/plugins/{slug}",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
     },
     {
       "route": "PATCH /gateway/references/reference-types/{type}",
@@ -1628,6 +1665,62 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/apps",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/packages",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/actions/{name}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/hide",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/restore",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/secret",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/setup/create-agent",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "POST /gateway/apps/{slug}/versions/{version}/live",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
       "route": "POST /gateway/auth/email/confirm",
       "auth": "session",
       "flags": []
@@ -1726,14 +1819,14 @@
       "route": "POST /gateway/chats/{room_id}/items",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
       "route": "POST /gateway/chats/{room_id}/items/{item_id}/pass",
       "auth": "session",
       "flags": [
-        "plugins"
+        "apps"
       ]
     },
     {
@@ -2165,41 +2258,6 @@
       "flags": []
     },
     {
-      "route": "POST /gateway/plugins",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "POST /gateway/plugins/packages",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "POST /gateway/plugins/{slug}/actions/{name}",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "POST /gateway/plugins/{slug}/secret",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "POST /gateway/plugins/{slug}/versions/{version}/live",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
       "route": "POST /gateway/provider-connections/github/flows",
       "auth": "session",
       "flags": []
@@ -2213,6 +2271,14 @@
       "route": "POST /gateway/provider-connections/github/flows/{flow_id}/complete",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/public/apps/{tenant_id}/{slug}/session",
+      "auth": "none",
+      "flags": [
+        "apps",
+        "public_apps"
+      ]
     },
     {
       "route": "POST /gateway/references",
@@ -2594,9 +2660,56 @@
       "flags": []
     },
     {
+      "route": "PUT /gateway/agents/{agent_id}/sandbox-isolation",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PUT /gateway/agents/{agent_id}/service-grants/{service}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}/cover",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}/official-pin",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}/public",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}/setup",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/apps/{slug}/visibility",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
     },
     {
       "route": "PUT /gateway/auth/me/free-beta-seen",
@@ -2674,27 +2787,6 @@
       "flags": []
     },
     {
-      "route": "PUT /gateway/plugins/{slug}",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "PUT /gateway/plugins/{slug}/cover",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
-      "route": "PUT /gateway/plugins/{slug}/setup",
-      "auth": "session",
-      "flags": [
-        "plugins"
-      ]
-    },
-    {
       "route": "PUT /gateway/room-groups/{group_id}/rooms",
       "auth": "session",
       "flags": []
@@ -2748,6 +2840,34 @@
       "route": "PUT /gateway/service-connections/{service}/paste",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/shared-cloud/apps-access/organizations/{organization_id}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/shared-cloud/apps-access/rollout-mode",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/shared-cloud/apps-access/workspaces/{tenant_id}",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
+    },
+    {
+      "route": "PUT /gateway/shared-cloud/apps-access/workspaces/{tenant_id}/apps/{slug}/disable",
+      "auth": "session",
+      "flags": [
+        "apps"
+      ]
     },
     {
       "route": "PUT /gateway/skills/sharing-setting",

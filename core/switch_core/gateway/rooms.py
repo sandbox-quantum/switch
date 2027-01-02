@@ -161,9 +161,9 @@ from switch_core.room_service import (
     require_room_agents_fit,
 )
 from switch_core.rooms_yaml import (
+    AppRun,
     GroupProvisionResult,
     GroupSpec,
-    PluginRun,
     ProvisionResult,
     RoomReader,
     RoomYamlService,
@@ -838,7 +838,7 @@ async def create_room_from_yaml(
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
         await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
-        check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=None)
+        check_room_setup(room_specs_of(parsed), kickoff=parsed.kickoff, app_run=None)
         await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         if isinstance(parsed.spec, GroupSpec):
             return await rooms_yaml.provision_group(
@@ -984,7 +984,7 @@ async def run_template_with_agents(
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
-        plugin_run=None,
+        app_run=None,
     )
 
 
@@ -1100,7 +1100,7 @@ async def run_template_document(
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
-                    plugin_run=None,
+                    app_run=None,
                 )
             if source is not None and isinstance(result, dict):
                 await record_install(
@@ -1156,10 +1156,10 @@ async def run_as_person(
     inputs: dict[str, Any] | None,
     template_name: str,
     room_addressing: dict[str, list[str]],
-    plugin_run: PluginRun | None,
+    app_run: AppRun | None,
 ) -> dict[str, Any] | JSONResponse:
     """Check everything, create the agents, then the rooms, as `user`; undo
-    the agents when the rooms fail. `plugin_run` is the plug-in whose action
+    the agents when the rooms fail. `app_run` is the app whose action
     this is, None for any other template."""
     tenant_id = require_tenant_id()
     creator = TemplateAgents(
@@ -1187,7 +1187,7 @@ async def run_as_person(
             await rooms_yaml.check_entity_params(parsed, reader=reader)
             await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
             check_room_setup(
-                room_specs_of(parsed), kickoff=parsed.kickoff, plugin_run=plugin_run
+                room_specs_of(parsed), kickoff=parsed.kickoff, app_run=app_run
             )
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
@@ -1206,7 +1206,7 @@ async def run_as_person(
                         creator_name=builtins["$creator"],
                         template_name=template_name,
                         on_room_made=room_made,
-                        plugin_run=plugin_run,
+                        app_run=app_run,
                     )
                 else:
                     room = await rooms_yaml.provision(
@@ -1218,7 +1218,7 @@ async def run_as_person(
                         creator_name=builtins["$creator"],
                         template_name=template_name,
                         on_room_made=room_made,
-                        plugin_run=plugin_run,
+                        app_run=app_run,
                     )
                 if room_addressing:
                     await creator.open_to_rooms(

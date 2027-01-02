@@ -21,7 +21,7 @@ that answer and call tools. Check too that it still calls only `streamGenerateCo
 answer at 60 seconds, which the gateway's keepalive is set against.
 
 It also carries the flagged providers Switch Cloud runs, at the version Switch Console's Install puts on a device (each
-plugin's pin, which `agent-controller/src/box/box-support.test.ts` holds the `ARG`s to): GitHub Copilot
+app's pin, which `agent-controller/src/box/box-support.test.ts` holds the `ARG`s to): GitHub Copilot
 (`@github/copilot`), Factory Droid (`@factory/cli`), Cline (`cline`), Qwen Code (`@qwen-code/qwen-code`) and Pi
 (`@earendil-works/pi-coding-agent`) from npm, Goose from its release tarball and Junie from its release archive, both
 checked against pinned checksums (Goose's from its GitHub release; Junie's from the update feed its installer reads,
@@ -36,7 +36,7 @@ keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows 
 (`mistral-vibe` from PyPI) is installed with `uv tool install` on the image's own Python 3, with the uv release Switch
 Console's Install uses, taken from uv's GitHub release and checked against its published checksum; uv itself is not
 kept. Its telemetry, and with it the crash reports it sends to Mistral, is off (`VIBE_ENABLE_TELEMETRY=false`), as
-its sessions have it. DeepSeek Harness (`@deepseek-ai/dsh`) is installed from npm with the install scripts its plugin
+its sessions have it. DeepSeek Harness (`@deepseek-ai/dsh`) is installed from npm with the install scripts its app
 allows run (`DSH_ALLOW_SCRIPTS`: its process helper, node-pty, koffi and two more, without which it installs but cannot
 run commands), after the build checks the image's Node is at least the one its release asks for (`DSH_MIN_NODE`, which
 the same test holds to the runtime's); its telemetry is off (`DSH_TELEMETRY_DISABLED=1`). Hermes Agent is installed by

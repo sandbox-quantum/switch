@@ -35,6 +35,8 @@ import hypothesis.strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, rule
 from sqlalchemy import text
 
+from switch_core.apps.service import Apps
+from switch_core.apps.urls import installed_app_urls
 from switch_core.bridges.agent.operations import all_operations
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
@@ -72,8 +74,6 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
-from switch_core.plugins.service import Plugins
-from switch_core.plugins.urls import installed_app_urls
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.room_service import RoomService
 from switch_core.tenant_context import tenant_scope
@@ -198,9 +198,9 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
     protocol.room_service.use_chats(chats)
     protocol.room_service.on_room_agents_changed(chats.sync_rooms)
     protocol.set_member_adder(chats.admit_member, chats.require_can_join, chats.post_as)
-    # Each tenant's plug-ins, none installed: what `list_plugins` and
-    # `run_plugin_action` read, wired as `main` wires them.
-    protocol.plugins = Plugins(
+    # Each tenant's apps, none installed: what `list_apps` and
+    # `run_app_action` read, wired as `main` wires them.
+    protocol.apps = Apps(
         session_factory=factory,
         keyring=TEST_KEYRING,
         urls=installed_app_urls(factory, enabled=True, apps_url=None),

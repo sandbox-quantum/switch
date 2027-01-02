@@ -3,7 +3,7 @@
 Left at its defaults, Mattermost fetches in-product notices from
 notices.mattermost.com and reports its server id, version, user and team
 counts to securityupdatecheck.mattermost.com on boot and daily after that.
-Its admin plugin marketplace calls api.integrations.mattermost.com, and with
+Its admin app marketplace calls api.integrations.mattermost.com, and with
 diagnostics on, its crash reports go to Sentry. A test run has no business
 reporting anything to anyone.
 """

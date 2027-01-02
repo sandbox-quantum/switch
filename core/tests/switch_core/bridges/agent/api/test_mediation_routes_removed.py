@@ -1,9 +1,9 @@
 """Switch serves no mediation routes, so none can clear a call.
 
 `pre-tool-call` answered `proceed` for any tool attached to the agent by name,
-without seeing the call, and the retired Claude Code connector plugin turned
+without seeing the call, and the retired Claude Code connector app turned
 `proceed` into `permissionDecision: "allow"`, skipping Claude Code's own
-prompt for Bash, Edit and Write. Copies of that plugin stay installed, and
+prompt for Bash, Edit and Write. Copies of that app stay installed, and
 they treat a failed call as no decision, so the answer they must get is a
 404: never a 2xx, whose missing verdict they would read as `proceed`. The
 other three routes decided nothing (the two after a call always answered

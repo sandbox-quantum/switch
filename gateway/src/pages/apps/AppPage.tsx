@@ -3,14 +3,14 @@ import { ChevronLeft, ExternalLink, Upload } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router";
 import type {
-  InstalledPlugin,
-  PluginManifest,
-  PluginSetup,
-  PluginVersion,
-} from "@switch-console/switch-client/contracts/plugins";
+  InstalledApp,
+  AppManifest,
+  AppSetup,
+  AppVersion,
+} from "@switch-console/switch-client/contracts/apps";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useAuth } from "../../data/AuthContext";
-import { pluginsClient } from "../../data/clients";
+import { appsClient } from "../../data/clients";
 import { useAgents } from "../../data/hooks";
 import AppArt, { TILES } from "./AppArt";
 import { UploadVersionDialog, UploadedDialog, VersionsPanel, goLiveQuestion } from "./AppVersions";
@@ -44,11 +44,11 @@ const TAB_LABELS: Record<TabKey, string> = {
 
 /** The tabs `app` has for the signed-in person: About for everyone, the rest for whoever manages it. */
 function tabsOf(app: AppEntry): TabKey[] {
-  const hosted = app.draft !== null || app.plugin?.hosted === true;
+  const hosted = app.draft !== null || app.app?.hosted === true;
   const tabs: TabKey[] = ["about"];
   if (app.canManage && hosted) tabs.push("versions");
   if (app.canManage) tabs.push("settings");
-  if (app.plugin !== null || app.canManage) tabs.push("advanced");
+  if (app.app !== null || app.canManage) tabs.push("advanced");
   return tabs;
 }
 
@@ -103,13 +103,20 @@ export function Crumb() {
 }
 
 function AppView({ app, tab, onChanged }: { app: AppEntry; tab: string | null; onChanged: () => void }) {
+  const { capabilities } = useAuth();
   const tabs = tabsOf(app);
   const current = tabs.find((key) => key === tab) ?? "about";
-  const { plugin } = app;
-  const open = plugin && plugin.urls.length > 0 ? safeHttpUrl(plugin.urls[0]) : null;
+  const installed = app.app;
+  const open =
+    !app.disabledByOperator && installed && installed.urls.length > 0
+      ? safeHttpUrl(installed.urls[0])
+      : null;
   const by = madeByLabel(app);
   const hasDraft =
-    app.draft !== null || (plugin?.hosted === true && plugin.liveVersion === null);
+    app.draft !== null || (installed?.hosted === true && installed.liveVersion === null);
+  const offlineAgentSlots = app.setup.filter(
+    (slot) => slot.type === "agent" && slot.value && (slot.agentStatus === "offline" || slot.agentStatus === "missing"),
+  );
 
   return (
     <Box sx={PAGE_SX}>
@@ -128,13 +135,17 @@ function AppView({ app, tab, onChanged }: { app: AppEntry; tab: string | null; o
               color: INK_3,
             }}
           >
-            {plugin ? <StateChip tone="live">Live</StateChip> : <StateChip tone="draft">Draft · not live yet</StateChip>}
+            {installed ? <StateChip tone="live">Live</StateChip> : <StateChip tone="draft">Draft · not live yet</StateChip>}
+            {app.official && <StateChip tone="official">Official</StateChip>}
+            {capabilities.appsBeta && <StateChip tone="beta">Beta</StateChip>}
+            {app.visibility === "admins" && <StateChip tone="plain">Admins only</StateChip>}
+            {app.disabledByOperator && <StateChip tone="need">Disabled by operator</StateChip>}
             {app.needsSetup > 0 && <StateChip tone="need">Needs setup</StateChip>}
             <span>
-              {!plugin
+              {!installed
                 ? "Not live yet"
-                : plugin.hosted && plugin.liveVersion !== null
-                  ? `v${plugin.liveVersion}`
+                : installed.hosted && installed.liveVersion !== null
+                  ? `v${installed.liveVersion}`
                   : "Live"}
             </span>
             {by && (
@@ -151,6 +162,28 @@ function AppView({ app, tab, onChanged }: { app: AppEntry; tab: string | null; o
           </AppButton>
         )}
       </Box>
+      {app.disabledByOperator && (
+        <Alert severity="error" sx={{ mb: "20px", maxWidth: 980 }}>
+          This app has been temporarily disabled by a Switch operator and cannot be opened right now.
+        </Alert>
+      )}
+      {!app.disabledByOperator && offlineAgentSlots.length > 0 && (
+        <Banner
+          tone="draft"
+          title="Designated agent is offline"
+          actions={
+            tabs.includes("settings") && (
+              <AppButton component={RouterLink} to={`/apps/${app.slug}?tab=settings`}>
+                Review setup
+              </AppButton>
+            )
+          }
+        >
+          {offlineAgentSlots.map((slot) => `${slot.label} (${slot.value})`).join(", ")} is currently{" "}
+          {offlineAgentSlots[0].agentStatus === "missing" ? "missing from this workspace" : "offline"}. Start the
+          agent or pick another one in Settings.
+        </Banner>
+      )}
       <Box role="tablist" sx={{ display: "flex", gap: "26px", borderBottom: `1px solid ${LINE}`, mb: "26px" }}>
         {tabs.map((key) => (
           <Box
@@ -222,10 +255,10 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function AboutTab({ app, canSetUp }: { app: AppEntry; canSetUp: boolean }) {
-  const { plugin } = app;
+  const installed = app.app;
   const by = madeByLabel(app);
   const steps = app.about.howItWorks;
-  const agents = plugin?.agents ?? [];
+  const agents = installed?.agents ?? [];
   return (
     <Box>
       {app.needsSetup > 0 && (
@@ -301,15 +334,15 @@ function AboutTab({ app, canSetUp }: { app: AppEntry; canSetUp: boolean }) {
           <Facts>
             {by && <Fact label="Made by">{by}</Fact>}
             <Fact label="Live version">
-              {!plugin
+              {!installed
                 ? "None yet · only you and the workspace's admins see it"
-                : plugin.hosted
-                  ? plugin.liveVersion === null
+                : installed.hosted
+                  ? installed.liveVersion === null
                     ? "None yet"
-                    : `v${plugin.liveVersion}`
+                    : `v${installed.liveVersion}`
                   : "Served by whoever built it"}
             </Fact>
-            {plugin && (
+            {installed && (
               <Fact label="Agents it brings into a room">
                 {agents.length === 0 ? "None" : agents.map((agent) => agent.key).join(", ")}
               </Fact>
@@ -322,12 +355,13 @@ function AboutTab({ app, canSetUp }: { app: AppEntry; canSetUp: boolean }) {
 }
 
 function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
+  const admin = useAuth().capabilities.administersWorkspace;
   const [reloadKey, setReloadKey] = useState(0);
   const [uploading, setUploading] = useState(false);
-  const [uploaded, setUploaded] = useState<PluginVersion | null>(null);
-  const [goingLive, setGoingLive] = useState<{ version: PluginVersion; liveVersion: number | null } | null>(null);
-  const [secret, setSecret] = useState<InstalledPlugin | null>(null);
-  const liveVersion = app.plugin?.liveVersion ?? null;
+  const [uploaded, setUploaded] = useState<AppVersion | null>(null);
+  const [goingLive, setGoingLive] = useState<{ version: AppVersion; liveVersion: number | null } | null>(null);
+  const [secret, setSecret] = useState<InstalledApp | null>(null);
+  const liveVersion = app.app?.liveVersion ?? null;
 
   const changed = () => {
     setReloadKey((key) => key + 1);
@@ -344,7 +378,7 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
         slug={app.slug}
         name={app.name}
         reloadKey={reloadKey}
-        canMakeLive={app.canManage}
+        canMakeLive={admin}
         onUpload={() => setUploading(true)}
         onMakeLive={(version, live) => setGoingLive({ version, liveVersion: live })}
         onDeleted={changed}
@@ -365,7 +399,7 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           version={uploaded}
           name={app.name}
           liveVersion={liveVersion}
-          onMakeLive={app.canManage ? () => setGoingLive({ version: uploaded, liveVersion }) : null}
+          onMakeLive={admin ? () => setGoingLive({ version: uploaded, liveVersion }) : null}
           onClose={() => setUploaded(null)}
         />
       )}
@@ -377,7 +411,7 @@ function VersionsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
         tone="plain"
         onConfirm={async () => {
           if (!goingLive) return;
-          const installed = await pluginsClient.makeLive(goingLive.version.slug, goingLive.version.version);
+          const installed = await appsClient.makeLive(goingLive.version.slug, goingLive.version.version);
           setUploaded(null);
           setGoingLive(null);
           if (installed.secret !== null) setSecret(installed);
@@ -499,7 +533,7 @@ function SettingsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
     setError(null);
     setSaved(false);
     try {
-      await pluginsClient.changeDetails(app.slug, {
+      await appsClient.changeDetails(app.slug, {
         name: name.trim(),
         description: description.trim() || null,
         color,
@@ -565,8 +599,8 @@ function SettingsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           }
           has={app.about.cover !== null}
           busy={coverBusy}
-          onPick={(file) => void cover(() => pluginsClient.setCover(app.slug, file))}
-          onRemove={() => void cover(() => pluginsClient.removeCover(app.slug))}
+          onPick={(file) => void cover(() => appsClient.setCover(app.slug, file))}
+          onRemove={() => void cover(() => appsClient.removeCover(app.slug))}
         />
         <Box>
           <Box component="span" sx={FIELD_LABEL_SX}>
@@ -588,35 +622,220 @@ function SettingsTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
         </Box>
       </Box>
       <SetupSection app={app} onChanged={onChanged} />
+      <AccessAndUpdatesSection app={app} onChanged={onChanged} />
     </Box>
   );
 }
 
-const SETUP_KINDS: Record<PluginSetup["type"], string> = { agent: "Agent", choice: "Choice", text: "Text" };
+function AccessAndUpdatesSection({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
+  const admin = useAuth().capabilities.administersWorkspace;
+  const installed = app.app;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!admin || !installed) return null;
+
+  const pinned = installed.officialPinnedVersion !== null && installed.officialPinnedVersion !== undefined;
+
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+      onChanged();
+    } catch (failure) {
+      setError(describe(failure));
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Box sx={{ mt: "44px", pt: "32px", borderTop: `1px solid ${LINE}`, maxWidth: 760 }}>
+      <SectionTitle>Access</SectionTitle>
+      {error && (
+        <Alert severity="error" sx={{ mt: 1.5, mb: 1.5 }}>
+          {error}
+        </Alert>
+      )}
+      <Box sx={{ border: `1px solid ${LINE}`, borderRadius: "16px", bgcolor: "#fff", mt: 2 }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 2,
+            p: "16px 18px",
+            flexWrap: "wrap",
+          }}
+        >
+          <Box>
+            <Box sx={{ fontWeight: 600 }}>Who can open {app.name}</Box>
+            <Box sx={{ fontSize: 13.5, color: INK_2 }}>
+              Restricting to workspace admins hides this app from non-admin members.
+            </Box>
+          </Box>
+          <Box
+            role="radiogroup"
+            aria-label="App visibility"
+            sx={{ display: "inline-flex", bgcolor: WASH, borderRadius: "9px", p: "3px", gap: "2px" }}
+          >
+            {(
+              [
+                { key: "workspace", label: "Everyone" },
+                { key: "admins", label: "Admins only" },
+              ] as const
+            ).map((opt) => {
+              const active = app.visibility === opt.key;
+              return (
+                <Box
+                  key={opt.key}
+                  component="button"
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={busy || active}
+                  onClick={() => void run(() => appsClient.setVisibility(app.slug, opt.key))}
+                  sx={{
+                    border: 0,
+                    padding: "5px 12px",
+                    borderRadius: "7px",
+                    font: "inherit",
+                    fontSize: 13.5,
+                    fontWeight: 500,
+                    cursor: active ? "default" : "pointer",
+                    color: active ? INK : INK_2,
+                    bgcolor: active ? "#fff" : "transparent",
+                    boxShadow: active ? "0 1px 2px rgba(16,18,20,.1)" : "none",
+                  }}
+                >
+                  {opt.label}
+                </Box>
+              );
+            })}
+          </Box>
+        </Box>
+        {app.official && (
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 2,
+              p: "16px 18px",
+              borderTop: `1px solid ${LINE}`,
+              flexWrap: "wrap",
+            }}
+          >
+            <Box>
+              <Box sx={{ fontWeight: 600 }}>Official updates</Box>
+              <Box sx={{ fontSize: 13.5, color: INK_2 }}>
+                {pinned
+                  ? `Pinned to v${installed.officialPinnedVersion}. Switch will not auto-update this app.`
+                  : "Automatically receives new official releases while keeping your workspace setup."}
+              </Box>
+            </Box>
+            <Box
+              role="radiogroup"
+              aria-label="Official updates"
+              sx={{ display: "inline-flex", bgcolor: WASH, borderRadius: "9px", p: "3px", gap: "2px" }}
+            >
+              {(
+                [
+                  { key: false, label: "Auto-update" },
+                  { key: true, label: `Pin v${installed.liveVersion ?? 1}` },
+                ] as const
+              ).map((opt) => {
+                const active = pinned === opt.key;
+                return (
+                  <Box
+                    key={String(opt.key)}
+                    component="button"
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={busy || active}
+                    onClick={() => void run(() => appsClient.setOfficialPin(app.slug, opt.key))}
+                    sx={{
+                      border: 0,
+                      padding: "5px 12px",
+                      borderRadius: "7px",
+                      font: "inherit",
+                      fontSize: 13.5,
+                      fontWeight: 500,
+                      cursor: active ? "default" : "pointer",
+                      color: active ? INK : INK_2,
+                      bgcolor: active ? "#fff" : "transparent",
+                      boxShadow: active ? "0 1px 2px rgba(16,18,20,.1)" : "none",
+                    }}
+                  >
+                    {opt.label}
+                  </Box>
+                );
+              })}
+            </Box>
+          </Box>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
+const SETUP_KINDS: Record<AppSetup["type"], string> = { agent: "Agent", choice: "Choice", text: "Text" };
 
 /** What the app asks the workspace to fill in, filled in here once for every new room. */
-function SetupSection({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
+export function SetupSection({
+  app,
+  onChanged,
+  compact = false,
+}: {
+  app: AppEntry;
+  onChanged: () => void;
+  compact?: boolean;
+}) {
   const [error, setError] = useState<string | null>(null);
+  const [creatingSlot, setCreatingSlot] = useState<string | null>(null);
+  const [createdAgentKey, setCreatedAgentKey] = useState<{ name: string; apiKey: string | null } | null>(null);
   const agents = useAgents();
   const names = (agents.data ?? []).map((agent) => agent.name).sort((a, b) => a.localeCompare(b));
 
   const fill = async (key: string, value: string) => {
     setError(null);
     try {
-      await pluginsClient.fillSetup(app.slug, { [key]: value });
+      await appsClient.fillSetup(app.slug, { [key]: value });
       onChanged();
     } catch (failure) {
       setError(describe(failure));
     }
   };
 
+  const createRecommended = async (slot: AppSetup) => {
+    setCreatingSlot(slot.key);
+    setError(null);
+    try {
+      const created = await appsClient.createSetupAgent(app.slug, { setupKey: slot.key });
+      setCreatedAgentKey({ name: created.agentName, apiKey: created.apiKey ?? null });
+      await agents.refetch();
+      onChanged();
+    } catch (failure) {
+      setError(describe(failure));
+    }
+    setCreatingSlot(null);
+  };
+
   return (
-    <Box sx={{ mt: "44px", pt: "32px", borderTop: `1px solid ${LINE}`, maxWidth: 760 }}>
-      <SectionTitle>
-        Setup
-        {app.needsSetup > 0 && <StateChip tone="need">{app.needsSetup} to fill</StateChip>}
-      </SectionTitle>
-      <Box component="p" sx={{ color: INK_2, maxWidth: "62ch", m: "6px 0 18px" }}>
+    <Box
+      sx={
+        compact
+          ? { maxWidth: 760 }
+          : { mt: "44px", pt: "32px", borderTop: `1px solid ${LINE}`, maxWidth: 760 }
+      }
+    >
+      {!compact && (
+        <SectionTitle>
+          Setup
+          {app.needsSetup > 0 && <StateChip tone="need">{app.needsSetup} to fill</StateChip>}
+        </SectionTitle>
+      )}
+      <Box component="p" sx={{ color: INK_2, maxWidth: "62ch", m: compact ? "0 0 16px" : "6px 0 18px" }}>
         What {app.name} needs to run. The app declares this list; you fill it in once for the workspace, and every new
         room starts with it.
       </Box>
@@ -624,6 +843,17 @@ function SetupSection({ app, onChanged }: { app: AppEntry; onChanged: () => void
         <Banner tone="draft" title={`${app.name} can't start new rooms yet`} maxWidth={760}>
           Fill in what's marked below. Rooms that already exist keep working.
         </Banner>
+      )}
+      {createdAgentKey && (
+        <Alert severity="success" sx={{ mb: 2, overflowWrap: "anywhere" }} onClose={() => setCreatedAgentKey(null)}>
+          Created and bound agent <strong>{createdAgentKey.name}</strong>.
+          {createdAgentKey.apiKey && (
+            <>
+              {" "}
+              Connect it with API key: <code>{createdAgentKey.apiKey}</code> (shown once).
+            </>
+          )}
+        </Alert>
       )}
       {error && (
         <Alert severity="error" sx={{ mb: 2, overflowWrap: "anywhere" }}>
@@ -641,8 +871,8 @@ function SetupSection({ app, onChanged }: { app: AppEntry; onChanged: () => void
               key={slot.key}
               sx={{
                 display: "grid",
-                gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) minmax(0, 300px)" },
-                gap: 3,
+                gridTemplateColumns: compact ? "1fr" : { xs: "1fr", md: "minmax(0, 1fr) minmax(0, 300px)" },
+                gap: compact ? 1.5 : 3,
                 padding: "18px",
                 borderTop: `1px solid ${LINE}`,
                 alignItems: "start",
@@ -650,12 +880,21 @@ function SetupSection({ app, onChanged }: { app: AppEntry; onChanged: () => void
               }}
             >
               <Box>
-                <Box sx={{ fontWeight: 600 }}>
-                  {slot.label}
+                <Box sx={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                  <span>{slot.label}</span>
                   {!slot.required && (
-                    <Box component="span" sx={{ fontSize: 12, fontWeight: 500, color: INK_3, ml: 1 }}>
+                    <Box component="span" sx={{ fontSize: 12, fontWeight: 500, color: INK_3 }}>
                       Optional
                     </Box>
+                  )}
+                  {slot.type === "agent" && slot.agentStatus && (
+                    <StateChip tone={slot.agentStatus === "online" ? "live" : "draft"} small>
+                      {slot.agentStatus === "online"
+                        ? "Online"
+                        : slot.agentStatus === "missing"
+                          ? "Missing"
+                          : "Offline"}
+                    </StateChip>
                   )}
                 </Box>
                 <Box sx={{ fontSize: 13.5, color: INK_2, mt: "2px" }}>{slot.description}</Box>
@@ -674,7 +913,18 @@ function SetupSection({ app, onChanged }: { app: AppEntry; onChanged: () => void
                   {SETUP_KINDS[slot.type]}
                 </Box>
               </Box>
-              <SetupControl slot={slot} agents={names} onFill={(value) => void fill(slot.key, value)} />
+              <Box sx={{ display: "grid", gap: 1 }}>
+                <SetupControl slot={slot} agents={names} onFill={(value) => void fill(slot.key, value)} />
+                {slot.type === "agent" && !slot.value && app.app !== null && (
+                  <AppButton
+                    small
+                    disabled={creatingSlot !== null}
+                    onClick={() => void createRecommended(slot)}
+                  >
+                    {creatingSlot === slot.key ? "Creating agent…" : "Create recommended agent"}
+                  </AppButton>
+                )}
+              </Box>
             </Box>
           ))}
         </Box>
@@ -688,7 +938,7 @@ function SetupControl({
   agents,
   onFill,
 }: {
-  slot: PluginSetup;
+  slot: AppSetup;
   agents: string[];
   onFill: (value: string) => void;
 }) {
@@ -790,11 +1040,11 @@ function Fold({ title, open, children }: { title: string; open?: boolean; childr
 }
 
 function ManifestText({ slug }: { slug: string }) {
-  const [manifest, setManifest] = useState<PluginManifest | null>(null);
+  const [manifest, setManifest] = useState<AppManifest | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let dropped = false;
-    pluginsClient
+    appsClient
       .manifest(slug)
       .then((read) => {
         if (!dropped) setManifest(read);
@@ -830,16 +1080,16 @@ function ManifestText({ slug }: { slug: string }) {
 function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void }) {
   const admin = useAuth().capabilities.administersWorkspace;
   const navigate = useNavigate();
-  const { plugin } = app;
+  const installed = app.app;
   const [editing, setEditing] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [secret, setSecret] = useState<InstalledPlugin | null>(null);
+  const [secret, setSecret] = useState<InstalledApp | null>(null);
   const [manifestKey, setManifestKey] = useState(0);
-  const ownStore = plugin?.store != null && !plugin.store.kept;
+  const ownStore = installed?.store != null && !installed.store.kept;
 
-  const written = (installed: InstalledPlugin) => {
-    if (installed.secret !== null) setSecret(installed);
+  const written = (result: InstalledApp) => {
+    if (result.secret !== null) setSecret(result);
     setManifestKey((key) => key + 1);
     onChanged();
   };
@@ -857,20 +1107,20 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
             </Box>
           </Fact>
           <Fact label="Hosting">
-            {!plugin
+            {!installed
               ? "Hosted by Switch, once a version is live"
-              : plugin.hosted
+              : installed.hosted
                 ? "Hosted by Switch"
                 : "Served by whoever built it"}
           </Fact>
-          {plugin && (
+          {installed && (
             <>
               <Fact label="Address">
-                {plugin.urls.length === 0
-                  ? plugin.hosted
+                {installed.urls.length === 0
+                  ? installed.hosted
                     ? "None: Switch has no address set to serve apps at"
                     : "None"
-                  : plugin.urls.map((url) => {
+                  : installed.urls.map((url) => {
                       const href = safeHttpUrl(url);
                       return (
                         <Box key={url} className="mono" sx={{ fontSize: 13 }}>
@@ -887,15 +1137,15 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
               </Fact>
               <Fact label="Room kinds">
                 <Box component="span" className="mono" sx={{ fontSize: 13 }}>
-                  {plugin.roomKinds.join(", ") || "None"}
+                  {installed.roomKinds.join(", ") || "None"}
                 </Box>
               </Fact>
               <Fact label="What people start from it">
-                {plugin.actions.length === 0 ? "Nothing" : plugin.actions.map((action) => action.title).join(", ")}
+                {installed.actions.length === 0 ? "Nothing" : installed.actions.map((action) => action.title).join(", ")}
               </Fact>
               <Fact label="Items">
-                {plugin.store
-                  ? `${plugin.store.kept || plugin.store.baseUrl === null ? "Kept by Switch" : plugin.store.baseUrl} · ${plugin.store.itemTypes.map((type) => type.name).join(", ")}`
+                {installed.store
+                  ? `${installed.store.kept || installed.store.baseUrl === null ? "Kept by Switch" : installed.store.baseUrl} · ${installed.store.itemTypes.map((type) => type.name).join(", ")}`
                   : "None"}
               </Fact>
             </>
@@ -914,7 +1164,7 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           </Box>
         </Fold>
       )}
-      {plugin && app.canManage && (
+      {installed && app.canManage && (
         <Fold title="Manifest (JSON)">
           <ManifestText key={manifestKey} slug={app.slug} />
           {admin && (
@@ -926,7 +1176,7 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
           )}
         </Fold>
       )}
-      {app.canManage && (
+      {(installed ? admin : app.canManage) && (
         <Box
           sx={{
             maxWidth: 620,
@@ -942,26 +1192,28 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
         >
           <Box sx={{ flex: 1, minWidth: 220 }}>
             <Box component="b" sx={{ fontWeight: 600 }}>
-              Remove {app.name}
+              {app.official ? `Hide ${app.name}` : `Remove ${app.name}`}
             </Box>
             <Box component="p" sx={{ m: "2px 0 0", fontSize: 13.5, color: INK_2 }}>
-              {plugin
-                ? "Its rooms stay, but nobody can start new ones and its pages stop opening."
-                : "Every version uploaded for it is deleted."}
+              {app.official
+                ? "Hides this official app from the workspace. You can restore it any time from the Apps page."
+                : installed
+                  ? "Its rooms stay, but nobody can start new ones and its pages stop opening."
+                  : "Every version uploaded for it is deleted."}
             </Box>
           </Box>
           <AppButton tone="danger" onClick={() => setRemoving(true)}>
-            Remove app
+            {app.official ? "Hide app" : "Remove app"}
           </AppButton>
         </Box>
       )}
-      {editing && plugin && (
+      {editing && installed && (
         <EditDialog
-          plugin={plugin}
+          app={installed}
           onClose={() => setEditing(false)}
-          onDone={(installed) => {
+          onDone={(result) => {
             setEditing(false);
-            written(installed);
+            written(result);
           }}
         />
       )}
@@ -973,25 +1225,28 @@ function AdvancedTab({ app, onChanged }: { app: AppEntry; onChanged: () => void 
         confirmLabel="Make a new secret"
         tone="destructive"
         onConfirm={async () => {
-          const installed = await pluginsClient.rotateSecret(app.slug);
+          const result = await appsClient.rotateSecret(app.slug);
           setRotating(false);
-          written(installed);
+          written(result);
         }}
         onClose={() => setRotating(false)}
       />
       <ConfirmDialog
         open={removing}
-        title={`Remove ${app.name}?`}
+        title={app.official ? `Hide ${app.name}?` : `Remove ${app.name}?`}
         description={
-          plugin
-            ? "Every item its store keeps in a room is taken out of the room. The rooms stay, but nobody can start new ones through it, and signing in no longer lands on its addresses." +
-              (plugin.hosted ? " Switch stops serving it, and every version uploaded for it is deleted." : "")
-            : "Every version uploaded for it is deleted, and its preview addresses stop working. It cannot be brought back."
+          app.official
+            ? "This official app will be hidden from everyone in this workspace. Existing rooms stay, and a workspace admin can restore it at any time from the Apps page."
+            : installed
+              ? "Every item its store keeps in a room is taken out of the room. The rooms stay, but nobody can start new ones through it, and signing in no longer lands on its addresses." +
+                (installed.hosted ? " Switch stops serving it, and every version uploaded for it is deleted." : "")
+              : "Every version uploaded for it is deleted, and its preview addresses stop working. It cannot be brought back."
         }
-        confirmLabel="Remove"
+        confirmLabel={app.official ? "Hide" : "Remove"}
         tone="destructive"
         onConfirm={async () => {
-          await pluginsClient.remove(app.slug);
+          if (app.official) await appsClient.hideOfficial(app.slug);
+          else await appsClient.remove(app.slug);
           setRemoving(false);
           navigate("/apps");
         }}

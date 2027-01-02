@@ -73,6 +73,7 @@ from switch_core.accounts.workspace_deletion import (
     delete_workspace,
 )
 from switch_core.accounts.workspace_deletion import refusal as workspace_refusal
+from switch_core.apps.object_storage import best_effort_delete_workspace_objects
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE, Principal
 from switch_core.bridges.resource.service import ReferenceTypeInUseError
 from switch_core.connections.broker import ServiceError
@@ -141,7 +142,6 @@ from switch_core.organization_admin_notices import (
     OrganizationAdminNotices,
     Person,
 )
-from switch_core.plugins.object_storage import best_effort_delete_workspace_objects
 from switch_core.skill_delivery import restart_agents_on_commit
 from switch_core.skill_storage import (
     best_effort_delete_workspace_skill_objects,
@@ -239,8 +239,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("chat_reads", "user_id"): "database cascades",
     ("service_connections", "user_id"): "database cascades",
     ("custom_connectors", "owner_id"): "database cascades",
-    # A plugin, an item and an app stay the workspace's, by a former member.
-    ("plugins", "created_by"): "database clears",
+    # A app, an item and an app stay the workspace's, by a former member.
+    ("apps", "created_by"): "database clears",
     ("room_items", "created_by"): "database clears",
     ("sign_in_flows", "user_id"): "database cascades",
     ("browser_handoffs", "user_id"): "database cascades",
@@ -260,6 +260,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("tenant_retention_policies", "updated_by_user_id"): "database clears",
     ("person_erasures", "requested_by_user_id"): "database clears",
     ("hidden_official_templates", "hidden_by"): "database clears",
+    ("hidden_official_apps", "hidden_by"): "database clears",
+    ("public_sandboxes", "created_by_user_id"): "database clears",
     ("template_run_records", "run_by"): "database clears",
 }
 

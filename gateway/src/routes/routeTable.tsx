@@ -19,12 +19,14 @@ import {
   agentManagement,
   allOf,
   anyOf,
+  apps,
+  appsFlag,
   buddySetup,
   connectorAppManagers,
   everyone,
+  operatorOnly,
   organizationAdmins,
   organizationAdminsOnly,
-  plugins,
   skills,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -35,6 +37,7 @@ import AgentListPage from "../pages/agents/AgentListPage";
 import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
 import AppPage from "../pages/apps/AppPage";
 import AppsPage from "../pages/apps/AppsPage";
+import AppsRolloutPage from "../pages/apps/AppsRolloutPage";
 import NewAppPage from "../pages/apps/NewAppPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
 import EcosystemGraphPage from "../pages/ecosystem/EcosystemGraphPage";
@@ -280,10 +283,10 @@ export const ROUTES: readonly AppRoute[] = [
   settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", workspaceAdmins, <MessageRoutingPage />),
-  page("/apps", plugins, <AppsPage />),
-  page("/apps/new", plugins, <NewAppPage />),
-  page("/apps/:slug", plugins, <AppPage />),
-  redirect("/settings/plugins", "/apps"),
+  page("/apps", apps, <AppsPage />),
+  page("/apps/new", apps, <NewAppPage />),
+  page("/apps/:slug", apps, <AppPage />),
+  redirect("/settings/apps", "/apps"),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
@@ -329,6 +332,13 @@ export const ROUTES: readonly AppRoute[] = [
     "Connector apps",
     connectorAppManagers,
     <ConnectorAppsPage />,
+  ),
+  settingsPage(
+    "/settings/org/apps-rollout",
+    "organization",
+    "Apps rollout",
+    allOf(operatorOnly, appsFlag),
+    <AppsRolloutPage />,
   ),
   settingsPage(
     "/settings/org/guardrails",

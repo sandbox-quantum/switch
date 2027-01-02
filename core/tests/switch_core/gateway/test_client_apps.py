@@ -5,14 +5,14 @@ from __future__ import annotations
 
 import pytest
 
+from switch_core.apps.bundle import AppManifest, check_basics
+from switch_core.apps.manifest import AppError
 from switch_core.gateway.client_apps import (
     MAX_CLIENT_APPS,
     NEXT_MAX_LENGTH,
     check_app_url,
     client_app_location,
 )
-from switch_core.plugins.bundle import PluginManifest, check_basics
-from switch_core.plugins.manifest import PluginError
 
 PLAYGROUND = "http://localhost:5174/"
 UNDER_A_PATH = "https://switch.example.com/playground/"
@@ -26,7 +26,7 @@ def _manifest(urls: list[str]) -> dict[str, object]:
     }
 
 
-# ── A plug-in's screens' URLs ────────────────────────────────────────────────
+# ── A app's screens' URLs ────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -77,17 +77,17 @@ def test_a_bad_base_url_is_refused(entry: str) -> None:
 
 
 def test_a_manifest_with_a_bad_screens_url_is_refused() -> None:
-    with pytest.raises(PluginError, match="loopback"):
+    with pytest.raises(AppError, match="loopback"):
         check_basics(
-            PluginManifest.model_validate(_manifest(["http://switch.example.com/"]))
+            AppManifest.model_validate(_manifest(["http://switch.example.com/"]))
         )
 
 
-def test_a_plugins_screens_are_served_at_a_limited_number_of_urls() -> None:
+def test_a_apps_screens_are_served_at_a_limited_number_of_urls() -> None:
     urls = [f"https://app{i}.example.com/" for i in range(MAX_CLIENT_APPS + 1)]
-    with pytest.raises(PluginError, match="at most"):
-        check_basics(PluginManifest.model_validate(_manifest(urls)))
-    within = PluginManifest.model_validate(_manifest(urls[:MAX_CLIENT_APPS]))
+    with pytest.raises(AppError, match="at most"):
+        check_basics(AppManifest.model_validate(_manifest(urls)))
+    within = AppManifest.model_validate(_manifest(urls[:MAX_CLIENT_APPS]))
     check_basics(within)
     assert within.screens is not None
     assert within.screens.urls == urls[:MAX_CLIENT_APPS]

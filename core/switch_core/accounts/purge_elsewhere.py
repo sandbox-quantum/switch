@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import or_, select
 
 from switch_core.accounts.workos_offboarding import WorkOSOffboarding, WorkOSSteps
+from switch_core.apps.object_storage import best_effort_delete_workspace_objects
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import OidcIdentity, ServerAuditEvent
 from switch_core.skill_object_client import ObjectStorageError
@@ -280,6 +281,10 @@ class PurgeElsewhere:
             )
             leftover = None
         skill_storage = await self._erase_skill_storage(plan)
+        for workspace_id in plan.purged_workspace_ids or [
+            w.id for w in plan.workspaces
+        ]:
+            await best_effort_delete_workspace_objects(workspace_id)
         outcome = ElsewhereOutcome(
             workos=workos,
             workos_leftover=leftover,

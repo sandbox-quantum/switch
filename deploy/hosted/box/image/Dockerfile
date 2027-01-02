@@ -15,7 +15,7 @@ ARG CURSOR_AGENT_SHA256_ARM64=b0e67e5c4d0c3f21b2d3971be5eec0bb48b8ef8bb1dfd40b88
 ARG AGY_VERSION=1.5.21-6662629461196800
 ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f44cb93ab8920fd3db609cd54b061559620734955112fdc64900ddaa7c48ad621dc06ae
 ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
-# The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
+# The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the app's
 # pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
 # archives pinned by version and checksum, Mistral Vibe from PyPI with uv, itself pinned by version and checksum,
 # DeepSeek Harness from npm, and Hermes with its own installer at a pinned commit. Kiro stays off Switch Cloud. A box
@@ -126,7 +126,7 @@ RUN npm install --global --prefix /opt/switch/providers --include=optional \
  && rm -rf /tmp/check /tmp/node-compile-cache
 
 # DeepSeek Harness (`dsh`), with the install scripts of the packages it needs them run for (its process helper,
-# node-pty, koffi and two more), as Switch Console's Install allows them (the plugin's DSH_ALLOW_SCRIPTS), and checked
+# node-pty, koffi and two more), as Switch Console's Install allows them (the app's DSH_ALLOW_SCRIPTS), and checked
 # first against the Node it runs on.
 RUN node -e 'const v = (s) => s.split(".").map(Number).reduce((t, n) => t * 1000 + n, 0); \
       if (v(process.versions.node) < v(process.argv[1])) { console.error(`dsh needs Node ${process.argv[1]} or later, not ${process.versions.node}`); process.exit(1); }' \

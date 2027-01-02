@@ -148,6 +148,8 @@ class Organization(Base):
     trial_purge_scheduled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Per-organization Apps feature toggle: null inherits server rollout mode.
+    apps_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -251,6 +253,8 @@ class Tenant(Base):
         ForeignKey("users.id", ondelete="SET NULL", name="fk_tenants_archived_by"),
         nullable=True,
     )
+    # Per-workspace Apps feature override: null inherits organization setting.
+    apps_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class TenantMember(Base):
@@ -7294,8 +7298,8 @@ class AgentSecretDelivery(TenantScoped, Base):
     )
 
 
-class Plugin(TenantScoped, Base):
-    """A plug-in installed in a workspace (`plugins/`): everything installed
+class App(TenantScoped, Base):
+    """A app installed in a workspace (`apps/`): everything installed
     together, each part optional.
 
     Its store: `base_url`, the outside service that keeps one or more types
@@ -7303,12 +7307,12 @@ class Plugin(TenantScoped, Base):
     share (the service signs its change notices with it, Switch signs the
     passes it hands out), and `item_types`, `{name, instructions, accesses}`
     for each type it keeps; the first two are both set or both None. Agents
-    reach the store through Switch's relay (`plugins/relay.py`): `relay_url`
+    reach the store through Switch's relay (`apps/relay.py`): `relay_url`
     is where Switch reaches it when that is not `base_url`, `open_paths` the
     GET paths it serves with no pass, and `self_checked_paths` the GET path
     prefixes it checks a token of its own on. Its screens: `urls`, where its web app is served, each an origin and a path.
     Its rooms: `room_kinds`, the kinds of room only its `actions` make (a kind
-    belongs to at most one plug-in in a workspace), each action `{name,
+    belongs to at most one app in a workspace), each action `{name,
     title, agentsMayRun, template}` with a version 2 template. `agents`, the
     agents it needs, `{key, description, instructions}`, and `settings`, its
     own configuration.
@@ -7317,12 +7321,12 @@ class Plugin(TenantScoped, Base):
     cover}`, each optional; `cover` is the path of an image among the files
     of its hosted screens.
 
-    `kept`: Switch keeps its items itself (`plugins/kept_store.py`) rather
+    `kept`: Switch keeps its items itself (`apps/kept_store.py`) rather
     than an outside service; `base_url` then holds `KEPT_STORE`, which is no
-    address, so that a plug-in with a store is still the one with a
+    address, so that a app with a store is still the one with a
     `base_url` and a secret. `hosted`: Switch serves its screens itself from
-    an uploaded package (`plugins/hosted.py`), the version `live_version`
-    (`plugin_versions`), none until one is made live; `urls` is then the one
+    an uploaded package (`apps/hosted.py`), the version `live_version`
+    (`app_versions`), none until one is made live; `urls` is then the one
     address on the apps host they are served at.
 
     `slug` names it within the workspace; `id` is what its store names
@@ -7332,13 +7336,16 @@ class Plugin(TenantScoped, Base):
     configuration could install.
     """
 
-    __tablename__ = "plugins"
+    __tablename__ = "apps"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "id"),
-        UniqueConstraint("tenant_id", "slug", name="uq_plugins_slug"),
-        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_plugins_slug"),
+        UniqueConstraint("tenant_id", "slug", name="uq_apps_slug"),
+        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_apps_slug"),
         CheckConstraint(
-            "(base_url IS NULL) = (encrypted_secret IS NULL)", name="ck_plugins_store"
+            "(base_url IS NULL) = (encrypted_secret IS NULL)", name="ck_apps_store"
+        ),
+        CheckConstraint(
+            "visibility IN ('workspace', 'admins')", name="ck_apps_visibility"
         ),
     )
 
@@ -7391,9 +7398,21 @@ class Plugin(TenantScoped, Base):
     # Optional public guest access policy (`PublicAppConfig` JSON): allowed
     # origins, allowed demo agents, allowed room actions, sandbox limits, TTL.
     public_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Official catalog provenance & update pinning.
+    official_slug: Mapped[str | None] = mapped_column(Text, nullable=True)
+    official_pinned_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Who in the workspace may open/use this app: 'workspace' or 'admins'.
+    visibility: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'workspace'")
+    )
+    # Platform-operator emergency kill-switch for one app in one workspace.
+    disabled_by_operator: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    disabled_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         Text,
-        ForeignKey("users.id", name="fk_plugins_created_by", ondelete="SET NULL"),
+        ForeignKey("users.id", name="fk_apps_created_by", ondelete="SET NULL"),
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -7415,12 +7434,12 @@ class PublicSandbox(TenantScoped, Base):
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "id"),
         UniqueConstraint("id", name="uq_public_sandboxes_id"),
-        Index("ix_public_sandboxes_tenant_slug", "tenant_id", "plugin_slug"),
+        Index("ix_public_sandboxes_tenant_slug", "tenant_id", "app_slug"),
         Index("ix_public_sandboxes_expires_at", "expires_at"),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
-    plugin_slug: Mapped[str] = mapped_column(Text, nullable=False)
+    app_slug: Mapped[str] = mapped_column(Text, nullable=False)
     created_by_user_id: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey(
@@ -7449,18 +7468,18 @@ class PublicSandbox(TenantScoped, Base):
 
 
 class RoomItem(TenantScoped, Base):
-    """An item a plugin keeps, placed in a room.
+    """An item a app keeps, placed in a room.
 
-    Switch holds a pointer and no content: which plugin, the item's type, the
-    plugin's own id for it (`ref`), a title, a small `summary` and the
-    `revision` the plugin last reported. Goes with its room and its plugin.
+    Switch holds a pointer and no content: which app, the item's type, the
+    app's own id for it (`ref`), a title, a small `summary` and the
+    `revision` the app last reported. Goes with its room and its app.
     """
 
     __tablename__ = "room_items"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "id"),
         UniqueConstraint(
-            "tenant_id", "plugin_id", "type", "ref", name="uq_room_items_ref"
+            "tenant_id", "app_id", "type", "ref", name="uq_room_items_ref"
         ),
         Index("ix_room_items_room", "tenant_id", "room_id"),
         ForeignKeyConstraint(
@@ -7470,9 +7489,9 @@ class RoomItem(TenantScoped, Base):
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["tenant_id", "plugin_id"],
-            ["plugins.tenant_id", "plugins.id"],
-            name="fk_room_items_plugin",
+            ["tenant_id", "app_id"],
+            ["apps.tenant_id", "apps.id"],
+            name="fk_room_items_app",
             ondelete="CASCADE",
         ),
         CheckConstraint("revision >= 0", name="ck_room_items_revision"),
@@ -7480,7 +7499,7 @@ class RoomItem(TenantScoped, Base):
 
     id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
     room_id: Mapped[str] = mapped_column(Text, nullable=False)
-    plugin_id: Mapped[str] = mapped_column(Text, nullable=False)
+    app_id: Mapped[str] = mapped_column(Text, nullable=False)
     type: Mapped[str] = mapped_column(Text, nullable=False)
     ref: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7499,14 +7518,14 @@ class RoomItem(TenantScoped, Base):
     )
 
 
-class PluginBlob(TenantScoped, Base):
-    """The bytes of a file Switch keeps for a workspace's plug-ins, by their
-    SHA-256: one row however many files (`plugin_files`) hold the same bytes."""
+class AppBlob(TenantScoped, Base):
+    """The bytes of a file Switch keeps for a workspace's apps, by their
+    SHA-256: one row however many files (`app_files`) hold the same bytes."""
 
-    __tablename__ = "plugin_blobs"
+    __tablename__ = "app_blobs"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "sha256"),
-        CheckConstraint("size >= 0", name="ck_plugin_blobs_size"),
+        CheckConstraint("size >= 0", name="ck_app_blobs_size"),
     )
 
     sha256: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7517,28 +7536,28 @@ class PluginBlob(TenantScoped, Base):
     )
 
 
-class PluginFile(TenantScoped, Base):
-    """One file of one version of what Switch keeps for a plug-in.
+class AppFile(TenantScoped, Base):
+    """One file of one version of what Switch keeps for a app.
 
-    `owner` says whose: `ui:<plug-in slug>` for a version of a hosted
-    plug-in's screens (`plugin_versions`), `item:<room item id>` for a version
+    `owner` says whose: `ui:<app slug>` for a version of a hosted
+    app's screens (`app_versions`), `item:<room item id>` for a version
     of an item of a kept store. Text rather than a foreign key, because a
-    version of a plug-in's screens may be uploaded before the plug-in is
+    version of a app's screens may be uploaded before the app is
     installed; the stores delete an owner's files with the owner
-    (`db/stores/plugin_file_store.py`).
+    (`db/stores/app_file_store.py`).
     """
 
-    __tablename__ = "plugin_files"
+    __tablename__ = "app_files"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "owner", "version", "path"),
         ForeignKeyConstraint(
             ["tenant_id", "sha256"],
-            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
-            name="fk_plugin_files_blob",
+            ["app_blobs.tenant_id", "app_blobs.sha256"],
+            name="fk_app_files_blob",
             ondelete="RESTRICT",
         ),
-        Index("ix_plugin_files_blob", "tenant_id", "sha256"),
-        CheckConstraint("version >= 1", name="ck_plugin_files_version"),
+        Index("ix_app_files_blob", "tenant_id", "sha256"),
+        CheckConstraint("version >= 1", name="ck_app_files_version"),
     )
 
     owner: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7549,31 +7568,31 @@ class PluginFile(TenantScoped, Base):
     content_type: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-class PluginItemFile(TenantScoped, Base):
+class AppItemFile(TenantScoped, Base):
     """One file of an item of a kept store whose type is of kind `files`
-    (`plugins/item_files.py`): a path within the item, with free labels the
-    plug-in gives meaning to.
+    (`apps/item_files.py`): a path within the item, with free labels the
+    app gives meaning to.
 
-    Its bytes are in `plugin_blobs`, by `sha256`, or in the object store
+    Its bytes are in `app_blobs`, by `sha256`, or in the object store
     under `object_key`, never both. No foreign key to the item: an item that
     went with its room leaves its files for the next sweep, which has their
-    objects deleted (`db/stores/plugin_item_file_store.py`).
+    objects deleted (`db/stores/app_item_file_store.py`).
     """
 
-    __tablename__ = "plugin_item_files"
+    __tablename__ = "app_item_files"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "item_id", "path"),
         ForeignKeyConstraint(
             ["tenant_id", "sha256"],
-            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
-            name="fk_plugin_item_files_blob",
+            ["app_blobs.tenant_id", "app_blobs.sha256"],
+            name="fk_app_item_files_blob",
             ondelete="RESTRICT",
         ),
-        Index("ix_plugin_item_files_blob", "tenant_id", "sha256"),
-        CheckConstraint("size >= 0", name="ck_plugin_item_files_size"),
+        Index("ix_app_item_files_blob", "tenant_id", "sha256"),
+        CheckConstraint("size >= 0", name="ck_app_item_files_size"),
         CheckConstraint(
             "(sha256 IS NULL) <> (object_key IS NULL)",
-            name="ck_plugin_item_files_bytes",
+            name="ck_app_item_files_bytes",
         ),
     )
 
@@ -7589,17 +7608,17 @@ class PluginItemFile(TenantScoped, Base):
     )
 
 
-class PluginUpload(TenantScoped, Base):
+class AppUpload(TenantScoped, Base):
     """A file on its way into an item of kind `files`: asked for, its bytes
     not yet confirmed. `object_key` is where they are sent in the object
     store; null where they are sent to Switch itself. Deleted when the upload
     is completed, or by a sweep once `expires_at` has passed."""
 
-    __tablename__ = "plugin_uploads"
+    __tablename__ = "app_uploads"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "id"),
-        Index("ix_plugin_uploads_item", "tenant_id", "item_id"),
-        CheckConstraint("size >= 0", name="ck_plugin_uploads_size"),
+        Index("ix_app_uploads_item", "tenant_id", "item_id"),
+        CheckConstraint("size >= 0", name="ck_app_uploads_size"),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7619,13 +7638,13 @@ class PluginUpload(TenantScoped, Base):
     )
 
 
-class PluginObjectDeletion(TenantScoped, Base):
+class AppObjectDeletion(TenantScoped, Base):
     """An object in the object store that nothing points at any more, to be
     deleted there. Written in the transaction that dropped the last pointer,
     so an object is never deleted for a change that did not commit, and never
     forgotten by one that did."""
 
-    __tablename__ = "plugin_object_deletions"
+    __tablename__ = "app_object_deletions"
     __table_args__ = (PrimaryKeyConstraint("tenant_id", "object_key"),)
 
     object_key: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7634,55 +7653,58 @@ class PluginObjectDeletion(TenantScoped, Base):
     )
 
 
-class PluginVersion(TenantScoped, Base):
-    """A version of a hosted plug-in's package, as it was uploaded: the
+class AppVersion(TenantScoped, Base):
+    """A version of a hosted app's package, as it was uploaded: the
     manifest it carried and a count of its screens' files, which are
-    `plugin_files` rows under `ui:<slug>`.
+    `app_files` rows under `ui:<slug>`.
 
-    Keyed by slug rather than by plug-in, so a version can be uploaded and
-    looked at before the plug-in is installed. Uploading one changes nothing
-    that is live; `plugins.live_version` says which one is.
+    Keyed by slug rather than by app, so a version can be uploaded and
+    looked at before the app is installed. Uploading one changes nothing
+    that is live; `apps.live_version` says which one is.
     """
 
-    __tablename__ = "plugin_versions"
+    __tablename__ = "app_versions"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "slug", "version"),
         ForeignKeyConstraint(
             ["tenant_id", "source_sha256"],
-            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
-            name="fk_plugin_versions_source_blob",
+            ["app_blobs.tenant_id", "app_blobs.sha256"],
+            name="fk_app_versions_source_blob",
             ondelete="RESTRICT",
         ),
-        Index("ix_plugin_versions_source_blob", "tenant_id", "source_sha256"),
-        CheckConstraint("version >= 1", name="ck_plugin_versions_version"),
+        Index("ix_app_versions_source_blob", "tenant_id", "source_sha256"),
+        CheckConstraint("version >= 1", name="ck_app_versions_version"),
         CheckConstraint(
             "published_by_kind IN ('user', 'agent')",
-            name="ck_plugin_versions_published_by_kind",
+            name="ck_app_versions_published_by_kind",
         ),
         CheckConstraint(
             "NOT (source_sha256 IS NOT NULL AND source_object_key IS NOT NULL)",
-            name="ck_plugin_versions_source_storage",
+            name="ck_app_versions_source_storage",
         ),
         CheckConstraint(
             "source_bytes IS NULL OR source_bytes >= 0",
-            name="ck_plugin_versions_source_bytes",
+            name="ck_app_versions_source_bytes",
         ),
     )
 
     slug: Mapped[str] = mapped_column(Text, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False)
-    # `json`, not `jsonb`: the package's `plugin.json` as written, its
+    # `json`, not `jsonb`: the package's `app.json` as written, its
     # actions' templates in the order their params are asked.
     manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     files: Mapped[int] = mapped_column(Integer, nullable=False)
     bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     # Optional source archive of this version, kept in the object store under
-    # `source_object_key` when a bucket is set, or in `plugin_blobs` by
+    # `source_object_key` when a bucket is set, or in `app_blobs` by
     # `source_sha256` otherwise. Never served under `ui/`.
     source_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Integrity digest over canonical manifest + UI file tree, pinned on
+    # pending `app_version_live` approvals so version content cannot swap.
+    content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     published_by_kind: Mapped[str] = mapped_column(Text, nullable=False)
     published_by_id: Mapped[str] = mapped_column(Text, nullable=False)
     published_by_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7696,23 +7718,23 @@ class PluginVersion(TenantScoped, Base):
     )
 
 
-class PluginLook(TenantScoped, Base):
-    """What a workspace chose for one of its plug-ins in place of what the
-    plug-in's manifest says: how it is shown where apps are listed (a name, a
+class AppLook(TenantScoped, Base):
+    """What a workspace chose for one of its apps in place of what the
+    app's manifest says: how it is shown where apps are listed (a name, a
     description, the colour of its tile and a cover image, each optional), and
-    in `setup` the settings it filled in for the plug-in to run, by key.
+    in `setup` the settings it filled in for the app to run, by key.
 
-    Keyed by slug rather than by plug-in, as `plugin_versions` is, so one not
+    Keyed by slug rather than by app, as `app_versions` is, so one not
     installed yet has it too, and it stays as versions come and go. `cover` is
-    "own" where the workspace gave an image, kept as the `plugin_files` row
+    "own" where the workspace gave an image, kept as the `app_files` row
     `look:<slug>` at `cover_version`, "none" where it took the package's away,
     and null where the package's shows.
     """
 
-    __tablename__ = "plugin_looks"
+    __tablename__ = "app_looks"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", "slug"),
-        CheckConstraint("cover IN ('own', 'none')", name="ck_plugin_looks_cover"),
+        CheckConstraint("cover IN ('own', 'none')", name="ck_app_looks_cover"),
     )
 
     slug: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7726,11 +7748,131 @@ class PluginLook(TenantScoped, Base):
     setup: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
+    # Strictly monotonic counter for hosted package versions of this slug so
+    # deleting a version never allows its number to be reused.
+    next_version_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class OidcExchangeNonce(Base):
+    """Consumed single-use OIDC handoff exchange code JTIs.
+
+    Not tenant-scoped: an OIDC handoff code is exchanged before any workspace
+    is bound. Rows expire with the code's short TTL and are pruned on write.
+    """
+
+    __tablename__ = "oidc_exchange_nonces"
+    __table_args__ = (Index("ix_oidc_exchange_nonces_expires_at", "expires_at"),)
+
+    jti: Mapped[str] = mapped_column(Text, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class OfficialAppBlob(Base):
+    """Content-addressed UI/source bytes shared by official catalog apps.
+
+    Global table: official apps are shipped by Switch itself for every
+    workspace and contain no customer data.
+    """
+
+    __tablename__ = "official_app_blobs"
+
+    sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class OfficialAppRelease(Base):
+    """An immutable official app release shipped in the deployment's catalog.
+
+    Global table: workspaces materialize rows into their own `apps` table from
+    here and serve UI files without duplicating bytes per tenant.
+    """
+
+    __tablename__ = "official_app_releases"
+    __table_args__ = (
+        PrimaryKeyConstraint("slug", "version"),
+        CheckConstraint(
+            "slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_official_apps_slug"
+        ),
+        CheckConstraint("version >= 1", name="ck_official_apps_version"),
+        Index("ix_official_app_releases_current", "slug", "is_current"),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    source_sha256: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "official_app_blobs.sha256",
+            name="fk_official_app_releases_source_blob",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
+    )
+    is_current: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class OfficialAppFile(Base):
+    """File tree entry belonging to an `OfficialAppRelease`."""
+
+    __tablename__ = "official_app_files"
+    __table_args__ = (
+        PrimaryKeyConstraint("slug", "version", "path"),
+        ForeignKeyConstraint(
+            ["slug", "version"],
+            ["official_app_releases.slug", "official_app_releases.version"],
+            name="fk_official_app_files_release",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["sha256"],
+            ["official_app_blobs.sha256"],
+            name="fk_official_app_files_blob",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class HiddenOfficialApp(TenantScoped, Base):
+    """Official catalog apps a workspace admin chose to hide from this workspace."""
+
+    __tablename__ = "hidden_official_apps"
+    __table_args__ = (PrimaryKeyConstraint("tenant_id", "slug"),)
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    hidden_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_hidden_official_apps_hidden_by", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    hidden_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

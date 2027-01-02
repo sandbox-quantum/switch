@@ -5,7 +5,7 @@ import { ManagementClient } from "@switch-console/switch-client/client/managemen
 import { createRoomSettingsClient } from "@switch-console/switch-client/client/room-settings-client";
 import { RoomGroupsClient } from "@switch-console/switch-client/client/room-groups-client";
 import { MessagingClient } from "@switch-console/switch-client/client/messaging-client";
-import { PluginsClient } from "@switch-console/switch-client/client/plugins-client";
+import { AppsClient } from "@switch-console/switch-client/client/apps-client";
 import { ResourcesClient } from "@switch-console/switch-client/client/resources-client";
 import { RoomsClient } from "@switch-console/switch-client/client/rooms-client";
 import { SkillsClient } from "@switch-console/switch-client/client/skills-client";
@@ -22,7 +22,7 @@ export const agentDirectory = new AgentDirectory({
   warn: (message, context) => console.warn(message, context),
 });
 export const managementClient = new ManagementClient({ call: managementCall });
-export const pluginsClient = new PluginsClient({ call: gatewayCall });
+export const appsClient = new AppsClient({ call: gatewayCall });
 export const templateLibrary = new TemplateLibraryClient({ call: gatewayCall });
 export const skillsClient = new SkillsClient({ call: gatewayCall });
 export const resourcesClient = new ResourcesClient({ call: gatewayCall });

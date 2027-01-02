@@ -16,8 +16,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useState } from "react";
-import type { InstalledPlugin, Plugin, PluginManifest } from "@switch-console/switch-client/contracts/plugins";
-import { pluginsClient } from "../../data/clients";
+import type { InstalledApp, App, AppManifest } from "@switch-console/switch-client/contracts/apps";
+import { appsClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 
 export function describe(cause: unknown): string {
@@ -34,7 +34,7 @@ export function safeHttpUrl(value: string): string | null {
 }
 
 /** `text` read as a manifest, or a sentence saying why it is not one. */
-export function parseManifest(text: string): PluginManifest | string {
+export function parseManifest(text: string): AppManifest | string {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -44,7 +44,7 @@ export function parseManifest(text: string): PluginManifest | string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return "The manifest must be a JSON object, with a slug, a name and the parts the app has: items, screens, rooms, agents, settings.";
   }
-  return value as PluginManifest;
+  return value as AppManifest;
 }
 
 export function Line({ label, children }: { label: string; children: React.ReactNode }) {
@@ -59,17 +59,17 @@ export function Line({ label, children }: { label: string; children: React.React
 }
 
 export /** The secret a write made for a app's store, shown this once. */
-function SecretDialog({ installed, onClose }: { installed: InstalledPlugin; onClose: () => void }) {
+function SecretDialog({ installed, onClose }: { installed: InstalledApp; onClose: () => void }) {
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{installed.plugin.name}'s secret</DialogTitle>
+      <DialogTitle>{installed.app.name}'s secret</DialogTitle>
       <DialogContent>
         <DialogContentText sx={{ mb: 2 }}>
           Put these in its store's configuration now. Switch keeps the secret encrypted and will not show it again;
           if it is lost, make a new one.
         </DialogContentText>
         <Stack spacing={1}>
-          <TextField label="App id" value={installed.plugin.pluginId} fullWidth slotProps={{ htmlInput: { readOnly: true } }} />
+          <TextField label="App id" value={installed.app.appId} fullWidth slotProps={{ htmlInput: { readOnly: true } }} />
           <TextField
             label="Secret"
             value={installed.secret ?? ""}
@@ -129,19 +129,19 @@ export function HostChoice({
  * as fields, or the whole manifest as JSON, every part included.
  */
 export function EditDialog({
-  plugin,
+  app,
   onClose,
   onDone,
 }: {
-  plugin: Plugin;
+  app: App;
   onClose: () => void;
-  onDone: (installed: InstalledPlugin) => void;
+  onDone: (installed: InstalledApp) => void;
 }) {
-  const load = useCallback(() => pluginsClient.manifest(plugin.slug), [plugin.slug]);
+  const load = useCallback(() => appsClient.manifest(app.slug), [app.slug]);
   const { data: manifest, error: loadError } = useLoad(load);
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="md">
-      <DialogTitle>Change {plugin.name}</DialogTitle>
+      <DialogTitle>Change {app.name}</DialogTitle>
       {loadError && (
         <DialogContent>
           <Alert severity="error">Could not read the app's manifest: {loadError}</Alert>
@@ -162,9 +162,9 @@ function EditForm({
   onClose,
   onDone,
 }: {
-  manifest: PluginManifest;
+  manifest: AppManifest;
   onClose: () => void;
-  onDone: (installed: InstalledPlugin) => void;
+  onDone: (installed: InstalledApp) => void;
 }) {
   const [name, setName] = useState(manifest.name);
   const [description, setDescription] = useState(manifest.description ?? "");
@@ -177,7 +177,7 @@ function EditForm({
   const [error, setError] = useState<string | null>(null);
 
   /** The fields as a manifest, or a sentence saying what is wrong with them. */
-  const fromFields = (): PluginManifest | string => {
+  const fromFields = (): AppManifest | string => {
     let parsed: unknown;
     try {
       parsed = JSON.parse(settings || "{}");
@@ -231,7 +231,7 @@ function EditForm({
     setBusy(true);
     setError(null);
     try {
-      onDone(await pluginsClient.replace(manifest.slug, next));
+      onDone(await appsClient.replace(manifest.slug, next));
     } catch (failure) {
       setError(describe(failure));
       setBusy(false);

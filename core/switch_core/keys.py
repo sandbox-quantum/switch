@@ -49,7 +49,7 @@ class Purpose(StrEnum):
     BRIDGE_CALLBACK = "collaboration-callback"
     TEAMS_CLIENT_STATE = "teams-graph-client-state"
     EMAIL_CONFIRMATION = "gateway-email-confirmation"
-    PLUGIN_PUBLISH_PASS = "plugin-publish-pass"
+    APP_PUBLISH_PASS = "app-publish-pass"
 
 
 class KeyringError(ValueError):

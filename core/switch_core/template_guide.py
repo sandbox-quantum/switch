@@ -149,7 +149,7 @@ existing agent may stand in for it.
   routing: {mode: one_agent | mentions_only | follow_ups | auto,
             agent: <agent key or name>}   # agent only for one_agent
   kind: <room kind>              # app actions only
-  items: [{plugin, type, title}] # app actions only
+  items: [{app, type, title}] # app actions only
 
 roles are hats for the room's agents: one assumes a role with assume_role,
 works under its instructions and releases it; exclusive: true (default
@@ -191,10 +191,10 @@ posted as the person running the template once the room is set up (when you
 run it, as your kickoff); a room has a kickoff or a brief, not both. A room
 whose people, routing, items or brief cannot be set up is deleted again.
 
-kind and items are for a plug-in's action (list_plugins, run_plugin_action):
-kind is one of the room kinds the plug-in owns, which no other template,
+kind and items are for a app's action (list_apps, run_app_action):
+kind is one of the room kinds the app owns, which no other template,
 create_room or chat may make, and each item, placed once the room exists, is
-of one of the plug-in's item types. A plug-in's rooms are Switch Console rooms.
+of one of the app's item types. A app's rooms are Switch Console rooms.
 
 Without bridge the room goes on the server's default messaging app; users
 needs one (make them depend on it: [{if: "{bridge}", value: [...]},

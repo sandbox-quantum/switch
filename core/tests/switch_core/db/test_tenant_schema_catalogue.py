@@ -167,6 +167,12 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # before any workspace is known, and the workspace a row names is
             # only the claim its session selects.
             "browser_handoffs",
+            # Consumed single-use OIDC handoff exchange code JTIs.
+            "oidc_exchange_nonces",
+            # Official catalog apps shipped by Switch for every workspace.
+            "official_app_blobs",
+            "official_app_releases",
+            "official_app_files",
             # The hosted agents v2 warm pool: boxes owned by no person or
             # workspace until a claim makes one a person's `cloud_machines`
             # row, and the box operator's last report about itself.

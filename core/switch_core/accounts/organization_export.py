@@ -148,6 +148,7 @@ EXPORTED: dict[str, Scope] = {
     "workspace_service_settings": "workspace",
     "decision_settings": "workspace",
     "hidden_official_templates": "workspace",
+    "hidden_official_apps": "workspace",
     "person_erasures": "workspace",
     "audit_events": "workspace",
     "api_keys": "workspace",
@@ -210,16 +211,16 @@ EXPORTED: dict[str, Scope] = {
     # Connectors and messaging integrations.
     "service_connections": "workspace",
     "custom_connectors": "workspace",
-    "plugins": "workspace",
-    # The packages of plug-ins Switch hosts and the items it keeps for them:
+    "apps": "workspace",
+    # The packages of apps Switch hosts and the items it keeps for them:
     # each version, its files, and the files' bytes (base64 in the row).
-    "plugin_versions": "workspace",
-    "plugin_looks": "workspace",
-    "plugin_files": "workspace",
-    "plugin_blobs": "workspace",
-    "plugin_item_files": "workspace",
-    "plugin_uploads": "workspace",
-    "plugin_object_deletions": "workspace",
+    "app_versions": "workspace",
+    "app_looks": "workspace",
+    "app_files": "workspace",
+    "app_blobs": "workspace",
+    "app_item_files": "workspace",
+    "app_uploads": "workspace",
+    "app_object_deletions": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
@@ -357,6 +358,21 @@ EXCLUDED_TABLES: dict[str, str] = {
     "schema_expand_only_revisions": (
         "Migration bookkeeping. The schema revision is in the manifest."
     ),
+    "official_app_blobs": (
+        "Global content-addressed blobs of official apps distributed by Switch, not owned by any organization."
+    ),
+    "official_app_files": (
+        "Global file listings of official app releases distributed by Switch, not owned by any organization."
+    ),
+    "official_app_releases": (
+        "Global catalog of official app releases distributed by Switch, not owned by any organization."
+    ),
+    "oidc_exchange_nonces": (
+        "Short-lived one-time OIDC exchange nonces for hosted apps, expiring within minutes: security internals."
+    ),
+    "public_sandboxes": (
+        "Ephemeral anonymous guest sandboxes for public apps, expiring within hours: transient state."
+    ),
 }
 
 _CREDENTIAL = "A credential, kept encrypted; useless outside this server."
@@ -385,7 +401,7 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
     "machine_workspaces": {"enrollment_code_encrypted": _CREDENTIAL},
     "provider_connections": {"encrypted_credential": _CREDENTIAL},
     "service_connections": {"encrypted_secret": _CREDENTIAL},
-    "plugins": {"encrypted_secret": _CREDENTIAL},
+    "apps": {"encrypted_secret": _CREDENTIAL},
     "service_token_issuances": {
         "token_sha256": _HASH,
         "encrypted_token": _CREDENTIAL,
@@ -494,6 +510,9 @@ SECRET_NAME = re.compile(
 NOT_SECRET: dict[str, dict[str, str]] = {
     "rooms": {
         "kickoff_hash": "A digest of a template run's kickoff, to recognise it.",
+    },
+    "app_versions": {
+        "content_hash": "A SHA-256 digest of the app version's package files, not a credential.",
     },
     "sealed_provider_logins": {
         "sealed_by": "Who sealed the login: an account id.",

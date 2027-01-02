@@ -37,6 +37,15 @@ from switch_core.agent_icon import (
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
 from switch_core.approver_mention import approver_in
+from switch_core.apps.item_tools import (
+    delete_kept_item_file,
+    list_kept_item_files,
+    read_kept_item_file,
+    write_kept_item_files,
+)
+from switch_core.apps.items import agent_item, agent_item_types, issue_pass
+from switch_core.apps.relay import kept_store_url, relay_url
+from switch_core.apps.service import kind_refusal
 from switch_core.authz import (
     Principal,
     require_group_filing,
@@ -129,9 +138,9 @@ from switch_core.db.stores.agent_runtime_state_store import (
 from switch_core.db.stores.agent_runtime_state_store import (
     AgentRuntimeStateStore,
 )
+from switch_core.db.stores.app_store import RoomItemStore
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.message_store import MessageStore
-from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
@@ -148,15 +157,6 @@ from switch_core.events import (
 )
 from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
-from switch_core.plugins.item_tools import (
-    delete_kept_item_file,
-    list_kept_item_files,
-    read_kept_item_file,
-    write_kept_item_files,
-)
-from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
-from switch_core.plugins.relay import kept_store_url, relay_url
-from switch_core.plugins.service import kind_refusal
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -224,6 +224,11 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.agent_runs import RunService
+    from switch_core.apps.access import AppsAccessGate
+    from switch_core.apps.item_files import ItemFiles
+    from switch_core.apps.items import RoomItems
+    from switch_core.apps.packages import AppPackages
+    from switch_core.apps.service import Apps
     from switch_core.bridges.agent.protocol.agent_management import (
         AgentManagementPort,
     )
@@ -249,10 +254,6 @@ if TYPE_CHECKING:
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
-    from switch_core.plugins.item_files import ItemFiles
-    from switch_core.plugins.items import RoomItems
-    from switch_core.plugins.packages import PluginPackages
-    from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
@@ -542,23 +543,26 @@ class AgentCore:
     # Posts a person's message in a room they are in: (tenant_id, author,
     # room_id, body). Wired with them.
     _member_poster: Callable[[str, User, str, str], Awaitable[None]] | None = None
-    # Places rooms' items (`plugins/items.py`), set by the process wiring;
+    # Places rooms' items (`apps/items.py`), set by the process wiring;
     # None where nothing set it, and a template's items are refused.
     room_items: RoomItems | None = None
-    # Keeps files for Switch-kept items (`plugins/item_files.py`), set by the
+    # Keeps files for Switch-kept items (`apps/item_files.py`), set by the
     # process wiring beside `room_items`.
     item_files: ItemFiles | None = None
     # How a room's routing is checked and set (`decision/settings.py`), set by
     # the process wiring; None where nothing set it, and a template's routing
     # is refused.
     decisions: DecisionAvailability | None = None
-    # The plug-ins installed in each workspace (`plugins/service.py`), set by
+    # The apps installed in each workspace (`apps/service.py`), set by
     # the process wiring; None where nothing set it, and anything about a
-    # plug-in is refused.
-    plugins: Plugins | None = None
-    # The packages of plug-ins Switch hosts (`plugins/packages.py`), set by
-    # the process wiring with `plugins`.
-    plugin_packages: PluginPackages | None = None
+    # app is refused.
+    apps: Apps | None = None
+    # The packages of apps Switch hosts (`apps/packages.py`), set by
+    # the process wiring with `apps`.
+    app_packages: AppPackages | None = None
+    # Per-org / per-workspace Apps rollout gate (`apps/access.py`), set by
+    # the process wiring alongside `apps`.
+    apps_access: AppsAccessGate | None = None
 
     def __init__(
         self,
@@ -3668,7 +3672,7 @@ class AgentCore:
 
         `room_kind` is refused: a room of a kind (`chats.ROOM_KIND_KEY`) is
         made only by an action of the app that owns the kind, and the refusal
-        names it (`plugins/service.kind_refusal`).
+        names it (`apps/service.kind_refusal`).
 
         `group_name`, when given, files the room under an existing room group.
         It may be a path, a bare name or an id, and is resolved to a group id
@@ -3694,8 +3698,8 @@ class AgentCore:
             if room_kind is not None:
                 raise kind_refusal(
                     room_kind,
-                    await self.plugins.owner_of_kind(session, room_kind)
-                    if self.plugins is not None
+                    await self.apps.owner_of_kind(session, room_kind)
+                    if self.apps is not None
                     else None,
                 )
             # The invite rule, as for any agent put into a room: judged as the
@@ -4502,25 +4506,25 @@ class AgentCore:
         return result
 
     async def list_room_items(self, agent_id: str, room_id: str) -> dict[str, Any]:
-        """The room's items and, for each plugin and type among them, its
+        """The room's items and, for each app and type among them, its
         instructions and accesses. Raises PermissionError unless the agent
         is in the room."""
         await self.require_room_member(agent_id, room_id)
         async with self._bound_session() as session:
             pairs = await _ROOM_ITEMS.list_for_room(session, room_id)
         return {
-            "items": [agent_item(item, plugin) for item, plugin in pairs],
+            "items": [agent_item(item, app) for item, app in pairs],
             "item_types": agent_item_types(pairs),
         }
 
     async def add_room_item(
-        self, agent_id: str, room_id: str, plugin: str, type_: str, title: str
+        self, agent_id: str, room_id: str, app: str, type_: str, title: str
     ) -> dict[str, Any]:
-        """A new item of `plugin`'s `type_` in the room, for an agent in it;
+        """A new item of `app`'s `type_` in the room, for an agent in it;
         made on behalf of the agent's owner."""
         await self.require_room_member(agent_id, room_id)
         if self.room_items is None:
-            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+            raise RuntimeError("This server keeps no items: apps are not set up.")
         async with self._bound_session() as session:
             room = await self.room_store.get(session, room_id)
             agent = await self.agent_store.get(session, agent_id)
@@ -4529,7 +4533,7 @@ class AgentCore:
         item, found = await self.room_items.create_item(
             room.tenant_id,
             room,
-            plugin_slug=plugin,
+            app_slug=app,
             type_=type_,
             ref=None,
             title=title,
@@ -4543,27 +4547,27 @@ class AgentCore:
     ) -> dict[str, Any]:
         """A pass to the item for the agent, which must be in the item's
         room, for an access the item's type lists, and the address to use it
-        at: the plug-in's store through Switch's relay, at `switch_url`, the
-        address the agent reached Switch at (`plugins/relay.py`). An agent
+        at: the app's store through Switch's relay, at `switch_url`, the
+        address the agent reached Switch at (`apps/relay.py`). An agent
         may be somewhere the store itself cannot be reached from. A store
-        Switch keeps is at that same address (`plugins/kept_store.py`)."""
+        Switch keeps is at that same address (`apps/kept_store.py`)."""
         async with self._bound_session() as session:
             found = await _ROOM_ITEMS.get(session, item_id)
         if found is None:
             raise ValueError(f"There is no item {item_id!r}.")
-        item, plugin = found
+        item, app = found
         await self.require_room_member(agent_id, item.room_id)
         issued = issue_pass(
             self.config.keyring,
             item,
-            plugin,
+            app,
             access=access,
             subject=agent_id,
             subject_kind="agent",
-            url=lambda plugin: (
-                kept_store_url(switch_url, plugin.id, self.config.https_hosts)
-                if plugin.kept
-                else relay_url(switch_url, plugin.id, self.config.https_hosts)
+            url=lambda app: (
+                kept_store_url(switch_url, app.id, self.config.https_hosts)
+                if app.kept
+                else relay_url(switch_url, app.id, self.config.https_hosts)
             ),
         )
         return {
@@ -4576,27 +4580,27 @@ class AgentCore:
         self, agent_id: str, item_id: str
     ) -> tuple[RoomItems, ItemFiles, Any, Any]:
         if self.room_items is None or self.item_files is None:
-            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+            raise RuntimeError("This server keeps no items: apps are not set up.")
         async with self._bound_session() as session:
             found = await _ROOM_ITEMS.get(session, item_id)
         if found is None:
             raise ValueError(f"There is no item {item_id!r}.")
-        item, plugin = found
+        item, app = found
         await self.require_room_member(agent_id, item.room_id)
-        return self.room_items, self.item_files, item, plugin
+        return self.room_items, self.item_files, item, app
 
     async def list_item_files(
         self, agent_id: str, item_id: str, *, version: int | None = None
     ) -> dict[str, Any]:
         """List files in a room item kept by Switch (`page` or `files` kind)."""
-        room_items, item_files, item, plugin = await self._require_kept_item_services(
+        room_items, item_files, item, app = await self._require_kept_item_services(
             agent_id, item_id
         )
         return await list_kept_item_files(
             room_items=room_items,
             item_files=item_files,
             item=item,
-            plugin=plugin,
+            app=app,
             version=version,
         )
 
@@ -4609,14 +4613,14 @@ class AgentCore:
         version: int | None = None,
     ) -> dict[str, Any]:
         """Read one UTF-8 text file from a room item kept by Switch."""
-        room_items, item_files, item, plugin = await self._require_kept_item_services(
+        room_items, item_files, item, app = await self._require_kept_item_services(
             agent_id, item_id
         )
         return await read_kept_item_file(
             room_items=room_items,
             item_files=item_files,
             item=item,
-            plugin=plugin,
+            app=app,
             path=path,
             version=version,
         )
@@ -4633,14 +4637,14 @@ class AgentCore:
         content_types: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Write or update UTF-8 text files in a room item kept by Switch."""
-        room_items, item_files, item, plugin = await self._require_kept_item_services(
+        room_items, item_files, item, app = await self._require_kept_item_services(
             agent_id, item_id
         )
         return await write_kept_item_files(
             room_items=room_items,
             item_files=item_files,
             item=item,
-            plugin=plugin,
+            app=app,
             files=files,
             replace=replace,
             delete=delete,
@@ -4652,21 +4656,21 @@ class AgentCore:
         self, agent_id: str, item_id: str, path: str
     ) -> dict[str, Any]:
         """Delete one file from a room item kept by Switch."""
-        room_items, item_files, item, plugin = await self._require_kept_item_services(
+        room_items, item_files, item, app = await self._require_kept_item_services(
             agent_id, item_id
         )
         return await delete_kept_item_file(
             room_items=room_items,
             item_files=item_files,
             item=item,
-            plugin=plugin,
+            app=app,
             path=path,
         )
 
-    async def plugin_maker(self, agent_id: str, doing: str) -> tuple[Agent, User, bool]:
-        """The agent, the person it makes plug-ins for and whether that
+    async def app_maker(self, agent_id: str, doing: str) -> tuple[Agent, User, bool]:
+        """The agent, the person it makes apps for and whether that
         person administers the workspace, for what an agent does with the
-        packages of plug-ins Switch hosts (`doing`, as "publish a plug-in").
+        packages of apps Switch hosts (`doing`, as "publish a app").
 
         Raises PermissionError, with a sentence to relay, for an agent nobody
         owns: a package is somebody's draft."""
@@ -4682,15 +4686,15 @@ class AgentCore:
             )
         return agent, owner, acting.is_admin
 
-    async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
+    async def app_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
         """The agent and its owner, for what only a workspace admin's agent
-        does with the plug-ins Switch hosts (`doing`, as "ask for a plug-in's
+        does with the apps Switch hosts (`doing`, as "ask for a app's
         version to be made live").
 
         Raises PermissionError, with a sentence to relay, unless the agent's
-        owner administers the workspace: a plug-in is installed for everyone
+        owner administers the workspace: a app is installed for everyone
         in it."""
-        agent, owner, is_admin = await self.plugin_maker(agent_id, doing)
+        agent, owner, is_admin = await self.app_maker(agent_id, doing)
         if not is_admin:
             raise PermissionError(
                 f"Only a workspace admin's agent can {doing}: your owner is not "

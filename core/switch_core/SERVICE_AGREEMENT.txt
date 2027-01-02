@@ -18,7 +18,7 @@ Licensee will not use the Service or Documentation for any purpose other than as
 
 Licensee shall not use the Service or Documentation for any purposes beyond the scope of the license granted in this Agreement. Without limiting the foregoing and except as otherwise expressly set forth in this Agreement, Licensee will not (and will not permit, configure, instruct, or authorize any Room Agent (as defined in Section 4(a)) or third party to):
 
-(a) copy, modify, translate, reverse engineer, or create derivative works of the Service, Documentation, or any underlying or associated ideas, algorithms, models, evaluation methodologies, filters, libraries, rubrics, scoring models, prompt templates, source code, structure, or content (collectively, including any portions, copies, modifications, derivative works, or versions of the Service, the Documentation, or any such other materials and including any incorporated digital agents, interfaces, plug-ins, sensors, or similar systems created or made available by SandboxAQ, "Service Materials");
+(a) copy, modify, translate, reverse engineer, or create derivative works of the Service, Documentation, or any underlying or associated ideas, algorithms, models, evaluation methodologies, filters, libraries, rubrics, scoring models, prompt templates, source code, structure, or content (collectively, including any portions, copies, modifications, derivative works, or versions of the Service, the Documentation, or any such other materials and including any incorporated digital agents, interfaces, apps, sensors, or similar systems created or made available by SandboxAQ, "Service Materials");
 
 (b) rent, lease, resell, sublicense, distribute, publish, or transfer the Service or Service Materials to any third parties (or other persons not authorized by this Agreement);
 
@@ -52,7 +52,7 @@ Licensee shall not use the Service or Documentation for any purposes beyond the 
 
 (q) impersonate, deceive, or mislead any SandboxAQ or third-party individual, entity, agent, or system, including presenting a Room Agent as a natural person where disclosure of its automated nature is required by applicable law;
 
-(r) integrate or otherwise connect with any Service Materials, except via interfaces, endpoints, plug-ins, sensors, or other connections then-authorized by SandboxAQ in accordance with the Documentation;
+(r) integrate or otherwise connect with any Service Materials, except via interfaces, endpoints, apps, sensors, or other connections then-authorized by SandboxAQ in accordance with the Documentation;
 
 (s) use any Service Materials (or outputs thereof) for any high-risk activities or purposes; or
 

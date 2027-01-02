@@ -2,9 +2,9 @@ import { Alert, Box } from "@mui/material";
 import { ExternalLink, Link2, Upload } from "lucide-react";
 import { type ChangeEvent, type ReactNode, useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
-import type { InstalledPlugin, PluginVersion } from "@switch-console/switch-client/contracts/plugins";
+import type { InstalledApp, AppVersion } from "@switch-console/switch-client/contracts/apps";
 import { useAuth } from "../../data/AuthContext";
-import { pluginsClient } from "../../data/clients";
+import { appsClient } from "../../data/clients";
 import { formatBytes } from "../resources/templateFormat";
 import { TILES, Tile } from "./AppArt";
 import { CoverField, Crumb, Swatches } from "./AppPage";
@@ -85,9 +85,9 @@ export default function NewAppPage() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ version: PluginVersion; name: string } | null>(null);
+  const [draft, setDraft] = useState<{ version: AppVersion; name: string } | null>(null);
   const [live, setLive] = useState(false);
-  const [installed, setInstalled] = useState<InstalledPlugin | null>(null);
+  const [installed, setInstalled] = useState<InstalledApp | null>(null);
   const coverUrl = usePreview(cover);
   const shownName = draft?.name ?? (name.trim() || "Untitled app");
 
@@ -105,18 +105,18 @@ export default function NewAppPage() {
   const createDraft = () =>
     run(async () => {
       if (!file) return;
-      const version = await pluginsClient.publishPackage(file, note.trim() || undefined);
+      const version = await appsClient.publishPackage(file, note.trim() || undefined);
       // The package is kept from here on: what follows only dresses it, so a failure there still moves on.
       let named = name.trim();
       try {
-        const made = (await pluginsClient.drafts()).find((entry) => entry.slug === version.slug);
+        const made = (await appsClient.drafts()).find((entry) => entry.slug === version.slug);
         named = named || made?.name || version.slug;
-        await pluginsClient.changeDetails(version.slug, {
+        await appsClient.changeDetails(version.slug, {
           name: named,
           description: made?.description ?? null,
           color,
         });
-        if (cover) await pluginsClient.setCover(version.slug, cover);
+        if (cover) await appsClient.setCover(version.slug, cover);
       } catch (failure) {
         setError(`The draft is created, but its name and look were not saved: ${describe(failure)}`);
       }
@@ -131,16 +131,16 @@ export default function NewAppPage() {
       return;
     }
     void run(async () => {
-      const made = await pluginsClient.install(manifest);
+      const made = await appsClient.install(manifest);
       if (made.secret !== null) setInstalled(made);
-      else navigate(`/apps/${made.plugin.slug}`);
+      else navigate(`/apps/${made.app.slug}`);
     });
   };
 
   const makeLive = () =>
     run(async () => {
       if (!draft) return;
-      const made = await pluginsClient.makeLive(draft.version.slug, draft.version.version);
+      const made = await appsClient.makeLive(draft.version.slug, draft.version.version);
       setLive(true);
       if (made.secret !== null) setInstalled(made);
     });
@@ -337,7 +337,7 @@ export default function NewAppPage() {
                 )}
               </Box>
               <Box sx={FIELD_HINT_SX}>
-                A zip of the web app and its manifest: <code>plugin.json</code> at the top, saying{" "}
+                A zip of the web app and its manifest: <code>app.json</code> at the top, saying{" "}
                 <code>{'"screens": {"hosted": true}'}</code>, and the built app under <code>ui/</code>.
               </Box>
             </Box>
@@ -378,7 +378,7 @@ export default function NewAppPage() {
         {admin ? (
           <Box sx={{ maxWidth: 720, mt: "10px" }}>
             <Box component="p" sx={{ color: INK_2, m: "0 0 18px" }}>
-              Paste the app's manifest (its <code>plugin.json</code>), or read it from a file. It is live for everyone
+              Paste the app's manifest (its <code>app.json</code>), or read it from a file. It is live for everyone
               in {workspace} as soon as it is connected. An app with a store gets a secret to share with it, shown
               once.
             </Box>
@@ -535,7 +535,15 @@ export default function NewAppPage() {
     <Box>
       <Crumb />
       <Box sx={{ mb: "30px" }}>
-        <PageTitle>New app</PageTitle>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+          <PageTitle>New app</PageTitle>
+          {auth.capabilities.appsBeta && <StateChip tone="beta">Beta</StateChip>}
+        </Box>
+        {auth.capabilities.appsBeta && (
+          <Box component="p" sx={{ color: INK_2, m: "8px 0 0", fontSize: 14 }}>
+            Apps built during Beta are private to your workspace—anonymous public access is disabled.
+          </Box>
+        )}
       </Box>
       <Box
         sx={{
@@ -600,7 +608,7 @@ export default function NewAppPage() {
         <SecretDialog
           installed={installed}
           onClose={() => {
-            const { slug } = installed.plugin;
+            const { slug } = installed.app;
             setInstalled(null);
             navigate(`/apps/${slug}`);
           }}

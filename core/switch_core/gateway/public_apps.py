@@ -2,7 +2,7 @@
 
 Allows an externally hosted or Switch-hosted app to serve anonymous visitors
 without a Switch Cloud login:
-- A workspace admin configures `plugin.public_config` (`PUT /gateway/plugins/{slug}/public`)
+- A workspace admin configures `app.public_config` (`PUT /gateway/apps/{slug}/public`)
   with allowed origins, allowed demo agents, allowed room actions, and sandbox caps.
 - Visitors call `POST /gateway/public/apps/{tenant_id}/{slug}/session` to create
   (or resume) a private temporary `PublicSandbox` and receive a signed bearer
@@ -11,8 +11,8 @@ without a Switch Cloud login:
   route handlers additionally lock rooms, items, actions, and model overrides
   strictly to the caller's `sandbox_id` and `allowed_agents` / `allowed_actions`.
 - `PublicAppsCORSMiddleware` enables browser CORS strictly for origins listed
-  in enabled public apps (plus `PLUGIN_APPS_URL`), supporting both `/gateway/*`
-  and the kept-store `/plugins/v1/kept/*` routes.
+  in enabled public apps (plus `APPS_URL`), supporting both `/gateway/*`
+  and the kept-store `/apps/v1/kept/*` routes.
 """
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from switch_core.chats.views import CamelModel
-from switch_core.db.models import Plugin, PublicSandbox, TenantMember, User
+from switch_core.db.models import App, PublicSandbox, User
+from switch_core.db.stores.user_store import UserStore
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.gateway.origin_check import (
@@ -52,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 PUBLIC_GUEST_SCOPE = "public_guest"
 GUEST_SANDBOX_CLAIM = "sandbox_id"
-GUEST_PLUGIN_CLAIM = "plugin_slug"
+GUEST_APP_CLAIM = "app_slug"
 GUEST_TOKEN_QUERY_PARAM = "guest_token"
 
 _CORS_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
@@ -110,13 +111,13 @@ _GUEST_ALLOWED_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
         re.compile(r"^/rooms/[^/]+/agents/[^/]+/settings$"),
     ),
     (frozenset({"GET"}), re.compile(r"^/agents$")),
-    (frozenset({"GET"}), re.compile(r"^/plugins/[^/]+$")),
-    (frozenset({"POST"}), re.compile(r"^/plugins/[^/]+/actions/[^/]+$")),
+    (frozenset({"GET"}), re.compile(r"^/apps/[^/]+$")),
+    (frozenset({"POST"}), re.compile(r"^/apps/[^/]+/actions/[^/]+$")),
 )
 
 
 class PublicAppConfig(CamelModel):
-    """Admin-configured public guest access settings for one plug-in."""
+    """Admin-configured public guest access settings for one app."""
 
     enabled: bool = False
     allowed_origins: list[str] = Field(default_factory=list)
@@ -160,7 +161,7 @@ def parse_public_config(raw: dict[str, Any] | None) -> PublicAppConfig:
     try:
         return PublicAppConfig.model_validate(raw)
     except Exception:
-        logger.warning("Invalid plugin public_config encountered; treating as disabled")
+        logger.warning("Invalid app public_config encountered; treating as disabled")
         return PublicAppConfig()
 
 
@@ -195,7 +196,7 @@ class PublicAppDiscoveryResponse(CamelModel):
 class PublicSandboxView(CamelModel):
     id: str
     tenant_id: str
-    plugin_slug: str
+    app_slug: str
     max_rooms: int
     max_guests: int
     expires_at: str
@@ -249,7 +250,7 @@ def decode_guest_token(token: str, keyring: Keyring) -> dict[str, Any] | None:
             and isinstance(payload.get("sub"), str)
             and isinstance(payload.get("tenant_id"), str)
             and isinstance(payload.get(GUEST_SANDBOX_CLAIM), str)
-            and isinstance(payload.get(GUEST_PLUGIN_CLAIM), str)
+            and isinstance(payload.get(GUEST_APP_CLAIM), str)
         ):
             return payload
         return None
@@ -262,7 +263,7 @@ def mint_guest_token(
     user_id: str,
     tenant_id: str,
     sandbox_id: str,
-    plugin_slug: str,
+    app_slug: str,
     expires_at: datetime.datetime,
 ) -> str:
     """Mint a signed bearer JWT for an anonymous guest sandbox session."""
@@ -272,7 +273,7 @@ def mint_guest_token(
         "scope": PUBLIC_GUEST_SCOPE,
         "tenant_id": tenant_id,
         GUEST_SANDBOX_CLAIM: sandbox_id,
-        GUEST_PLUGIN_CLAIM: plugin_slug,
+        GUEST_APP_CLAIM: app_slug,
         "sv": 0,
         "sid": str(uuid.uuid4()),
         "auth_time": int(now.timestamp()),
@@ -355,7 +356,7 @@ class GuestJailMiddleware:
 
 
 class PublicAppOrigins:
-    """TTL-cached union of all `allowed_origins` across enabled public plug-ins."""
+    """TTL-cached union of all `allowed_origins` across enabled public apps."""
 
     def __init__(
         self,
@@ -410,9 +411,7 @@ class PublicAppOrigins:
         for tenant_id in await all_tenant_ids(self._session_factory):
             async with tenant_session(self._session_factory, tenant_id) as session:
                 rows = await session.scalars(
-                    select(Plugin.public_config).where(
-                        Plugin.public_config.is_not(None)
-                    )
+                    select(App.public_config).where(App.public_config.is_not(None))
                 )
                 for raw in rows:
                     cfg = parse_public_config(raw)
@@ -533,17 +532,17 @@ def create_public_apps_router(
         slug: str,
     ) -> PublicAppDiscoveryResponse:
         async with tenant_session(session_factory, tenant_id) as session:
-            plugin = await session.scalar(select(Plugin).where(Plugin.slug == slug))
-            if plugin is None:
+            app = await session.scalar(select(App).where(App.slug == slug))
+            if app is None:
                 raise HTTPException(status_code=404, detail="Public app not found.")
-            pub = parse_public_config(plugin.public_config)
+            pub = parse_public_config(app.public_config)
             if not pub.enabled:
                 raise HTTPException(status_code=404, detail="Public app not found.")
             return PublicAppDiscoveryResponse(
                 enabled=True,
                 tenant_id=tenant_id,
-                slug=plugin.slug,
-                name=plugin.name,
+                slug=app.slug,
+                name=app.name,
                 allowed_agents=pub.allowed_agents,
                 allowed_actions=pub.allowed_actions,
                 max_rooms_per_sandbox=pub.max_rooms_per_sandbox,
@@ -570,10 +569,10 @@ def create_public_apps_router(
         )
 
         async with tenant_session(session_factory, tenant_id) as session:
-            plugin = await session.scalar(select(Plugin).where(Plugin.slug == slug))
-            if plugin is None:
+            app = await session.scalar(select(App).where(App.slug == slug))
+            if app is None:
                 raise HTTPException(status_code=404, detail="Public app not found.")
-            pub = parse_public_config(plugin.public_config)
+            pub = parse_public_config(app.public_config)
             if not pub.enabled:
                 raise HTTPException(status_code=404, detail="Public app not found.")
 
@@ -581,7 +580,7 @@ def create_public_apps_router(
             if (
                 existing_claims is not None
                 and existing_claims.get("tenant_id") == tenant_id
-                and existing_claims.get(GUEST_PLUGIN_CLAIM) == slug
+                and existing_claims.get(GUEST_APP_CLAIM) == slug
             ):
                 sb_id = str(existing_claims[GUEST_SANDBOX_CLAIM])
                 uid = str(existing_claims["sub"])
@@ -601,7 +600,7 @@ def create_public_apps_router(
                         user_id=guest_user.id,
                         tenant_id=tenant_id,
                         sandbox_id=sandbox.id,
-                        plugin_slug=slug,
+                        app_slug=slug,
                         expires_at=sandbox.expires_at,
                     )
                     return PublicSessionResponse(
@@ -610,7 +609,7 @@ def create_public_apps_router(
                         sandbox=PublicSandboxView(
                             id=sandbox.id,
                             tenant_id=tenant_id,
-                            plugin_slug=slug,
+                            app_slug=slug,
                             max_rooms=sandbox.max_rooms,
                             max_guests=sandbox.max_guests,
                             expires_at=sandbox.expires_at.isoformat(),
@@ -647,17 +646,11 @@ def create_public_apps_router(
             session.add(guest_user)
             await session.flush()
 
-            session.add(
-                TenantMember(
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    role="member",
-                )
-            )
+            await UserStore().ensure_membership(session, guest_user)
             sandbox = PublicSandbox(
                 id=sandbox_id,
                 tenant_id=tenant_id,
-                plugin_slug=slug,
+                app_slug=slug,
                 created_by_user_id=user_id,
                 max_rooms=pub.max_rooms_per_sandbox,
                 max_guests=pub.max_guests_per_sandbox,
@@ -672,7 +665,7 @@ def create_public_apps_router(
                 user_id=guest_user.id,
                 tenant_id=tenant_id,
                 sandbox_id=sandbox.id,
-                plugin_slug=slug,
+                app_slug=slug,
                 expires_at=expires_at,
             )
             return PublicSessionResponse(
@@ -681,7 +674,7 @@ def create_public_apps_router(
                 sandbox=PublicSandboxView(
                     id=sandbox.id,
                     tenant_id=tenant_id,
-                    plugin_slug=slug,
+                    app_slug=slug,
                     max_rooms=sandbox.max_rooms,
                     max_guests=sandbox.max_guests,
                     expires_at=expires_at.isoformat(),
@@ -713,7 +706,7 @@ def create_public_apps_router(
             return PublicSandboxView(
                 id=sandbox.id,
                 tenant_id=tenant_id,
-                plugin_slug=sandbox.plugin_slug,
+                app_slug=sandbox.app_slug,
                 max_rooms=sandbox.max_rooms,
                 max_guests=sandbox.max_guests,
                 expires_at=sandbox.expires_at.isoformat(),

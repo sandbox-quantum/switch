@@ -54,6 +54,8 @@ function capabilitiesOf(persona: Persona, flags: readonly string[]): Capabilitie
     // enters Organization settings as the operator and finds Connector apps.
     canManageConnectorApps: persona === "operator",
     connectorAppsInDashboard: false,
+    workspaceAppsEnabled: features.apps,
+    appsBeta: true,
     features,
   };
 }

@@ -507,19 +507,19 @@ export class ChatsClient {
     );
   }
 
-  /** The items plug-ins keep for the room. */
+  /** The items apps keep for the room. */
   async listItems(roomId: string): Promise<RoomItem[]> {
     return (await this.json(`${room(roomId)}/items`, roomItemListSchema)).items;
   }
 
   /**
-   * Attaches a new item of a plug-in's type to the room. `ref` is the
-   * plug-in's own id for it; Switch makes one when it is left out.
+   * Attaches a new item of a app's type to the room. `ref` is the
+   * app's own id for it; Switch makes one when it is left out.
    */
   async createItem(
     roomId: string,
     input: {
-      plugin: string;
+      app: string;
       type: string;
       title: string;
       ref?: string;
@@ -538,7 +538,7 @@ export class ChatsClient {
     await this.call(`${room(roomId)}/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
   }
 
-  /** A pass for the item, to show its plug-in, which checks it; it lasts a few minutes. */
+  /** A pass for the item, to show its app, which checks it; it lasts a few minutes. */
   async itemPass(roomId: string, itemId: string, access: ItemAccess): Promise<ItemPass> {
     return this.json(`${room(roomId)}/items/${encodeURIComponent(itemId)}/pass`, itemPassSchema, {
       method: 'POST',

@@ -15,14 +15,20 @@ const DRAFT_BG = "#f8ecc6";
 const NEED = "#a2431a";
 const NEED_BG = "#fde3d6";
 const DANGER = "#b3261e";
+const BETA = "#7a5209";
+const BETA_BG = "#fef3c7";
+const OFFICIAL = "#1d4ed8";
+const OFFICIAL_BG = "#dbeafe";
 
-export type ChipTone = "live" | "draft" | "need" | "plain";
+export type ChipTone = "live" | "draft" | "need" | "plain" | "beta" | "official";
 
 const CHIP_TONES: Record<ChipTone, { color: string; background: string }> = {
   live: { color: LIVE, background: LIVE_BG },
   draft: { color: DRAFT, background: DRAFT_BG },
   need: { color: NEED, background: NEED_BG },
   plain: { color: INK_2, background: WASH },
+  beta: { color: BETA, background: BETA_BG },
+  official: { color: OFFICIAL, background: OFFICIAL_BG },
 };
 
 /** A small pill saying a state, with a dot in its own colour. */

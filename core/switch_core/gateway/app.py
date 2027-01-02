@@ -8,6 +8,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from switch_core.apps.access import AppsAccessGate
+from switch_core.apps.manifest import AppError
+from switch_core.apps.urls import installed_app_urls
 from switch_core.box_cluster import require_box_cluster, set_box_cluster
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
@@ -42,7 +45,8 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.feature_flags import (
     CUSTOM_CONNECTORS,
     agent_secrets_enabled,
-    plugins_enabled,
+    apps_enabled,
+    public_apps_enabled,
     skills_enabled,
 )
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
@@ -51,6 +55,11 @@ from switch_core.gateway.agent_secrets import router as agent_secrets_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
 from switch_core.gateway.agents import router as agents_router
 from switch_core.gateway.api_keys import router as api_keys_router
+from switch_core.gateway.apps import app_error_response
+from switch_core.gateway.apps import router as apps_router
+from switch_core.gateway.apps_access_operator import (
+    router as apps_access_operator_router,
+)
 from switch_core.gateway.auth_routes import router as auth_router
 from switch_core.gateway.browser_handoff import router as browser_handoff_router
 from switch_core.gateway.changes import router as changes_router
@@ -103,8 +112,6 @@ from switch_core.gateway.origin_check import (
 )
 from switch_core.gateway.ownership import router as ownership_router
 from switch_core.gateway.packages import router as packages_router
-from switch_core.gateway.plugins import plugin_error_response
-from switch_core.gateway.plugins import router as plugins_router
 from switch_core.gateway.providers import router as providers_router
 from switch_core.gateway.public_apps import (
     GuestJailMiddleware,
@@ -144,8 +151,6 @@ from switch_core.gateway.workspace_services import (
 )
 from switch_core.keys import Purpose
 from switch_core.organization_directory import OrganizationDirectory
-from switch_core.plugins.manifest import PluginError
-from switch_core.plugins.urls import installed_app_urls
 from switch_core.providers.hosted import (
     load_hosted_settings,
     log_operator_overlaps,
@@ -239,17 +244,24 @@ def create_gateway_app(
     app = FastAPI(title="Switch Gateway API")
     app.state.chat_service = chat_service
     # Read by the Origin check, sign-in and `GET /auth/config` before a
-    # workspace is known; the plug-ins service forgets it on each write.
+    # workspace is known; the apps service forgets it on each write.
     app_urls = installed_app_urls(
         session_factory,
-        enabled=plugins_enabled(config.feature_flags),
-        apps_url=config.plugin_apps_url,
+        enabled=apps_enabled(config.feature_flags),
+        apps_url=config.apps_url,
     )
     app.state.app_urls = app_urls
     set_app_urls(app_urls)
+    apps_access = AppsAccessGate(
+        session_factory,
+        flag_enabled=apps_enabled(config.feature_flags),
+        default_rollout_mode=config.apps_rollout_mode,
+    )
+    app.state.apps_access = apps_access
+    protocol.apps_access = apps_access
     public_app_origins = PublicAppOrigins(
         session_factory,
-        apps_url=config.plugin_apps_url,
+        apps_url=config.apps_url,
     )
     app.state.public_app_origins = public_app_origins
     app.state.hosted_controller_settings = load_hosted_settings(
@@ -352,14 +364,17 @@ def create_gateway_app(
     )
     if config.gateway_oidc_enabled:
         register_oidc_client(config)
-    # Hard route-level allowlist for anonymous public-app guest tokens.
-    app.add_middleware(GuestJailMiddleware, keyring=config.keyring)
+    public_apps_on = public_apps_enabled(config.feature_flags)
+    if public_apps_on:
+        # Hard route-level allowlist for anonymous public-app guest tokens.
+        app.add_middleware(GuestJailMiddleware, keyring=config.keyring)
     # One Origin check for every cookie-authenticated change, and
-    # `X-Frame-Options: DENY` on every answer.
+    # `X-Frame-Options: DENY` on every answer. Only server-owned hosted app
+    # origins are added here — never arbitrary tenant-controlled `App.urls`.
     origins = allowed_origins(config)
     check_origin_setup(config, origins)
     app.add_middleware(
-        OriginCheckMiddleware, allowed=origins, installed=app_urls.origins
+        OriginCheckMiddleware, allowed=origins, installed=app_urls.trusted_origins
     )
     # Outside everything but admission, which lets streams through: a stream
     # refused here does no other work.
@@ -383,17 +398,18 @@ def create_gateway_app(
         # controller and the box workers each get their own line.
         controller_tokens=controller_bearers(app.state.hosted_controller_settings),
     )
-    # Outermost: CORS preflight & response headers for origins registered on
-    # enabled public Switch apps (Option A external/same-origin guest access).
-    app.add_middleware(
-        PublicAppsCORSMiddleware,
-        origins=public_app_origins.origins,
-    )
+    if public_apps_on:
+        # Outermost: CORS preflight & response headers for origins registered on
+        # enabled public Switch apps (Option A external/same-origin guest access).
+        app.add_middleware(
+            PublicAppsCORSMiddleware,
+            origins=public_app_origins.origins,
+        )
 
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
-    app.add_exception_handler(PluginError, plugin_error_response)
+    app.add_exception_handler(AppError, app_error_response)
 
     async def _skill_storage_unavailable_response(
         _request: Request, _exc: Exception
@@ -427,12 +443,16 @@ def create_gateway_app(
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
-    if plugins_enabled(config.feature_flags):
+    if apps_enabled(config.feature_flags):
         app.include_router(room_items_router, prefix="/chats", tags=["chats"])
-        app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
-        app.include_router(
-            create_public_apps_router(session_factory=session_factory, config=config)
-        )
+        app.include_router(apps_router, prefix="/apps", tags=["apps"])
+        app.include_router(apps_access_operator_router)
+        if public_apps_on:
+            app.include_router(
+                create_public_apps_router(
+                    session_factory=session_factory, config=config
+                )
+            )
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])
     app.include_router(

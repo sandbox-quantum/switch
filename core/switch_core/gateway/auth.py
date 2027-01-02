@@ -36,9 +36,9 @@ from switch_core.authz import (
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
+    App,
     Organization,
     OrganizationMember,
-    Plugin,
     PublicSandbox,
     Room,
     Tenant,
@@ -60,6 +60,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
     tenants_open_to_domain,
 )
+from switch_core.feature_flags import public_apps_enabled
 from switch_core.gateway.dependencies import (
     get_config,
     get_session,
@@ -68,7 +69,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.identity_sessions import identity_sessions_of
 from switch_core.gateway.public_apps import (
-    GUEST_PLUGIN_CLAIM,
+    GUEST_APP_CLAIM,
     GUEST_SANDBOX_CLAIM,
     PUBLIC_GUEST_SCOPE,
     PublicAppConfig,
@@ -552,10 +553,14 @@ async def _authenticate(
 
 
 def _session_claims(request: HTTPConnection, config: SwitchConfig) -> dict:
-    """The session cookie's (or `public_guest` bearer token's) claims, verified.
-    Also records on the request when the session signed in, for a route that
-    mints it again (`session_auth_time`)."""
-    bearer = extract_guest_bearer(request)
+    """The session cookie's (or `public_guest` bearer token's, when `public_apps`
+    is enabled) claims, verified. Also records on the request when the session
+    signed in, for a route that mints it again (`session_auth_time`)."""
+    bearer = (
+        extract_guest_bearer(request)
+        if public_apps_enabled(getattr(config, "feature_flags", {}))
+        else None
+    )
     if bearer is not None:
         payload = decode_jwt(bearer, config.keyring)
         if payload.get("scope") != PUBLIC_GUEST_SCOPE:
@@ -572,17 +577,17 @@ def _session_claims(request: HTTPConnection, config: SwitchConfig) -> dict:
 
 
 def guest_context(request: HTTPConnection) -> tuple[str, str, PublicAppConfig] | None:
-    """Return `(sandbox_id, plugin_slug, public_config)` when the current
+    """Return `(sandbox_id, app_slug, public_config)` when the current
     request was authenticated as an anonymous public-app guest, else None."""
     sandbox_id = getattr(request.state, "guest_sandbox_id", None)
-    plugin_slug = getattr(request.state, "guest_plugin_slug", None)
+    app_slug = getattr(request.state, "guest_app_slug", None)
     public_config = getattr(request.state, "guest_public_config", None)
     if (
         isinstance(sandbox_id, str)
-        and isinstance(plugin_slug, str)
+        and isinstance(app_slug, str)
         and isinstance(public_config, PublicAppConfig)
     ):
-        return sandbox_id, plugin_slug, public_config
+        return sandbox_id, app_slug, public_config
     return None
 
 
@@ -594,7 +599,7 @@ async def _validate_guest_session(
     payload: dict,
 ) -> None:
     """Verify that a `public_guest` token (or any `User` with `sandbox_id`)
-    belongs to an active, unrevoked, unexpired `PublicSandbox` whose plug-in
+    belongs to an active, unrevoked, unexpired `PublicSandbox` whose app
     still has public access enabled, and stamp guest context on `request.state`."""
     is_guest_claim = payload.get("scope") == PUBLIC_GUEST_SCOPE
     if user.sandbox_id is None and not is_guest_claim:
@@ -602,10 +607,10 @@ async def _validate_guest_session(
     if user.sandbox_id is None or not is_guest_claim:
         raise HTTPException(status_code=401, detail="Invalid guest session")
     sandbox_id = payload.get(GUEST_SANDBOX_CLAIM)
-    plugin_slug = payload.get(GUEST_PLUGIN_CLAIM)
+    app_slug = payload.get(GUEST_APP_CLAIM)
     if (
         not isinstance(sandbox_id, str)
-        or not isinstance(plugin_slug, str)
+        or not isinstance(app_slug, str)
         or sandbox_id != user.sandbox_id
     ):
         raise HTTPException(status_code=401, detail="Invalid guest session")
@@ -615,21 +620,21 @@ async def _validate_guest_session(
         sandbox is None
         or sandbox.revoked_at is not None
         or sandbox.expires_at <= now
-        or sandbox.plugin_slug != plugin_slug
+        or sandbox.app_slug != app_slug
     ):
         raise HTTPException(status_code=401, detail="Guest sandbox expired")
     from sqlalchemy import select as sa_select
 
-    plugin = await session.scalar(sa_select(Plugin).where(Plugin.slug == plugin_slug))
-    if plugin is None:
+    app = await session.scalar(sa_select(App).where(App.slug == app_slug))
+    if app is None:
         raise HTTPException(status_code=403, detail="Public app is no longer available")
-    pub = parse_public_config(plugin.public_config)
+    pub = parse_public_config(app.public_config)
     if not pub.enabled:
         raise HTTPException(
             status_code=403, detail="Public access to this app is disabled"
         )
     connection.state.guest_sandbox_id = sandbox.id
-    connection.state.guest_plugin_slug = plugin_slug
+    connection.state.guest_app_slug = app_slug
     connection.state.guest_public_config = pub
 
 

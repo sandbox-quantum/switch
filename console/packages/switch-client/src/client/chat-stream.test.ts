@@ -324,7 +324,7 @@ describe('ChatStream', () => {
     const item = (revision: number) => ({
       itemId: 'i1',
       roomId: 'room-a',
-      plugin: {
+      app: {
         slug: 'design-store',
         name: 'Design store',
         baseUrl: 'http://store',

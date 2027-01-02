@@ -105,6 +105,7 @@ from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.retention_store import RetentionStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.feature_flags import apps_enabled as apps_flag_enabled
 from switch_core.gateway.admin_tokens import signed_in_creator_token
 from switch_core.gateway.auth import (
     AuthenticatedCaller,
@@ -631,6 +632,7 @@ async def current_tenant(
         OrganizationDirectory, Depends(get_organization_directory)
     ],
     user: Annotated[User, Depends(get_current_user)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> CurrentTenantResponse:
     """The tenant this request is bound to, and the caller's standing in it.
 
@@ -664,6 +666,12 @@ async def current_tenant(
         own_admin
         and (await _deletion_rule(session_factory, tenant, linked=linked)).is_last_open
     )
+    apps_gate = getattr(request.app.state, "apps_access", None)
+    workspace_apps_enabled = (
+        await apps_gate.is_enabled(tenant_id)
+        if apps_gate is not None
+        else apps_flag_enabled(getattr(config, "feature_flags", None))
+    )
     return CurrentTenantResponse(
         id=tenant.id,
         slug=tenant.slug,
@@ -685,6 +693,8 @@ async def current_tenant(
         ),
         can_manage_data_protection=own_admin,
         members_from_directory=linked,
+        apps_enabled=workspace_apps_enabled,
+        apps_beta=True,
     )
 
 

@@ -99,7 +99,7 @@ artifacts:
       The client library web apps use to talk to Switch: rooms, agents,
       settings, live updates and the stores that hold them. The dashboard and
       Switch Console use its sources in the repo; outside it, such as the
-      design playground plug-in, it ships as a package attached to its GitHub
+      design playground app, it ships as a package attached to its GitHub
       release.
     version: 0.2.0
     declared_in: console/packages/switch-client/package.json
@@ -338,8 +338,8 @@ contracts:
     # `SecretScope` they carry), and records `SealedLogin` where it now lives,
     # unchanged.
     #
-    # Revision 21 adds running a plug-in's action (`RunActionRequest`: its
-    # `params`), behind the `plugins` feature flag. A new route: a server
+    # Revision 21 adds running a app's action (`RunActionRequest`: its
+    # `params`), behind the `apps` feature flag. A new route: a server
     # without it answers 404, and `accepts` is unchanged.
     #
     # Revision 22 adds the account Kiro's browser sign-in signs in with

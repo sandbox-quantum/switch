@@ -493,6 +493,10 @@ export interface CurrentTenant {
   // Whether its organization's members come from a directory. Then its
   // workspace and its members are not changed here.
   members_from_directory: boolean;
+  // Whether Apps is enabled for this workspace (per-org/workspace rollout gate).
+  apps_enabled?: boolean;
+  // Whether Apps carries the Beta label on this server.
+  apps_beta?: boolean;
 }
 
 export interface UsageTotal {

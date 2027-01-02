@@ -22,6 +22,11 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from switch_core.apps.apps_address import check_apps_url
+from switch_core.apps.object_storage import (
+    SINGLE_PUT_MAX_BYTES,
+    ObjectStoreSettings,
+)
 from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
     DEFAULT_FILES_PER_MESSAGE,
@@ -42,11 +47,6 @@ from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 from switch_core.piece_digests import (
     DEFAULT_MAX_ENTRIES as PIECE_DIGEST_CACHE_DEFAULT_ENTRIES,
-)
-from switch_core.plugins.apps_address import check_apps_url
-from switch_core.plugins.object_storage import (
-    SINGLE_PUT_MAX_BYTES,
-    ObjectStoreSettings,
 )
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 from switch_core.skill_storage import (
@@ -1144,74 +1144,96 @@ class SwitchConfig(BaseSettings):
             raise ValueError("GATEWAY_EXTRA_ORIGINS holds at most 20 origins")
         return [check_extra_origin(entry) for entry in value]
 
-    # The largest body an agent may send a plug-in's store through Switch's
-    # relay (`plugins/relay.py`), and the largest answer it passes back: a
+    # The largest body an agent may send a app's store through Switch's
+    # relay (`apps/relay.py`), and the largest answer it passes back: a
     # design's upload, say. Checked before anything reads the body.
-    plugin_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+    app_relay_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
 
     # Optional object store for the files of items of kind `files` that
-    # Switch keeps for plug-ins (`plugins/object_storage.py`). With a bucket
+    # Switch keeps for apps (`apps/object_storage.py`). With a bucket
     # set, such a file is an object there: Switch signs a link to put it and
     # one to get it, and its bytes never pass through Switch. Unset, they are
-    # kept in the database and a file is at most PLUGIN_RELAY_MAX_BYTES.
-    # Browsers send files to the bucket from the apps address (PLUGIN_APPS_URL),
+    # kept in the database and a file is at most APP_RELAY_MAX_BYTES.
+    # Browsers send files to the bucket from the apps address (APPS_URL),
     # so the bucket's CORS rules must allow PUT from that origin.
-    plugin_s3_bucket: str | None = None
-    plugin_s3_prefix: str = ""
-    plugin_s3_region: str | None = None
-    plugin_s3_endpoint_url: str | None = None
-    plugin_s3_allow_insecure_endpoint: bool = False
-    plugin_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
-    plugin_s3_kms_key_id: str | None = None
-    # The largest file sent to the bucket: at most what S3 takes in one PUT.
-    plugin_file_max_bytes: int = Field(
-        default=SINGLE_PUT_MAX_BYTES, ge=1, le=SINGLE_PUT_MAX_BYTES
+    app_s3_bucket: str | None = None
+    app_s3_prefix: str = ""
+    app_s3_region: str | None = None
+    app_s3_endpoint_url: str | None = None
+    app_s3_allow_insecure_endpoint: bool = False
+    app_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    app_s3_kms_key_id: str | None = None
+    # The largest file sent to the bucket: capped at 500 MiB by default (at
+    # most what S3 takes in one PUT).
+    app_file_max_bytes: int = Field(
+        default=500 * 1024 * 1024, ge=1, le=SINGLE_PUT_MAX_BYTES
+    )
+    # Largest hosted app package zip (zipped or unpacked).
+    app_package_max_bytes: int = Field(
+        default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024
     )
     # How many files one item of kind `files` holds.
-    plugin_item_max_files: int = Field(default=5000, ge=1)
+    app_item_max_files: int = Field(default=5000, ge=1)
+    # Per-workspace & per-room Apps resource quotas.
+    apps_max_per_workspace: int = Field(default=25, ge=1)
+    apps_max_versions_per_app: int = Field(default=20, ge=1)
+    apps_max_workspace_blob_bytes: int = Field(default=250 * 1024 * 1024, ge=1024)
+    apps_max_items_per_room: int = Field(default=50, ge=1)
+    # Admission / rate-limit ceilings on `/apps/*` per switch-core replica.
+    apps_requests_at_once: int = Field(default=12, ge=1)
+    apps_uploads_at_once: int = Field(default=3, ge=1)
+    apps_rate_limit_per_second: float = Field(default=30.0, gt=0)
+    apps_rate_limit_burst: int = Field(default=60, ge=1)
+    # Default server rollout mode for Apps when no server_settings override is
+    # set: 'allowlist' (opt-in per org/workspace, safe for prod Beta) or
+    # 'enabled_by_default' (every workspace unless explicitly disabled).
+    apps_rollout_mode: Literal["allowlist", "enabled_by_default"] = "enabled_by_default"
+    # Optional directory of built official app packages (`<slug>/app.json` + `ui/`)
+    # loaded into the global official catalog by `switch-official-apps sync`.
+    official_apps_dir: str | None = None
 
     @property
-    def plugin_object_store_settings(self) -> ObjectStoreSettings:
+    def app_object_store_settings(self) -> ObjectStoreSettings:
         return ObjectStoreSettings(
-            bucket=(self.plugin_s3_bucket or "").strip() or None,
-            prefix=(self.plugin_s3_prefix or "").strip().rstrip("/"),
-            region=(self.plugin_s3_region or "").strip() or None,
-            endpoint_url=(self.plugin_s3_endpoint_url or "").strip() or None,
-            allow_insecure_endpoint=self.plugin_s3_allow_insecure_endpoint,
-            addressing_style=self.plugin_s3_addressing_style,
-            kms_key_id=(self.plugin_s3_kms_key_id or "").strip() or None,
+            bucket=(self.app_s3_bucket or "").strip() or None,
+            prefix=(self.app_s3_prefix or "").strip().rstrip("/"),
+            region=(self.app_s3_region or "").strip() or None,
+            endpoint_url=(self.app_s3_endpoint_url or "").strip() or None,
+            allow_insecure_endpoint=self.app_s3_allow_insecure_endpoint,
+            addressing_style=self.app_s3_addressing_style,
+            kms_key_id=(self.app_s3_kms_key_id or "").strip() or None,
         )
 
     @model_validator(mode="after")
-    def _validate_plugin_object_store(self) -> "SwitchConfig":
-        self.plugin_object_store_settings.validate()
+    def _validate_app_object_store(self) -> "SwitchConfig":
+        self.app_object_store_settings.validate()
         return self
 
     # The public address, on a host that is not the dashboard's, at which
-    # Switch serves to browsers the screens of plug-ins it hosts
-    # (`plugins/hosted.py`) and the items of plug-ins whose store it keeps
-    # (`plugins/kept_store.py`): scheme, host and optional port only, https
+    # Switch serves to browsers the screens of apps it hosts
+    # (`apps/hosted.py`) and the items of apps whose store it keeps
+    # (`apps/kept_store.py`): scheme, host and optional port only, https
     # except on a loopback host, e.g. https://apps.example.com. A host of its
     # own, because what is served there is code a workspace uploaded, and a
-    # page's reach in a browser is its host. Unset, installing a plug-in with
-    # hosted screens or a kept store is refused. Ignored with the `plugins`
+    # page's reach in a browser is its host. Unset, installing a app with
+    # hosted screens or a kept store is refused. Ignored with the `apps`
     # feature flag off.
-    plugin_apps_url: str | None = None
+    apps_url: str | None = None
 
-    @field_validator("plugin_apps_url", mode="before")
+    @field_validator("apps_url", mode="before")
     @classmethod
-    def _check_plugin_apps_url(cls, value: object) -> object:
+    def _check_apps_url(cls, value: object) -> object:
         if value is None or value == "":
             return None
         if not isinstance(value, str):
-            raise ValueError("PLUGIN_APPS_URL is an address")
+            raise ValueError("APPS_URL is an address")
         return check_apps_url(value)
 
     # Hosts callers reach Switch at over TLS that is ended in front of it by
     # something that sends no forwarded headers Switch trusts (a load
     # balancer passing plain TCP, a private link, a tailnet proxy): a request
     # on one looks like plain http here. An address Switch builds for a caller
-    # from the address it reached Switch at (`plugins/relay.py`) uses https on
+    # from the address it reached Switch at (`apps/relay.py`) uses https on
     # these hosts. GATEWAY_PUBLIC_URL's host counts when that address is
     # https. Host names only, e.g. ["switch.private.example.com"].
     tls_terminated_hosts: list[str] = []

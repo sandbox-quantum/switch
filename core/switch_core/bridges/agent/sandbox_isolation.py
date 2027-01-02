@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Agent, Plugin, PublicSandbox, Room, RoomItem
+from switch_core.db.models import Agent, App, PublicSandbox, Room, RoomItem
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.public_apps import parse_public_config
 
@@ -111,11 +111,9 @@ async def resolve_agent_sandbox_scope(
                 select(PublicSandbox).where(PublicSandbox.id == sandbox_id)
             )
             if sandbox is not None:
-                plugin = await db.scalar(
-                    select(Plugin).where(Plugin.slug == sandbox.plugin_slug)
-                )
-                if plugin is not None:
-                    pub = parse_public_config(plugin.public_config)
+                app = await db.scalar(select(App).where(App.slug == sandbox.app_slug))
+                if app is not None:
+                    pub = parse_public_config(app.public_config)
                     if pub.allowed_agents:
                         allowed_agents = frozenset(pub.allowed_agents)
             return ActiveSandboxScope(

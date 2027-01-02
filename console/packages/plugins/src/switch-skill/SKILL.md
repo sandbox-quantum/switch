@@ -85,7 +85,7 @@ unfrozen; you see it the next time you read the room.
    covers the general workflow, and the room-onboarding text would duplicate
    it. You still get the room-specific payload — `participants`,
    `references`, `documents`, `packages`, `reference_types`, `linked_rooms`,
-   `roles`, `room_kind` with its `plugin` and `plugin_actions`, and the room's own
+   `roles`, `room_kind` with its `app` and `app_actions`, and the room's own
    `instructions`.
    - **Read the room's `instructions`.** They are specific to this room and
      override the defaults here.
@@ -718,7 +718,7 @@ session details; use the Switch messaging tools for explicit room replies.
   bridged to. Everywhere else, thread as described above.
 - **A request for your owner's approval goes in the thread you are working
   in.** Whatever you ask your owner to approve (a rule, your settings, a
-  service, a plug-in going live, an agent's deletion, a secret), Switch posts
+  service, a app going live, an agent's deletion, a secret), Switch posts
   it in the thread of the message you are answering, at the room's root when
   that message is at the root, and tags your owner there through their chat
   account (by name when they have none on that platform). What follows it
@@ -820,24 +820,24 @@ be empty or point somewhere else entirely.
 
 ## Room items
 
-Only on a server with plug-ins turned on: elsewhere rooms have no items and
-the tools below, and those under "Rooms of a plug-in", are not offered.
+Only on a server with apps turned on: elsewhere rooms have no items and
+the tools below, and those under "Rooms of a app", are not offered.
 
 Some content a room works on is too large, or too much someone else's, for
-Switch to keep: a design, a dataset, a model. A **plug-in** with a store keeps
+Switch to keep: a design, a dataset, a model. A **app** with a store keeps
 it: an outside service that owns one type of item (or a few). Switch keeps
 only a pointer to each item placed in a room, with a short `summary` and a
-`revision` the plug-in raises each time the item changes.
+`revision` the app raises each time the item changes.
 
 `connect_to_room` and `get_room_detail` return the room's `items` (each
-`item_id`, `plugin`, `type`, `ref`, `title`, `summary`, `revision`,
-`updated_at`) and its `item_types` (for each plug-in and type present: the
+`item_id`, `app`, `type`, `ref`, `title`, `summary`, `revision`,
+`updated_at`) and its `item_types` (for each app and type present: the
 `instructions` for working with it and the `accesses` a pass can grant).
 `list_room_items` refreshes both; pass a `room_id` to look at another room you
 are in. Read a type's `instructions` before touching an item of it: they say
-how to talk to its plug-in.
+how to talk to its app.
 
-For items whose plug-in Switch keeps itself (both `page` and `files` kinds),
+For items whose app Switch keeps itself (both `page` and `files` kinds),
 you can work with small UTF-8 text files (JSON state, configs, notes, small
 web pages) directly through Switch without a pass, a shell, or direct HTTP
 access:
@@ -854,25 +854,25 @@ access:
 - **`delete_item_file(item_id, path)`** — remove one file (`index.html` cannot
   be deleted from a `page` item).
 
-For large builds, binary files (images, video, PDFs), or plug-ins with an
-outside store, use the HTTP endpoint with a pass. A plug-in has no accounts,
+For large builds, binary files (images, video, PDFs), or apps with an
+outside store, use the HTTP endpoint with a pass. A app has no accounts,
 so Switch vouches for you. `get_item_pass` with the `item_id` and an `access`
 (`"read"` to look, `"write"` to change) returns `{pass, url, expires_at}`:
-present the `pass` to the plug-in at `url` as the instructions say. The `url`
+present the `pass` to the app at `url` as the instructions say. The `url`
 is on Switch, at the address you reach Switch at, which forwards to the
-plug-in's store, so it works wherever you run; use it exactly as given. Anyone
+app's store, so it works wherever you run; use it exactly as given. Anyone
 in the item's room may have a pass for any access its type lists; out of the
 room, you get none. Each pass is scoped to that one item, room, and access
 level, and lasts five minutes: reuse it for further requests to the same item
 until it expires or is refused as expired, rather than asking for a new one on
-every edit. The content lives in the plug-in, so read it there rather than
+every edit. The content lives in the app, so read it there rather than
 guessing from the `summary`, and when you change an item, say in the room what
 you changed.
 
-`add_room_item` with a `plugin` slug, a `type` and a `title` adds another item
-of a type a plug-in keeps to a room you are in, such as another page of a
+`add_room_item` with a `app` slug, a `type` and a `title` adds another item
+of a type a app keeps to a room you are in, such as another page of a
 design; everyone in the room sees it at once, empty until you write it through
-the plug-in with a pass. Add one only when someone asks for it.
+the app with a pass. Add one only when someone asks for it.
 
 ## Moderation: rooms, groups, agents, references and links
 
@@ -1108,8 +1108,8 @@ can read it and Switch stores its messages.
   `user_names`, `instructions`, `group_name`, `aliases`, `reference_ids`,
   `package_ids`, `linked_rooms`, `join_event_listeners` (the subset of
   `agent_names` that should receive `room_join` and `room_leave` events — off
-  by default). A room of a plug-in's kind is not made here (see "Rooms of a
-  plug-in" below). You are not a member unless your own name is in
+  by default). A room of a app's kind is not made here (see "Rooms of a
+  app" below). You are not a member unless your own name is in
   `agent_names`. Returns
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
@@ -1352,77 +1352,77 @@ If the instance has **no** default configured and you omit `bridge_id`, the
 room is unbridged: its creator and the `user_names` you pass read it in Switch
 Console.
 
-### Rooms of a plug-in
+### Rooms of a app
 
-A plug-in is everything installed together in a workspace: a store keeping
+A app is everything installed together in a workspace: a store keeping
 items, the screens of a web app built on Switch (such as the design
 playground), the kinds of room it owns and the actions that make them, the
-agents it needs and its settings. Some rooms belong to a plug-in rather than
+agents it needs and its settings. Some rooms belong to a app rather than
 to a messaging app or Switch Console. Their `room_kind` says which kind of
-room they are (a lowercase slug, such as `design`), and `plugin` and
-`plugin_actions` name the plug-in that owns the kind and its actions;
+room they are (a lowercase slug, such as `design`), and `app` and
+`app_actions` name the app that owns the kind and its actions;
 `connect_to_room` and `get_room_detail` report all three, null and `[]` for
-an ordinary room. The plug-in's web app lists only rooms of its own kinds, and
+an ordinary room. The app's web app lists only rooms of its own kinds, and
 those rooms stay out of Switch Console's chat lists.
 
-A room of a kind is made only by one of its plug-in's actions: `create_room`,
+A room of a kind is made only by one of its app's actions: `create_room`,
 `create_room_from_yaml` and templates of your own are refused one, naming the
-action to run. `list_plugins` lists the installed plug-ins, the item types,
+action to run. `list_apps` lists the installed apps, the item types,
 room kinds, agents and settings of each, and their actions with the params
-each takes; `run_plugin_action(plugin, action, params)` runs one, as
+each takes; `run_app_action(app, action, params)` runs one, as
 `run_template` runs a template, when it lets agents run it
 (`agents_may_run`). Your owner is put in every room it makes, and the action
-sets the room up as its plug-in needs (its agents and people, its routing, the
+sets the room up as its app needs (its agents and people, its routing, the
 items its store keeps). A param of type `agent` takes an agent's name,
 `person` a workspace member's user id (`get_my_context` lists them),
-`boolean` true or false; a `multiple` one takes a list. When a plug-in's
+`boolean` true or false; a `multiple` one takes a list. When a app's
 setting names a default for a param (the playground's `designerAgent`), pass
 it.
 
-When you are asked, in a room of a plug-in, for another room like it, run one
-of its `plugin_actions`. Confirm with the person first: it makes a real room.
+When you are asked, in a room of a app, for another room like it, run one
+of its `app_actions`. Confirm with the person first: it makes a real room.
 
-### Publishing a plug-in Switch hosts
+### Publishing a app Switch hosts
 
-Switch can serve a plug-in's web app itself, from a package uploaded in
+Switch can serve a app's web app itself, from a package uploaded in
 versions, so whoever builds it runs no server. You can build one and publish
-it for your owner: a new plug-in under a slug nobody has used, and later
+it for your owner: a new app under a slug nobody has used, and later
 versions of one your owner made. What you upload is your owner's draft, shown
 on their Apps page in the dashboard. Giving a package to someone else's
-plug-in, and asking for a version to go live, are for a workspace admin's
-agent: a plug-in is installed for the whole workspace, so any other agent is
+app, and asking for a version to go live, are for a workspace admin's
+agent: a app is installed for the whole workspace, so any other agent is
 refused, with a sentence to pass on.
 
-A package is a folder with the plug-in's manifest as `plugin.json` (saying
+A package is a folder with the app's manifest as `app.json` (saying
 `"screens": {"hosted": true}`, instructions written inline) and the built app
 under `ui/`, `ui/index.html` among it. To publish it:
 
-1. `get_plugin_publish_pass(plugin)` with the slug in `plugin.json` returns
-   `{pass, url, expires_at}`. The plug-in need not exist yet.
+1. `get_app_publish_pass(app)` with the slug in `app.json` returns
+   `{pass, url, expires_at}`. The app need not exist yet.
 2. Write the `pass` to `<folder>/.publish-pass` with your file-writing tool,
    and only there: never in a command, a message or any other file. Everyone
    in the room sees your commands.
 3. Fetch the publish script once: `curl -fsS <url>/publish.py -o
-   publish-plugin.py`.
-4. Run it: `python3 publish-plugin.py --url <url> --note "what changed"
+   publish-app.py`.
+4. Run it: `python3 publish-app.py --url <url> --note "what changed"
    <folder>/`. It reads and deletes the pass file, uploads the folder, and
    prints the new version's number and its preview address, or Switch's reason
-   for refusing it. A pass lasts five minutes and is for that one plug-in; get
+   for refusing it. A pass lasts five minutes and is for that one app; get
    a new one for each upload.
 
 The version is a draft: nothing live changed. Its preview address shows that
 version alone, to a workspace admin signed in there; an owner who is no admin
 opens the draft from their Apps page instead, and asks an admin to make it
-live. `list_plugin_versions(plugin)` lists the versions, who published each,
+live. `list_app_versions(app)` lists the versions, who published each,
 which one is live and each preview address.
 
-`request_plugin_version_live(plugin, version)` asks for a version to be the one
-everyone gets: it installs the plug-in from that version's manifest, or changes
+`request_app_version_live(app, version)` asks for a version to be the one
+everyone gets: it installs the app from that version's manifest, or changes
 the installed one to it, and going back to an older version is the same call.
 It changes nothing by itself. Switch posts a notice in the room you are
 connected to, in the thread you are working in, tagging your owner, saying
 what the version changes, and your owner approves it
-there with the notice's Approve button or `!agent-change plugin:<slug>
+there with the notice's Approve button or `!agent-change app:<slug>
 confirm`, within ten minutes. Only your owner can; tell them what it changes
 and how to approve it, and do not report it as done until Switch says it was
 approved.
@@ -2197,9 +2197,9 @@ Unreal, per project:
    `...\UE_5.9`); its folder name is the engine version. The running editor's
    command line shows both paths too.
 2. Install the bridge: Switch Console → Settings → Local apps → install the
-   bridge for that project, or copy the plugin source (`SwitchUnrealBridge`
+   bridge for that project, or copy the app source (`SwitchUnrealBridge`
    under `local-apps/unreal-plugin` in the Switch repo) into
-   `<Project>/Plugins/SwitchUnrealBridge` and enable `SwitchUnrealBridge`,
+   `<Project>/Apps/SwitchUnrealBridge` and enable `SwitchUnrealBridge`,
    `PythonScriptPlugin`, and `EditorScriptingUtilities` in the `.uproject`
    (back the `.uproject` up first). Installing only copies files and edits the
    `.uproject` — it compiles nothing and changes nothing in a running editor.
@@ -2300,13 +2300,13 @@ Every Switch tool you call in normal operation, one line each.
 - `invite_agent_to_room` — add an agent to an existing room by name.
 - `remove_agent_from_room` — take an agent out of a room by name.
 - `list_references` — re-fetch the room's references, documents and packages.
-- `list_room_items` — the items plug-ins keep in a room, and how to work with each type.
-- `get_item_pass` — a five-minute pass to one item, to present to its plug-in's HTTP store (for large/binary uploads or outside stores; reuse while valid).
+- `list_room_items` — the items apps keep in a room, and how to work with each type.
+- `get_item_pass` — a five-minute pass to one item, to present to its app's HTTP store (for large/binary uploads or outside stores; reuse while valid).
 - `list_item_files` — list the files inside a room item Switch keeps (`page` or `files` kind).
 - `read_item_file` — read one UTF-8 text file (up to 256 KiB) directly from a room item Switch keeps.
 - `write_item_files` — write or update one or more UTF-8 text files atomically in a room item Switch keeps.
 - `delete_item_file` — delete one file from a room item Switch keeps.
-- `add_room_item` — add another item of a plug-in's type to a room, such as a design's page.
+- `add_room_item` — add another item of a app's type to a room, such as a design's page.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you or one of the connected room's skills you get (`SKILL.md` and any companion files by relative `path`), or one of your owner's own unattached Library skills on your owner's turn (never another member's shared skill unless attached).
@@ -2333,11 +2333,11 @@ Every Switch tool you call in normal operation, one line each.
 - `list_templates`: the saved templates you can use.
 - `get_template`: one template's document, inputs and agent slots.
 - `run_template`: create the agents and rooms a saved template describes.
-- `list_plugins` — the plug-ins installed in the workspace, what each brings, and its actions with their params.
-- `run_plugin_action` — run a plug-in's action: the only way to make a room of a plug-in's kind.
-- `list_plugin_versions` — the uploaded versions of a plug-in Switch hosts, which is live, and each one's preview address (the plug-in's maker's agents, and workspace admin agents).
-- `get_plugin_publish_pass` — a five-minute pass and the address to upload a version of a plug-in Switch hosts: a new one, or one your owner made.
-- `request_plugin_version_live` — ask your owner to make a plug-in's version live; they approve it in the room (workspace admin agents only).
+- `list_apps` — the apps installed in the workspace, what each brings, and its actions with their params.
+- `run_app_action` — run a app's action: the only way to make a room of a app's kind.
+- `list_app_versions` — the uploaded versions of a app Switch hosts, which is live, and each one's preview address (the app's maker's agents, and workspace admin agents).
+- `get_app_publish_pass` — a five-minute pass and the address to upload a version of a app Switch hosts: a new one, or one your owner made.
+- `request_app_version_live` — ask your owner to make a app's version live; they approve it in the room (workspace admin agents only).
 - `save_template`: save a template, private or shared.
 - `update_template`: change a template you saved.
 - `delete_template`: delete a template you saved.

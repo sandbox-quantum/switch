@@ -40,8 +40,8 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
-    {{- with .Values.plugins.ingressFrom }}
-    # Plug-ins run elsewhere (plugins.ingressFrom), on the API: their stores'
+    {{- with .Values.apps.ingressFrom }}
+    # Apps run elsewhere (apps.ingressFrom), on the API: their stores'
     # change notices, and their web apps' /gateway calls.
     - from:
         {{- toYaml . | nindent 8 }}

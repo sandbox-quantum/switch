@@ -1175,34 +1175,42 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: TLS_TERMINATED_HOSTS
   value: {{ toJson . | quote }}
 {{- end }}
-- name: PLUGIN_RELAY_MAX_BYTES
-  value: {{ include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024) | quote }}
-{{- with .Values.plugins.appsUrl }}
-- name: PLUGIN_APPS_URL
+- name: APP_RELAY_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "apps.relayMaxBytes" "value" .Values.apps.relayMaxBytes "min" 1024) | quote }}
+{{- with .Values.apps.appsUrl }}
+- name: APPS_URL
   value: {{ . | quote }}
 {{- end }}
-{{- $pluginS3 := (.Values.plugins.files | default dict).s3 | default dict }}
-{{- with $pluginS3.bucket }}
-- name: PLUGIN_S3_BUCKET
-  value: {{ . | quote }}
-{{- with $pluginS3.prefix }}
-- name: PLUGIN_S3_PREFIX
+{{- with .Values.apps.rolloutMode }}
+- name: APPS_ROLLOUT_MODE
   value: {{ . | quote }}
 {{- end }}
-{{- with $pluginS3.region }}
-- name: PLUGIN_S3_REGION
+{{- with .Values.apps.officialAppsDir }}
+- name: OFFICIAL_APPS_DIR
   value: {{ . | quote }}
 {{- end }}
-{{- with $pluginS3.endpointUrl }}
-- name: PLUGIN_S3_ENDPOINT_URL
+{{- $appS3 := (.Values.apps.files | default dict).s3 | default dict }}
+{{- with $appS3.bucket }}
+- name: APP_S3_BUCKET
+  value: {{ . | quote }}
+{{- with $appS3.prefix }}
+- name: APP_S3_PREFIX
   value: {{ . | quote }}
 {{- end }}
-{{- with $pluginS3.addressingStyle }}
-- name: PLUGIN_S3_ADDRESSING_STYLE
+{{- with $appS3.region }}
+- name: APP_S3_REGION
   value: {{ . | quote }}
 {{- end }}
-{{- with $pluginS3.kmsKeyId }}
-- name: PLUGIN_S3_KMS_KEY_ID
+{{- with $appS3.endpointUrl }}
+- name: APP_S3_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $appS3.addressingStyle }}
+- name: APP_S3_ADDRESSING_STYLE
+  value: {{ . | quote }}
+{{- end }}
+{{- with $appS3.kmsKeyId }}
+- name: APP_S3_KMS_KEY_ID
   value: {{ . | quote }}
 {{- end }}
 {{- end }}
@@ -1661,12 +1669,12 @@ ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
 */}}
 {{/*
 The managed Ingress's proxy-body-size: the larger of the skills upload size
-(switch.skillsProxyBodySize) and what agents may send a plug-in's store
-through Switch's relay (plugins.relayMaxBytes), each rounded up to MiB plus 1.
+(switch.skillsProxyBodySize) and what agents may send a app's store
+through Switch's relay (apps.relayMaxBytes), each rounded up to MiB plus 1.
 */}}
 {{- define "switch.ingressProxyBodySize" -}}
 {{- $skills := int64 (trimSuffix "m" (include "switch.skillsProxyBodySize" .)) -}}
-{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "plugins.relayMaxBytes" "value" .Values.plugins.relayMaxBytes "min" 1024)) -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "apps.relayMaxBytes" "value" .Values.apps.relayMaxBytes "min" 1024)) -}}
 {{- $relay := add (div (add $bytes 1048575) 1048576) 1 -}}
 {{- printf "%dm" (max $skills $relay) -}}
 {{- end }}
