@@ -1750,10 +1750,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     if apps_enabled(config.feature_flags):
         agent_bridge_app.add_middleware(
             AppsAdmissionMiddleware,
-            limit=config.apps_requests_at_once,
-            upload_limit=config.apps_uploads_at_once,
+            max_concurrent=config.apps_requests_at_once,
+            max_uploads=config.apps_uploads_at_once,
             rate_per_second=config.apps_rate_limit_per_second,
-            rate_burst=config.apps_rate_limit_burst,
+            burst=config.apps_rate_limit_burst,
         )
         agent_bridge_app.include_router(
             create_app_notice_router(room_items), tags=["apps"]
