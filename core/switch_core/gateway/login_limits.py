@@ -84,6 +84,7 @@ STORE = AuthAttemptStore()
 LOGIN_EMAIL = "login_email"
 LOGIN_ADDRESS = "login_address"
 SIGNUP_ADDRESS = "signup_address"
+PUBLIC_GUEST_SESSION_ADDRESS = "public_guest_session_address"
 
 # What `switch.auth.sign_in_lockouts` calls each sign-in limit.
 _LOCKOUT_LIMITS = {LOGIN_EMAIL: "email", LOGIN_ADDRESS: "client_address"}
@@ -94,6 +95,8 @@ _FREE_FAILURES = 3
 _FIRST_WAIT = timedelta(seconds=1)
 
 _SIGNUP_WINDOW = timedelta(hours=1)
+_PUBLIC_GUEST_SESSION_WINDOW = timedelta(minutes=10)
+_PUBLIC_GUEST_SESSION_MAX_PER_WINDOW = 30
 
 # What a reverse proxy, a container network or the server's own computer
 # reaches switch-core from. Behind one, every client arrives with its address.
@@ -408,3 +411,36 @@ async def count_signup(
     now = datetime.now(UTC)
     [row] = await STORE.lock(session, [(SIGNUP_ADDRESS, digest(address))], now)
     _charge(row, _signup_address(config), now)
+
+
+async def admit_public_guest_session(
+    session: AsyncSession,
+    request: Request,
+    *,
+    max_per_window: int = _PUBLIC_GUEST_SESSION_MAX_PER_WINDOW,
+    window: timedelta = _PUBLIC_GUEST_SESSION_WINDOW,
+) -> None:
+    """Count a new public guest sandbox creation against the client address
+    (IPv4 or IPv6 /64), raising 429 if that address has exceeded its window
+    limit. Shared/proxy addresses return early via `counted_address`."""
+    address = counted_address(request)
+    if address is None:
+        return
+    now = datetime.now(UTC)
+    limit = Limit(
+        kind=PUBLIC_GUEST_SESSION_ADDRESS,
+        counts="public guest sessions from one client address",
+        most=max_per_window,
+        window=window,
+        lock=window,
+        waits=False,
+    )
+    await STORE.prune(session, now)
+    [row] = await STORE.lock(
+        session, [(PUBLIC_GUEST_SESSION_ADDRESS, digest(address))], now
+    )
+    wait = _refused_for(row, now)
+    if wait is not None:
+        await session.rollback()
+        raise _too_many("guest sessions from your network", wait)
+    _charge(row, limit, now)

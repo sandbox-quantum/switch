@@ -477,7 +477,7 @@ export function setupInstructions(
           { label: "Webhook", values: ["Untick Active"], copy: false },
           {
             label: "Repository permissions",
-            values: ["Contents: Read and write", "Pull requests: Read and write"],
+            values: ["Contents: Read and write", "Pull requests: Read and write", "Issues: Read and write"],
             copy: false,
           },
           { label: "Where can it be installed", values: ["Any account"], copy: false },
@@ -1090,7 +1090,7 @@ export function onlyOwnerName(owner: "account" | "organization", organization: s
 export function manifestSummary(name: string, installableBy: string): { label: string; value: string }[] {
   return [
     { label: "Name", value: name },
-    { label: "Permissions", value: "Contents, Pull requests: read and write" },
+    { label: "Permissions", value: "Contents, Pull requests, Issues: read and write" },
     { label: "Who can install it", value: installableBy },
     { label: "Webhook", value: "Off" },
   ];

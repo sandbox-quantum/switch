@@ -108,11 +108,18 @@ from switch_core.gateway.packages import router as packages_router
 from switch_core.gateway.plugins import plugin_error_response
 from switch_core.gateway.plugins import router as plugins_router
 from switch_core.gateway.providers import router as providers_router
+from switch_core.gateway.public_apps import (
+    GuestJailMiddleware,
+    PublicAppOrigins,
+    PublicAppsCORSMiddleware,
+    create_public_apps_router,
+)
 from switch_core.gateway.references import router as references_router
 from switch_core.gateway.room_groups import router as room_groups_router
 from switch_core.gateway.room_items import router as room_items_router
 from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
+from switch_core.gateway.room_skills import router as room_skills_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.gateway.routing import router as routing_router
@@ -242,6 +249,11 @@ def create_gateway_app(
     )
     app.state.app_urls = app_urls
     set_app_urls(app_urls)
+    public_app_origins = PublicAppOrigins(
+        session_factory,
+        apps_url=config.plugin_apps_url,
+    )
+    app.state.public_app_origins = public_app_origins
     app.state.hosted_controller_settings = load_hosted_settings(
         config.hosted_controller_config_path
     )
@@ -348,6 +360,8 @@ def create_gateway_app(
     )
     if config.gateway_oidc_enabled:
         register_oidc_client(config)
+    # Hard route-level allowlist for anonymous public-app guest tokens.
+    app.add_middleware(GuestJailMiddleware, keyring=config.keyring)
     # One Origin check for every cookie-authenticated change, and
     # `X-Frame-Options: DENY` on every answer.
     origins = allowed_origins(config)
@@ -363,7 +377,7 @@ def create_gateway_app(
         per_process=config.gateway_streams_per_process,
         keyring=config.keyring,
     )
-    # Last, so outermost: a request turned away does no other work.
+    # Last before public CORS: a request turned away does no other work.
     app.add_middleware(
         GatewayAdmission,
         limit=config.gateway_requests_at_once,
@@ -376,6 +390,12 @@ def create_gateway_app(
         # The cloud controllers' bearers (`hosted_controller.py`): v1's
         # controller and the box workers each get their own line.
         controller_tokens=controller_bearers(app.state.hosted_controller_settings),
+    )
+    # Outermost: CORS preflight & response headers for origins registered on
+    # enabled public Switch apps (Option A external/same-origin guest access).
+    app.add_middleware(
+        PublicAppsCORSMiddleware,
+        origins=public_app_origins.origins,
     )
 
     app.add_exception_handler(RequestValidationError, validation_error_response)
@@ -418,6 +438,9 @@ def create_gateway_app(
     if plugins_enabled(config.feature_flags):
         app.include_router(room_items_router, prefix="/chats", tags=["chats"])
         app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
+        app.include_router(
+            create_public_apps_router(session_factory=session_factory, config=config)
+        )
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])
     app.include_router(
@@ -433,6 +456,7 @@ def create_gateway_app(
     app.include_router(documents_router, tags=["documents"])
     if skills_enabled(config.feature_flags):
         app.include_router(skills_router, tags=["skills"])
+        app.include_router(room_skills_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])

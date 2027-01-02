@@ -14,7 +14,7 @@ const PARAGRAPH_ENTRANCE: BubbleEntrance = {
 
 /** Laid out as `ChatMarkdown` lays out paragraphs, so the message does not move when it takes over. */
 const PARAGRAPHS_CLASS =
-  'space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 min-w-0 text-sm text-foreground';
+  'space-y-4 whitespace-pre-line [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 min-w-0 text-sm text-foreground';
 
 /**
  * An agent's message said a paragraph at a time, as buddy talks during

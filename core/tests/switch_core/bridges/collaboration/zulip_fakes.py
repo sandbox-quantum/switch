@@ -207,6 +207,17 @@ class FakeZulip:
         # Called once, after the next page of unread messages is read: for
         # something to happen while the bridge catches up.
         self.after_unread_page: Callable[[], None] | None = None
+        # Zulip's rate limit on some accounts, by user id: at most so many
+        # calls in any so many seconds (`limit`). Each of their calls is
+        # answered with what is left, and one past it is refused and kept in
+        # `refused_for_rate`.
+        self.rate_limits: dict[int, tuple[int, float]] = {}
+        self.refused_for_rate: list[httpx.Request] = []
+        self._calls_by: dict[int, list[float]] = {}
+        # How long deactivating a bot takes, as it takes Zulip seconds.
+        self.deactivation_seconds = 0.0
+        self.deactivating = 0
+        self.most_deactivating = 0
         self._ids = itertools.count(100)
         self._stream_ids = itertools.count(1)
         self._submessage_ids = itertools.count(1)
@@ -823,7 +834,47 @@ class FakeZulip:
                 return error("INVALID_API_KEY", "Invalid API key", status=401)
             if not self.users[caller]["is_active"]:
                 return error("USER_DEACTIVATED", "Account is deactivated", status=401)
+            if caller in self.rate_limits:
+                return await self._rate_limited(request, caller)
         return await self._route(request)
+
+    def limit(self, user_id: int, calls: int, seconds: float) -> None:
+        """Hold the account `user_id` to `calls` calls in any `seconds`."""
+        self.rate_limits[user_id] = (calls, seconds)
+
+    async def _rate_limited(
+        self, request: httpx.Request, caller: int
+    ) -> httpx.Response:
+        """Zulip's answer under its rate limit, as its `RateLimitMiddleware`
+        gives it: what is left of the allowance and when it is whole again
+        (once the newest call counted is out of the window) on every answer,
+        and a call past it refused, until the oldest is out."""
+        calls, seconds = self.rate_limits[caller]
+        now = time.time()
+        recent = [t for t in self._calls_by.get(caller, []) if t > now - seconds]
+        if len(recent) >= calls:
+            self._calls_by[caller] = recent
+            self.refused_for_rate.append(request)
+            refused = rate_limited(recent[0] + seconds - now)
+            refused.headers.update(
+                {
+                    "X-RateLimit-Limit": str(calls),
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": str(recent[-1] + seconds),
+                }
+            )
+            return refused
+        recent.append(now)
+        self._calls_by[caller] = recent
+        answer = await self._route(request)
+        answer.headers.update(
+            {
+                "X-RateLimit-Limit": str(calls),
+                "X-RateLimit-Remaining": str(calls - len(recent)),
+                "X-RateLimit-Reset": str(recent[-1] + seconds),
+            }
+        )
+        return answer
 
     async def _route(self, request: httpx.Request) -> httpx.Response:
         """Zulip's answer, as the account that signed `request` (the bot where
@@ -900,6 +951,12 @@ class FakeZulip:
                 refused = self._not_owner(int(bot_id), caller)
                 if refused is not None:
                     return refused
+                self.deactivating += 1
+                self.most_deactivating = max(self.most_deactivating, self.deactivating)
+                try:
+                    await asyncio.sleep(self.deactivation_seconds)
+                finally:
+                    self.deactivating -= 1
                 self.users[int(bot_id)]["is_active"] = False
                 return ok()
             case ("GET", ["bots", bot_id, "api_key"]):

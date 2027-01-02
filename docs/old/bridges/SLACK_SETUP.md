@@ -92,7 +92,6 @@ You need one Slack app for the whole bridge. There are two ways to create it —
             "bot": [
                 "files:read",
                 "files:write",
-                "assistant:write",
                 "channels:history",
                 "channels:manage",
                 "channels:read",
@@ -295,8 +294,8 @@ feature **removes access to the app for workspace guests** and turns every DM
 with it into a thread. The switch from the older `assistant_view` to
 `agent_view` is **irreversible**, and a distributed app needs re-review. A
 workspace with external collaborators as guests loses them — for no Switch
-feature. Strip `features.agent_view` and the `assistant:write` scope from the
-manifest before pasting it unless something other than Switch wants them.
+feature. Strip `features.agent_view` from the manifest before pasting it unless
+something other than Switch wants it (`assistant:write` is already omitted).
 
 On the from-scratch path this is the **Agents** toggle in the app's settings
 rather than a scope you tick.

@@ -59,6 +59,7 @@ const entry = {
   autoApprove: true,
   permissionsAsWritten: { autoApprove: true, addressing: 'anyone' },
   connections: [],
+  localApps: [],
   directory: '/work/reviewer',
   join: [],
   placeholders: [],

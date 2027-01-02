@@ -262,7 +262,7 @@ async def test_mentions_in_a_polls_question_and_options_notify_nobody(
     detail, poll = zulip.posted()
     assert detail["content"].startswith(f"**deployer:** @**|{OTHER}**")
     assert poll["content"] == (
-        f"/poll deployer: Tell @\u200b*ops* or @Test Person or @\u200b**|{PERSON}**?\n"
+        "/poll deployer: Tell @ops or @Test Person or @Test Person?\n"
         "1. Ask @\u200b**Test Person**\n"
         "2. @\u200ball of us\n"
         "3. Ask @Test Person\n"

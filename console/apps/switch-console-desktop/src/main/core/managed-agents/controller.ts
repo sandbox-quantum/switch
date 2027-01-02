@@ -113,6 +113,7 @@ import {
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
+import { managedAgentView } from './managed-agent-view';
 import {
   type LocalControllers,
   machineDetails,
@@ -270,44 +271,18 @@ export const managedAgentsController = createRPCController({
         if (error instanceof AgentManagementUnavailableError) return null;
         throw error;
       }
-      return agents.map((agent): ManagedAgentView => {
-        const machine =
+      return agents.map((agent) =>
+        managedAgentView(
+          serverId,
+          workspace.id,
+          agent,
           agent.machine !== undefined
             ? agent.machine
             : agent.controllerId
               ? machines.get(agent.controllerId)
-              : undefined;
-        return {
-          serverId,
-          workspaceId: workspace.id,
-          agentId: agent.agentId,
-          name: agent.name,
-          displayName: agent.displayName,
-          iconUrl: agent.iconUrl,
-          description: agent.description,
-          machine: machine
-            ? { id: machine.id, name: machine.name, kind: machine.kind, state: machine.state }
-            : null,
-          desiredState: agent.desiredState,
-          revision: agent.revision,
-          ...(agent.canEdit !== undefined ? { canEdit: agent.canEdit } : {}),
-          ...(agent.controllerSupportsSkills !== undefined
-            ? { controllerSupportsSkills: agent.controllerSupportsSkills }
-            : {}),
-          ...(agent.template !== undefined ? { template: agent.template } : {}),
-          definition: {
-            provider: agent.provider,
-            model: agent.model,
-            advancedConfig: agent.advancedConfig,
-            instructions: agent.instructions,
-            autoMode: agent.autoMode,
-            autoApprove: agent.autoApprove,
-            directory: agent.directory,
-            isolation: agent.isolation,
-          },
-          status: agent.status,
-        };
-      });
+              : undefined
+        )
+      );
     });
   },
 

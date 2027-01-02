@@ -1727,6 +1727,16 @@ async def connection_placements(
                     Reader(id=session_id, is_session=True),
                     room_id,
                 )
+    if placements:
+        # A failure here costs only the ordering; the placements stand.
+        try:
+            await protocol.note_rooms_used(
+                agent.tenant_id, agent.id, set(placements.values())
+            )
+        except Exception:
+            logger.warning(
+                "Could not record that agent %s used its rooms", agent.id, exc_info=True
+            )
     for lost in released:
         logger.warning(
             "[CONN] agent=%s connection=%s took room %s from connection %s "

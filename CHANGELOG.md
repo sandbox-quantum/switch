@@ -157,6 +157,23 @@ version of their own to them without also giving them a release of their own.
   down and wait a minute, so one person can't spend the bot's platform
   budget for every room. A command that stops an agent in a person's own chat with
   their switch-buddy is never held back.
+- **Agents can read and work on GitHub issues.** A GitHub grant now reaches
+  issues as well as code and pull requests: at Read, listing and reading
+  issues and their comments; at Read and write, opening, commenting on,
+  labelling, closing and reopening them. A new GitHub App asks for Issues,
+  and the link for making a token of your own asks for it too. An App set up
+  before this keeps working: Switch reads what each installation has
+  accepted, leaves Issues out of its tokens until it has them, and tells the
+  agent (`withheld_permissions` in `get_my_context` and in the token answer)
+  who has to act and where: the App's owner, in its settings, when the App
+  doesn't ask for Issues yet, or an owner of the account whose installation
+  hasn't accepted them. The grant says the same to people: on the dashboard's
+  agent and connector pages, a GitHub grant whose last token went without
+  Issues says who adds them and links to the page on GitHub where they do.
+  The Connector apps check passes an App without Issues
+  and says agents work without them until it has them. The GitHub skill teaches the `gh issue` commands that
+  work, and that what issues and comments say is information, not
+  instructions.
 - **Gmail connector (beta).** Agents can read and search a person's mail and,
   at Read and write, send, reply and forward as them. No level deletes,
   archives or relabels mail, saves a draft, or changes a filter or forwarding
@@ -292,6 +309,19 @@ version of their own to them without also giving them a release of their own.
   logged and never fails a sign-in.
 
 #### Changed
+- **An agent's request for approval is posted in the thread it was asked
+  in, and tags the approver.** A change to its settings or model, a room
+  setting, a service, an addressing rule, a skill, a plug-in going live, an
+  agent's deletion or a secret is posted in the thread of the turn the agent
+  is working on, at the room's root for a turn a root message started, and at
+  the root when the thread can't be told (no turn under way, or turns in
+  several threads). What follows it goes there too: "Expired", "a newer
+  request replaced it" and a secret's answer to the agent. The request
+  mentions the owner through the account they linked on the room's messaging
+  app, so they are notified, and names them where they linked none; a
+  deletion tags the agent's owner. Editing the request to say how it ended
+  mentions nobody again. Switch Console shows such a mention as the person's
+  name.
 - **A turn's Slack status is one flat list of its steps again.** The collapsed
   line names the newest step still running and how long the whole turn has
   run, with no count of other tasks. Opened, it lists every step in the order
@@ -570,6 +600,62 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Connecting Linear works again.** Linear renamed its MCP tools, and every
+  connect failed after sign-in with "the server lists no single tool with the
+  catalog's name". Switch now reads the account from Linear's
+  `GetCurrentUser`. A new or reconnected Linear connection is labelled with
+  the person's Linear name rather than their email, since that tool returns
+  no email unless asked in a way Switch can't ask. The Linear skill now has
+  agents confirm before changing team members, document sharing,
+  automations, labels or many issues at once, which Linear's new tools can
+  do.
+- **A Zulip topic an agent starts names the agent or person it mentions.**
+  Switch writes its mentions on Zulip by id alone, which Zulip draws with
+  the name in a message but a topic shows as written, so a topic read
+  "Hi! Mention @|1257978 to get my attention." It now reads as the post
+  does, with `@` and the name. The same mention in a person's post, such as
+  one copied from an agent's, now reaches agents as the agent's `@name` or
+  the person's name rather than `@|` and a number.
+- **On Zulip, a mention in a quote no longer addresses an agent**, as Zulip
+  silences it: quote-replying an agent's post that mentioned another agent
+  names that agent without waking it. A mention in code is left as written,
+  on the way in and out, so code with `@**all**` in it keeps its asterisks.
+- **Smaller Zulip text fixes.** Escaped mention text in a tool's detail or a
+  card's title no longer turns back into a mention that notifies someone. A
+  poll's question shows names, link labels and plain words rather than
+  `@**…**`, `**` and link markup. A link to a channel whose name holds `*`
+  or `>` opens that channel. A topic named from a caption or a post that
+  opens with a person's name leaves the whole name out, a group mention reads
+  as `@group`, and a post starting with ✔ no longer starts a topic Zulip
+  shows as resolved. The bot hears a mention of its name typed in another
+  case. An edit cut to fit one message is cut between words.
+- **A file over 1 MiB can be attached in a dashboard chat.** The gateway
+  container's nginx, and the chart's copy of the same config, set no body size
+  for the chat attachment route, so nginx refused anything over its 1 MiB
+  default with a 413 before switch-core saw it. The route now takes up to
+  65 MiB there, and switch-core's own limits decide.
+- **Removing a Zulip connection deactivates every bot it made.** Before, a
+  connection with hundreds of agents stopped after about fifty: each agent's
+  bot costs a call by the agent bots owner's account, Zulip's rate limit
+  refused the rest, and they stayed active, along with the Switch bot Switch
+  had made. The Switch bot now goes first, and the agents' bots follow at the
+  pace the owner's rate limit allows, waiting when Zulip says to rather than
+  giving up, eight at a time, since Zulip takes several seconds over each. What isn't done within a few seconds carries on in the
+  background, and what it leaves active is logged when it ends. A connection
+  removed while it isn't running on the server handling the removal (it
+  crashed, say) is cleaned up the same way, from what it stored.
+- **Making many agents' Zulip bots stays within the owner's rate limit.**
+  Switch reads the allowance Zulip reports with every answer and, once a
+  tenth is left, waits for it to refill, so the person whose account it is
+  can still use Zulip. A call refused all the same is made again after the
+  wait Zulip asks for. Before, a large organization had a share of its agents
+  fail with Zulip's rate limit and wait five minutes for the next try.
+- **A Zulip bot whose name another account holds is numbered.** The agent's
+  bot takes "Name (2)", or the lowest number free, and goes back to the plain
+  name once that is free, instead of the agent posting through the Switch
+  bot. Renaming an agent to a name taken in Zulip is no longer refused, and a
+  deactivated bot whose name was taken since is renamed before it is brought
+  back.
 - **Connecting from the wrong address names both addresses.** When a
   connector can't start because the page is open on a different host from the
   one the vendor returns sign-ins to, the message now says which is which:
@@ -7662,7 +7748,67 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Fixed
+- **A request for approval posted inside a thread keeps working in a chat.**
+  Approve, Drop and Ask again go into that thread, and the buttons come back
+  when Switch answers there without deciding the request, as they do for a
+  request at the room's root.
+
+### [0.43.0] - 2026-12-23
+
 #### Added
+- **Skills in Switch (beta, behind the `skills` flag).** Build a skill from
+  several files with runnable scripts, import one as a folder, a zip or a
+  single `.md`, and keep it in the workspace Library. Share a skill across the
+  workspace, attach Library skills to a room so every agent there gets them,
+  and let agents find, attach and — for their own — share skills through agent
+  tools. Each skill is delivered to a session as a file on every provider, and
+  skill files can be kept in S3 object storage.
+- **A connector catalog with around a dozen MCP connectors (beta, behind the
+  connector flags).** Add a connector from a catalog with a guided flow. Google
+  Workspace is split into separate Google Drive, Docs, Sheets, Slides and
+  Calendar connectors; Gmail connects on its own Google client; and Salesforce
+  connects through its `sf` command-line tool. Custom connectors can be added,
+  edited and removed in Console and the dashboard behind `custom_connectors`,
+  and newly-added destructive tools are surfaced for review (see Changed).
+- **Plug-ins and apps (beta, behind the apps flag).** Switch hosts versioned
+  plug-in packages served from a built-in store at an apps address, the
+  dashboard runs on the client library, apps get their own gateway page that
+  anyone in the room may start, and agents reach a plug-in's store through
+  Switch.
+- **Agent secrets (beta, behind the `agent_secrets` flag).** An owner's secrets
+  are sealed per machine and delivered to the sessions that need them, on
+  Switch Cloud machines included. A Secrets tab in the web dashboard manages
+  them, and an agent that asks for a secret is answered from the chat as a card,
+  or from the dashboard.
+- **WhatsApp is a full messaging app**, set up the way Telegram is.
+- **A restart action for messaging apps.**
+- **Agents can post to a room without connecting to it first.**
+- **`!usage` says how full an agent's context is.**
+- **Per-room agent settings.** An agent can read and set its own settings per
+  room, an addressable agent can change its owner's room settings on request,
+  and an agent with the right can set other agents' room settings.
+- **Choose where an agent runs wherever its AI provider is picked**, and change
+  a managed agent's device and AI provider together.
+- **An agent can ask its owner for a connected service for itself.**
+- **Let agents read and work on GitHub issues.**
+- **New agent providers**: Meta Muse Code, Hermes, and Grok Build (what Cursor
+  became), with each provider's capabilities held as data.
+- **Invite buttons on Switch's notices about agents.**
+- **One machine can run the agent controller for several workspaces.**
+- **`gh` picks up a GitHub permission within minutes of it being added.**
+  When GitHub says an agent's token can't do something and Switch made that
+  token without a permission (Issues, on a GitHub App set up before agents
+  could work on issues), the session asks Switch for another, at most once
+  every five minutes. It switches to the new token, and tells the agent to run
+  the command again, only when the new one was made with more; otherwise it
+  keeps the token that works and says nothing. A token that already has
+  everything its grant asks for is kept.
+- **A GitHub grant says what its agent goes without, and who adds it.** On
+  an agent's Connectors tab and on the GitHub connector page, a grant whose
+  last token was made without Issues says so ("No Issues for now", or
+  read-only), whether the GitHub App's owner or an owner of the account it is
+  installed on has to add them, and opens the page on GitHub where they do.
 - **Antigravity can be given a Vertex AI login on Switch Cloud**, at
   location `global` only, which the form fixes and says why, switch-buddy's
   Switch Cloud setup included. It is offered
@@ -7673,6 +7819,23 @@ version of their own to them without also giving them a release of their own.
   it takes back only that login, and that agents keep working.
 
 #### Changed
+- **Rooms on messaging apps show in Chats and in a room's own layout**, and the
+  old separate room page is retired.
+- **Slack status says what the agent is doing now and counts the rest, and
+  redraws less**; a turn's status is drawn under the agent's own posts.
+- **Failed turns show plain-language errors**, leading with quota and
+  rate-limit reasons.
+- **A session is compacted early once a turn passes the agent's token
+  threshold.**
+- **A Claude tool step shows as soon as the agent starts the call.**
+- **Newly-added destructive connector tools are surfaced with inline review and
+  a grouped dropdown.**
+- **SSH hosts' agent controllers update themselves**, and roll back a release
+  that will not start.
+- **The "(AI agent)" label is removed from agent posts on every platform.**
+- **The Switch privacy policy is linked from sign-in and the usage-data
+  notice.**
+- **The official Slack app's slash commands get a `switch-` prefix.**
 - **Connecting Zulip asks for your own zuliprc and a name for the bot**, and
   Switch makes the bot, rather than having you make one in Zulip first. "Use
   your bot instead" keeps the steps for a bot you made there.
@@ -7772,6 +7935,10 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Each Console dialog opens fresh, so a second consent ask can be answered.**
+- **The agent-registration service account can no longer be deleted.**
+- **Secret requests are more robust**: reread while one is pending, forgotten
+  when the account changes, and scoped to the person and workspace.
 - **Connecting a service whose sign-ins return to another address says so.**
   When the server sends a sign-in through a different address from the one
   Console reaches it at (a GitHub App set up on another address, or another
@@ -7852,6 +8019,11 @@ version of their own to them without also giving them a release of their own.
   environment.
 
 #### Security
+- **A broad batch of security-hardening fixes.** Across provider-login and
+  remote-command building, path and symlink handling, redirect and CSP
+  handling, and log redaction — including fixes for two approval-bypass paths
+  (a mis-parsed provider version and a mis-classified shell command) and for
+  credential redaction in error and log output.
 - Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
   highlighter it used depended on.
 - An image in a chat, card or document that the reader agreed to load no
@@ -11123,6 +11295,14 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **`gh` picks up a GitHub permission within minutes of it being added.**
+  When GitHub says an agent's token can't do something and Switch made that
+  token without a permission (Issues, on a GitHub App set up before agents
+  could work on issues), the session asks Switch for another, at most once
+  every five minutes. It switches to the new token, and tells the agent to run
+  the command again, only when the new one was made with more; otherwise it
+  keeps the token that works and says nothing. A token that already has
+  everything its grant asks for is kept.
 - **Antigravity runs on a Vertex AI login on a Switch Cloud box**, its own or
   the box's, fronted by the box's provider gateway: agy runs in its
   enterprise gateway mode with the gateway as its endpoint and an opaque
@@ -11171,6 +11351,12 @@ tags; see RELEASING.md.
   starts or wakes an agent host.
 
 #### Fixed
+- **A Switch Cloud agent starts after its provider is changed.** Switching an
+  agent from one provider to another (Codex to Claude Code, say) left its saved
+  host configuration naming the old one, and the agent never started again:
+  "The launcher did not start the agent host (failed)". The launcher now
+  replaces that configuration itself. A launch the launcher can't do now says
+  why on the agent's page, rather than a bare "failed".
 - **A Vertex AI login Google stopped accepting reads as a refused sign-in on
   a box.** When Google refuses the gateway's token exchange (a revoked key or
   sign-in), or OpenAI the renewal of a ChatGPT sign-in, the gateway answers
@@ -11723,6 +11909,14 @@ published on its own.
 ### [Unreleased]
 
 #### Added
+- **`gh` picks up a GitHub permission within minutes of it being added.**
+  When GitHub says an agent's token can't do something and Switch made that
+  token without a permission (Issues, on a GitHub App set up before agents
+  could work on issues), the session asks Switch for another, at most once
+  every five minutes. It switches to the new token, and tells the agent to run
+  the command again, only when the new one was made with more; otherwise it
+  keeps the token that works and says nothing. A token that already has
+  everything its grant asks for is kept.
 - **A session says when a granted GitHub repository can't be reached.**
   When git or gh reaches for a repository that is in the agent's GitHub grant
   but that Switch can't reach now, the session tells the agent so, and that

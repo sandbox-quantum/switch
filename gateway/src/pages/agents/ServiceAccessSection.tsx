@@ -24,6 +24,8 @@ import {
 } from "@switch-console/chat-ui/components/service-grants";
 import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { withheldNotes } from "@switch-console/chat-ui/model/service-grants";
+import { ExternalLink } from "lucide-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate } from "react-router";
@@ -310,6 +312,31 @@ export default function ServiceAccessSection({
                 <GrantStatus tone={warning.tone} text={warning.text} />
               </Box>
             )}
+            {!grant.account_changed &&
+              withheldNotes(grant).map((note) => (
+                <Alert
+                  key={note.text}
+                  severity="info"
+                  sx={{ mt: 1 }}
+                  data-testid={`grant-withheld-${grant.service}`}
+                  action={
+                    note.link && (
+                      <Button
+                        size="small"
+                        component={Link}
+                        href={note.link.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        endIcon={<ExternalLink size={12} />}
+                      >
+                        {note.link.label}
+                      </Button>
+                    )
+                  }
+                >
+                  {note.text}
+                </Alert>
+              ))}
           </Paper>
           );
         })}
@@ -813,7 +840,7 @@ export const REMOVED_NOTE =
 export function GitHubNotes() {
   return (
     <Box component="ul" sx={{ m: 0, pl: 2.5, color: "text.secondary", typography: "body2" }}>
-      <li>Pushes, pull requests and comments show as the Switch GitHub App, not you.</li>
+      <li>Pushes, pull requests, issues and comments show as the Switch GitHub App, not you.</li>
       <li>
         Used first for this agent over HTTPS. For repositories outside the grant, or if Switch
         can&apos;t provide it, your own GitHub login is used and the session says so. SSH still uses

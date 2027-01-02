@@ -21,7 +21,7 @@ export const CUSTOM_CONNECTORS = "custom_connectors";
 export const SKILLS = "skills";
 /** People give their own agents secrets, sealed to the machine that runs each. */
 export const AGENT_SECRETS = "agent_secrets";
-/** Plug-ins a workspace installs on top of Switch (Settings → Plug-ins). */
+/** Apps (plug-ins) a workspace installs on top of Switch (the Apps page). */
 export const PLUGINS = "plugins";
 /** The server was installed in the customer's own cloud with the self-deploy
  *  package, which always turns this on: Organization settings › Cluster exists

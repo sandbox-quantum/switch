@@ -51,6 +51,8 @@ def _svc(session_factory: async_sessionmaker[AsyncSession]) -> ResourceService:
 def _protocol() -> Any:
     """Just enough of `AgentCore` for a room with no agents or roles held."""
     return SimpleNamespace(
+        # Skills off: room detail leaves `can_attach_skills` out.
+        config=SimpleNamespace(feature_flags={}),
         get_agent_statuses_by_ids_in_session=AsyncMock(return_value={}),
         room_role_store=RoomRoleStore(),
         connections=SimpleNamespace(live_connection_ids=lambda: set()),

@@ -1,10 +1,11 @@
 import { ChevronLeft, MoreHorizontal, Plus, X } from 'lucide-react';
-import type { ReactNode, RefObject } from 'react';
+import { type ReactNode, type RefObject, useState } from 'react';
 import { cn } from '../model/cn';
 import { SHARED_UI_CLASS } from '../model/scope';
 import { groupOldControllerNotice, type SkillAttachVocabulary } from '../model/skill-attach-picker';
 import {
   agentsJumpLinkText,
+  attachedJumpLinkText,
   type SkillPanelAgent,
   skillPanelAgentDetail,
 } from '../model/skill-page';
@@ -16,6 +17,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../primitives/dropdown-menu';
+import { SegmentedControl } from '../primitives/segmented-control';
 import type { ParticipantMarks } from './participant-picker';
 import { SkillAttachOldControllerNotice } from './skill-attach-picker';
 
@@ -42,6 +44,7 @@ export function SkillPageHeader({
   badges,
   meta,
   attachedCount,
+  attachedRooms,
   onJumpToAgents,
   actions,
   menuActions = [],
@@ -54,6 +57,8 @@ export function SkillPageHeader({
   meta: ReactNode;
   /** Number of the viewer's agents that have the skill, for the stacked jump link. */
   attachedCount: number;
+  /** Rooms it is on, where the server has skills on rooms: the link then counts both. */
+  attachedRooms?: number;
   onJumpToAgents: () => void;
   /** Primary right-hand controls (e.g. Private/Shared toggle, or Duplicate button). */
   actions?: ReactNode;
@@ -87,7 +92,9 @@ export function SkillPageHeader({
               onClick={onJumpToAgents}
               className="inline cursor-pointer text-[13px] text-foreground underline underline-offset-2 @[860px]:hidden"
             >
-              {agentsJumpLinkText(attachedCount)}
+              {attachedRooms === undefined
+                ? agentsJumpLinkText(attachedCount)
+                : attachedJumpLinkText(attachedCount, attachedRooms)}
             </button>
           </div>
         </div>
@@ -153,6 +160,7 @@ export function SkillAgentsPanel({
   serverId,
   vocabulary,
   marks,
+  roomsTab,
 }: {
   panelRef?: RefObject<HTMLElement | null>;
   heading?: string;
@@ -172,14 +180,21 @@ export function SkillAgentsPanel({
   serverId: string | null;
   vocabulary: SkillAttachVocabulary;
   marks: ParticipantMarks;
+  /** The rooms it is on, where the server has skills on rooms: the panel is
+   * then "Attached to", with an Agents | Rooms toggle. `action` is the
+   * Rooms tab's header button, or null. */
+  roomsTab?: { count: number; content: ReactNode; action: ReactNode | null };
 }) {
   const notice = groupOldControllerNotice(agents, vocabulary, 'attached');
+  const [tab, setTab] = useState<'agents' | 'rooms'>('agents');
+  const showingRooms = roomsTab !== undefined && tab === 'rooms';
+  const title = roomsTab !== undefined ? 'Attached to' : heading;
 
   return (
     <aside
       ref={panelRef}
       id="skill-agents-panel"
-      aria-label={heading}
+      aria-label={title}
       className={cn(
         SHARED_UI_CLASS,
         'static mb-6 rounded-xl border border-border bg-background p-3.5 @[860px]:sticky @[860px]:top-4'
@@ -187,104 +202,126 @@ export function SkillAgentsPanel({
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <h2 className="m-0 text-sm font-semibold text-foreground">
-          {heading}
-          {agents.length > 0 && (
+          {title}
+          {roomsTab === undefined && agents.length > 0 && (
             <span className="ml-1.5 font-normal text-foreground-muted">{agents.length}</span>
           )}
         </h2>
-        {canAttach && agents.length > 0 && (
-          <Button type="button" variant="outline" size="sm" onClick={onOpenAttach}>
-            <Plus className="size-3.5" />
-            Attach
-          </Button>
-        )}
+        {showingRooms
+          ? roomsTab.action
+          : canAttach &&
+            agents.length > 0 && (
+              <Button type="button" variant="outline" size="sm" onClick={onOpenAttach}>
+                <Plus className="size-3.5" />
+                Attach
+              </Button>
+            )}
       </div>
 
-      {removeError && (
-        <p role="alert" className="mb-2 text-xs text-destructive">
-          {removeError}
-        </p>
+      {roomsTab !== undefined && (
+        <SegmentedControl
+          ariaLabel="Attached to"
+          className="mb-2.5 grid w-full grid-cols-2"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'agents', label: `Agents (${agents.length})` },
+            { value: 'rooms', label: `Rooms (${roomsTab.count})` },
+          ]}
+        />
       )}
 
-      {agents.length === 0 ? (
-        <div className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed border-border px-3.5 py-4 text-center text-[13px] text-foreground-muted">
-          <p className="m-0">{emptyText}</p>
-          {canAttach && (
-            <Button type="button" size="sm" onClick={onOpenAttach}>
-              <Plus className="size-3.5" />
-              Attach to agents…
-            </Button>
-          )}
-        </div>
+      {showingRooms ? (
+        roomsTab.content
       ) : (
-        <ul className="m-0 flex max-h-72 list-none flex-col gap-0.5 overflow-y-auto p-0">
-          {agents.map((agent) => {
-            const detail = skillPanelAgentDetail(agent);
-            return (
-              <li
-                key={agent.id}
-                className="group flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[var(--sel-soft)]"
-              >
-                <span className="relative inline-flex shrink-0">
-                  <marks.AgentAvatar
-                    agentId={agent.id}
-                    name={agent.name}
-                    iconUrl={agent.iconUrl}
-                    serverId={serverId}
-                    size={28}
-                  />
-                  {agent.oldController && (
-                    <span
-                      title="Needs an update before it can use skills"
-                      aria-label="needs an update"
-                      className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-background bg-amber-500"
-                    />
-                  )}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  {renderAgentName ? (
-                    renderAgentName(agent)
-                  ) : (
-                    <span className="truncate text-[13.5px] text-foreground">{agent.name}</span>
-                  )}
-                  {detail !== '' && (
-                    <span className="truncate text-xs text-foreground-muted">{detail}</span>
-                  )}
-                </span>
-                {onRemoveAgent && (
-                  <button
-                    type="button"
-                    aria-label={`Remove from ${agent.name}`}
-                    title={`Remove from ${agent.name}`}
-                    disabled={removingAgentId !== null && removingAgentId !== undefined}
-                    onClick={() => onRemoveAgent(agent)}
-                    className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100 hover:bg-[var(--fill)] hover:text-foreground disabled:cursor-wait disabled:opacity-40"
+        <>
+          {removeError && (
+            <p role="alert" className="mb-2 text-xs text-destructive">
+              {removeError}
+            </p>
+          )}
+
+          {agents.length === 0 ? (
+            <div className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed border-border px-3.5 py-4 text-center text-[13px] text-foreground-muted">
+              <p className="m-0">{emptyText}</p>
+              {canAttach && (
+                <Button type="button" size="sm" onClick={onOpenAttach}>
+                  <Plus className="size-3.5" />
+                  Attach to agents…
+                </Button>
+              )}
+            </div>
+          ) : (
+            <ul className="m-0 flex max-h-72 list-none flex-col gap-0.5 overflow-y-auto p-0">
+              {agents.map((agent) => {
+                const detail = skillPanelAgentDetail(agent);
+                return (
+                  <li
+                    key={agent.id}
+                    className="group flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[var(--sel-soft)]"
                   >
-                    <X className="size-3.5" />
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    <span className="relative inline-flex shrink-0">
+                      <marks.AgentAvatar
+                        agentId={agent.id}
+                        name={agent.name}
+                        iconUrl={agent.iconUrl}
+                        serverId={serverId}
+                        size={28}
+                      />
+                      {agent.oldController && (
+                        <span
+                          title="Needs an update before it can use skills"
+                          aria-label="needs an update"
+                          className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-background bg-amber-500"
+                        />
+                      )}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      {renderAgentName ? (
+                        renderAgentName(agent)
+                      ) : (
+                        <span className="truncate text-[13.5px] text-foreground">{agent.name}</span>
+                      )}
+                      {detail !== '' && (
+                        <span className="truncate text-xs text-foreground-muted">{detail}</span>
+                      )}
+                    </span>
+                    {onRemoveAgent && (
+                      <button
+                        type="button"
+                        aria-label={`Remove from ${agent.name}`}
+                        title={`Remove from ${agent.name}`}
+                        disabled={removingAgentId !== null && removingAgentId !== undefined}
+                        onClick={() => onRemoveAgent(agent)}
+                        className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100 hover:bg-[var(--fill)] hover:text-foreground disabled:cursor-wait disabled:opacity-40"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
-      {detailsError && agents.length > 0 && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
-          {detailsError}
-        </p>
-      )}
+          {detailsError && agents.length > 0 && (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              {detailsError}
+            </p>
+          )}
 
-      {notice !== null && (
-        <div className="mt-2.5">
-          <SkillAttachOldControllerNotice notice={notice} />
-        </div>
-      )}
+          {notice !== null && (
+            <div className="mt-2.5">
+              <SkillAttachOldControllerNotice notice={notice} />
+            </div>
+          )}
 
-      {othersFooter && (
-        <div className="mt-3 border-t border-border pt-2.5 text-xs text-foreground-muted">
-          {othersFooter}
-        </div>
+          {othersFooter && (
+            <div className="mt-3 border-t border-border pt-2.5 text-xs text-foreground-muted">
+              {othersFooter}
+            </div>
+          )}
+        </>
       )}
     </aside>
   );

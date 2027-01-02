@@ -46,6 +46,7 @@ import {
 } from "./skillSharingParts";
 import { useSkillLimits } from "./useSkillLimits";
 import { useSkillPanelAgents } from "./useSkillPanelAgents";
+import { useWebSkillRoomsTab } from "./useWebSkillRoomsTab";
 
 interface Props {
   skill: SkillDetail;
@@ -89,6 +90,7 @@ export default function SkillReadOnlyView({
   const [detaching, setDetaching] = useState<SkillPanelAgent | null>(null);
   const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
+  const roomsTab = useWebSkillRoomsTab(skill, () => void onChanged());
   const kept = skill.kept ?? null;
   // Seen only because the viewer is an admin and sharing is off: Remove is all.
   const hidden = skill.hidden_by_sharing_off === true;
@@ -173,6 +175,7 @@ export default function SkillReadOnlyView({
               )
             }
             attachedCount={panelAgents.length}
+            attachedRooms={roomsTab?.count}
             onJumpToAgents={() =>
               panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" })
             }
@@ -280,6 +283,7 @@ export default function SkillReadOnlyView({
             serverId={WEB_SERVER_ID}
             vocabulary="device"
             marks={WEB_PARTICIPANT_MARKS}
+            roomsTab={roomsTab}
           />
         }
       />

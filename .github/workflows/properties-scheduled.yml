@@ -105,6 +105,7 @@ jobs:
           - ownership_machine
           - refresh
           - revocation
+          - room_skills_machine
           - session_activity_machine
           - skills_machine
           - slack_group_sweep

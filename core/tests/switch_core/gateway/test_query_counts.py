@@ -98,6 +98,8 @@ def _protocol() -> SimpleNamespace:
         return {}
 
     return SimpleNamespace(
+        # Skills off: room detail leaves `can_attach_skills` out.
+        config=SimpleNamespace(feature_flags={}),
         get_agent_statuses_by_ids_in_session=_no_statuses,
         agent_store=AgentStore(),
         agent_session_store=AgentSessionStore(),

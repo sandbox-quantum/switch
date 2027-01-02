@@ -1,4 +1,9 @@
-import type { GrantGitHub, GrantableService, ServiceGrant } from '../contracts/service-grants';
+import type {
+  GrantGitHub,
+  GrantableService,
+  ServiceGrant,
+  WithheldPermission,
+} from '../contracts/service-grants';
 
 /** Whether a grant gives access: it exists, and was made for the account connected now. */
 export function grantStands(grant: ServiceGrant | null): boolean {
@@ -44,7 +49,64 @@ export function grantedRepositoryNames(
   });
 }
 
-const APP_NOTE = 'Pushes, pull requests and comments show as the Switch GitHub App, not you.';
+/** A permission as GitHub's settings name it: `pull_requests` is `Pull requests`. */
+function permissionName(permission: string): string {
+  const words = permission.replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * A line on a grant saying what its agent goes without (`short`, for a card
+ * with room for little), who can change that (`text`), and where.
+ */
+export type WithheldNote = {
+  short: string;
+  text: string;
+  link: { label: string; url: string } | null;
+};
+
+/**
+ * One line per permission a grant's last token was made without: what the
+ * agent has of it for now, who can change that, and the page on GitHub where
+ * they do.
+ */
+export function withheldNotes(grant: Pick<ServiceGrant, 'withheld_permissions'>): WithheldNote[] {
+  return (grant.withheld_permissions ?? []).map((entry: WithheldPermission) => {
+    const name = permissionName(entry.permission);
+    const now = entry.given === null ? `No ${name} for now` : `${name} is read-only for now`;
+    const later = 'The agent gets it within about ten minutes of that.';
+    if (entry.missing_from === 'app') {
+      const owner = entry.account ? `Its owner, ${entry.account},` : 'Its owner';
+      return {
+        short: now,
+        text:
+          entry.given === null
+            ? `${now}: the Switch GitHub App doesn't ask for it yet. ${owner} adds it in the App's settings on GitHub. ${later}`
+            : `${now}: the Switch GitHub App asks for no more. ${owner} changes it in the App's settings on GitHub. ${later}`,
+        link: entry.url ? { label: 'App settings', url: entry.url } : null,
+      };
+    }
+    if (entry.missing_from === 'installation') {
+      const account = entry.account ?? 'the GitHub account the App is installed on';
+      return {
+        short: now,
+        text:
+          entry.given === null
+            ? `${now}: ${account} hasn't accepted it for the Switch GitHub App yet. An owner of ${account} accepts it on GitHub. ${later}`
+            : `${now}: ${account} has accepted only Read for the Switch GitHub App. An owner of ${account} accepts more on GitHub. ${later}`,
+        link: entry.url ? { label: 'Review on GitHub', url: entry.url } : null,
+      };
+    }
+    return {
+      short: now,
+      text: `${now}. Switch couldn't tell whether the Switch GitHub App or its installation lacks it; ask whoever runs Switch.`,
+      link: null,
+    };
+  });
+}
+
+const APP_NOTE =
+  'Pushes, pull requests, issues and comments show as the Switch GitHub App, not you.';
 
 /** What a GitHub grant means for a cloud agent, which has no other GitHub sign-in. */
 export const CLOUD_GITHUB_GRANT_NOTES = [APP_NOTE] as const;

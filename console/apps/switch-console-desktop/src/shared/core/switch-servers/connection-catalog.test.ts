@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { knownPasteMethods, serviceConnectionsSchema } from './connection-catalog';
+import {
+  connectionAgentsSchema,
+  knownPasteMethods,
+  serviceConnectionsSchema,
+} from './connection-catalog';
 
 const entry = {
   slug: 'example',
@@ -161,5 +165,28 @@ describe('the paste methods this Console offers', () => {
         { ...keys, method: 'token', expires: 'vendor' },
       ])
     ).toEqual([{ ...keys, method: 'token', expires: 'vendor' }]);
+  });
+});
+
+describe('connectionAgentsSchema', () => {
+  it("keeps what an agent's grant went without, and where that is added", () => {
+    const withheld = {
+      permission: 'issues',
+      level: 'write',
+      given: null,
+      missing_from: 'app',
+      account: 'example-org',
+      url: 'https://github.com/organizations/example-org/settings/apps/switch',
+    };
+    const [agent] = connectionAgentsSchema.parse([
+      {
+        agent_id: 'a1',
+        name: 'helper',
+        granted: true,
+        grant: { access: 'write', resources: {}, withheld_permissions: [withheld] },
+        addressing_open: false,
+      },
+    ]);
+    expect(agent.grant?.withheld_permissions).toEqual([withheld]);
   });
 });

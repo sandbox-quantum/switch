@@ -21,7 +21,7 @@ export interface ContractRange {
  */
 export const ARTIFACT_VERSIONS = {
   'switch-core': '0.33.4',
-  'switch-console': '0.42.1',
+  'switch-console': '0.43.0',
   'agent-runtime': '0.8.8',
   'switch-client': '0.2.0',
   sidecar: '1.9.12',

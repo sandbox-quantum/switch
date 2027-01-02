@@ -104,7 +104,7 @@ class TurnContextIn(BaseModel):
 
 class TurnCompactionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    trigger: Literal["auto", "manual"]
+    trigger: Literal["auto", "manual", "early"]
     tokens_before: int | None = Field(ge=0, le=MAX_TOKENS)
     tokens_after: int | None = Field(ge=0, le=MAX_TOKENS)
 

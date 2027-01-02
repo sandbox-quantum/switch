@@ -273,11 +273,19 @@ class AgentStore:
         await SkillStore().detach_all_from_agent(session, agent_id)
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))
-        await session.execute(
-            delete(room_agents).where(room_agents.c.agent_id == agent_id)
+        rooms = await session.execute(
+            delete(room_agents)
+            .where(room_agents.c.agent_id == agent_id)
+            .returning(room_agents.c.room_id)
         )
+        room_ids = set(rooms.scalars().all())
         await session.delete(agent)
         await session.flush()
+        # An owner who took part in a room only through this agent has left
+        # it: their private skills there come off.
+        from switch_core.db.stores.room_store import RoomStore
+
+        await RoomStore().drop_private_skills_of_absent_owners(session, room_ids)
 
     # ── Tool CRUD ─────────────────────────────────────────────────────────────
 
@@ -321,6 +329,21 @@ class AgentStore:
     async def get_models(self, session: AsyncSession, agent_id: str) -> list[Model]:
         result = await session.execute(select(Model).where(Model.agent_id == agent_id))
         return list(result.scalars().all())
+
+    async def models_by_agent(
+        self, session: AsyncSession, agent_ids: Collection[str]
+    ) -> dict[str, list[Model]]:
+        """All advertised models for each agent in `agent_ids`, in one query.
+        An agent with none has no key."""
+        if not agent_ids:
+            return {}
+        result = await session.execute(
+            select(Model).where(any_of(Model.agent_id, agent_ids))
+        )
+        grouped: dict[str, list[Model]] = {}
+        for model in result.scalars().all():
+            grouped.setdefault(model.agent_id, []).append(model)
+        return grouped
 
     async def model_counts(
         self, session: AsyncSession, agent_ids: Collection[str]

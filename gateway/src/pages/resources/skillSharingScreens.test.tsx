@@ -322,6 +322,45 @@ describe("an agent's Skills section", () => {
     expect(screen.queryByText(/No skills to attach yet/)).toBeNull();
   });
 
+  it("says under each skill that didn't reach the agent's device why, and what to do", async () => {
+    answer({
+      "GET /agents/a1/skills": [
+        200,
+        [
+          skill({ id: "s1", status: "sent" }),
+          skill({ id: "s2", slug: "triage", title: "Triage", status: "device_needs_update", device_code: "launcher_outdated" }),
+          skill({ id: "s3", slug: "big", title: "Big", status: "device_problem", device_code: "fetch_failed" }),
+          // A status a newer server sends that this page doesn't know: nothing said.
+          skill({ id: "s4", slug: "later", title: "Later", status: "index_only" }),
+        ],
+      ],
+      "GET /skills": [200, []],
+    });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Not loaded: this device needs an update to load this skill.");
+    screen.getByText("Not loaded yet: this device couldn't download this skill. Switch will try again.");
+    expect(document.querySelectorAll("[data-skill-delivery]")).toHaveLength(2);
+  });
+
+  it("says what the device said of the agent's skills, with none attached", async () => {
+    answer({ "GET /agents/a1/skills": [200, []], "GET /skills": [200, []] });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection
+          agentId="a1"
+          agentName="Scout"
+          managedAgent={{ controller_id: "c1", controller_supports_skills: true, skills_note: "config_too_large" }}
+        />
+      </MemoryRouter>,
+    );
+    await screen.findByText(/^This agent's settings are too large for this device/);
+    screen.getByText("No skills attached.");
+  });
+
   it("says nothing about the agent's skills until they have loaded", async () => {
     answer({
       "GET /agents/a1/skills": [[500, { detail: "Server error" }], [200, []]],

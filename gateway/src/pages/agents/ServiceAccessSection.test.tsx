@@ -210,6 +210,35 @@ describe("ServiceAccessSection", () => {
     expect(screen.getByRole("button", { name: "Fix access" })).toBeTruthy();
   });
 
+  it("says who has to add a permission the grant's last token was made without, and where", async () => {
+    mockServer({
+      ...GRANTED,
+      grants: [
+        {
+          ...GRANTED.grants[0]!,
+          withheld_permissions: [
+            {
+              permission: "issues",
+              level: "write",
+              given: null,
+              missing_from: "installation",
+              account: "example-org",
+              url: "https://github.com/organizations/example-org/settings/installations/7",
+            },
+          ],
+        },
+      ],
+    });
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    const note = await screen.findByTestId("grant-withheld-github");
+    expect(note.textContent).toContain(
+      "No Issues for now: example-org hasn't accepted it for the Switch GitHub App yet.",
+    );
+    expect(screen.getByRole("link", { name: "Review on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/example-org/settings/installations/7",
+    );
+  });
+
   it("offers no Fix access on a grant made as another account where it can't be granted again", async () => {
     mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
     renderSection(<ServiceAccessSection agent={agent} canGrant={false} onAgentUpdated={vi.fn()} />);

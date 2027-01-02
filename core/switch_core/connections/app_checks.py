@@ -42,6 +42,7 @@ import httpx
 
 from switch_core.connections.adapters import ServiceAdapterError
 from switch_core.connections.adapters.github import (
+    level_optional_permissions,
     level_permissions,
     permission_name,
     permission_rank,
@@ -142,6 +143,22 @@ def github_permissions_needed(
     return needed
 
 
+def github_optional_permissions(
+    definition: ConnectionDefinition,
+) -> dict[str, AccessLevel]:
+    """The most each optional App permission is asked for across the
+    catalog's access levels: what the App should have for tokens to get it
+    where an installation accepted it. Without it the App still serves every
+    grant, with less."""
+    wanted: dict[str, AccessLevel] = {}
+    for access in ("read", "write"):
+        for name, level in level_optional_permissions(definition, access).items():
+            held = wanted.get(name)
+            if held is None or permission_rank(level) > permission_rank(held):
+                wanted[name] = level
+    return wanted
+
+
 def github_permissions(answer: dict[str, Any]) -> dict[str, str]:
     """The App's permissions as `GET /app` answered them, each a level."""
     granted = answer.get("permissions")
@@ -171,6 +188,11 @@ def _shortfall(
     )
 
 
+def _add_or_change(short: list[str], has: dict[str, str]) -> str:
+    verb = "Add" if all(has.get(name) is None for name in short) else "Change"
+    return f"{verb} {'it' if len(short) == 1 else 'them'}"
+
+
 def _how_to_change(lead: str) -> str:
     return (
         f"{lead} in the App's settings, under Permissions & events; every "
@@ -185,8 +207,28 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
     saying so."""
     read = level_permissions(definition, "read")
     write = level_permissions(definition, "write")
+    optional = github_optional_permissions(definition)
     short_read = permissions_short(read, has)
     short_write = permissions_short(write, has)
+    short_optional = permissions_short(optional, has)
+    # Optional permissions never fail the check: without them tokens are
+    # made with less, and agents say what they cannot reach.
+    lesser = (
+        " Agents also use, where an installation accepted it: "
+        + "; ".join(
+            f"{permission_name(name)} needs {GITHUB_LEVEL_WORDS[optional[name]]}, "
+            + (
+                "and it has no access; until the App has it, agents work without it"
+                if has.get(name) is None
+                else f"and it has {_held(has.get(name))}; until the App has more, "
+                "agents get no more than that"
+            )
+            for name in short_optional
+        )
+        + "."
+        if short_optional
+        else ""
+    )
     if short_read:
         also = (
             f" For agents to write as well: {_shortfall(short_write, write, has)}."
@@ -197,7 +239,7 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
             "permissions",
             False,
             "The App lacks repository permissions agents need to read: "
-            f"{_shortfall(short_read, read, has)}.{also} "
+            f"{_shortfall(short_read, read, has)}.{also}{lesser} "
             + _how_to_change("Change them"),
             None,
             None,
@@ -208,7 +250,7 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
             True,
             "The App has the repository permissions agents need to read, but not "
             f"to write: {_shortfall(short_write, write, has)}. Agents can only "
-            "read through it, and a write grant is refused. "
+            f"read through it, and a write grant is refused.{lesser} "
             + _how_to_change("To let them write, change them"),
             None,
             None,
@@ -217,10 +259,24 @@ def _permissions_check(definition: ConnectionDefinition, has: dict[str, str]) ->
         f"{permission_name(name)} ({GITHUB_LEVEL_WORDS[wanted]})"
         for name, wanted in github_permissions_needed(definition).items()
     )
+    if short_optional:
+        return Check(
+            "permissions",
+            True,
+            f"The App has the repository permissions agents are granted: {listed}."
+            f"{lesser} " + _how_to_change(_add_or_change(short_optional, has)),
+            None,
+            None,
+        )
+    extra = ", ".join(
+        f"{permission_name(name)} ({GITHUB_LEVEL_WORDS[wanted]})"
+        for name, wanted in optional.items()
+    )
     return Check(
         "permissions",
         True,
-        f"The App has the repository permissions agents are granted: {listed}.",
+        f"The App has the repository permissions agents are granted: {listed}"
+        + (f", and {extra} where an installation accepted it." if extra else "."),
         None,
         None,
     )

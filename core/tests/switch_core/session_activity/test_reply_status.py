@@ -529,3 +529,32 @@ async def test_publish_on_posts_preserves_backoff_set_by_marks(
     turn_key = ("turn", AGENT, SESSION, "turn-1")
     await platform.wait_until(lambda: publisher._retries.waiting(turn_key))
     assert publisher._retries.waits[turn_key] == 120.0
+
+
+async def test_a_stop_target_says_whether_the_status_can_show_the_press(
+    service, publisher, platform, bridged, session_factory, monkeypatch
+):
+    platform.permanent_errors.add(_CantUpdateMessage)
+    platform.status_errors["C:13.2"] = _CantUpdateMessage("cant_update_message")
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:13.1")
+    await platform.wait_until(lambda: platform.status_on("C:13.1") is not None)
+
+    target = await publisher.stop_target(bridged.channel_id, "C:13.1")
+    assert target is not None
+    assert target.status_can_show
+
+    monkeypatch.setattr(platform, "rich_updates_held_for", lambda: 12.0)
+    target = await publisher.stop_target(bridged.channel_id, "C:13.1")
+    assert target is not None
+    assert not target.status_can_show
+    monkeypatch.undo()
+
+    await _agent_posts(session_factory, bridged, publisher, "C:13.2")
+    turn_key = ("turn", AGENT, SESSION, "turn-1")
+    await platform.wait_until(
+        lambda: "C:13.2" in publisher._drawn[turn_key].refused_posts
+    )
+    target = await publisher.stop_target(bridged.channel_id, "C:13.2")
+    assert target is not None
+    assert not target.status_can_show

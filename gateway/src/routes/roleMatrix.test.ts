@@ -9,7 +9,8 @@ import {
   PAGES,
   PERSONAS,
   type Persona,
-  RAIL as MATRIX_RAIL,
+  RAIL_FLAGS,
+  rail as matrixRail,
   REDIRECTS,
   settingsMenu,
   stateAt,
@@ -29,6 +30,7 @@ const NAMED = [
     ...PAGES.flatMap((row) => (row.flag === undefined ? [] : [row.flag])),
     ...PAGES.flatMap((row) => (row.existsWith === undefined ? [] : [row.existsWith])),
     ...Object.values(MENU_FLAGS).flatMap((menu) => Object.values(menu)),
+    ...Object.values(RAIL_FLAGS),
   ]),
 ];
 
@@ -104,7 +106,7 @@ describe("the role matrix", () => {
 
       it.each(PERSONAS)("shows %s the matrix's rail", (persona) => {
         const rail = railFor(capabilitiesOf(persona, flags)).map((item) => item.label);
-        expect(rail).toEqual(MATRIX_RAIL[persona]);
+        expect(rail).toEqual(matrixRail(persona, new Set(flags)));
       });
 
       describe.each(PERSONAS)("the settings menus for %s", (persona) => {

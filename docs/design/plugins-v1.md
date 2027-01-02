@@ -73,9 +73,7 @@ changes them, `items.RoomItems` keeps items), the routes in
   is shown once, when it is made: on installing a plug-in with a store, on
   giving one a store, and on rotating it. Changing a plug-in keeps its id, its
   secret and its items. Removing one removes every item it keeps from every
-  room. A plug-in declared in the server's configuration (below) is none of
-  theirs: installing its slug, changing it, rotating its secret or removing it
-  is refused (409 `PLUGIN_DECLARED`).
+  room.
 - **Listing a workspace's plug-ins, and running an action:** anyone in the
   workspace; never a secret. An agent runs an action only where it says
   `agentsMayRun`.
@@ -105,7 +103,7 @@ People, signed in (`/gateway`, cookie session):
 
 `plugin` is `{pluginId, slug, name, description, store: {baseUrl, kept,
 itemTypes, relayUrl, openPaths, selfCheckedPaths} | null, urls, roomKinds,
-actions: [{name, title, agentsMayRun, params}], agents, settings, declared,
+actions: [{name, title, agentsMayRun, params}], agents, settings,
 hosted, liveVersion, previewUrlTemplate, createdAt}`; `secret` is null where
 the write made none, and for a store Switch keeps (`kept`), whose secret is
 shown to nobody; `item` is
@@ -114,8 +112,12 @@ summary, revision, updatedAt}`. For a store Switch keeps, `baseUrl` is where
 people's browsers reach it, `<apps address>/plugins/v1/kept/<plugin id>`. A
 refusal is `{"detail": {"code", "message"}}`.
 
-Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)` and
-`add_room_item`; `list_plugins` and `run_plugin_action(plugin, action,
+Agents: `list_room_items(room_id?)`, `get_item_pass(item_id, access)`,
+`add_room_item`, and — for small UTF-8 text files in items Switch keeps
+(`page` or `files` kinds) — `list_item_files(item_id, version?)`,
+`read_item_file(item_id, path, version?)`,
+`write_item_files(item_id, files, replace?, delete?, labels?, content_types?)`,
+and `delete_item_file(item_id, path)`; `list_plugins` and `run_plugin_action(plugin, action,
 params)`; for a plug-in Switch hosts, `list_plugin_versions`,
 `get_plugin_publish_pass` and `request_plugin_version_live` ("Agents
 publishing" below); `connect_to_room` and `get_room_detail` carry `items`,
@@ -137,8 +139,8 @@ signature = HMAC-SHA256(key = the shared secret as UTF-8 bytes,
 
 base64url has no padding. `iat` and `exp` are Unix seconds; a pass lasts 300
 seconds. `sub` is the person's user id or the agent's id. `plugin` is the
-plugin's id in the item's workspace and `plugin_slug` its slug; a declared
-plugin, the same in every workspace, checks the slug.
+plugin's id in the item's workspace and `plugin_slug` its slug, which a
+service installed under one slug in several workspaces checks.
 
 ## Agents reach the store through Switch
 
@@ -185,9 +187,9 @@ X-Switch-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>
 {"item": <room item id>, "revision": <int>, "summary": {...}?, "title": "..."?}
 ```
 
-`X-Switch-Plugin` may name the plugin by slug, which is how a declared plugin
-serving every workspace names itself: a value that is no plugin's id is taken
-as a slug, the workspace is the item's (found from its id across workspaces,
+`X-Switch-Plugin` may name the plugin by slug, which is how a service
+installed under one slug in several workspaces names itself: a value that is
+no plugin's id is taken as a slug, the workspace is the item's (found from its id across workspaces,
 `tenant_of_room_item`), and the notice must be signed with the secret of the
 plugin with that slug there.
 
@@ -225,7 +227,9 @@ of:
   from a package uploaded for it, in versions (`plugins/packages.py`,
   `plugins/hosted.py`).
 - `"items": {"store": "switch", "types": [...]}`, with no `baseUrl`: Switch
-  keeps its items' content itself (`plugins/kept_store.py`).
+  keeps its items' content itself (`plugins/kept_store.py`). A type there may
+  say `"kind": "files"`: its items hold files rather than a page (see "Items
+  that hold files").
 
 A plug-in that hosts its own screens, its own store, or both, works as it
 always has; the two can be mixed either way.
@@ -300,15 +304,21 @@ a slug with versions and no plug-in is a draft. Making a version live
 installs the plug-in from that version's manifest, or changes the installed
 one to it (its id, secret and items stay), and serves that version from then
 on; going back to an older version is the same call. The live version cannot
-be deleted. A declared plug-in cannot be hosted, a package being uploaded per
-workspace; it may have Switch keep its items.
+be deleted.
 
 ### Agents publishing
 
-A workspace admin's agent publishes too; any other agent's call is refused
-with a sentence to pass on.
+An agent publishes too, for its owner, under the rule a person's upload is
+held to: any owned agent starts a plug-in under a slug nobody has used and
+adds versions to a plug-in its owner made (they, or an agent of theirs,
+uploaded its first version); only a workspace admin's agent gives a package
+to anyone else's. What it uploads is its owner's draft, on their Apps page.
+Asking for a version to go live stays a workspace admin's agent's; any other
+agent's call is refused with a sentence to pass on, and its owner asks an
+admin, who sees every draft.
 
-- `list_plugin_versions(plugin)`: `{versions: [{version, note, files, bytes,
+- `list_plugin_versions(plugin)`, for the plug-in's maker's agent or an
+  admin's: `{versions: [{version, note, files, bytes,
   published_by, created_at, live, preview_url}], live_version}`.
 - `get_plugin_publish_pass(plugin)`: `{pass, url, expires_at}`, a five-minute
   pass for that slug, which need not be installed, and `<the address the
@@ -334,7 +344,8 @@ with a sentence to pass on.
 | `POST /plugins/v1/packages[?note=]` | `Authorization: Bearer <publish pass>`, the package's zip as the body; 201 `{slug, version, files, bytes, preview_url}` |
 
 The upload is a draft published by the agent, and is refused unless the
-package's slug is the pass's. A refusal is `{"detail": "<why>"}`, which is
+package's slug is the pass's and, for an agent whose owner is no admin, the
+plug-in is one its owner made or a new one. A refusal is `{"detail": "<why>"}`, which is
 what the publish script prints.
 
 ### Hosted screens
@@ -385,9 +396,9 @@ outside store of pages offers, so an item's instructions read the same:
 | --- | --- |
 | `GET /publish.py` | the publish script, open |
 | `POST /items/{ref}/versions` | `Authorization: Bearer <write pass>`, a zip with `index.html` at its top; 201 `{version, files, bytes}` |
-| `GET /view/{pass}[/{path}]` | 303 to the latest version under `/v/{token}/` |
+| `GET /view/{pass}[/{path}][?version=]` | 303 to the latest version, or the one named, under `/v/{token}/` |
 | `GET /v/{token}/{path}` | a file of that version |
-| `GET /export/{pass}?name=` | the latest version as `<name>-v<n>.zip` |
+| `GET /export/{pass}?name=&version=` | the latest version, or the one named, as `<name>-v<n>.zip` |
 
 A publish is stored as the item's next version (`revision + 1`) and the
 item's room is told in the same transaction, with summary `{version, files,
@@ -410,8 +421,71 @@ Every answer carries nosniff and no-referrer, and a sandbox by host:
   relay makes its answers, and a request carrying the dashboard's session
   cookie is refused.
 
+### Items that hold files
+
+A type of a kept store may say `"kind": "files"` in the manifest (`"page"`,
+or nothing, is the above). An item of such a type holds no page: it holds
+files, put, replaced and removed one at a time, each at a path within the
+item and with free `labels` (up to 20 short strings) the plug-in gives
+meaning to, such as which file is the preview of which. Switch reads none of
+them. The routes are beside the kept store's and take the same passes
+(`plugins/item_files.py`):
+
+| Route | |
+| --- | --- |
+| `GET /files.py` | the script agents list, upload, download and delete with, open |
+| `GET /items/{ref}/files` | bearer pass; `{revision, files: [{path, size, contentType, labels, updatedAt}]}` |
+| `POST /items/{ref}/uploads` | bearer write pass, `{path, size, contentType?, labels?}`; 201 `{upload, method, url, headers, expiresAt}` |
+| `PUT /uploads/{upload}` | the bytes, where `url` points at Switch |
+| `POST /items/{ref}/uploads/{upload}/complete` | bearer write pass; the file |
+| `DELETE /items/{ref}/files/{path}` | bearer write pass |
+| `GET /file/{pass}/{path}` | the file, or a 303 to it; `?download=1` for a download |
+
+An upload is three steps: start it, send the bytes to `url` with `method` and
+`headers`, complete it. Completing puts the file in the item, in place of the
+one at its path if any, gives the item its next revision with summary
+`{files, bytes}` and tells the room, in one transaction. An upload never
+completed lapses after an hour.
+
+Where the bytes go is the server's choice, and the three steps are the same
+either way:
+
+- **No object store** (the default): `url` is this store's own
+  `/uploads/{upload}`, relative; the bytes pass through Switch into
+  `plugin_blobs`, and a file is at most `PLUGIN_RELAY_MAX_BYTES`.
+- **An object store** (`PLUGIN_S3_BUCKET`, `plugins/object_storage.py`):
+  `url` is a link signed for one object, for an hour, with the size and type
+  as part of what is signed, and `GET /file` answers a 303 to a signed link
+  to it. The bytes never pass through Switch, a file may be as large as
+  `PLUGIN_FILE_MAX_BYTES` (5 GiB), and the bucket answers range requests, so
+  a video seeks. Completing checks the object is there and of the size
+  asked. A key is `<prefix>/<workspace id>/items/<item id>/<random>`: a
+  workspace's objects are one prefix, and a path someone chose is never part
+  of a key. Browsers send files from the apps address, so the bucket's CORS
+  rules must allow `PUT` from it.
+
+A file is never served as a page: only types a browser shows without running
+anything (images bar SVG, video, audio, PDF, plain text) are served to be
+shown, and every other is `application/octet-stream` as a download.
+
+An object nothing points at any more (its file replaced or deleted, its item
+or plug-in removed, its upload lapsed) is written to
+`plugin_object_deletions` in the transaction that dropped the pointer, and
+deleted in the object store after it commits; what cannot be deleted then
+stays queued. A workspace that is deleted has everything under its prefix
+deleted.
+
+Pages, and hosted plug-ins' packages, stay in the database whatever the
+server has.
+
 ### Known limits
 
+- Items that hold files: one file is one PUT, so 5 GiB at most (no multipart
+  upload); a file's labels are set when it is uploaded and changed by
+  uploading it again; replacing a file keeps no history; an organization's
+  export lists files kept in an object store but does not carry their bytes;
+  the objects of an item that went with its room are deleted at the next
+  sweep in its workspace (the next file deleted there), not at once.
 - A hosted app gets the person's ordinary Switch session on the apps
   address: not limited to one workspace, and shared by every hosted app of
   the server. Per-app addresses and a per-app key are the next step before
@@ -430,36 +504,6 @@ Every answer carries nosniff and no-referrer, and a sandbox by host:
 - Passes are still HMAC with the plug-in's secret.
 - Uploads in one workspace are serialised.
 - The slugs `drafts` and `packages` are taken by the routes above.
-
-## Plug-ins declared in configuration
-
-A deployment whose database is rebuilt on each release, or that runs a plug-in
-beside Switch, declares it instead of having an admin install it: a list of
-manifests, each with `secretEnv` where it has items:
-
-```
-SWITCH_PLUGINS='[{"slug": "playground", "name": "Design playground",
-                  "items": {"baseUrl": "https://designs.example.com",
-                            "types": [...]},
-                  "screens": {"urls": ["https://switch.example.com/playground/"]},
-                  "rooms": {"kinds": ["design"], "actions": [...]},
-                  "secretEnv": "SWITCH_PLUGIN_SECRET_PLAYGROUND"}]'
-SWITCH_PLUGIN_SECRET_PLAYGROUND=<the shared secret>
-```
-
-`secretEnv` names the environment variable holding the secret, so it comes
-from wherever the deployment keeps secrets. The declaration is checked at
-start by the rules installing follows, with no slug twice, no room kind owned
-twice, and the secret variable set and not empty; a bad one stops the
-server. At start, under the
-boot lock, every workspace gets each declared plugin (created where missing,
-brought up to the declaration where it differs, in one upsert on the
-workspace and slug), and a workspace created later gets them as it is made
-(`ClientLifecycleService.create_tenant`). A plug-in an admin had installed
-under a declared slug becomes the declared one, with the declared secret,
-and a warning is logged. `GET /plugins` lists a declared plug-in with
-`declared: true`. The Helm chart declares plug-ins that run outside it this
-way (`plugins.declared`, each one's secret from a Secret of its own).
 
 ## Installing a plug-in locally
 

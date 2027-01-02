@@ -63,6 +63,41 @@ export class PluginsClient {
     );
   }
 
+  /**
+   * Changes the name, description and tile colour a plug-in is shown with,
+   * for an admin or whoever made it; they stay as versions are made live. A
+   * null description takes it away, a null colour is the package's own. Also
+   * for one not installed yet.
+   */
+  async changeDetails(
+    slug: string,
+    details: { name: string; description: string | null; color: string | null }
+  ): Promise<void> {
+    await this.deps.call(pluginPath(slug), { method: 'PATCH', body: details });
+  }
+
+  /** Fills in what the plug-in asks the workspace for, by key; an empty text empties one. */
+  async fillSetup(slug: string, values: Record<string, string>): Promise<void> {
+    await this.deps.call(`${pluginPath(slug)}/setup`, { method: 'PUT', body: { values } });
+  }
+
+  /** The plug-in's cover image; a 404 where it has none. */
+  async cover(slug: string): Promise<Blob> {
+    return (await this.deps.call(`${pluginPath(slug)}/cover`, {})).blob();
+  }
+
+  /** Gives the plug-in a cover image: a PNG, a JPEG or a WebP of at most 2 MB. */
+  async setCover(slug: string, image: Blob): Promise<void> {
+    const formData = new FormData();
+    formData.append('image', image, image instanceof File ? image.name : 'cover');
+    await this.deps.call(`${pluginPath(slug)}/cover`, { method: 'PUT', formData });
+  }
+
+  /** Shows the plug-in with no cover image: its tile's colour instead. */
+  async removeCover(slug: string): Promise<void> {
+    await this.deps.call(`${pluginPath(slug)}/cover`, { method: 'DELETE' });
+  }
+
   /** A new secret for the plug-in's store, shown this once; the old one stops working. */
   async rotateSecret(slug: string): Promise<InstalledPlugin> {
     return installedPluginSchema.parse(
@@ -70,7 +105,11 @@ export class PluginsClient {
     );
   }
 
-  /** Removes a plug-in the workspace installed, with every item it keeps in a room; one the server's configuration declares stays. */
+  /**
+   * Removes a plug-in the workspace installed, with every item it keeps in a
+   * room, or the versions of one not installed yet; one the server's
+   * configuration declares stays.
+   */
   async remove(slug: string): Promise<void> {
     await this.deps.call(pluginPath(slug), { method: 'DELETE' });
   }
@@ -115,7 +154,7 @@ export class PluginsClient {
     await this.deps.call(versionPath(slug, version), { method: 'DELETE' });
   }
 
-  /** The slugs with versions uploaded and no plug-in installed yet. */
+  /** The slugs with versions uploaded and no plug-in installed yet, those the signed-in person manages. */
   async drafts(): Promise<PluginDraft[]> {
     return z
       .object({ drafts: z.array(pluginDraftSchema) })

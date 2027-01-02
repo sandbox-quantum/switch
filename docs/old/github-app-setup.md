@@ -33,11 +33,13 @@ an organization, under the organization's settings).
 2. Turn on **Expire user authorization tokens**. Switch keeps each person's
    sign-in fresh with its refresh token, and refuses a sign-in that does not
    expire.
-3. Under **Repository permissions**, set **Contents** and **Pull requests** to
-   **Read and write** (Metadata is read-only, and always on). These are the
-   most an agent's token can carry, as the catalog's `github` entry lists them;
-   a read grant asks for read only. With them at **Read-only**, agents can
-   read through the App and not write: a write grant on it is refused.
+3. Under **Repository permissions**, set **Contents**, **Pull requests** and
+   **Issues** to **Read and write** (Metadata is read-only, and always on).
+   These are the most an agent's token can carry, as the catalog's `github`
+   entry lists them; a read grant asks for read only. With Contents or Pull
+   requests at **Read-only**, agents can read through the App and not write:
+   a write grant on it is refused. Issues is optional: without it, agents
+   work on code and pull requests and cannot read or write issues.
 4. Choose who can install it: only this account, or any account if people
    will install it on their own organizations.
 5. Create the App. On its settings page, **generate a client secret** and
@@ -64,7 +66,8 @@ reading and not writing, until the App has Read and write. Switch keeps what
 GitHub answered, and **Check it works** asks again, so after changing the
 App's permissions at GitHub, check it to have Switch follow. Whether each
 account that installed the App has accepted a change to its permissions is
-GitHub's to show, on the installation's page.
+GitHub's to show, on the installation's page. An App without Issues is saved
+as it is, and the check says agents work without issues until it has them.
 The secret and the key are stored encrypted, like every other stored
 credential (see [key rotation](key-rotation.md)), and the App is in use at
 once: nobody needs to restart anything. The card then shows the key's
@@ -73,6 +76,21 @@ and the App's install link to share.
 
 People install the App on the accounts and repositories it may reach, then
 connect GitHub from Switch Console.
+
+### Adding Issues to an App already in use
+
+An App set up before agents could work on issues has Contents and Pull
+requests only, and agents on it get no issues: an agent's `get_my_context`
+says the App itself lacks Issues and names the App's settings page. Add
+**Issues: Read and write** there, under Permissions & events. GitHub then asks
+every account that installed the App to accept the new permission (for an
+organization it e-mails the owners), and each installation keeps its old
+permissions until it does. Nothing breaks meanwhile: Switch reads what each
+installation has accepted and leaves Issues out of its tokens until then, and
+`get_my_context` names the account and the page where an owner accepts it.
+Tokens carry Issues within about ten minutes after an installation accepts it,
+and every token within the hour. Choose **Check it works** afterwards: the
+check then lists Issues among the App's permissions.
 
 ## Rotating the secret or the key
 
@@ -108,8 +126,10 @@ With Helm, `switchCore.githubConnectionsSecret` holds `github.json`, and
 `switchCore.githubAppPrivateKeyPath` names the key inside a mounted Secret.
 The two are set together or not at all, and set but unusable, switch-core
 does not start. Switch does not ask GitHub about a configured App before
-using it, so it takes the App to have the permissions of step 3: without
-them, a write grant fails at its first token rather than being refused.
+using it, so it takes the App to have Contents and Pull requests at Read and
+write: without them, a write grant fails at its first token rather than being
+refused. Issues it reads from GitHub as each token is made, so a configured
+App without it works, and agents are told their tokens leave it out.
 
 **Configuration wins**: while it is set, Switch uses it, an App saved in the
 dashboard is ignored (switch-core says so at startup, and so does the card),

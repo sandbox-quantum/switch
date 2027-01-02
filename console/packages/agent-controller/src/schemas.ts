@@ -25,12 +25,18 @@ export const PROTOCOL_VERSION = 2;
  * version. A controller older than the field lists nothing.
  * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
+ * `skills.pieces`: it takes an agent's skills as an index of digests (`skill_index`) and
+ * downloads each piece it lacks, instead of bodies inline.
+ * `skills.rooms`: it puts the room skills its index names in `rooms` on disk for the agent's
+ * sessions in each room, beside its own; listed only with `skills.pieces`.
  * `provider.login.kiro_choice`: a Kiro browser sign-in takes `params.kiro`,
  * the account to sign in with (Builder ID, Google, GitHub or Identity Center).
  */
 export const CONTROLLER_FEATURES = [
   'provider.login.browser',
   'skills.isolated',
+  'skills.pieces',
+  'skills.rooms',
   'provider.login.kiro_choice',
 ] as const;
 /**
@@ -106,6 +112,8 @@ export const REASON_CODES = [
   'operation_unsupported',
   'not_found',
   'validation_error',
+  // The config an agent's host would read is over what it reads (1 MiB): not written.
+  'config_too_large',
 ] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 
@@ -259,6 +267,24 @@ export const agentDefinitionSchema = z.object({
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
   /**
+   * The agent's skills as pieces, named by digest, from a server that knows
+   * this controller takes them (`skills.pieces`): the pool, with each piece's
+   * raw size, and which are the agent's own. Sent in place of `skills`.
+   */
+  skill_index: z
+    .object({
+      skills: z.array(
+        z.object({
+          name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+          digest: z.string().regex(/^[0-9a-f]{64}$/),
+          bytes: z.number().int().nonnegative(),
+        })
+      ),
+      own: z.array(z.number().int().nonnegative()),
+      rooms: z.record(z.string().min(1), z.array(z.number().int().nonnegative())).optional(),
+    })
+    .optional(),
+  /**
    * What the agent runs with in particular rooms in place of the above, by
    * room id: a model, advanced configuration merged over the agent's, and
    * instructions added to the agent's. Absent when it has none, and from
@@ -375,6 +401,31 @@ export const agentStatusSchema = z
     since: time,
     reason: reasonCode.optional(),
     detail: z.string().optional(),
+    /**
+     * Skills that didn't reach the agent, and why: a download or write that
+     * keeps failing (the agent runs the skills it had), one too large for this
+     * machine, or a launcher too old to take them. Absent when every skill did.
+     */
+    /** With `reason: config_too_large`: the largest part of the config it couldn't write. */
+    config_too_large_part: z.enum(['instructions', 'rooms', 'skills']).optional(),
+    skills_problem: z
+      .array(
+        z.object({
+          code: z.enum([
+            'too_large',
+            'unreadable',
+            'fetch_failed',
+            'write_failed',
+            'check_failed',
+            'launcher_outdated',
+            'host_outdated',
+          ]),
+          names: z.array(z.string()).max(64),
+          /** The agent still runs the version it had of each: a newer one didn't arrive. */
+          previous: z.literal(true).optional(),
+        })
+      )
+      .optional(),
   })
   .refine(
     (status) => !['crashed', 'failed'].includes(status.process) || status.reason !== undefined,

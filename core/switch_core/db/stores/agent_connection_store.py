@@ -407,7 +407,10 @@ class AgentConnectionStore:
             .on_conflict_do_update(
                 index_elements=[AgentConnectionRecord.id],
                 set_=values,
-                where=AgentConnectionRecord.agent_id == agent_id,
+                where=and_(
+                    AgentConnectionRecord.tenant_id == tenant_id,
+                    AgentConnectionRecord.agent_id == agent_id,
+                ),
             )
             .returning(AgentConnectionRecord.id)
         )
@@ -425,11 +428,15 @@ class AgentConnectionStore:
         """Make these the agent's claims and placements. Called with the
         agent locked (`lock_agent`), from a state read under the same lock."""
         await session.execute(
-            delete(AgentConnectionRoom).where(AgentConnectionRoom.agent_id == agent_id)
+            delete(AgentConnectionRoom).where(
+                AgentConnectionRoom.tenant_id == tenant_id,
+                AgentConnectionRoom.agent_id == agent_id,
+            )
         )
         await session.execute(
             delete(AgentSessionPlacement).where(
-                AgentSessionPlacement.agent_id == agent_id
+                AgentSessionPlacement.tenant_id == tenant_id,
+                AgentSessionPlacement.agent_id == agent_id,
             )
         )
         if claims:

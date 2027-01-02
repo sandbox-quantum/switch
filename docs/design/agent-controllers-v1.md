@@ -102,8 +102,36 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
     bindings. Returns the controller as the owner's list shows it.
 - `GET  /v1/management/controllers/{id}/assignment`
   - Honours `If-None-Match`; returns `200` with an `ETag` header, or `304`.
+  - A controller that reports the `skills.pieces` feature gets each agent's skills as
+    `definition.skill_index` (`{skills: [{name, digest, bytes}], own: [index]}`), names and
+    digests only, and no `definition.skills`; any other controller gets the bodies inline in
+    `definition.skills`, as before. The ETag differs between the two shapes.
+  - One that also reports `skills.rooms` (sent only beside `skills.pieces`) gets the room
+    skills each agent gets in its index too: pooled with its own in `skills`, and a `rooms`
+    map of indexes into it by room id, which its sessions in each room get on disk beside the
+    agent's own. Never inline. The ETag differs again once an index carries `rooms`.
+- `GET  /v1/management/controllers/{id}/agents/{agent_id}/skills/{digest}`
+  - One skill as a piece: `{name, digest, files: [{path, bytes}]}`, each file's bytes in
+    base64 and `SKILL.md` among them. A piece's content never changes for its digest.
+  - Only for an agent placed on this controller and a digest that agent is delivered now
+    (its own skills, or for a `skills.rooms` controller its room skills);
+    anything else is `404 not_found`. `503` (retryable) when the skill's stored files can't be
+    read right now.
 - `PUT  /v1/management/controllers/{id}/status`
-  - Body: a `StatusReport`.
+  - Body: a `StatusReport`. An agent's entry may carry `skills_problem: [{code, names,
+    previous?}]`, the skills that didn't reach it and why: `too_large`, `unreadable`,
+    `fetch_failed`, `write_failed`, `check_failed` (with no names: the store couldn't be asked which pieces it holds, and the agent keeps its setup), `launcher_outdated` (a split box's launcher too old for
+    pieces) or `host_outdated` (an agent host on an older bundle, until it is restarted onto
+    the controller's). `previous: true` when the agent still runs the version it had of each;
+    absent, it runs without them. `{code: unreadable, names: []}` when the index beside its config is missing or doesn't read, so it runs without any. Absent when every skill did. With `reason:
+    config_too_large`, `config_too_large_part` names the largest part of the config it
+    couldn't write: `instructions`, `rooms` or `skills`. An agent running on its last settings
+    meanwhile reports `process: running` with that reason, not `failed`.
+  - A skill whose piece can't be got never holds back the rest of the agent's config: it keeps
+    the version the agent has, or goes without, and is retried with backoff; only a store that
+    can't be asked at all holds the agent as it is. The index a config was written with lives
+    in `skill-index.json` beside its `config.json`, never inside it, so an older controller or
+    host reads the config after a downgrade.
   - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
     deployment names (`CONTROLLER_RELEASE_*`), or null when it names none, for a

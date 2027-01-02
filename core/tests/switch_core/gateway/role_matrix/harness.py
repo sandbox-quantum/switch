@@ -460,7 +460,6 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     gateway.state.plugins = Plugins(
         session_factory=session_factory,
         keyring=settings.keyring,
-        declared=[],
         urls=gateway.state.app_urls,
         apps_url=None,
     )

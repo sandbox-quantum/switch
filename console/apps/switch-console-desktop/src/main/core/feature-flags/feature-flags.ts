@@ -1,3 +1,4 @@
+import { localAppsService } from '@main/core/local-apps/service';
 import { followGrokBuild } from '@main/core/providers/grok-build';
 import { fetchFeatureFlags } from '@main/core/switch-servers/gateway-client';
 import { listServers } from '@main/core/switch-servers/servers-store';
@@ -12,6 +13,11 @@ export const featureFlagsService = new FeatureFlagsService({
   onChange: (state) => {
     // Before the window hears of it, so the catalogue it reads again is the new one.
     followGrokBuild(featureFlagsService.anyEnabled('grok_build'));
+    void localAppsService
+      .setEnabled(featureFlagsService.anyEnabled('local_apps'))
+      .catch((error: unknown) => {
+        log.error('Failed to reconcile LocalAppBroker with feature flag:', error);
+      });
     events.emit(featureFlagsChangedChannel, state);
   },
   warn: (message, error) => log.warn(message, error),

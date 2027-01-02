@@ -26,6 +26,10 @@ from switch_core.providers.github import (
     GitHubInstallationReach,
     GitHubLocated,
 )
+from switch_core.providers.github_installation import (
+    AppPermissions,
+    InstallationPermissions,
+)
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.test_broker import _issue, _user
 from tests.switch_core.gateway.agent_route_harness import add_agent
@@ -90,6 +94,20 @@ def _adapter(app) -> GitHubAdapter:
             (),
             {"token": "ghs_x", "expires_at": datetime.now(UTC) + timedelta(minutes=59)},
         )()
+    )
+    signer.installation = AsyncMock(
+        return_value=InstallationPermissions(
+            permissions={"contents": "write", "pull_requests": "write"},
+            account="org",
+            html_url=None,
+        )
+    )
+    signer.app = AsyncMock(
+        return_value=AppPermissions(
+            permissions={"contents": "write", "pull_requests": "write"},
+            owner="org",
+            settings_url=None,
+        )
     )
     return GitHubAdapter(CATALOG["github"].definition, app, signer, read_only=False)
 

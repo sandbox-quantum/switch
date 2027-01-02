@@ -361,7 +361,7 @@ describe("wording", () => {
       { label: "Webhook", values: ["Untick Active"], copy: false },
       {
         label: "Repository permissions",
-        values: ["Contents: Read and write", "Pull requests: Read and write"],
+        values: ["Contents: Read and write", "Pull requests: Read and write", "Issues: Read and write"],
         copy: false,
       },
       { label: "Where can it be installed", values: ["Any account"], copy: false },

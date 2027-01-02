@@ -1730,6 +1730,8 @@ class OAuthAdapter:
             expires_at=access.expires_at,
             resources={},
             revocable=False,
+            reach=request.reach,
+            withheld=[],
         )
 
     async def revoke_issued(self, token: str) -> None:

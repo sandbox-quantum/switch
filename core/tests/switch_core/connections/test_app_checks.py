@@ -14,6 +14,7 @@ from switch_core.connections.app_checks import (
     VendorUnreachableError,
     check_github_app,
     check_oauth_client,
+    github_optional_permissions,
     github_permissions_needed,
 )
 from switch_core.connections.app_credentials import AppValues
@@ -252,7 +253,12 @@ def _app(permissions: dict[str, str]) -> tuple[int, object]:
 
 class TestGitHubApp:
     KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+    PERMISSIONS = {
+        "contents": "write",
+        "pull_requests": "write",
+        "issues": "write",
+        "metadata": "read",
+    }
     APP = _app(PERMISSIONS)
 
     async def test_a_right_app_answers_its_slug(self) -> None:
@@ -274,7 +280,52 @@ class TestGitHubApp:
         ]
         assert result.checks[1].message == (
             "The App has the repository permissions agents are granted: "
-            "Contents (Read and write), Pull requests (Read and write)."
+            "Contents (Read and write), Pull requests (Read and write), and "
+            "Issues (Read and write) where an installation accepted it."
+        )
+
+    async def test_an_app_without_issues_passes_saying_agents_work_without_them(
+        self,
+    ) -> None:
+        """Issues is optional: tokens are made without it, so every grant
+        still works, and the check says what adding it would give."""
+        permissions = {"contents": "write", "pull_requests": "write"}
+        result = await check_github_app(
+            _github(_app(permissions), {"error": "bad_verification_code"}),
+            GITHUB,
+            _github_values(self.KEY),
+        )
+        assert result.ok
+        check = result.checks[1]
+        assert (check.name, check.ok) == ("permissions", True)
+        assert check.message == (
+            "The App has the repository permissions agents are granted: "
+            "Contents (Read and write), Pull requests (Read and write). Agents "
+            "also use, where an installation accepted it: Issues needs Read and "
+            "write, and it has no access; until the App has it, agents work "
+            "without it. Add it in the App's settings, under Permissions & "
+            "events; every account that installed the App is then asked to "
+            "accept the change."
+        )
+
+    async def test_an_app_with_issues_read_only_says_agents_get_no_more(
+        self,
+    ) -> None:
+        permissions = {"contents": "write", "pull_requests": "write", "issues": "read"}
+        result = await check_github_app(
+            _github(_app(permissions), {"error": "bad_verification_code"}),
+            GITHUB,
+            _github_values(self.KEY),
+        )
+        assert result.ok
+        assert result.checks[1].message == (
+            "The App has the repository permissions agents are granted: "
+            "Contents (Read and write), Pull requests (Read and write). Agents "
+            "also use, where an installation accepted it: Issues needs Read and "
+            "write, and it has Read-only; until the App has more, agents get no "
+            "more than that. Change it in the App's settings, under Permissions & "
+            "events; every account that installed the App is then asked to "
+            "accept the change."
         )
 
     async def test_a_wrong_secret(self) -> None:
@@ -329,9 +380,11 @@ class TestGitHubApp:
             "The App lacks repository permissions agents need to read: Pull "
             "requests needs Read-only, and it has no access. For agents to write "
             "as well: Contents needs Read and write, and it has Read-only; Pull "
-            "requests needs Read and write, and it has no access. Change them in "
-            "the App's settings, under Permissions & events; every account that "
-            "installed the App is then asked to accept the change."
+            "requests needs Read and write, and it has no access. Agents also use, "
+            "where an installation accepted it: Issues needs Read and write, and "
+            "it has no access; until the App has it, agents work without it. Change "
+            "them in the App's settings, under Permissions & events; every account "
+            "that installed the App is then asked to accept the change."
         )
         # The secret is still checked, so one save says everything wrong.
         assert result.checks[-1].name == "client_secret" and result.checks[-1].ok
@@ -351,9 +404,12 @@ class TestGitHubApp:
             "The App has the repository permissions agents need to read, but not "
             "to write: Contents needs Read and write, and it has Read-only; Pull "
             "requests needs Read and write, and it has Read-only. Agents can only "
-            "read through it, and a write grant is refused. To let them write, "
-            "change them in the App's settings, under Permissions & events; every "
-            "account that installed the App is then asked to accept the change."
+            "read through it, and a write grant is refused. Agents also use, where "
+            "an installation accepted it: Issues needs Read and write, and it has "
+            "no access; until the App has it, agents work without it. To let them "
+            "write, change them in the App's settings, under Permissions & events; "
+            "every account that installed the App is then asked to accept the "
+            "change."
         )
         assert result.settings == {"slug": "example-app", "permissions": permissions}
 
@@ -391,3 +447,7 @@ def test_the_app_must_have_the_most_any_access_level_asks_for() -> None:
         "contents": "write",
         "pull_requests": "write",
     }
+
+
+def test_the_app_should_have_the_most_any_level_asks_for_optionally() -> None:
+    assert github_optional_permissions(GITHUB) == {"issues": "write"}

@@ -74,8 +74,9 @@ from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.chats import require_room_kind
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
-from switch_core.db.session_scope import shared_tenant_session
+from switch_core.db.session_scope import shared_tenant_session, tenant_session
 from switch_core.db.stores.template_store import TemplateStore
+from switch_core.feature_flags import skills_enabled
 from switch_core.names import refuse_hidden_characters
 from switch_core.plugins.actions import action_params
 from switch_core.plugins.bundle import RESERVED_SLUGS
@@ -87,7 +88,7 @@ from switch_core.plugins.publishing import (
     publish_url,
     sign_publish_pass,
 )
-from switch_core.plugins.service import Plugins, declared_plugin
+from switch_core.plugins.service import Plugins
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import (
     GroupSpec,
@@ -100,6 +101,7 @@ from switch_core.rooms_yaml import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
+from switch_core.skills_service import room_skill_index
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
@@ -329,7 +331,8 @@ async def connect_to_room(
     Returns:
         {agent_id, room_id, name, description, participants, instructions,
          reference_types, references, documents, packages, linked_rooms,
-         roles, room_kind, plugin, plugin_actions, items, item_types, warning}.
+         roles, room_kind, plugin, plugin_actions, items, item_types, skills,
+         warning}.
         `room_kind` is the plug-in's kind of room this is (a lowercase slug),
         or null for an ordinary room. `plugin` is the slug of the plug-in that
         owns that kind and `plugin_actions` the names of its actions (null and
@@ -338,6 +341,10 @@ async def connect_to_room(
         them (`list_plugins` says what each takes).
         `items` and `item_types` are the room's items, kept by plugins, as
         `list_room_items` returns them.
+        `skills` are the room's skills you get, each `{name, description}`:
+        read one with `read_skill`. `yours_instead: true` marks a room skill
+        whose name a skill of your own has; yours is the one you use. Absent
+        where skills are off.
         `warning` is normally null. It is set when connecting took the room off
         another live session of this same agent — only one session of an agent
         may act in a room, so that session was disconnected from it to let this
@@ -393,10 +400,30 @@ async def connect_to_room(
     )
     roles = await protocol.list_room_roles(agent_id, room.id)
     items = await protocol.list_room_items(agent_id, room.id)
+    # When the agent last used the room, for which of its rooms' skills it
+    # gets first: before its skills are read, since this connect can bring the
+    # room inside the agent's counts.
+    # A failure here costs only the ordering; the connect goes on.
+    try:
+        await protocol.note_rooms_used(require_tenant_id(), agent_id, {room.id})
+    except Exception:
+        logger.warning(
+            "Could not record that agent %s used room %s",
+            agent_id,
+            room.id,
+            exc_info=True,
+        )
+    skills = await _room_skills_for(protocol, agent_id, room.id)
 
     key = session_key()
     if not key:
         raise ValueError("MCP session has no session id; cannot connect to room")
+
+    # When the agent last used the room, which ranks its rooms by recent use
+    # (skills from its most recently used rooms win past a cap).
+    async with protocol.session_factory() as session:
+        await protocol.room_store.touch_agent_connected(session, room.id, agent_id)
+        await session.commit()
 
     # A controller-backed agent's sessions are placed by its controller, which
     # tracks the room locally and names it on later calls: connecting checks
@@ -484,6 +511,7 @@ async def connect_to_room(
         **await _room_plugin(room.room_kind),
         "items": items["items"],
         "item_types": items["item_types"],
+        **({"skills": skills} if skills is not None else {}),
         "warning": _eviction_warning(
             room.id, displaced_session_id, evicted_connection_id
         ),
@@ -647,6 +675,13 @@ async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
     it. You must be in the item's room; any participant of the room may have
     a pass for any access the item's type lists.
 
+    For small UTF-8 text files (JSON state, configs, notes, small pages) in
+    items Switch keeps, prefer `list_item_files`, `read_item_file`,
+    `write_item_files`, and `delete_item_file` directly — they need no pass,
+    shell, or direct HTTP access. Use `get_item_pass` with the HTTP store
+    endpoint (`publish.py` / `files.py`) for large builds, binary files, or
+    outside-store plug-ins.
+
     Args:
         item_id: The item's `item_id` from `list_room_items` (or the `items`
             of `connect_to_room` / `get_room_detail`).
@@ -657,14 +692,135 @@ async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
         {pass, url, expires_at}. `url` is where you reach the plug-in's store
         (through Switch, at the address you reach Switch at) and `pass` the
         token to present there, as the item type's `instructions` describe.
-        The pass lasts five minutes (`expires_at`, ISO 8601); ask for a new
-        one rather than keeping it.
+        The pass is scoped to this one item, room, and access level, and lasts
+        five minutes (`expires_at`, ISO 8601); reuse it for further requests
+        to the same item until it is close to expiring or refused as expired.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.get_item_pass(
         agent_id, item_id, access, switch_url=caller_switch_url()
     )
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def list_item_files(item_id: str, version: int | None = None) -> dict[str, Any]:
+    """List the files inside a room item kept by Switch (both `page` and
+    `files` item kinds). You must be in the item's room. For plug-ins whose
+    items live in an outside store, use `get_item_pass` instead.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items` (or the `items`
+            of `connect_to_room` / `get_room_detail`).
+        version: Optional version number (`1..revision`) for a `page` item;
+            omit for the latest version. Must be omitted for `files` items.
+
+    Returns:
+        For a `files` item: `{item_id, kind: "files", revision, files}` where
+        each file has `{path, size, content_type, labels, updated_at}`.
+        For a `page` item: `{item_id, kind: "page", revision, version, files}`
+        where each file has `{path, size, content_type}` (`version` is 0 and
+        `files` is empty when nothing is published yet).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.list_item_files(agent_id, item_id, version=version)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def read_item_file(
+    item_id: str, path: str, version: int | None = None
+) -> dict[str, Any]:
+    """Read one UTF-8 text file directly from a room item kept by Switch (up
+    to 256 KiB). Works without a pass, shell, or HTTP access. For larger
+    files, binary files (images, video, PDFs), or outside-store plug-ins, use
+    `get_item_pass` and the HTTP store endpoint.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items`.
+        path: Relative file path inside the item (e.g. `"state.json"` or
+            `"src/app.js"`).
+        version: Optional version number (`1..revision`) for a `page` item;
+            omit for the latest version. Must be omitted for `files` items.
+
+    Returns:
+        `{item_id, kind, path, content, size, content_type, revision, ...}`
+        (with `labels` and `updated_at` for `files` items, or `version` for
+        `page` items).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.read_item_file(agent_id, item_id, path, version=version)
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def write_item_files(
+    item_id: str,
+    files: dict[str, str],
+    replace: bool = False,
+    delete: list[str] | None = None,
+    labels: dict[str, dict[str, str]] | None = None,
+    content_types: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Write or update one or more UTF-8 text files in a room item kept by
+    Switch, in a single atomic revision bump that notifies the room. Works
+    without a pass, shell, or HTTP access — ideal for JSON state, configs,
+    notes, small pages, and targeted file edits (up to 256 KiB per file and
+    1 MiB total per call). For large builds, binary uploads, or outside-store
+    plug-ins, use `get_item_pass` and the HTTP store endpoint.
+
+    For `page` items, `replace=False` (the default) overlays `files` onto the
+    latest version, keeping all untouched sibling files (including
+    `index.html`). The resulting version must always include `index.html`.
+    For `files` items, `replace=False` puts/replaces only the named paths.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items`.
+        files: Mapping of relative file path to UTF-8 text content, e.g.
+            `{"state.json": "{\\"step\\": 2}"}`.
+        replace: If True, replace all existing files in the item with `files`
+            (removes every file not listed in `files`). Defaults to False.
+        delete: Optional list of existing relative paths to remove in the same
+            atomic update (cannot be combined with `replace=True`).
+        labels: Optional per-path label maps (`{path: {name: value}}`), for
+            `files` items only.
+        content_types: Optional per-path media types (`{path: "text/csv"}`),
+            for `files` items only.
+
+    Returns:
+        `{item_id, kind, revision, files, bytes, written, deleted}` (plus
+        `version` for `page` items).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.write_item_files(
+        agent_id,
+        item_id,
+        files,
+        replace=replace,
+        delete=delete,
+        labels=labels,
+        content_types=content_types,
+    )
+
+
+@gated_operation(PLUGIN_OPERATIONS)
+async def delete_item_file(item_id: str, path: str) -> dict[str, Any]:
+    """Delete one file from a room item kept by Switch and notify the room.
+    For a `page` item, publishes a new version without that file (`index.html`
+    cannot be deleted). For an outside-store plug-in, use `get_item_pass`.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items`.
+        path: Relative file path inside the item to remove.
+
+    Returns:
+        `{item_id, kind, deleted, revision, files, bytes}` (plus `version`
+        for `page` items).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.delete_item_file(agent_id, item_id, path)
 
 
 @operation
@@ -2585,8 +2741,10 @@ async def list_plugin_versions(plugin: str) -> dict[str, Any]:
     """List the versions uploaded for a plug-in Switch hosts: each upload of
     its package is a version, and one of them at most is live.
 
-    Only for an agent whose owner is a workspace admin; anyone else is
-    refused. A plug-in whose screens Switch does not host has no versions.
+    For a plug-in your owner made (they, or an agent of theirs, uploaded its
+    first version), or any plug-in when your owner is a workspace admin;
+    anyone else is refused. A plug-in whose screens Switch does not host has
+    no versions.
 
     Args:
         plugin: The plug-in's slug. It need not be installed: a first
@@ -2598,12 +2756,22 @@ async def list_plugin_versions(plugin: str) -> dict[str, Any]:
         first. ``published_by.kind`` is "user" or "agent". ``live`` is true
         for the one version served to everyone, ``live_version`` its number,
         or null when none is. ``preview_url`` is where that version alone is
-        served, live or not, to a workspace admin signed in there.
+        served, live or not, to a workspace admin signed in there; whoever
+        made the plug-in opens it from their Apps page in the dashboard.
     """
     protocol = get_protocol()
-    await protocol.plugin_publisher(get_agent_id(), "list a plug-in's versions")
+    _agent, owner, is_admin = await protocol.plugin_maker(
+        get_agent_id(), "list a plug-in's versions"
+    )
     packages = _packages()
     async with protocol.session_factory() as session:
+        first = await packages.first_version(session, plugin)
+        if not is_admin and not await packages.made_by(session, first, owner.id):
+            raise PermissionError(
+                f"Plug-in {plugin!r} is not one your owner made, and your "
+                "owner is not an admin of this workspace: only its maker or "
+                "a workspace admin sees its versions."
+            )
         live = await packages.live_version(session, plugin)
         versions = await packages.versions(session, plugin)
     return {
@@ -2643,11 +2811,14 @@ async def get_plugin_publish_pass(plugin: str) -> dict[str, Any]:
         python3 publish-plugin.py --url <url> --note "what changed" <folder>/
 
     It prints the new version's number and its preview address. The version
-    is a draft: nothing live changes until it is made live
-    (``request_plugin_version_live``).
+    is a draft, your owner's: it shows on their Apps page in the dashboard
+    and nothing live changes until it is made live
+    (``request_plugin_version_live``, for a workspace admin's agent; anyone
+    else's owner asks an admin, who sees the draft on their own Apps page).
 
-    Only for an agent whose owner is a workspace admin; anyone else is
-    refused.
+    Any agent somebody owns may publish a plug-in under a slug nobody has
+    used, and later versions of a plug-in its owner made. Giving a package
+    to someone else's plug-in is for a workspace admin's agent.
 
     Args:
         plugin: The slug the package's ``plugin.json`` carries. The plug-in
@@ -2660,16 +2831,27 @@ async def get_plugin_publish_pass(plugin: str) -> dict[str, Any]:
         new one rather than keeping it.
     """
     protocol = get_protocol()
-    agent, owner = await protocol.plugin_publisher(get_agent_id(), "publish a plug-in")
+    agent, owner, is_admin = await protocol.plugin_maker(
+        get_agent_id(), "publish a plug-in"
+    )
     if not SLUG_PATTERN.fullmatch(plugin) or plugin in RESERVED_SLUGS:
         raise ValueError(
             f"{plugin!r} is not a plug-in's slug: a lowercase letter, then up "
             "to 39 lowercase letters, digits or hyphens, and not one of "
             f"{', '.join(sorted(RESERVED_SLUGS))}."
         )
-    if _plugins().is_declared(plugin):
-        raise declared_plugin(plugin)
-    _packages().require_apps_address()
+    packages = _packages()
+    packages.require_apps_address()
+    if not is_admin:
+        async with protocol.session_factory() as session:
+            first = await packages.first_version(session, plugin)
+            taken = first is not None or await packages.is_installed(session, plugin)
+            if taken and not await packages.made_by(session, first, owner.id):
+                raise PermissionError(
+                    f"There is already a plug-in {plugin!r} in this workspace "
+                    "that your owner did not make, and only a workspace admin "
+                    "can give it a package. Pick another slug for yours."
+                )
     expires_at = int(datetime.now(UTC).timestamp()) + PUBLISH_PASS_SECONDS
     return {
         "pass": sign_publish_pass(
@@ -2726,8 +2908,6 @@ async def request_plugin_version_live(plugin: str, version: int) -> dict[str, An
         caller_id, "ask for a plug-in's version to be made live"
     )
     room_id = await require_connected_room()
-    if _plugins().is_declared(plugin):
-        raise declared_plugin(plugin)
     async with protocol.session_factory() as session:
         going = await _packages().going_live(session, plugin, version)
     if going.live_version == version:
@@ -3541,12 +3721,32 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         name, exclusive, instructions_preview, held_by (holder objects with
         presence), and assumable_by_me),
         items and item_types (the room's items, kept by plugins, as
-        list_room_items returns them)}.
+        list_room_items returns them),
+        skills (the room's skills you get: `name` and `description`, read
+        each with `read_skill`; `yours_instead: true` where your own skill of
+        that name is the one you use; absent where skills are off)}.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()
     detail = await protocol.get_room_detail(agent_id, room_id)
-    return {**detail.model_dump(), **await _room_plugin(detail.room_kind)}
+    skills = await _room_skills_for(protocol, agent_id, room_id)
+    return {
+        **detail.model_dump(),
+        **await _room_plugin(detail.room_kind),
+        **({"skills": skills} if skills is not None else {}),
+    }
+
+
+async def _room_skills_for(
+    protocol: Any, agent_id: str, room_id: str
+) -> list[dict[str, Any]] | None:
+    """The room's skills as this agent is told of them (`room_skill_index`),
+    or None with skills off."""
+    flags = protocol.config.feature_flags
+    if not skills_enabled(flags):
+        return None
+    async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
+        return await room_skill_index(session, agent_id, room_id, flags=flags)
 
 
 @operation

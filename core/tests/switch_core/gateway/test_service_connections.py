@@ -507,6 +507,42 @@ class TestGrants:
         [grant] = response.json()["grants"]
         assert grant["account_changed"] is changed
 
+    async def test_a_grant_says_what_its_last_token_was_made_without(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        await connect(harness.session_factory, owner.id)
+        grant = await grant_directly(harness.session_factory, agent_id, owner.id)
+        withheld = {
+            "permission": "issues",
+            "level": "write",
+            "given": None,
+            "missing_from": "app",
+            "account": "example-org",
+            "url": "https://github.com/organizations/example-org/settings/apps/example-switch",
+        }
+        async with harness.session_factory() as session:
+            await STORE.set_withheld_permissions(session, grant.id, [withheld])
+            await session.commit()
+
+        async with harness.client() as client:
+            listed = await client.get(
+                f"/gateway/agents/{agent_id}/service-grants",
+                cookies=cookies_for(owner),
+            )
+            agents = await client.get(
+                "/gateway/service-connections/github/agents",
+                cookies=cookies_for(owner),
+            )
+
+        assert listed.status_code == 200, listed.text
+        [view] = listed.json()["grants"]
+        assert view["withheld_permissions"] == [withheld]
+        assert agents.status_code == 200, agents.text
+        [builder] = [a for a in agents.json() if a["agent_id"] == agent_id]
+        assert builder["grant"]["withheld_permissions"] == [withheld]
+
     async def test_a_grant_turned_off_and_on_moves_its_revision(
         self, harness: Harness
     ) -> None:

@@ -24,6 +24,8 @@ export type ManagedAgentView = {
   canEdit?: boolean;
   /** Whether the agent's controller advertises isolated multi-file skill delivery (`skills.isolated`). */
   controllerSupportsSkills?: boolean;
+  /** What its machine says of its skills as a whole (`skills_note`); absent when nothing, or from older servers. */
+  skillsNote?: string;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and

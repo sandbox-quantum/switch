@@ -38,6 +38,7 @@ from switch_core.db.models import (
     AgentSessionActivityItem,
     Client,
     ExternalUser,
+    Model,
     Room,
     RoomGroup,
     User,
@@ -104,6 +105,39 @@ class AgentOptionsNotEditable(Exception):
     editable (the `register-other` case)."""
 
 
+def agent_default_provider(agent: Agent) -> str | None:
+    """Fallback provider declared on `agent.metadata_["provider"]`, if any."""
+    if not isinstance(agent.metadata_, dict):
+        return None
+    raw = agent.metadata_.get("provider")
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def model_summary(
+    model: Model, *, default_provider: str | None = None
+) -> AgentModelSummary:
+    """Serialize one `Model` row with optional `provider` and `display_name`."""
+    md = model.metadata_ if isinstance(model.metadata_, dict) else {}
+    raw_provider = md.get("provider")
+    provider = (
+        raw_provider.strip()
+        if isinstance(raw_provider, str) and raw_provider.strip()
+        else default_provider
+    )
+    raw_display = md.get("display_name")
+    display_name = (
+        raw_display.strip()
+        if isinstance(raw_display, str) and raw_display.strip()
+        else None
+    )
+    return AgentModelSummary(
+        name=model.name,
+        description=model.description,
+        provider=provider,
+        display_name=display_name,
+    )
+
+
 async def build_agent_summary(
     session: AsyncSession,
     agent_store: AgentStore,
@@ -112,9 +146,12 @@ async def build_agent_summary(
 ) -> AgentSummary:
     """One agent's summary. For a list, `build_agent_summaries`."""
     tools = await agent_store.tool_counts(session, [agent.id])
-    models = await agent_store.model_counts(session, [agent.id])
+    models_by_id = await agent_store.models_by_agent(session, [agent.id])
     return agent_summary(
-        agent, owner_name, tools.get(agent.id, 0), models.get(agent.id, 0)
+        agent,
+        owner_name,
+        tools.get(agent.id, 0),
+        models_by_id.get(agent.id, ()),
     )
 
 
@@ -125,23 +162,26 @@ async def build_agent_summaries(
     owner_names: dict[str, str],
 ) -> list[AgentSummary]:
     """Summaries for `agents`, in their order, with every agent's tools and
-    models counted in one query each. `owner_names` is keyed by owner id."""
+    models loaded in one query each. `owner_names` is keyed by owner id."""
     agent_ids = [agent.id for agent in agents]
     tools = await agent_store.tool_counts(session, agent_ids)
-    models = await agent_store.model_counts(session, agent_ids)
+    models_by_id = await agent_store.models_by_agent(session, agent_ids)
     return [
         agent_summary(
             agent,
             owner_names.get(agent.owner_id) if agent.owner_id else None,
             tools.get(agent.id, 0),
-            models.get(agent.id, 0),
+            models_by_id.get(agent.id, ()),
         )
         for agent in agents
     ]
 
 
 def agent_summary(
-    agent: Agent, owner_name: str | None, tool_count: int, model_count: int
+    agent: Agent,
+    owner_name: str | None,
+    tool_count: int,
+    models: list[Model] | tuple[Model, ...] = (),
 ) -> AgentSummary:
     # `metadata_` is typed as dict | None but the JSONB column can hold any
     # JSON value, and some pre-existing rows stored a list. Treat anything
@@ -152,6 +192,10 @@ def agent_summary(
     profile = (
         agent.integration_profile if isinstance(agent.integration_profile, dict) else {}
     )
+    default_provider = agent_default_provider(agent)
+    model_summaries = [
+        model_summary(m, default_provider=default_provider) for m in models
+    ]
     return AgentSummary(
         suspension=agent_suspension(agent),
         id=agent.id,
@@ -162,7 +206,8 @@ def agent_summary(
         connector_type=agent.connector_type,
         connection_model=profile.get("connection_model"),
         tool_count=tool_count,
-        model_count=model_count,
+        model_count=len(model_summaries),
+        models=model_summaries,
         owner_id=agent.owner_id,
         owner_name=owner_name,
         oauth_client_id=agent.oauth_client_id,
@@ -344,7 +389,7 @@ async def assemble_agent_detail(
         agent,
         owner_names.get(agent.owner_id) if agent.owner_id else None,
         len(tools),
-        len(models),
+        models,
     )
 
     memberships = (
@@ -451,9 +496,6 @@ async def assemble_agent_detail(
         if isinstance(agent.integration_profile, dict)
         else {},
         tools=[AgentToolSummary(name=t.name, description=t.description) for t in tools],
-        models=[
-            AgentModelSummary(name=m.name, description=m.description) for m in models
-        ],
         rooms=memberships,
         sessions=sessions,
         children=children,

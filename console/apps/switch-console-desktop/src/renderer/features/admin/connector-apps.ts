@@ -454,7 +454,11 @@ export function setupInstructions(
           { label: 'Webhook', values: ['Untick Active'], copy: false },
           {
             label: 'Repository permissions',
-            values: ['Contents: Read and write', 'Pull requests: Read and write'],
+            values: [
+              'Contents: Read and write',
+              'Pull requests: Read and write',
+              'Issues: Read and write',
+            ],
             copy: false,
           },
           { label: 'Where can it be installed', values: ['Any account'], copy: false },
@@ -1025,7 +1029,7 @@ export function manifestSummary(
 ): { label: string; value: string }[] {
   return [
     { label: 'Name', value: githubAppName(publicUrl) },
-    { label: 'Permissions', value: 'Contents, Pull requests: read and write' },
+    { label: 'Permissions', value: 'Contents, Pull requests, Issues: read and write' },
     { label: 'Who can install it', value: installableBy },
     { label: 'Webhook', value: 'Off' },
   ];

@@ -14,8 +14,8 @@ format is fixed, because each plugin implements the check on its own:
 
 base64url without padding; `iat` and `exp` are Unix seconds, `exp` is `iat`
 plus `PASS_SECONDS`. `plugin` is the plugin's id, `plugin_slug` its slug,
-which is what a plugin declared in configuration checks, being the same in
-every workspace.
+which a service installed under one slug in several workspaces can check,
+being the same in each.
 """
 
 from __future__ import annotations

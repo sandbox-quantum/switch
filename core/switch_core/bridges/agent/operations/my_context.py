@@ -71,7 +71,8 @@ async def get_my_context() -> dict[str, Any]:
 
         `you`: {name, can_manage_agents, grants}, the agent making the call.
         `grants` are the services your owner granted you, each {service,
-        access, account, state, repositories, missing_repositories}:
+        access, account, state, repositories, missing_repositories,
+        withheld_permissions}:
         `access` "read" or "write", `account` the owner's account at the
         service the grant was made as (a GitHub login), or null where that
         account is no longer connected, `state` "ok", "partial" (some of
@@ -95,6 +96,20 @@ async def get_my_context() -> dict[str, Any]:
         "not_writable" (your owner can't push to it) or "unreachable"
         (GitHub no longer shows it). Your owner fixes these on GitHub's page
         in Switch.
+        `withheld_permissions` are what your last token was made without,
+        each {permission, level, given, missing_from, account, url}: a
+        GitHub permission such as "issues" the grant's level asks for at
+        `level`, given only at `given` (null for not at all). Where
+        `missing_from` is "app", the Switch GitHub App itself does not ask
+        for it: the App's owner, `account`, adds it in the App's settings at
+        `url` (null where GitHub gives no page), usually whoever set Switch
+        up, and then installations accept it. Where it is "installation",
+        the App asks for it but its installation on `account` has not
+        accepted it: an owner of that account accepts it on GitHub at `url`
+        (the installation's settings page). Tokens have it within about ten
+        minutes of that, and every token within the hour. `missing_from`,
+        `account` and `url` are null where Switch could not read what the App
+        asks for.
         `person`: your owner, {name, email, workspace_role, workspace_admin,
         runs_server}. `workspace_role` is "admin" or "member".
         `workspace_admin` is whether they may set up messaging apps and invite
@@ -287,6 +302,7 @@ async def get_my_context() -> dict[str, Any]:
                         }
                         for repo in missing_repositories(dict(grant.chosen_resources))
                     ],
+                    "withheld_permissions": list(grant.withheld_permissions),
                 }
             )
         grants = {

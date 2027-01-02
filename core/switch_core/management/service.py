@@ -138,6 +138,9 @@ from switch_core.management.schemas import (
     operation_wire,
     sealed_login_view,
     supports_isolated_skills,
+    supports_room_skills,
+    supports_skill_pieces,
+    takes_compact_at_tokens,
     takes_kiro_choice,
     takes_model_logins,
     workspaces_dir_of,
@@ -168,10 +171,17 @@ from switch_core.quotas import (
     require_enrollment_code_room,
 )
 from switch_core.sealed_envelope import SealedLogin, key_id
+from switch_core.skill_delivery import (
+    SkillPiece,
+    resolve_own_skills,
+    skill_pieces,
+    unavailable_skill,
+)
 from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
 )
+from switch_core.skills_service import room_skill_piece, room_skill_pieces_for
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -983,6 +993,15 @@ class ManagementService:
             raise not_found("Controller")
         return controller
 
+    async def assignment_takes_compact_at_tokens(
+        self, session: AsyncSession, principal: ControllerPrincipal
+    ) -> bool:
+        """Whether this controller's assignment carries `compactAtTokens`: part
+        of its shape, so its ETag (`controller_routes._etag`) changes when the
+        controller upgrades past the setting's first version."""
+        controller = await self._principal_controller(session, principal)
+        return takes_compact_at_tokens(controller)
+
     async def assignment(
         self, session: AsyncSession, principal: ControllerPrincipal
     ) -> dict[str, Any]:
@@ -990,21 +1009,64 @@ class ManagementService:
         rows = await self.definitions.list_for_controller(
             session, principal.tenant_id, controller.id
         )
+        pieces = supports_skill_pieces(controller)
+        compact_at_tokens = takes_compact_at_tokens(controller)
         archived = await is_archived(session, principal.tenant_id)
-        attached_by_agent = (
-            await SkillStore().list_bundles_for_agents(
-                session,
-                [agent.id for _, agent in rows],
-                sharing_on=await SkillStore().sharing_on(session),
-            )
-            if supports_isolated_skills(controller)
-            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
-            else {}
+        attached = await self._attached_wire_skills(
+            session, controller, [agent.id for _, agent in rows]
         )
+        room_pieces = await self._room_skill_pieces(
+            session, controller, [agent.id for _, agent in rows]
+        )
+        room_settings = await self.rooms.agent_settings_by_room(
+            session, [agent.id for _row, agent in rows]
+        )
+        return {
+            "revision": controller.assignment_revision,
+            "agents": [
+                assignment_entry(
+                    row,
+                    agent,
+                    workspace_archived=archived,
+                    room_settings=room_settings.get(agent.id, {}),
+                    attached_skills=attached.get(agent.id, []),
+                    skill_pieces=pieces,
+                    room_skill_pieces=room_pieces.get(agent.id),
+                    compact_at_tokens=compact_at_tokens,
+                )
+                for row, agent in rows
+            ],
+        }
 
-        def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
-            wire: list[dict[str, Any]] = []
-            for bundle in attached_by_agent.get(agent_id, ()):
+    async def _attached_wire_skills(
+        self,
+        session: AsyncSession,
+        controller: AgentController,
+        agent_ids: list[str],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Each agent's attached Library skills as the assignment sends them
+        (`{name, content, files?}`, rendered), for a controller that takes
+        them with the `skills` flag on; empty otherwise. A skill that can't be
+        read or rendered is logged and keeps its place as `unavailable_skill`,
+        so it can't stall the others, still counts under the skill limit as
+        the Skills list counts it, and the index can still name it."""
+        if not (
+            supports_isolated_skills(controller)
+            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
+        ):
+            return {}
+        store = SkillStore()
+        order: dict[str, list[str]] = {}
+        bundles = await store.list_bundles_for_agents(
+            session,
+            agent_ids,
+            sharing_on=await store.sharing_on(session),
+            order=order,
+        )
+        wire_by_agent: dict[str, list[dict[str, Any]]] = {}
+        for agent_id, slugs in order.items():
+            readable: dict[str, dict[str, Any]] = {}
+            for bundle in bundles.get(agent_id, []):
                 try:
                     rendered = render_skill_markdown_cached(
                         bundle.skill.slug, bundle.skill.description, bundle.content
@@ -1024,25 +1086,78 @@ class ManagementService:
                 }
                 if bundle.files:
                     entry["files"] = dict(bundle.files)
-                wire.append(entry)
-            return wire
+                readable[bundle.skill.slug] = entry
+            wire_by_agent[agent_id] = [
+                readable.get(slug) or unavailable_skill(slug) for slug in slugs
+            ]
+        return wire_by_agent
 
-        room_settings = await self.rooms.agent_settings_by_room(
-            session, [agent.id for _row, agent in rows]
+    async def skill_piece(
+        self,
+        session: AsyncSession,
+        principal: ControllerPrincipal,
+        agent_id: str,
+        digest: str,
+    ) -> SkillPiece | None:
+        """The piece named ``digest`` that ``agent_id`` is delivered now, for
+        the controller it is placed on, or None.
+
+        Only an agent placed on the calling controller, in its tenant, and only
+        a digest in that agent's current set, rebuilt as the assignment builds
+        it: so a controller fetches nothing its assignment doesn't name."""
+        controller = await self._principal_controller(session, principal)
+        rows = await self.definitions.list_for_controller(
+            session, principal.tenant_id, controller.id
         )
-        return {
-            "revision": controller.assignment_revision,
-            "agents": [
-                assignment_entry(
-                    row,
-                    agent,
-                    workspace_archived=archived,
-                    room_settings=room_settings.get(agent.id, {}),
-                    attached_skills=_wire_skills(agent.id),
-                )
-                for row, agent in rows
-            ],
-        }
+        row = next((row for row, agent in rows if agent.id == agent_id), None)
+        if row is None:
+            return None
+        # A room skill this process noted the digest of reads just that skill.
+        if self._takes_room_skills(controller):
+            found = await room_skill_piece(session, agent_id, digest)
+            if found is not None:
+                return found
+        attached = await self._attached_wire_skills(session, controller, [agent_id])
+        delivered = resolve_own_skills(
+            list(row.definition.get("skills") or []), attached.get(agent_id, [])
+        ).delivered
+        own = next(
+            (piece for piece in skill_pieces(delivered) if piece.digest == digest),
+            None,
+        )
+        if own is not None:
+            return own
+        # And the room skills its index names, for a device that takes them.
+        rooms = (await self._room_skill_pieces(session, controller, [agent_id])).get(
+            agent_id, {}
+        )
+        return next(
+            (
+                piece
+                for pieces in rooms.values()
+                for piece in pieces
+                if piece.digest == digest
+            ),
+            None,
+        )
+
+    async def _room_skill_pieces(
+        self,
+        session: AsyncSession,
+        controller: AgentController,
+        agent_ids: list[str],
+    ) -> dict[str, dict[str, list[SkillPiece]]]:
+        """Each agent's room skills as pieces by room id, for a controller
+        that puts them on disk (`skills.rooms`) with the `skills` flag on;
+        empty otherwise, so an older device keeps getting them only by name."""
+        if not self._takes_room_skills(controller):
+            return {}
+        return await room_skill_pieces_for(session, agent_ids)
+
+    def _takes_room_skills(self, controller: AgentController) -> bool:
+        return supports_room_skills(controller) and skills_enabled(
+            getattr(self.settings, "feature_flags", None) or {}
+        )
 
     async def assignment_revision(
         self, session: AsyncSession, principal: ControllerPrincipal
@@ -1149,6 +1264,7 @@ class ManagementService:
             previous_status = controller.status
         before = _status_signature(previous_status)
         logins_before = _provider_logins(previous_status)
+        shape_before = _assignment_shape(controller)
         stored = await self.controllers.record_status(
             session,
             principal.tenant_id,
@@ -1171,6 +1287,16 @@ class ManagementService:
         # above, and the release the controller is told depends on the status
         # it just reported.
         await session.refresh(controller)
+        if stored and _assignment_shape(controller) != shape_before:
+            # The assignment it is sent takes another shape now (skills as
+            # pieces, room skills on disk), but its revision is unchanged, and
+            # the controller pulls only for a newer one: a device updated to
+            # take room skills would keep its old assignment until something
+            # else changed. Moved on here, the answer below tells it to pull.
+            await self.controllers.bump_assignment_revision(
+                session, principal.tenant_id, principal.controller_id
+            )
+            await session.refresh(controller)
         owner_id = controller.owner_id
         if stored and controller.kind == "ec2":
             await record_controller_status(
@@ -2662,10 +2788,12 @@ class ManagementService:
         leases: ProcessLeases,
         templates: dict[str, dict[str, Any]] | None = None,
         signals: ReasonSignals | None = None,
+        inline_bytes: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """The managed agent as the API shows it. `templates` is what
-        `templates_of_agents` read for a list of agents at once; without it,
-        this agent's is read."""
+        `templates_of_agents` read for a list of agents at once, and
+        `inline_bytes` what `_inline_skills_bytes` read; without them, this
+        agent's are read."""
         controller = None
         if row.controller_id is not None:
             controller = controllers.get(row.controller_id)
@@ -2686,12 +2814,17 @@ class ManagementService:
                 controller_ids=[controller.id] if controller is not None else [],
                 owner_ids=[agent.owner_id] if agent.owner_id else [],
             )
+        if inline_bytes is None:
+            inline_bytes = await self._inline_skills_bytes(
+                session, [(agent.id, controller)]
+            )
         view = managed_agent_view(
             row,
             agent,
             controller,
             self.state_of(controller, leases) if controller is not None else None,
             templates.get(agent.id),
+            inline_skills_bytes=inline_bytes.get(agent.id, 0),
         )
         if not on or signals is None:
             # Without a box cluster, no reason and nothing read for it, as before.
@@ -2707,6 +2840,31 @@ class ManagementService:
             provider=provider if isinstance(provider, str) else None,
         )
         return view
+
+    async def _inline_skills_bytes(
+        self,
+        session: AsyncSession,
+        agents: list[tuple[str, AgentController | None]],
+    ) -> dict[str, int]:
+        """Per agent, the bytes of the Library skills it is sent inline: only
+        on an older controller (one that takes skills, not as pieces), and
+        only with the `skills` flag on, as `_attached_wire_skills` sends
+        them. Two statements for any number of agents; none when no agent
+        is on such a controller."""
+        inline = [
+            agent_id
+            for agent_id, controller in agents
+            if supports_isolated_skills(controller)
+            and not supports_skill_pieces(controller)
+        ]
+        if not inline or not skills_enabled(
+            getattr(self.settings, "feature_flags", None) or {}
+        ):
+            return {}
+        store = SkillStore()
+        return await store.attached_bytes_by_agent(
+            session, inline, sharing_on=await store.sharing_on(session)
+        )
 
     async def list_managed_agents(
         self, session: AsyncSession, tenant_id: str, owner_id: str
@@ -2735,9 +2893,29 @@ class ManagementService:
             if box_cluster_on()
             else None
         )
+        inline_bytes = await self._inline_skills_bytes(
+            session,
+            [
+                (
+                    agent.id,
+                    controllers.get(row.controller_id)
+                    if row.controller_id is not None
+                    else None,
+                )
+                for row, agent in rows
+            ],
+        )
         return [
             await self._view(
-                session, tenant_id, row, agent, controllers, leases, templates, signals
+                session,
+                tenant_id,
+                row,
+                agent,
+                controllers,
+                leases,
+                templates,
+                signals,
+                inline_bytes,
             )
             for row, agent in rows
         ]
@@ -3816,6 +3994,12 @@ def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:
 
 # One reader for the machine behind a controller, shared with the switch.
 _controller_backend = controller_backend
+
+
+def _assignment_shape(controller: AgentController) -> tuple[bool, bool]:
+    """What in the controller's features changes the shape of the assignment
+    it is sent: skills as pieces, and room skills in the index."""
+    return supports_skill_pieces(controller), supports_room_skills(controller)
 
 
 def _refuse_box_without_cluster(backend: str | None) -> None:

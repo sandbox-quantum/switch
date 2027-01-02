@@ -12,7 +12,27 @@ import type {
   RoomScheduleDraft,
   RoomSettingsRoom,
 } from '@switch-console/switch-client/contracts/room-settings';
+import type { RoomSkill } from '@switch-console/switch-client/contracts/skills';
 import type { ComponentType } from 'react';
+import type { RoomSkillChoice } from '../model/room-skills';
+import type { SkillAttachVocabulary } from '../model/skill-attach-picker';
+
+/** A room's skills, for a server that has skills on rooms. */
+export type RoomSkillsHost = {
+  list: () => Promise<RoomSkill[]>;
+  attach: (skillId: string) => Promise<RoomSkill>;
+  detach: (skillId: string) => Promise<void>;
+  /** The skills the viewer may put on a room: their own and the workspace's shared ones. */
+  library: () => Promise<RoomSkillChoice[]>;
+  /** Opens a skill's own page. */
+  openSkill: (skillId: string) => void;
+  /** "machine" in Switch Console, "device" in the web dashboard. */
+  vocabulary: SkillAttachVocabulary;
+  /** The most skills a room may hold, as the server says; 16 where it doesn't. */
+  maxSkillsPerRoom?: () => Promise<number>;
+  /** A refusal in the server's words; the room host's `describe` where unset. */
+  describe?: (cause: unknown, fallback: string) => string;
+};
 
 /**
  * How a room's settings and resources reach Switch and the app around them,
@@ -71,4 +91,6 @@ export type RoomSettingsHost = {
   platformLabel: (bridgeType: string) => string;
   /** Renders a document's markdown. */
   Markdown: ComponentType<{ content: string }>;
+  /** The room's skills; absent where the app can't reach them. */
+  roomSkills?: RoomSkillsHost;
 };

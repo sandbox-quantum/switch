@@ -21,8 +21,26 @@ export interface ServiceGrant {
    * chose and whether it is reached now; null for one that names none, or
    * was made before Switch kept them. */
   reach: GrantReach | null;
+  /** What the grant's last token was made without, and who can change
+   * that; an older server leaves it out. */
+  withheld_permissions?: WithheldPermission[];
   /** What the grant lets the agent do, in a sentence. */
   summary: string;
+}
+
+/** A permission a grant's level asks for that its last token got less of
+ * (`given`) or none of (null): GitHub's Issues, where the Switch GitHub App
+ * does not ask for it (`missing_from` "app": `account` owns the App, `url` is
+ * its settings page) or the installation on `account` has not accepted it
+ * ("installation": `url` is the installation's page). All three are null
+ * where Switch could not tell which. */
+export interface WithheldPermission {
+  permission: string;
+  level: 'read' | 'write';
+  given: 'read' | 'write' | null;
+  missing_from?: 'app' | 'installation' | null;
+  account?: string | null;
+  url?: string | null;
 }
 
 /** Why a repository a grant chose is not reached now, each with its own fix. */

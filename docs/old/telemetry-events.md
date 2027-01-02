@@ -1277,6 +1277,8 @@ attach the agent asked for and its owner approved.
 | `skill_duplicated` | `copied_from` (`own` \| `shared` \| `kept_copy`); `file_count` (number, `SKILL.md` included) |
 | `skill_attached` | `agent_ref`; `known_agent_type`; `attached_by_kind` (`user` \| `agent`); `skill_owner` (`self` \| `other`) |
 | `skill_detached` | `agent_ref`; `known_agent_type`; `detached_by_kind` (`user` \| `agent`) |
+| `skill_attached_to_room` | `attached_by_kind` (`user` \| `agent`); `skill_owner` (`self` \| `other`) |
+| `skill_detached_from_room` | `detached_by_kind` (`user` \| `agent`) |
 | `skill_removed_by_admin` | `agent_count` (number); `people_count` (number); `kept_copy_count` (number); `source_deleted` (boolean) |
 | `skill_sharing_setting_changed` | `enabled` (boolean); `agent_count` (number of agents re-synced) |
 
@@ -1342,7 +1344,8 @@ reports as `other`.
 `copied_from` (`skill_duplicated`): `own` | `shared` | `kept_copy`.
 
 `skill_owner` (`skill_attached`): `self` | `other`. `self`: the skill belongs
-to the agent's owner.
+to the agent's owner. On `skill_attached_to_room`, `self`: the skill belongs to
+the person who attached it (or whose agent did).
 
 `sender_kind`: `user` | `member` | `bot` | `agent` | `platform` | `unknown`.
 `user` is a person on a messaging platform, `member` a person in Switch
@@ -1734,6 +1737,10 @@ something quite different from one attached constantly.
 - `skill_detached` — detach a skill from an agent
   (`DELETE /gateway/agents/{agent_id}/skills/{skill_id}` or an agent's
   `detach_skill`).
+- `skill_attached_to_room` — attach a skill to a room
+  (`POST /gateway/rooms/{room_id}/skills/{skill_id}`).
+- `skill_detached_from_room` — take a skill off a room
+  (`DELETE /gateway/rooms/{room_id}/skills/{skill_id}`).
 - `skill_removed_by_admin` — a workspace admin removing a shared skill from
   the workspace (`POST /gateway/skills/{id}/remove-from-workspace`).
 - `skill_sharing_setting_changed` — a workspace admin turning workspace skill

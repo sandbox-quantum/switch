@@ -30,6 +30,7 @@ RECENT_TURNS = 200
 _COMPACTED_BY = {
     "auto": "by my provider",
     "manual": "on request",
+    "early": "early, past my compaction threshold",
 }
 
 

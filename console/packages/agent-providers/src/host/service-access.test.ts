@@ -97,10 +97,37 @@ describe("a token's expiry", () => {
         useUntil: Date.parse('2026-11-02T13:59:59Z'),
         grantRevision: 3,
         missingRepositories: [],
+        withheld: [],
       });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps the permissions the token was made without, and what it got of each', async () => {
+    const issued = await answered({
+      token: 'synthetic-installation-token',
+      expires_at: '2026-10-08T13:00:00Z',
+      withheld_permissions: [
+        {
+          permission: 'issues',
+          level: 'write',
+          given: 'read',
+          missing_from: 'installation',
+          account: 'example-org',
+          url: 'https://github.com/organizations/example-org/settings/installations/1',
+        },
+      ],
+    });
+    expect(issued).toMatchObject({ withheld: [{ permission: 'issues', given: 'read' }] });
+  });
+
+  it('reads a token from a Switch from before it said what one was made without', async () => {
+    const issued = await answered({
+      token: 'synthetic-installation-token',
+      expires_at: '2026-10-08T13:00:00Z',
+    });
+    expect(issued).toMatchObject({ withheld: [] });
   });
 
   it('refuses a token with no expiry that does not say when to ask again', async () => {

@@ -1,11 +1,11 @@
 import type * as NodeFs from 'node:fs';
 import type { FSWatcher } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { replaceFile } from './replace-file';
-import { awaitWatchChange, readWatchFlags, type WatchFlags } from './watch-flags';
+import { awaitWatchChange, onConfigReplaced, readWatchFlags, type WatchFlags } from './watch-flags';
 
 const platform = vi.hoisted(() => ({ canWatch: true, watchers: [] as FSWatcher[] }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -155,4 +155,24 @@ it('rejects rather than standing down when the file cannot be read', async () =>
   ).rejects.toThrow();
   await writeFile(join(root, 'watch.json'), 'not json');
   await rejected;
+});
+
+it('tells the host when only the skill index beside the config is replaced or removed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'config-replaced-'));
+  roots.push(root);
+  await writeFile(join(root, 'config.json'), '{}');
+  await writeFile(join(root, 'skill-index.json'), '{"index":1}');
+  const stop = new AbortController();
+  let told = 0;
+  const close = onConfigReplaced(root, stop.signal, () => void told++);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The config committed first and was read already; then its index is put in place.
+  const temporary = join(root, 'skill-index.json.tmp');
+  await writeFile(temporary, '{"index":2,"more":true}');
+  await replaceFile(temporary, join(root, 'skill-index.json'));
+  await vi.waitFor(() => expect(told).toBe(1), { timeout: 2000 });
+  await unlink(join(root, 'skill-index.json'));
+  await vi.waitFor(() => expect(told).toBe(2), { timeout: 2000 });
+  close();
+  stop.abort();
 });

@@ -1,3 +1,7 @@
+import {
+  removalRoomsText,
+  removalWithoutAgentsText,
+} from '@switch-console/chat-ui/model/room-skills';
 import { format, formatDistanceStrict } from 'date-fns';
 import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { LibrarySkillKept, LibrarySkillSummary } from '@shared/core/switch-servers/skills';
@@ -263,13 +267,18 @@ export const REMOVED_BY_ADMIN = 'Removed by a workspace admin';
 export function removeQuestionText(
   title: string,
   agents: number,
-  people: number
+  people: number,
+  rooms?: number | null
 ): { title: string; body: string } {
   const body =
     agents === 0
-      ? "It will be deleted for its owner. No agents have it. This can't be undone."
+      ? removalWithoutAgentsText(rooms)
       : `It will be deleted for its owner and taken off ${agentsText(agents)} belonging to ${peopleText(people)}, including any frozen copies. This can't be undone.`;
-  return { title: `Delete "${title}" for everyone?`, body };
+  const inRooms = removalRoomsText(agents === 0 ? null : agentsText(agents), rooms);
+  return {
+    title: `Delete "${title}" for everyone?`,
+    body: inRooms === null ? body : `${inRooms} ${body}`,
+  };
 }
 
 /** Said once it is done. Its owner may have made it private, or deleted it,

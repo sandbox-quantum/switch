@@ -187,6 +187,8 @@ def check_manifest(manifest: PluginManifest) -> CheckedPlugin:
         ],
         agents=basics.agents,
         settings=basics.settings,
+        setup=basics.setup,
+        about=basics.about,
         kept=basics.kept,
         hosted=basics.hosted,
     )

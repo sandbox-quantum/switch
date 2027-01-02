@@ -36,6 +36,7 @@ from switch_core.agent_icon import (
 )
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
+from switch_core.approver_mention import approver_in
 from switch_core.authz import (
     Principal,
     require_group_filing,
@@ -83,7 +84,7 @@ from switch_core.bridges.agent.protocol.types import (
 )
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
-from switch_core.bridges.agent.turn_asker import acts_with_owner_rights
+from switch_core.bridges.agent.turn_asker import acts_with_owner_rights, turn_thread
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentIdentityConflict,
@@ -145,7 +146,14 @@ from switch_core.events import (
 from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
+from switch_core.feature_flags import skills_enabled
 from switch_core.platform_access import administers_on_record
+from switch_core.plugins.item_tools import (
+    delete_kept_item_file,
+    list_kept_item_files,
+    read_kept_item_file,
+    write_kept_item_files,
+)
 from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
 from switch_core.plugins.relay import kept_store_url, relay_url
 from switch_core.plugins.service import kind_refusal
@@ -180,6 +188,7 @@ from switch_core.room_wide_mention import (
 )
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.sessions.attachments import normalise_mime_type
+from switch_core.skills_service import note_rooms_used
 from switch_core.telemetry import TelemetryService, emit_after_commit, emit_safely
 from switch_core.telemetry.agent_replies import report_agent_reply
 from switch_core.telemetry.ages import age_days
@@ -240,12 +249,24 @@ if TYPE_CHECKING:
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
+    from switch_core.plugins.item_files import ItemFiles
     from switch_core.plugins.items import RoomItems
     from switch_core.plugins.packages import PluginPackages
     from switch_core.plugins.service import Plugins
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
+
+
+def _model_spec_metadata(spec: ModelSpec) -> dict[str, Any] | None:
+    """Persist optional `provider` and `display_name` on `Model.metadata_`."""
+    meta: dict[str, Any] = {}
+    if spec.provider and spec.provider.strip():
+        meta["provider"] = spec.provider.strip()
+    if spec.display_name and spec.display_name.strip():
+        meta["display_name"] = spec.display_name.strip()
+    return meta or None
+
 
 logger = logging.getLogger(__name__)
 
@@ -524,6 +545,9 @@ class AgentCore:
     # Places rooms' items (`plugins/items.py`), set by the process wiring;
     # None where nothing set it, and a template's items are refused.
     room_items: RoomItems | None = None
+    # Keeps files for Switch-kept items (`plugins/item_files.py`), set by the
+    # process wiring beside `room_items`.
+    item_files: ItemFiles | None = None
     # How a room's routing is checked and set (`decision/settings.py`), set by
     # the process wiring; None where nothing set it, and a template's routing
     # is refused.
@@ -953,6 +977,7 @@ class AgentCore:
                     name=model_spec.name,
                     description=model_spec.description,
                     agent_id=agent.id,
+                    metadata_=_model_spec_metadata(model_spec),
                 ),
             )
 
@@ -1088,6 +1113,7 @@ class AgentCore:
                     name=model_spec.name,
                     description=model_spec.description,
                     agent_id=existing.id,
+                    metadata_=_model_spec_metadata(model_spec),
                 ),
             )
 
@@ -1533,9 +1559,12 @@ class AgentCore:
     ) -> str:
         """Ask, on an agent's behalf, for another agent to be deleted.
 
-        Nothing is deleted here. The request is posted in the room, and only a
-        person (the owner or a workspace admin) can carry it out, by confirming
-        with `!delete-agent <name> confirm` within two minutes. The caller's
+        Nothing is deleted here. The request is posted in the room, in the
+        thread the caller's turn there answers (`turn_thread`), tagging the
+        target's owner by their account on the room's platform
+        (`approver_in`), and only a person (the owner or a workspace admin)
+        can carry it out, by confirming with `!delete-agent <name> confirm`
+        within two minutes. The caller's
         "can manage agents" capability is the operation's to check; these are
         the limits on which agent may be asked for. Returns the target's name.
 
@@ -1588,6 +1617,17 @@ class AgentCore:
             caller_label = agent_label_with_identifier(caller.display_name, caller.name)
             target_label = agent_label_with_identifier(target.display_name, target.name)
             transport_room_id = room.transport_room_id
+            thread_root_id = await turn_thread(session, caller, room.id)
+            owner = (
+                await session.get(User, target.owner_id)
+                if target.owner_id is not None
+                else None
+            )
+            approver = (
+                await approver_in(session, owner.id, owner.name, room.bridge_id)
+                if owner is not None
+                else None
+            )
 
         await self.agent_requests.add_async(room_id, target_agent_id, caller_name)
         admin = next(
@@ -1600,14 +1640,20 @@ class AgentCore:
         )
         if admin is None:
             raise RuntimeError("No admin client is running to post the request")
+        who = (
+            f"{approver.tagged}, its owner,"
+            if approver is not None
+            else "The agent's owner"
+        )
         await admin.send_admin(
             transport_room_id,
             f"🗑️ **{caller_label}** asks to delete **{target_label}**. Nothing has "
-            "been deleted. The agent's owner or a workspace admin can confirm with "
+            f"been deleted. {who} or a workspace admin can confirm with "
             f"`!delete-agent {target_name} confirm` within 2 minutes; otherwise "
             "the request lapses.",
             message_type=AdminMessageType.AGENT_LIFECYCLE,
-            thread_root_id=None,
+            thread_root_id=thread_root_id,
+            extra_content=approver.content() if approver is not None else None,
         )
         logger.info(
             "Agent %s asked to delete agent %s in room %s",
@@ -4026,6 +4072,7 @@ class AgentCore:
             decisions=self.decisions,
             client_lifecycle=self.client_lifecycle,
             telemetry=self.telemetry,
+            skills_enabled=skills_enabled(self.config.feature_flags),
         )
 
     async def _resolve_acting_identity(
@@ -4128,6 +4175,34 @@ class AgentCore:
             owns_target=owns_target,
         )
         return room
+
+    async def note_rooms_used(
+        self, tenant_id: str, agent_id: str, room_ids: set[str]
+    ) -> None:
+        """The agent's sessions were just placed in `room_ids`: record when,
+        for which of its rooms' skills it gets first (`note_rooms_used`).
+        Nothing is written where skills are off."""
+        if not skills_enabled(self.config.feature_flags):
+            return
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            await note_rooms_used(session, agent_id, room_ids)
+            await session.commit()
+
+    async def require_room_skills_action(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        room_id: str,
+        *,
+        owns_target: bool = False,
+    ) -> Room:
+        """Authorize changing a room's skills on the calling agent's behalf:
+        its owner a room owner or admin, or, to take their own skill off,
+        in the room (`room_policy`'s `skills`). Raises as
+        `_require_room_action` does."""
+        return await self._require_room_action(
+            session, agent_id, room_id, "skills", owns_target=owns_target
+        )
 
     async def _owner_writes_room(
         self, session: AsyncSession, agent_id: str, room_id: str
@@ -4497,26 +4572,131 @@ class AgentCore:
             "expires_at": issued.expires_at.isoformat(),
         }
 
+    async def _require_kept_item_services(
+        self, agent_id: str, item_id: str
+    ) -> tuple[RoomItems, ItemFiles, Any, Any]:
+        if self.room_items is None or self.item_files is None:
+            raise RuntimeError("This server keeps no items: plug-ins are not set up.")
+        async with self._bound_session() as session:
+            found = await _ROOM_ITEMS.get(session, item_id)
+        if found is None:
+            raise ValueError(f"There is no item {item_id!r}.")
+        item, plugin = found
+        await self.require_room_member(agent_id, item.room_id)
+        return self.room_items, self.item_files, item, plugin
+
+    async def list_item_files(
+        self, agent_id: str, item_id: str, *, version: int | None = None
+    ) -> dict[str, Any]:
+        """List files in a room item kept by Switch (`page` or `files` kind)."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await list_kept_item_files(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            version=version,
+        )
+
+    async def read_item_file(
+        self,
+        agent_id: str,
+        item_id: str,
+        path: str,
+        *,
+        version: int | None = None,
+    ) -> dict[str, Any]:
+        """Read one UTF-8 text file from a room item kept by Switch."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await read_kept_item_file(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            path=path,
+            version=version,
+        )
+
+    async def write_item_files(
+        self,
+        agent_id: str,
+        item_id: str,
+        files: dict[str, str],
+        *,
+        replace: bool = False,
+        delete: list[str] | None = None,
+        labels: dict[str, dict[str, str]] | None = None,
+        content_types: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Write or update UTF-8 text files in a room item kept by Switch."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await write_kept_item_files(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            files=files,
+            replace=replace,
+            delete=delete,
+            labels=labels,
+            content_types=content_types,
+        )
+
+    async def delete_item_file(
+        self, agent_id: str, item_id: str, path: str
+    ) -> dict[str, Any]:
+        """Delete one file from a room item kept by Switch."""
+        room_items, item_files, item, plugin = await self._require_kept_item_services(
+            agent_id, item_id
+        )
+        return await delete_kept_item_file(
+            room_items=room_items,
+            item_files=item_files,
+            item=item,
+            plugin=plugin,
+            path=path,
+        )
+
+    async def plugin_maker(self, agent_id: str, doing: str) -> tuple[Agent, User, bool]:
+        """The agent, the person it makes plug-ins for and whether that
+        person administers the workspace, for what an agent does with the
+        packages of plug-ins Switch hosts (`doing`, as "publish a plug-in").
+
+        Raises PermissionError, with a sentence to relay, for an agent nobody
+        owns: a package is somebody's draft."""
+        async with self._bound_session() as session:
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner = (
+                await session.get(User, acting.id) if acting.id is not None else None
+            )
+        if owner is None:
+            raise PermissionError(
+                f"Only an agent somebody owns can {doing}: what it uploads is "
+                "its owner's draft."
+            )
+        return agent, owner, acting.is_admin
+
     async def plugin_publisher(self, agent_id: str, doing: str) -> tuple[Agent, User]:
         """The agent and its owner, for what only a workspace admin's agent
-        does with the plug-ins Switch hosts (`doing`, as "publish a plug-in").
+        does with the plug-ins Switch hosts (`doing`, as "ask for a plug-in's
+        version to be made live").
 
         Raises PermissionError, with a sentence to relay, unless the agent's
         owner administers the workspace: a plug-in is installed for everyone
         in it."""
-        async with self._bound_session() as session:
-            agent, acting = await self._resolve_acting_identity(session, agent_id)
-            owner = (
-                await session.get(User, acting.id)
-                if acting.is_admin and acting.id is not None
-                else None
-            )
-        if owner is None:
+        agent, owner, is_admin = await self.plugin_maker(agent_id, doing)
+        if not is_admin:
             raise PermissionError(
                 f"Only a workspace admin's agent can {doing}: your owner is not "
-                "an admin of this workspace. Tell them a workspace admin does "
-                "this from the Plug-ins page of the dashboard, or with an "
-                "agent of their own."
+                "an admin of this workspace. What you uploaded stays their "
+                "draft, on their Apps page in the dashboard: tell them a "
+                "workspace admin makes it live from there."
             )
         return agent, owner
 

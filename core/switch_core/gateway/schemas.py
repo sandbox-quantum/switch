@@ -274,6 +274,13 @@ class RoomFreezeRequest(BaseModel):
     reason: str
 
 
+class AgentModelSummary(BaseModel):
+    name: str
+    description: str
+    provider: str | None = None
+    display_name: str | None = None
+
+
 class RoomDetail(RoomSummary):
     transport_room_id: str
     # Deprecated alias of `transport_room_id`, sent for the compatibility
@@ -294,17 +301,27 @@ class RoomDetail(RoomSummary):
     agent_ids: list[str]
     agent_statuses: dict[str, str]
     # What each agent runs with in this room in place of its own settings
-    # (`model`, `advanced_config`, `instructions`, each only when set), by
-    # agent id; an agent that runs here as it does everywhere is left out.
+    # (`provider`, `model`, `advanced_config`, `instructions`, each only when
+    # set), by agent id; an agent that runs here as it does everywhere is left
+    # out.
     agent_room_settings: dict[str, dict[str, Any]] = {}
+    # Whether the caller may put skills on the room or take them off (its
+    # owner and room admins). Absent where the server has skills turned off,
+    # so a client shows the room's skills only where it is set.
+    can_attach_skills: bool | None = None
     # The agents whose settings for this room the caller may change
-    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
-    # room's owner or a room admin, or the agent's own owner.
+    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents and direct
+    # agents that advertise selectable models, for the room's owner or a room
+    # admin, or the agent's own owner.
     agent_settings_editable: list[str] = []
     # For each of those agents, its provider's advanced settings a room may
     # set, as `GET /management/advanced-config` describes a field: what the
-    # form offers, with a select's choices.
+    # form offers, with a select's choices. Direct agents have `[]`.
     agent_settings_fields: dict[str, list[dict[str, Any]]] = {}
+    # For each room agent that advertises selectable models (direct agents),
+    # its advertised model catalog (with optional `provider` and
+    # `display_name`), by agent id. Absent for agents with no advertised catalog.
+    agent_settings_models: dict[str, list[AgentModelSummary]] = {}
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []
@@ -386,6 +403,7 @@ class RoomAgentSettingsRequest(BaseModel):
     a field left out is the agent's own again, and none at all has it run in
     the room as it does everywhere."""
 
+    provider: str | None = None
     model: str | None = None
     advanced_config: dict[str, Any] = {}
     instructions: str | None = None
@@ -548,6 +566,7 @@ class AgentSummary(BaseModel):
     connection_model: str | None
     tool_count: int
     model_count: int
+    models: list[AgentModelSummary] = []
     owner_id: str | None = None
     owner_name: str | None
     oauth_client_id: str | None
@@ -575,11 +594,6 @@ class AgentSummary(BaseModel):
 
 
 class AgentToolSummary(BaseModel):
-    name: str
-    description: str
-
-
-class AgentModelSummary(BaseModel):
     name: str
     description: str
 

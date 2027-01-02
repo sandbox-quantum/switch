@@ -36,6 +36,14 @@ export const agentSuspensionSchema = z.object({
 });
 export type AgentSuspension = z.infer<typeof agentSuspensionSchema>;
 
+export const agentModelSummarySchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  provider: z.string().nullish(),
+  display_name: z.string().nullish(),
+});
+export type AgentModelSummary = z.infer<typeof agentModelSummarySchema>;
+
 /** An agent as the dashboard's agent pages read it (`GatewayAgentSummary`), with what the viewer may do to it. */
 export const agentSummarySchema = z.object({
   suspension: agentSuspensionSchema.nullable(),
@@ -50,6 +58,7 @@ export const agentSummarySchema = z.object({
   connection_model: z.string().nullable(),
   tool_count: z.number(),
   model_count: z.number(),
+  models: z.array(agentModelSummarySchema).optional(),
   owner_id: z.string().nullable(),
   owner_name: z.string().nullable(),
   /** How it is set up on its owner's machine: null to anyone who may not manage it, as `known_agent_options` is. */
@@ -124,7 +133,7 @@ export const agentDetailSchema = agentSummarySchema.extend({
   agent_type: z.string(),
   integration_profile: z.record(z.string(), z.unknown()),
   tools: z.array(namedSummarySchema),
-  models: z.array(namedSummarySchema),
+  models: z.array(agentModelSummarySchema),
   rooms: z.array(agentRoomMembershipSchema),
   sessions: z.array(agentSessionSchema),
   children: z.array(agentSummarySchema),

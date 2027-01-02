@@ -273,6 +273,8 @@ class _Protocol:
         self.room_role_store = RoomRoleStore()
         self.agent_store = AgentStore()
         self.connections = SimpleNamespace(live_connection_ids=lambda: set())
+        # Skills off: room detail leaves `can_attach_skills` out.
+        self.config = SimpleNamespace(feature_flags={})
         self._calls = calls
         self._session_factory = session_factory
 

@@ -2702,6 +2702,37 @@ class CollaborationBridgeLifecycleService:
                     exc_info=True,
                 )
 
+    async def _unstarted_adapter(
+        self, tenant_id: str, bridge_id: str
+    ) -> PlatformAdapter | None:
+        """A copy of the bridge's adapter built from its stored record and
+        never started, to withdraw with where the bridge runs nowhere here:
+        None where its adapter can't withdraw so (`withdraws_unstarted`)."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            bridge = await self._bridge_store.get(session, bridge_id)
+        if bridge is None:
+            return None
+        adapter_cls = self._adapter_registry.get(bridge.type)
+        config_cls = self._config_registry.get(bridge.type)
+        if adapter_cls is None or config_cls is None:
+            return None
+        if not adapter_cls.withdraws_unstarted:
+            return None
+        typed_config = config_cls.model_validate(bridge.connection_config or {})
+        adapter = adapter_cls(config=typed_config)  # type: ignore[call-arg]
+        adapter.set_listening(False)
+        adapter.set_tenant_id(tenant_id)
+        adapter.set_bridge_id(bridge_id)
+        adapter.set_outbound_policy(self._config.outbound_policy)
+        if adapter_cls.persists_adapter_state:
+            adapter.set_adapter_state(bridge.adapter_state)
+        logger.info(
+            "Collaboration bridge %s is not running here, so a copy of it that "
+            "never started lets go of what it holds on its platform",
+            bridge_id,
+        )
+        return adapter
+
     def agents_changed(
         self, tenant_id: str, client_ids: frozenset[str] | None = None
     ) -> None:
@@ -2749,29 +2780,33 @@ class CollaborationBridgeLifecycleService:
             self._session_factory, f"{CONNECTOR_ADDED_PREFIX}{bridge_id}"
         )
         running = self._bridges.get(bridge_id)
-        if running is not None:
-            try:
-                # The tenant's own others alone: what a bridge holds on its
-                # platform is never another tenant's to keep.
-                await running.adapter.withdraw(
-                    [
-                        other.adapter
-                        for other in self.bridges_for_tenant(tenant_id)
-                        if other is not running
-                    ]
-                )
-            except Exception:
-                logger.error(
-                    "Collaboration bridge %s could not let go of everything it "
-                    "held on its platform; removing it anyway",
+        # The tenant's own others alone: what a bridge holds on its platform
+        # is never another tenant's to keep.
+        others = [
+            other.adapter
+            for other in self.bridges_for_tenant(tenant_id)
+            if other is not running
+        ]
+        try:
+            adapter = (
+                running.adapter
+                if running is not None
+                else await self._unstarted_adapter(tenant_id, bridge_id)
+            )
+            if adapter is not None:
+                await adapter.withdraw(others)
+            else:
+                logger.warning(
+                    "Collaboration bridge %s is not running, so it cannot let go "
+                    "of what it holds on its platform itself; removing it anyway",
                     bridge_id,
-                    exc_info=True,
                 )
-        else:
-            logger.warning(
-                "Collaboration bridge %s is not running, so it cannot let go of "
-                "what it holds on its platform itself; removing it anyway",
+        except Exception:
+            logger.error(
+                "Collaboration bridge %s could not let go of everything it "
+                "held on its platform; removing it anyway",
                 bridge_id,
+                exc_info=True,
             )
         # Held here or not, let go of it: no process is to take it over. A
         # quiet copy waiting to start finds it no longer wanted.

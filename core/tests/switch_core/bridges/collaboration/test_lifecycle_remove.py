@@ -17,6 +17,7 @@ from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
 )
+from switch_core.bridges.collaboration.models import BridgeConnectionConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Client,
@@ -468,6 +469,84 @@ async def test_a_bridge_that_cannot_withdraw_is_still_removed(
     async with session_factory() as session:
         assert await CollaborationBridgeStore().get(session, bridge_id) is None
     assert "could not let go" in caplog.text
+
+
+class _UnstartedCopy:
+    """An adapter class that can withdraw without starting
+    (`withdraws_unstarted`): each copy made, as the lifecycle wired it, and
+    what its withdraw was told."""
+
+    withdraws_unstarted = True
+    persists_adapter_state = True
+    made: list[_UnstartedCopy] = []
+
+    def __init__(self, *, config: BridgeConnectionConfig) -> None:
+        self.config = config
+        self.listening: bool | None = None
+        self.state: object = None
+        self.others: list[object] | None = None
+        type(self).made.append(self)
+
+    def set_listening(self, listening: bool) -> None:
+        self.listening = listening
+
+    def set_tenant_id(self, tenant_id: str) -> None:
+        self.tenant_id = tenant_id
+
+    def set_bridge_id(self, bridge_id: str) -> None:
+        self.bridge_id = bridge_id
+
+    def set_outbound_policy(self, policy: object) -> None:
+        self.policy = policy
+
+    def set_adapter_state(self, state: object) -> None:
+        self.state = state
+
+    async def withdraw(self, others: Sequence[object]) -> None:
+        self.others = list(others)
+
+
+class _StartedOnly(_UnstartedCopy):
+    withdraws_unstarted = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter_cls", [_UnstartedCopy, _StartedOnly])
+async def test_a_bridge_running_nowhere_here_withdraws_through_a_copy_never_started(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+    adapter_cls: type[_UnstartedCopy],
+) -> None:
+    """A bridge that crashed, or runs only in another process, still lets go
+    of what it holds on its platform as it is removed, where its adapter can
+    do that without starting: a copy built from the stored record, its state
+    with it, and told which of the tenant's bridges run here."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        bridge = await session.get(CollaborationBridge, bridge_id)
+        assert bridge is not None
+        bridge.adapter_state = {"kept": ["agent-1"]}
+        await session.commit()
+    staying = _WithdrawingAdapter([])
+    service._bridges["another-bridge"] = _RunningBridge(staying, [])  # type: ignore[assignment]
+    service._adapter_registry["mattermost"] = adapter_cls  # type: ignore[assignment]
+    service._config_registry["mattermost"] = BridgeConnectionConfig
+    adapter_cls.made = []
+
+    await service.remove(bridge_id)
+
+    async with session_factory() as session:
+        assert await CollaborationBridgeStore().get(session, bridge_id) is None
+    if not adapter_cls.withdraws_unstarted:
+        assert adapter_cls.made == []
+        assert "is not running" in caplog.text
+        return
+    [copy] = adapter_cls.made
+    assert copy.listening is False
+    assert copy.bridge_id == bridge_id
+    assert copy.state == {"kept": ["agent-1"]}
+    assert copy.others == [staying]
 
 
 class _Sibling:

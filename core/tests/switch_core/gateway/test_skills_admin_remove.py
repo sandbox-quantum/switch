@@ -113,6 +113,7 @@ async def test_remove_takes_the_skill_and_every_copy_out_and_tells_who_had_it(
             "title": "Postmortem",
             "agents_count": 2,
             "people_count": 2,
+            "rooms_count": 0,
         }
         removed = await client.post(_remove_path(skill_id))
         assert removed.json() == {

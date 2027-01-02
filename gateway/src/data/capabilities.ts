@@ -126,7 +126,7 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
 export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 export const skills = feature(SKILLS, "Skills aren't");
-export const plugins = feature(PLUGINS, "Plug-ins aren't");
+export const plugins = feature(PLUGINS, "Apps aren't");
 
 /** A page that exists only where `flag` is on, and elsewhere is no page at
  * all, as an address that was never a page. */

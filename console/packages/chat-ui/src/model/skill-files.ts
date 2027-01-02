@@ -12,6 +12,8 @@ export type SkillLimits = {
   maxTotalBytes: number;
   maxExtraFiles: number;
   maxSkillsPerAgent: number;
+  /** The most skills one room may hold; absent from a server without skills on rooms. */
+  maxSkillsPerRoom?: number;
 };
 
 export const DEFAULT_SKILL_LIMITS: SkillLimits = {

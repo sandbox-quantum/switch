@@ -59,6 +59,10 @@ HOST = "host-1"
 EPOCH = "epoch-1"
 
 
+async def _records_nothing(*_: object) -> None:
+    return None
+
+
 def _caller(session_id: str, room_id: str | None) -> CallContext:
     return CallContext(
         agent_id=AGENT,
@@ -434,6 +438,10 @@ def _protocol_for(
         return _get
 
     return SimpleNamespace(
+        # Skills off: the room payload carries no room skill index.
+        config=SimpleNamespace(feature_flags={}),
+        # Recorded in the database by the real agent core; not here.
+        note_rooms_used=_records_nothing,
         connections=registry,
         event_buffer=event_buffer or _UncountedBuffer(),
         agent_session_store=_AbsentSessionStore(),
@@ -449,7 +457,8 @@ def _protocol_for(
             )
         ),
         room_store=SimpleNamespace(
-            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None))
+            get=_returning(SimpleNamespace(id=room_id, name="Room C", bridge_id=None)),
+            touch_agent_connected=_returning(None),
         ),
         require_room_member=_returning(room),
         list_participants=_returning([]),

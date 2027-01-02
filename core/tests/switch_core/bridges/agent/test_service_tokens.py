@@ -161,6 +161,7 @@ class TestIssuing:
         assert token.json()["grant_revision"] == grant["revision"]
         # It reaches every repository the grant chose.
         assert token.json()["missing_repositories"] == []
+        assert token.json()["withheld_permissions"] == []
 
 
 class TestRefusals:

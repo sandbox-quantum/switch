@@ -244,6 +244,7 @@ from switch_core.gateway.cloud_controllers import revoke_machine_controller
 from switch_core.gateway.hosted_sweep import start_hosted_sweep
 from switch_core.gateway.identity_sessions import IdentitySessions, authkit_for
 from switch_core.gateway.invite_mail import SmtpInviteMailer
+from switch_core.gateway.public_apps import PublicAppsCORSMiddleware
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
 from switch_core.logging_config import configure_logging
@@ -272,9 +273,18 @@ from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
 from switch_core.plugins.hosted import create_hosted_router, workspace_admins
+from switch_core.plugins.item_files import (
+    FileLimits,
+    ItemFiles,
+    create_item_files_router,
+)
 from switch_core.plugins.items import RoomItems
 from switch_core.plugins.kept_store import create_kept_store_router
 from switch_core.plugins.notices import create_plugin_notice_router
+from switch_core.plugins.object_storage import (
+    object_store_of,
+    set_active_object_store,
+)
 from switch_core.plugins.packages import PluginPackages
 from switch_core.plugins.publishing import create_package_publish_router
 from switch_core.plugins.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
@@ -1684,11 +1694,24 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     )
     gateway_app.state.room_items = room_items
     protocol.room_items = room_items
+    plugin_object_store = object_store_of(config.plugin_object_store_settings)
+    set_active_object_store(plugin_object_store)
+    item_files = ItemFiles(
+        room_items=room_items,
+        session_factory=session_factory,
+        object_store=plugin_object_store,
+        limits=FileLimits(
+            through_switch_max_bytes=config.plugin_relay_max_bytes,
+            object_max_bytes=config.plugin_file_max_bytes,
+            item_max_files=config.plugin_item_max_files,
+        ),
+    )
+    gateway_app.state.item_files = item_files
+    protocol.item_files = item_files
     protocol.decisions = DecisionAvailability.from_config(config)
     plugins = Plugins(
         session_factory=session_factory,
         keyring=config.keyring,
-        declared=config.switch_plugins,
         urls=gateway_app.state.app_urls,
         apps_url=config.plugin_apps_url,
     )
@@ -1698,13 +1721,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         keyring=config.keyring,
         apps_url=config.plugin_apps_url,
         max_bytes=config.plugin_relay_max_bytes,
+        object_store=plugin_object_store,
     )
     gateway_app.state.plugin_packages = plugin_packages
     protocol.plugins = plugins
     protocol.plugin_packages = plugin_packages
-    # A workspace made from now on has the declared plug-ins from the start;
-    # the ones there are get them below, at boot.
-    client_lifecycle.add_tenant_provisioner(plugins.declare_in)
     if plugins_enabled(config.feature_flags):
         agent_bridge_app.include_router(
             create_plugin_notice_router(room_items), tags=["plugins"]
@@ -1728,6 +1749,12 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 session_factory,
                 apps_url=config.plugin_apps_url,
                 max_bytes=config.plugin_relay_max_bytes,
+            ),
+            tags=["plugins"],
+        )
+        agent_bridge_app.include_router(
+            create_item_files_router(
+                item_files, room_items, apps_url=config.plugin_apps_url
             ),
             tags=["plugins"],
         )
@@ -1781,13 +1808,17 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     await shared_connections.start()
 
     agent_bridge_app.mount("/gateway", gateway_app)
+    agent_bridge_app.add_middleware(
+        PublicAppsCORSMiddleware,
+        origins=gateway_app.state.public_app_origins.origins,
+        path_prefixes=("/plugins/v1/kept/",),
+    )
 
-    # ── Ensure system clients and declared plug-ins exist ──────────────────
+    # ── Ensure system clients exist ────────────────────────────────────────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
-        await plugins.declare_everywhere()
     # Read once now, so a database that cannot answer stops the start rather
     # than the first browser request that needs a plug-in's origin.
     await gateway_app.state.app_urls.urls()

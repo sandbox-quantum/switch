@@ -56,6 +56,7 @@ from switch_core.db.models import (
     room_documents,
     room_packages,
     room_references,
+    room_user_skills,
 )
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.invitation_store import InvitationStore
@@ -549,6 +550,12 @@ class World:
     async def room_reference(self) -> str:
         return await self._linked(
             "room_reference", self.room, self.reference, room_references, "reference_id"
+        )
+
+    async def room_skill(self) -> str:
+        """The room, with the owner's skill on it."""
+        return await self._linked(
+            "room_skill", self.room, self.skill, room_user_skills, "skill_id"
         )
 
     async def room_document(self) -> str:

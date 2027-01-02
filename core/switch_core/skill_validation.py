@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 
+from switch_core.skill_delivery import resolve_own_skills
 from switch_core.skill_limits import get_skill_limits
 
 _logger = logging.getLogger(__name__)
@@ -957,44 +958,11 @@ def log_unrenderable_skill_once(
     )
 
 
-def _clean_wire_skill(skill: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a wire skill entry, omitting `files` when None or empty."""
-    files = skill.get("files")
-    cleaned: dict[str, Any] = {
-        "name": str(skill.get("name") or ""),
-        "content": str(skill.get("content") or ""),
-    }
-    if isinstance(files, dict) and files:
-        cleaned["files"] = dict(files)
-    return cleaned
-
-
 def merge_assignment_skills(
     base_skills: list[dict[str, Any]],
     attached_skills: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
     """Combine template/system skills with attached Library skills, deduping by
-    `name` (system/template first) and capping at `MAX_SKILLS`."""
-    merged: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for skill in base_skills:
-        name = str(skill.get("name") or "")
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        merged.append(_clean_wire_skill(skill))
-    max_skills = get_skill_limits().max_skills_per_agent
-    for skill in attached_skills or []:
-        name = str(skill.get("name") or "")
-        if not name or name in seen:
-            continue
-        if len(merged) >= max_skills:
-            _logger.warning(
-                "Dropping attached skill %r: agent already at max_skills_per_agent (%d)",
-                name,
-                max_skills,
-            )
-            continue
-        seen.add(name)
-        merged.append(_clean_wire_skill(skill))
-    return merged
+    `name` (system/template first) and capping at `MAX_SKILLS`: the delivered
+    list of `skill_delivery.resolve_own_skills`."""
+    return resolve_own_skills(base_skills, attached_skills).delivered

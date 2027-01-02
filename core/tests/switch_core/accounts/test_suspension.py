@@ -324,7 +324,11 @@ class TestSuspendingAnAgent:
             )
             await session.commit()
             assert assignment_entry(
-                row, agent, workspace_archived=False, room_settings={}
+                row,
+                agent,
+                workspace_archived=False,
+                room_settings={},
+                compact_at_tokens=True,
             )["desired_state"] == ("stopped")
             assert row.desired_state == "running"
 
@@ -337,7 +341,11 @@ class TestSuspendingAnAgent:
             await session.commit()
             assert (
                 assignment_entry(
-                    row, agent, workspace_archived=False, room_settings={}
+                    row,
+                    agent,
+                    workspace_archived=False,
+                    room_settings={},
+                    compact_at_tokens=True,
                 )["desired_state"]
                 == "running"
             )

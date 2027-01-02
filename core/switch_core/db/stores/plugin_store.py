@@ -11,12 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.models import Plugin, RoomItem, require_tenant_id
 from switch_core.db.stores.plugin_file_store import (
     PluginFileStore,
+    PluginLookStore,
     PluginVersionStore,
-    item_owner,
+    look_owner,
     ui_owner,
 )
 
 _FILES = PluginFileStore()
+_LOOKS = PluginLookStore()
 _VERSIONS = PluginVersionStore()
 
 
@@ -131,8 +133,9 @@ class PluginStore:
 
     async def delete(self, session: AsyncSession, slug: str) -> bool:
         """Delete the plugin, and with it every item it keeps in a room, the
-        files Switch keeps for those items and for its screens, and the
-        versions of its package. False where there was no such plugin."""
+        files Switch keeps for those items and for its screens, the versions
+        of its package and how the workspace showed it. False where there was
+        no such plugin."""
         plugin = await self.get_by_slug(session, slug)
         if plugin is None:
             return False
@@ -143,7 +146,9 @@ class PluginStore:
                 Plugin.tenant_id == require_tenant_id(), Plugin.slug == slug
             )
         )
+        await _LOOKS.delete(session, slug)
         await _FILES.delete_owner(session, ui_owner(slug))
+        await _FILES.delete_owner(session, look_owner(slug))
         return True
 
 
@@ -233,7 +238,7 @@ class RoomItemStore:
         )
         if deleted is None:
             return False
-        await _FILES.delete_owner(session, item_owner(item_id))
+        await _FILES.delete_item(session, item_id)
         return True
 
     async def apply_change(

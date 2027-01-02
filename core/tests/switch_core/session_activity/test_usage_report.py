@@ -111,6 +111,22 @@ def test_a_provider_that_reports_nothing_says_so() -> None:
     )
 
 
+def test_an_early_compaction_says_it_was_past_the_threshold() -> None:
+    turn = _row(
+        "t1",
+        minutes_ago=10,
+        used=72_000,
+        window=200_000,
+        compactions=[
+            {"trigger": "early", "tokens_before": 85_000, "tokens_after": 72_000}
+        ],
+    )
+    assert (
+        "**Compacted:** last 9 minutes ago, early, past my compaction threshold "
+        "(85k → 72k)."
+    ) in describe_usage([turn], [turn], NOW)
+
+
 def test_token_counts_read_at_a_glance() -> None:
     assert [token_count(n) for n in (0, 999, 1_000, 12_400, 999_499, 999_500)] == [
         "0",

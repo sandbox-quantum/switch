@@ -9,7 +9,7 @@ name, host or person.
 Expand only: a release from before this revision never reads the table.
 
 Revision ID: e7c2a9f4b1d6
-Revises: f6a1b4c7d508
+Revises: f4b8d1e2a9c3
 Create Date: 2026-12-22 12:00:00.000000
 
 """
@@ -21,7 +21,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "e7c2a9f4b1d6"
-down_revision: str | None = "f6a1b4c7d508"
+down_revision: str | None = "f4b8d1e2a9c3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

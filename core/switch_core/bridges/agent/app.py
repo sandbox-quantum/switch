@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core import piece_digests
 from switch_core.announcer import Announcer
 from switch_core.body_limit import BodyLimit
 from switch_core.bridges.agent.admission import AgentAdmission, TokenLookups
@@ -308,6 +309,7 @@ def create_agent_bridge_app(
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)
     set_skill_limits(config.skill_limits)
+    piece_digests.configure(config.skill_piece_digest_cache_entries)
     if skills_enabled(config.feature_flags):
         enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     else:

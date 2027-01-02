@@ -523,7 +523,12 @@ class CliRunner {
 
   private async credential(rejected: string | null): Promise<ServiceCredential> {
     const answer = serviceTokenAnswerSchema.parse(
-      await this.deps.ask({ type: 'service-token', service: this.service, rejected })
+      await this.deps.ask({
+        type: 'service-token',
+        service: this.service,
+        rejected,
+        insufficient: null,
+      })
     );
     if (answer.kind === 'refused') throw new Error(answer.message);
     return redactServiceToken(this.deps.redactions, answer.token);

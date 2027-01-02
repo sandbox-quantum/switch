@@ -31,7 +31,15 @@ from switch_core.bridges.collaboration.discord.adapter import (
 )
 from switch_core.bridges.collaboration.discord.connection import DiscordConnection
 from switch_core.bridges.collaboration.discord.gateway import DiscordGatewayClient
-from switch_core.db.models import Client, CollaborationBridge, SwitchCoreProcess
+from switch_core.clients.actor import Actor
+from switch_core.db.models import (
+    Agent,
+    ApiKey,
+    Client,
+    CollaborationBridge,
+    SwitchCoreProcess,
+    User,
+)
 from switch_core.process_lease import LEASE_TTL
 from tests.switch_core.bridges.collaboration.bridge_processes import (
     Process,
@@ -62,6 +70,7 @@ class _Connection:
     def __init__(self, discord: _Discord) -> None:
         self.discord = discord
         self.bot_user_id = 1
+        self.generation = 0
         self.client = MagicMock()
 
     def set_guild_message_handler(self, handler: Any) -> None:
@@ -96,9 +105,11 @@ class _Connection:
         self.discord.most_sockets = max(
             self.discord.most_sockets, len(self.discord.sockets)
         )
+        self.generation += 1
 
     async def login(self) -> None:
         self.discord.logged_in.append(self)
+        self.generation += 1
 
     async def close(self) -> None:
         if self in self.discord.sockets:
@@ -411,3 +422,117 @@ class TestHandingOver:
 
         await _eventually(other.has_socket)
         assert other.holds_every(shared_bridges)
+
+    async def test_all_agents_get_roles_after_switchover_interrupts_first_sync(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        shared_bridges: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If the shared connection fails while provisioning the bridge's
+        agents before takeover reconnects, the new generation re-attaches and
+        all 12 agents end up with roles."""
+        from switch_core.bridges.collaboration import collaboration_core
+
+        monkeypatch.setattr(collaboration_core, "_IDENTITY_RETRY_DELAYS", (30.0,))
+        async with session_factory() as session:
+            owner = User(
+                name=f"owner-{uuid.uuid4().hex[:8]}",
+                email=f"owner-{uuid.uuid4().hex[:8]}@example.invalid",
+                role="user",
+            )
+            session.add(owner)
+            await session.flush()
+            for i in range(12):
+                client = Client(
+                    transport_user_id=f"@switch-agent-{uuid.uuid4().hex[:8]}:test",
+                    display_name=f"agent-{i}",
+                    type="agent",
+                )
+                session.add(client)
+                await session.flush()
+                key = ApiKey(
+                    user_id=owner.id,
+                    key_hash=f"hash-{uuid.uuid4().hex}",
+                    encrypted_key="",
+                    label=f"key-{i}",
+                    type="agent",
+                )
+                session.add(key)
+                await session.flush()
+                session.add(
+                    Agent(
+                        name=f"agent-{i}",
+                        description=f"Agent {i}",
+                        agent_type="session_addressable",
+                        connector_type="claude",
+                        integration_profile={},
+                        client_id=client.id,
+                        api_key_id=key.id,
+                        owner_id=owner.id,
+                    )
+                )
+            await session.commit()
+
+        class _Role:
+            def __init__(self, role_id: int, name: str) -> None:
+                self.id = role_id
+                self.name = name
+
+        class _Guild:
+            def __init__(self) -> None:
+                self.roles: list[_Role] = []
+                self._next = 100
+
+            async def create_role(self, **kwargs: Any) -> _Role:
+                self._next += 1
+                role = _Role(self._next, kwargs["name"])
+                self.roles.append(role)
+                return role
+
+        guilds = {1000 + n: _Guild() for n in range(BRIDGES)}
+        fail_fetches = True
+        first_failed = asyncio.Event()
+        discord = _Discord()
+        process = await _with_gateway(postgres_url, session_factory, discord)
+
+        class _Client:
+            user = object()
+
+            def get_guild(self, _guild_id: int) -> None:
+                return None
+
+            async def fetch_guild(self, guild_id: int) -> _Guild:
+                if fail_fetches:
+                    if guild_id == 1000:
+                        first_failed.set()
+                    raise RuntimeError("Session is closed")
+                return guilds[guild_id]
+
+        process.connection.client = _Client()  # type: ignore[assignment]
+        process.process.clients._client_factory.register("agent", Actor)
+        try:
+            await process.boot()
+            await _eventually(process.has_socket)
+            await asyncio.wait_for(first_failed.wait(), timeout=TIMEOUT)
+            target_core = process.process.bridges.get(shared_bridges[0])
+            assert target_core is not None
+            await _eventually(lambda: target_core._identity_wake is not None)
+            target_guild = guilds[1000]
+            assert target_guild.roles == []
+
+            fail_fetches = False
+            await process.gateway._hand_over("discord-gateway")
+            await process.gateway._take_over("discord-gateway", MagicMock())
+
+            async with asyncio.timeout(2.0):
+                while {r.name for r in target_guild.roles} != {
+                    f"agent-{i}" for i in range(12)
+                }:
+                    await asyncio.sleep(0.02)
+            adapter = process.process.bridges.get_adapter(shared_bridges[0])
+            assert isinstance(adapter, DiscordAdapter)
+            assert set(adapter._agent_role_ids) == {f"agent-{i}" for i in range(12)}
+        finally:
+            await process.stop()

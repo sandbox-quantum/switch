@@ -110,7 +110,7 @@ it('leaves an agent moved to a managed machine to its controller', async () => {
   expect(mocks.startLocal).not.toHaveBeenCalled();
   // Standing its watcher down is how it moves, so that still goes through.
   await configureAgentHost('agent-1', { connected: false, spawning: false }, 'restore');
-  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1');
+  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1', 'watcher');
 });
 
 it('watches a local agent inside Console without deploying a host', async () => {
@@ -135,7 +135,7 @@ it('gives the watcher the agent’s controller connection, not a fresh one', asy
 it('stops a local agent through Console rather than a deployed host', async () => {
   mocks.location.mockResolvedValue({ id: 'local', dir: '/work', sshHost: null });
   await configureAgentHost('agent-1', { connected: false, spawning: false }, 'explicit');
-  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1');
+  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1', 'watcher');
   expect(mocks.deploy).not.toHaveBeenCalled();
 });
 
@@ -236,7 +236,7 @@ it('leaves a stopped controller off the air', async () => {
   mocks.location.mockResolvedValue({ id: 'local', dir: '/work', sshHost: null });
   mocks.stopped.mockResolvedValue(['agent-1']);
   await applyControllerState('agent-1', 'restore', 'host');
-  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1');
+  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1', 'watcher');
   expect(mocks.startLocal).not.toHaveBeenCalled();
 });
 
@@ -278,5 +278,5 @@ it('stands a watcher down without waiting for its server', async () => {
   mocks.ready.mockRejectedValue(new Error('update failed'));
   await configureAgentHost('agent-1', { connected: false, spawning: false }, 'explicit');
   expect(mocks.ready).not.toHaveBeenCalled();
-  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1');
+  expect(mocks.stopLocal).toHaveBeenCalledWith('switch-agent-1', 'watcher');
 });

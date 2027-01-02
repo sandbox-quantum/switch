@@ -1333,6 +1333,13 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "known_agent_type": KNOWN_AGENT_TYPE,
         "detached_by_kind": ACTOR_KIND,
     },
+    "skill_attached_to_room": {
+        "attached_by_kind": ACTOR_KIND,
+        "skill_owner": one_of("self", "other"),
+    },
+    "skill_detached_from_room": {
+        "detached_by_kind": ACTOR_KIND,
+    },
     "skill_removed_by_admin": {
         "agent_count": NUMBER,
         "people_count": NUMBER,

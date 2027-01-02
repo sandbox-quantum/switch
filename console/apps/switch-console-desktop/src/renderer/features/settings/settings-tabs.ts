@@ -14,6 +14,7 @@ export type SettingsPageTab =
   | 'preferences'
   | 'messaging-apps'
   | 'clis-models'
+  | 'local-apps'
   | 'connectors'
   | 'decision-routing'
   | 'guardrails'
@@ -36,6 +37,7 @@ export const SETTINGS_TABS: readonly SettingsPageTab[] = [
   'preferences',
   'messaging-apps',
   'clis-models',
+  'local-apps',
   'connectors',
   'decision-routing',
   'guardrails',
@@ -69,6 +71,8 @@ export type SettingsAudience = {
   hasServer: boolean;
   /** Some server runs agent management, so there is something to move to managed. */
   agentManagement: boolean;
+  /** Some server turns local apps (`local_apps`) on. */
+  localApps: boolean;
   /** The active server serves the web gateway, and you are signed in to it. */
   workspaceSettings: boolean;
   /** As `workspaceSettings`, and you administer the workspace's organization. */
@@ -94,6 +98,7 @@ export function settingsSections(audience: SettingsAudience): SettingsItem[][] {
     { id: 'preferences', label: 'Preferences' },
     ...(audience.hasServer ? [{ id: 'messaging-apps' as const, label: 'Messaging apps' }] : []),
     { id: 'clis-models', label: 'AI providers' },
+    ...(audience.localApps ? [{ id: 'local-apps' as const, label: 'Local apps' }] : []),
     ...(audience.workspaceAdmin && audience.serviceConnections
       ? [{ id: 'connectors' as const, label: 'Connectors' }]
       : []),
