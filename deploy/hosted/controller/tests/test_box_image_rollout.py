@@ -531,6 +531,25 @@ def test_the_boxes_read_again_as_possibly_asleep_are_bounded_and_taken_in_turn(m
     assert seen == set(boxes)  # in three passes every movable box was looked at
 
 
+def test_a_long_watch_list_never_crowds_out_a_box_core_put_to_sleep(monkeypatch):
+    """The moved boxes still watched and the awake boxes Core may have put to sleep have a `RECHECK_MAX` each: with
+    far more boxes watched than that, a movable box asleep since the list began is still read by name and moved."""
+    from switch_hosted_controller import box_image_rollout
+
+    monkeypatch.setattr(box_image_rollout, "RECHECK_MAX", 5)
+    boxes = {ns(i): OLD for i in range(1, 34)}
+    awake = {ns(31), ns(32), ns(33)}
+    kube = ListedKube(boxes, awake=awake)
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert len(kube.updated) == 30 and awake <= state.movable  # 30 moved, none ready: all watched
+    kube.listed = copy.deepcopy(kube.sts)  # a list taken now
+    kube.sleep(ns(33))  # Core puts it to sleep after the list began
+    kube.by_name.clear()
+    rollout_pass(kube, kube.sts, settings(), state, 60)
+    assert kube.updated[-1] == ns(33)
+    assert len(set(kube.by_name)) <= 2 * 5  # both budgets, nothing more
+
+
 def test_a_moved_box_that_came_ready_after_the_list_began_counts_as_ready_that_pass():
     """A moved box woke and came ready after the list began: the list still shows it asleep on the new image. It's
     read by name (moved, not yet ready), so its wake counts on that pass, as on main, rather than a list later."""

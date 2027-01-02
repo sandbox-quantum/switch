@@ -587,10 +587,10 @@ def rollout_pass(
         watched = sorted(
             {m.namespace for m in state.moved.values() if not m.ready} | set(state.checks)
         )
-        again = _rechecked(awake, was_movable, state) | {
-            ns for ns in watched if ns in current and ns not in by_name
-        }
-        for namespace in sorted(again)[: 2 * RECHECK_MAX]:
+        # Two budgets of `RECHECK_MAX`, so a long watch list never crowds out a box Core just put to sleep.
+        watching = [ns for ns in watched if ns in current and ns not in by_name][:RECHECK_MAX]
+        again = _rechecked(awake, was_movable, state) | set(watching)
+        for namespace in sorted(again):
             current.pop(namespace, None)
             last_error = _read_by_name(kube, namespace, current, unreadable) or last_error
             by_name.add(namespace)
