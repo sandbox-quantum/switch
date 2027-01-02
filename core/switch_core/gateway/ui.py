@@ -114,6 +114,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/settings/org/users",
     "/settings/org/connectors",
     "/settings/org/connector-apps",
+    "/settings/org/apps-rollout",
     "/settings/org/guardrails",
     "/settings/org/devices",
     "/settings/org/audit-log",

@@ -21,8 +21,10 @@ export const CUSTOM_CONNECTORS = "custom_connectors";
 export const SKILLS = "skills";
 /** People give their own agents secrets, sealed to the machine that runs each. */
 export const AGENT_SECRETS = "agent_secrets";
-/** Apps (apps) a workspace installs on top of Switch (the Apps page). */
+/** Apps a workspace installs on top of Switch (the Apps page). */
 export const APPS = "apps";
+/** Anonymous public visitor access to Switch Apps (off in prod during Beta). */
+export const PUBLIC_APPS = "public_apps";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
@@ -33,6 +35,7 @@ const KNOWN = [
   SKILLS,
   AGENT_SECRETS,
   APPS,
+  PUBLIC_APPS,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];

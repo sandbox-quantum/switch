@@ -20,6 +20,8 @@ from switch_core.apps.manifest import AppError
 
 MAX_FILES = 2000
 PATH_MAX_CHARS = 300
+MAX_PATH_DEPTH = 12
+MAX_SINGLE_UI_FILE_BYTES = 10 * 1024 * 1024
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 # What a desktop's "compress" adds beside the folder it was asked to zip.
 _DESKTOP_FOLDERS = frozenset({"__MACOSX"})
@@ -94,10 +96,17 @@ def _check_path(name: str) -> str:
             f"The zip holds a path of {len(name)} characters; a path is at most "
             f"{PATH_MAX_CHARS}: {name[:80]!r}…"
         )
+    if len(name.split("/")) > MAX_PATH_DEPTH:
+        raise refused(
+            f"The zip holds a path deeper than {MAX_PATH_DEPTH} folders: "
+            f"{name[:80]!r}…"
+        )
     return name
 
 
-def unzip(data: bytes, max_bytes: int) -> list[PackedFile]:
+def unzip(
+    data: bytes, max_bytes: int, *, max_file_bytes: int | None = None
+) -> list[PackedFile]:
     """The files of the zip `data`, by path, when it keeps every rule above
     and unpacks to at most `max_bytes`."""
     if len(data) > max_bytes:
@@ -127,6 +136,8 @@ def unzip(data: bytes, max_bytes: int) -> list[PackedFile]:
             seen.add(path)
             if len(seen) > MAX_FILES:
                 raise refused(f"The zip holds more than {MAX_FILES:,} files.")
+            if max_file_bytes is not None and info.file_size > max_file_bytes:
+                raise too_large(max_file_bytes)
             total += info.file_size
             if total > max_bytes:
                 raise too_large(max_bytes)

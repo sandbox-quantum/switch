@@ -43,6 +43,10 @@ export interface Capabilities {
    * organization, rather than with the server's command; null from a server
    * that does not say. Whom to send someone who may not set them up. */
   connectorAppsInDashboard: boolean | null;
+  /** Whether Apps is enabled for the current workspace (per-org/workspace rollout gate). */
+  workspaceAppsEnabled: boolean;
+  /** Whether Apps carries the Beta label on this server. */
+  appsBeta: boolean;
   features: FeatureFlags;
 }
 
@@ -61,6 +65,8 @@ export function capabilitiesOf(
     membersFromDirectory: tenant?.members_from_directory ?? false,
     canManageConnectorApps: session?.can_manage_connector_apps ?? false,
     connectorAppsInDashboard: session?.connector_apps_in_dashboard ?? null,
+    workspaceAppsEnabled: tenant?.apps_enabled ?? features[APPS],
+    appsBeta: tenant?.apps_beta ?? true,
     features,
   };
 }
@@ -119,10 +125,27 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
       : { allowed: false, reason: "not_enabled", flag, message: `${what} turned on here.` };
 }
 
+export const operatorOnly: Rule = (caps) =>
+  caps.isOperator ? ALLOWED : notPermitted("Only Switch operators can open this page.");
+
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
 export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 export const skills = feature(SKILLS, "Skills aren't");
-export const apps = feature(APPS, "Apps aren't");
+export const appsFlag = feature(APPS, "Apps aren't");
+export const apps: Rule = (caps) => {
+  if (!caps.features[APPS]) {
+    return { allowed: false, reason: "not_enabled", flag: APPS, message: "Apps aren't turned on here." };
+  }
+  if (!caps.workspaceAppsEnabled) {
+    return {
+      allowed: false,
+      reason: "not_enabled",
+      flag: APPS,
+      message: "Apps aren't enabled for this workspace yet.",
+    };
+  }
+  return ALLOWED;
+};
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {

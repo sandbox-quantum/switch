@@ -779,7 +779,11 @@ async def auth_config(
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
-        client_app_urls=list(await app_urls.urls()),
+        client_app_urls=list(
+            app_urls.trusted_urls()
+            if hasattr(app_urls, "trusted_urls")
+            else await app_urls.urls()
+        ),
     )
 
 

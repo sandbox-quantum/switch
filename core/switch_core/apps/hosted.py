@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy import select
 
 from switch_core.apps.apps_address import HOSTED_PREFIX, is_apps_host
 from switch_core.apps.manifest import SLUG_PATTERN
@@ -50,10 +51,12 @@ from switch_core.apps.preview_tickets import (
     TICKET_PARAM,
     ticket_opens,
 )
+from switch_core.db.models import OfficialAppBlob, OfficialAppFile
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.app_file_store import (
     AppFileStore,
     AppVersionStore,
+    FileMeta,
     ui_owner,
 )
 from switch_core.db.stores.app_store import AppStore
@@ -74,18 +77,27 @@ REVALIDATE = "no-cache"
 PREVIEW = "private, no-cache"
 _TENANT_ID = re.compile(r"^[0-9a-fA-F-]{1,64}$")
 _VERSION_SEGMENT = re.compile(r"^@([1-9][0-9]{0,8})$")
+_HOSTED_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": "frame-ancestors 'self'",
+}
 
 
 class Viewer(Enum):
-    """Who asks for a preview, as far as a preview cares."""
+    """Who asks for a hosted app or preview, relative to the target workspace."""
 
     SIGNED_OUT = "signed out"
+    OUTSIDER = "not a member"
     MEMBER = "not an admin"
     ADMIN = "admin"
 
 
 # Who a request is, to the workspace whose id is given.
 ViewerOf = Callable[[Request, str], Awaitable[Viewer]]
+# Optional workspace-level Apps access check (`AppsAccessGate.is_enabled`).
+AccessCheck = Callable[[str], Awaitable[bool]]
 
 
 def workspace_admins(
@@ -95,8 +107,8 @@ def workspace_admins(
 ) -> ViewerOf:
     """Who a request is by the dashboard's session cookie, which a person
     signed in on the apps address carries there: read as the gateway reads it
-    (`gateway.auth.signed_in_user`), then asked whether they administer the
-    workspace."""
+    (`gateway.auth.signed_in_user`), then asked whether they belong to or
+    administer the workspace."""
 
     async def viewer(request: Request, tenant_id: str) -> Viewer:
         async with tenant_session(session_factory, tenant_id) as session:
@@ -105,7 +117,9 @@ def workspace_admins(
                 return Viewer.SIGNED_OUT
             if await user_store.administers(session, user):
                 return Viewer.ADMIN
-        return Viewer.MEMBER
+            if await user_store.is_member(session, user.id):
+                return Viewer.MEMBER
+        return Viewer.OUTSIDER
 
     return viewer
 
@@ -124,7 +138,7 @@ def _plain(status: int, message: str) -> Response:
         status_code=status,
         content=message,
         media_type="text/plain; charset=utf-8",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+        headers={**_HOSTED_SECURITY_HEADERS, "Cache-Control": "no-store"},
     )
 
 
@@ -135,12 +149,40 @@ def _etag_matches(request: Request, etag: str) -> bool:
     )
 
 
+async def _official_meta(
+    session: AsyncSession, slug: str, version: int, path: str
+) -> FileMeta | None:
+    row = await session.scalar(
+        select(OfficialAppFile).where(
+            OfficialAppFile.slug == slug,
+            OfficialAppFile.version == version,
+            OfficialAppFile.path == path,
+        )
+    )
+    if row is None:
+        return None
+    return FileMeta(
+        path=row.path,
+        sha256=row.sha256,
+        size=row.size,
+        content_type=row.content_type,
+    )
+
+
+async def _official_blob(session: AsyncSession, sha256: str) -> bytes | None:
+    data: bytes | None = await session.scalar(
+        select(OfficialAppBlob.data).where(OfficialAppBlob.sha256 == sha256)
+    )
+    return data
+
+
 def create_hosted_router(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     apps_url: str | None,
     keyring: Keyring,
     viewer_of: ViewerOf,
+    access_check: AccessCheck | None = None,
 ) -> APIRouter:
     """The hosted screens' routes, on the root app. `apps_url` is the apps
     address, the one host they are served on; `viewer_of` says who asks for
@@ -158,14 +200,24 @@ def create_hosted_router(
     async def add_slash(tenant_id: str, slug: str, request: Request) -> Response:
         if not on_apps_host(request):
             return _not_here()
+        if tenant_id == "v1":
+            return _not_here()
         return Response(status_code=308, headers={"Location": f"{request.url.path}/"})
 
     @router.get(prefix + "/{path:path}", include_in_schema=False)
     async def serve(tenant_id: str, slug: str, path: str, request: Request) -> Response:
         if not on_apps_host(request):
             return _not_here()
+        if tenant_id == "v1":
+            return _not_here()
         if not _TENANT_ID.fullmatch(tenant_id) or not SLUG_PATTERN.fullmatch(slug):
             return _not_found("There is no such app here.")
+        if access_check is not None and not await access_check(tenant_id):
+            return _plain(
+                403,
+                "Apps are not enabled for this workspace. Contact your Switch "
+                "administrator to request access.",
+            )
         first, slash, rest = path.partition("/")
         preview = _VERSION_SEGMENT.fullmatch(first)
         if preview is not None and not slash:
@@ -190,7 +242,11 @@ def create_hosted_router(
                 assert offered is not None
                 answer = Response(
                     status_code=303,
-                    headers={"Location": request.url.path, "Cache-Control": "no-store"},
+                    headers={
+                        **_HOSTED_SECURITY_HEADERS,
+                        "Location": request.url.path,
+                        "Cache-Control": "no-store",
+                    },
                 )
                 answer.set_cookie(
                     TICKET_COOKIE,
@@ -219,6 +275,7 @@ def create_hosted_router(
                 )
         owner = ui_owner(slug)
         async with tenant_session(session_factory, tenant_id) as session:
+            official_source: tuple[str, int] | None = None
             if preview is not None:
                 version = int(preview.group(1))
                 if await versions.get(session, slug, version) is None:
@@ -228,30 +285,78 @@ def create_hosted_router(
                 app = await apps.get_by_slug(session, slug)
                 if app is None or not app.hosted:
                     return _not_found("There is no such app here.")
+                if app.disabled_by_operator:
+                    return _plain(
+                        403,
+                        "This app has been temporarily disabled by a Switch "
+                        "administrator.",
+                    )
+                # Enforce cross-tenant isolation & admin-only visibility for
+                # signed-in callers (unauthenticated first-visit boots the app
+                # shell so PKCE SSO handoff can sign in on the apps host).
+                if request.cookies.get("switch_auth") or app.visibility == "admins":
+                    live_viewer = await viewer_of(request, tenant_id)
+                    if live_viewer is Viewer.OUTSIDER:
+                        return _plain(
+                            403,
+                            "You do not have access to this workspace's apps.",
+                        )
+                    if app.visibility == "admins" and live_viewer is not Viewer.ADMIN:
+                        if live_viewer is Viewer.SIGNED_OUT:
+                            # Allow signed-out shell only for non-admin-restricted apps;
+                            # admin-only apps refuse until signed in as an admin.
+                            return _plain(
+                                403,
+                                "This app is restricted to workspace admins. "
+                                "Sign in to Switch as a workspace admin to open it.",
+                            )
+                        return _plain(
+                            403,
+                            "This app is restricted to workspace admins.",
+                        )
                 if app.live_version is None:
                     return _not_found(f"App {slug} has no version live yet.")
                 version = app.live_version
-            file = await files.get(session, owner, version, path or INDEX)
-            if file is None and "." not in path.rsplit("/", 1)[-1]:
-                file = await files.get(session, owner, version, INDEX)
-        if file is None:
+                # Official catalog apps serve their immutable global UI files
+                # directly unless the workspace uploaded its own version row.
+                if app.official_slug is not None and (
+                    await versions.get(session, slug, version) is None
+                ):
+                    official_source = (app.official_slug, version)
+
+            lookup_path = path or INDEX
+            if official_source is not None:
+                off_slug, off_ver = official_source
+                meta = await _official_meta(session, off_slug, off_ver, lookup_path)
+                if meta is None and "." not in path.rsplit("/", 1)[-1]:
+                    meta = await _official_meta(session, off_slug, off_ver, INDEX)
+            else:
+                meta = await files.get_meta(session, owner, version, lookup_path)
+                if meta is None and "." not in path.rsplit("/", 1)[-1]:
+                    meta = await files.get_meta(session, owner, version, INDEX)
+            if meta is None:
+                return _not_found("There is no such file in this app.")
+            etag = f'"{meta.sha256}"'
+            headers = {
+                **_HOSTED_SECURITY_HEADERS,
+                "ETag": etag,
+                "Cache-Control": (
+                    PREVIEW
+                    if preview is not None
+                    else IMMUTABLE
+                    if meta.path.startswith(HASHED_PREFIX)
+                    else REVALIDATE
+                ),
+            }
+            # Zero-BYTEA 304: never fetch app_blobs.data on conditional cache hit.
+            if _etag_matches(request, etag):
+                return Response(status_code=304, headers=headers)
+            if official_source is not None:
+                data = await _official_blob(session, meta.sha256)
+            else:
+                data = await files.blob(session, meta.sha256)
+        if data is None:
             return _not_found("There is no such file in this app.")
-        etag = f'"{file.sha256}"'
-        headers = {
-            "X-Content-Type-Options": "nosniff",
-            "ETag": etag,
-            "Cache-Control": (
-                PREVIEW
-                if preview is not None
-                else IMMUTABLE
-                if file.path.startswith(HASHED_PREFIX)
-                else REVALIDATE
-            ),
-        }
-        if _etag_matches(request, etag):
-            return Response(status_code=304, headers=headers)
-        return Response(
-            content=file.data, media_type=file.content_type, headers=headers
-        )
+        return Response(content=data, media_type=meta.content_type, headers=headers)
 
     return router

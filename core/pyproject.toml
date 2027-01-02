@@ -73,6 +73,8 @@ switch-suspend = "switch_core.suspension_admin:main"
 switch-auto-route = "switch_core.auto_route_admin:main"
 switch-hosted-migration = "switch_core.hosted_migration_cli:main"
 switch-skill-storage = "switch_core.skill_storage_admin:main"
+switch-apps = "switch_core.apps_admin:main"
+switch-official-apps = "switch_core.apps_admin:official_apps_main"
 
 [build-system]
 requires = ["hatchling"]

@@ -612,6 +612,12 @@ async def list_references() -> dict[str, Any]:
     return await protocol.list_room_resources(agent_id, room_id)
 
 
+async def _require_workspace_apps_enabled() -> None:
+    gate = getattr(get_protocol(), "apps_access", None)
+    if gate is not None and not await gate.is_enabled(require_tenant_id()):
+        raise PermissionError("Apps is not enabled for this workspace.")
+
+
 @gated_operation(APP_OPERATIONS)
 async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
     """List the items in a room: content kept by apps, outside services
@@ -637,6 +643,7 @@ async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
         pass. `accesses` are what a pass for it can grant (always `read` and
         `write`).
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     resolved = room_id if room_id is not None else await require_connected_room()
@@ -663,6 +670,7 @@ async def add_room_item(
         The new item, shaped like an entry of `list_room_items`'s `items`,
         with `revision` 0.
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     resolved = room_id if room_id is not None else await require_connected_room()
@@ -696,6 +704,7 @@ async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
         five minutes (`expires_at`, ISO 8601); reuse it for further requests
         to the same item until it is close to expiring or refused as expired.
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.get_item_pass(
@@ -722,6 +731,7 @@ async def list_item_files(item_id: str, version: int | None = None) -> dict[str,
         where each file has `{path, size, content_type}` (`version` is 0 and
         `files` is empty when nothing is published yet).
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.list_item_files(agent_id, item_id, version=version)
@@ -748,6 +758,7 @@ async def read_item_file(
         (with `labels` and `updated_at` for `files` items, or `version` for
         `page` items).
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.read_item_file(agent_id, item_id, path, version=version)
@@ -791,6 +802,7 @@ async def write_item_files(
         `{item_id, kind, revision, files, bytes, written, deleted}` (plus
         `version` for `page` items).
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.write_item_files(
@@ -818,6 +830,7 @@ async def delete_item_file(item_id: str, path: str) -> dict[str, Any]:
         `{item_id, kind, deleted, revision, files, bytes}` (plus `version`
         for `page` items).
     """
+    await _require_workspace_apps_enabled()
     agent_id = get_agent_id()
     protocol = get_protocol()
     return await protocol.delete_item_file(agent_id, item_id, path)
@@ -2650,6 +2663,7 @@ async def list_apps() -> list[dict[str, Any]]:
         such as which agent plays each of its ``agents``; an action's
         description says when one fills a param.
     """
+    await _require_workspace_apps_enabled()
     async with get_protocol().session_factory() as session:
         installed = await _apps().list_apps(session)
     return [
@@ -2708,6 +2722,7 @@ async def run_app_action(
         group ``{group_id, group_name, rooms, errors}``, plus
         ``created_agents`` when it created agents.
     """
+    await _require_workspace_apps_enabled()
     protocol = get_protocol()
     async with _refusals_reported("run_app_action"):
         async with protocol.session_factory() as session:
@@ -2759,6 +2774,7 @@ async def list_app_versions(app: str) -> dict[str, Any]:
         served, live or not, to a workspace admin signed in there; whoever
         made the app opens it from their Apps page in the dashboard.
     """
+    await _require_workspace_apps_enabled()
     protocol = get_protocol()
     _agent, owner, is_admin = await protocol.app_maker(
         get_agent_id(), "list a app's versions"
@@ -2830,6 +2846,7 @@ async def get_app_publish_pass(app: str) -> dict[str, Any]:
         (``expires_at``, ISO 8601) and is for this app alone; ask for a
         new one rather than keeping it.
     """
+    await _require_workspace_apps_enabled()
     protocol = get_protocol()
     agent, owner, is_admin = await protocol.app_maker(
         get_agent_id(), "publish a app"
@@ -2902,6 +2919,7 @@ async def request_app_version_live(app: str, version: int) -> dict[str, Any]:
         already the one live, and while another request for this app
         waits in this room.
     """
+    await _require_workspace_apps_enabled()
     protocol = get_protocol()
     caller_id = get_agent_id()
     _agent, owner = await protocol.app_publisher(

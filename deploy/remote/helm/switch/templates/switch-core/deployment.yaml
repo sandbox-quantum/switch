@@ -320,7 +320,8 @@ spec:
       volumes:
         # The root filesystem is read-only; uploads spool here.
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 1Gi
         {{- if .Values.switchCore.hostedControllerSecret }}
         - name: hosted-controller
           secret:

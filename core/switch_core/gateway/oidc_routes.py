@@ -6,6 +6,7 @@ import logging
 import re
 import secrets
 import time
+import uuid
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -15,6 +16,8 @@ import httpx
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import delete as sa_delete
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.responses import JSONResponse, RedirectResponse
@@ -22,7 +25,7 @@ from starlette.responses import JSONResponse, RedirectResponse
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
-from switch_core.db.models import TENANT_ZERO_ID, User
+from switch_core.db.models import TENANT_ZERO_ID, OidcExchangeNonce, User
 from switch_core.db.stores.identity_session_store import (
     IdentitySessionConflict,
     IdentitySessionStore,
@@ -418,13 +421,22 @@ async def _ensure_workspace(
 # ── Where a sign-in lands ────────────────────────────────────────────────────
 
 
+async def _trusted_client_app_urls() -> list[str]:
+    """Server-owned hosted app URLs safe for sign-in landing and handoff.
+    Never trusts arbitrary tenant-writable `App.urls`."""
+    urls = get_app_urls()
+    if hasattr(urls, "trusted_urls"):
+        return list(urls.trusted_urls())
+    return list(await urls.urls())
+
+
 async def _landing(value: str | None) -> str | None:
     """`value` as where to land after signing in, query kept and fragment
     dropped, or None to land on the dashboard's home.
 
     A path is a page of the dashboard, under the one-time link's rule
     (`browser_handoff.checked_next`). An absolute URL is an address under a
-    URL a app installed in any workspace is served at (`apps/urls.py`,
+    server-trusted hosted app URL (`apps/urls.py`,
     `client_apps.client_app_location`). A place either refuses is dropped
     rather than refused, since the dashboard asks for wherever it was when
     the session ended and a stray address must not stop anyone signing in."""
@@ -439,7 +451,7 @@ async def _landing(value: str | None) -> str | None:
         parts = urlsplit(checked)
         return urlunsplit(("", "", parts.path, parts.query, ""))
     try:
-        return client_app_location(value, list(await get_app_urls().urls()))
+        return client_app_location(value, await _trusted_client_app_urls())
     except ValueError as refused:
         logger.warning(
             "Sign-in lands on the dashboard's home rather than in a client app "
@@ -525,7 +537,7 @@ async def _handoff_return_to(value: str) -> str:
     except HTTPException:
         pass
     try:
-        located = client_app_location(value, list(await get_app_urls().urls()))
+        located = client_app_location(value, await _trusted_client_app_urls())
     except ValueError as refused:
         logger.info("Sign-in hand-back refused: %s", refused)
         located = None
@@ -978,6 +990,7 @@ async def oidc_callback(
         code = config.keyring.encrypt(
             json.dumps(
                 {
+                    "jti": str(uuid.uuid4()),
                     "user_id": user.id,
                     "challenge": pending.handoff["challenge"],
                     "isid": identity_session,
@@ -1057,6 +1070,24 @@ async def oidc_exchange(
         str(payload.get("challenge", "")), challenge_of(req.verifier)
     ):
         raise refuse("verifier_mismatch")
+    jti = payload.get("jti")
+    if isinstance(jti, str) and jti:
+        now_dt = datetime.now(UTC)
+        exp_dt = datetime.fromtimestamp(int(payload["exp"]), tz=UTC)
+        await session.execute(
+            sa_delete(OidcExchangeNonce).where(OidcExchangeNonce.expires_at < now_dt)
+        )
+        consumed = (
+            await session.execute(
+                pg_insert(OidcExchangeNonce)
+                .values(jti=jti, expires_at=exp_dt)
+                .on_conflict_do_nothing(index_elements=[OidcExchangeNonce.jti])
+                .returning(OidcExchangeNonce.jti)
+            )
+        ).scalar_one_or_none()
+        if consumed is None:
+            raise refuse("replayed")
+        await session.commit()
     user = await session.get(User, str(payload.get("user_id", "")))
     if user is None:
         raise refuse("unknown_account")

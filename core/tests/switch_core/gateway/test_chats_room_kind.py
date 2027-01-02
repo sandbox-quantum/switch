@@ -22,12 +22,17 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
+from switch_core.apps.bundle import AppManifest
+from switch_core.apps.manifest import AppError
+from switch_core.apps.service import Apps
+from switch_core.apps.urls import installed_app_urls
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.chats import ROOM_KIND_KEY
 from switch_core.chats.service import ChatError
 from switch_core.db.models import Agent, Room, User
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.decision.routing import RoomRouting, RoutingMode
+from switch_core.gateway.apps import app_error_response
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.chats import (
     _activity_frames,
@@ -37,11 +42,6 @@ from switch_core.gateway.chats import (
 )
 from switch_core.gateway.chats import router as chats_router
 from switch_core.gateway.dependencies import get_config
-from switch_core.gateway.apps import app_error_response
-from switch_core.apps.bundle import AppManifest
-from switch_core.apps.manifest import AppError
-from switch_core.apps.service import Apps
-from switch_core.apps.urls import installed_app_urls
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.gateway.conftest import _Harness
 from tests.switch_core.gateway.test_chats_agent_created import _create, _protocol

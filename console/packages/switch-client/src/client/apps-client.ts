@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  type AppsRolloutOverview,
+  type CreateSetupAgentResponse,
+  type HiddenOfficialApp,
   type InstalledApp,
   type App,
   type AppActionRun,
@@ -7,6 +10,9 @@ import {
   type AppManifest,
   type AppVersion,
   type AppVersionList,
+  appsRolloutOverviewSchema,
+  createSetupAgentResponseSchema,
+  hiddenOfficialAppSchema,
   installedAppSchema,
   appActionRunSchema,
   appDraftSchema,
@@ -178,6 +184,122 @@ export class AppsClient {
           body: { params },
         })
       ).json()
+    );
+  }
+
+  /** Official catalog apps hidden from this workspace (workspace admins). */
+  async hiddenOfficialApps(): Promise<HiddenOfficialApp[]> {
+    return z
+      .object({ apps: z.array(hiddenOfficialAppSchema) })
+      .parse(await (await this.deps.call('/apps/official/hidden', {})).json()).apps;
+  }
+
+  /** Set who in the workspace can see and open this app (`workspace` or `admins`). */
+  async setVisibility(slug: string, visibility: 'workspace' | 'admins'): Promise<App> {
+    return appSchema.parse(
+      await (
+        await this.deps.call(`${appPath(slug)}/visibility`, {
+          method: 'PUT',
+          body: { visibility },
+        })
+      ).json()
+    );
+  }
+
+  /** Pin an official app to its current live version or resume auto-updates. */
+  async setOfficialPin(slug: string, pinned: boolean): Promise<App> {
+    return appSchema.parse(
+      await (
+        await this.deps.call(`${appPath(slug)}/official-pin`, {
+          method: 'PUT',
+          body: { pinned },
+        })
+      ).json()
+    );
+  }
+
+  /** Hide an official app from this workspace (can be restored later). */
+  async hideOfficial(slug: string): Promise<void> {
+    await this.deps.call(`${appPath(slug)}/hide`, { method: 'POST' });
+  }
+
+  /** Restore a previously hidden official app to this workspace. */
+  async restoreOfficial(slug: string): Promise<App> {
+    return appSchema.parse(
+      await (await this.deps.call(`${appPath(slug)}/restore`, { method: 'POST' })).json()
+    );
+  }
+
+  /** Create the recommended agent for a setup slot and bind it in one step. */
+  async createSetupAgent(
+    slug: string,
+    body: {
+      setupKey: string;
+      name?: string;
+      machine?: string;
+      provider?: string;
+      model?: string;
+    }
+  ): Promise<CreateSetupAgentResponse> {
+    return createSetupAgentResponseSchema.parse(
+      await (
+        await this.deps.call(`${appPath(slug)}/setup/create-agent`, {
+          method: 'POST',
+          body,
+        })
+      ).json()
+    );
+  }
+
+  /** Operator-only: server-wide Apps rollout mode, organizations, and workspaces. */
+  async rolloutOverview(): Promise<AppsRolloutOverview> {
+    return appsRolloutOverviewSchema.parse(
+      await (await this.deps.call('/shared-cloud/apps-access', {})).json()
+    );
+  }
+
+  /** Operator-only: set default rollout mode (`allowlist` or `enabled_by_default`). */
+  async setRolloutMode(mode: 'allowlist' | 'enabled_by_default', reason = ''): Promise<void> {
+    await this.deps.call('/shared-cloud/apps-access/rollout-mode', {
+      method: 'PUT',
+      body: { mode, reason },
+    });
+  }
+
+  /** Operator-only: enable, disable, or inherit Apps for an organization. */
+  async setOrganizationAccess(
+    organizationId: string,
+    enabled: boolean | null,
+    reason = ''
+  ): Promise<void> {
+    await this.deps.call(
+      `/shared-cloud/apps-access/organizations/${encodeURIComponent(organizationId)}`,
+      { method: 'PUT', body: { enabled, reason } }
+    );
+  }
+
+  /** Operator-only: enable, disable, or inherit Apps for a workspace. */
+  async setWorkspaceAccess(
+    tenantId: string,
+    enabled: boolean | null,
+    reason = ''
+  ): Promise<void> {
+    await this.deps.call(
+      `/shared-cloud/apps-access/workspaces/${encodeURIComponent(tenantId)}`,
+      { method: 'PUT', body: { enabled, reason } }
+    );
+  }
+
+  /** Operator-only: emergency kill-switch for a single app in a workspace. */
+  async setAppOperatorDisabled(
+    tenantId: string,
+    slug: string,
+    disabled: boolean,
+    reason = ''
+  ): Promise<void> {
+    await this.deps.call(
+      `/shared-cloud/apps-access/workspaces/${encodeURIComponent(tenantId)}/apps/${encodeURIComponent(slug)}/disable`,
+      { method: 'PUT', body: { disabled, reason } }
     );
   }
 }

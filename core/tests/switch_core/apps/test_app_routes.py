@@ -209,6 +209,11 @@ async def test_an_admin_installs_a_app_and_sees_its_secret_once(
         "about": {"howItWorks": [], "color": None, "cover": None},
         "setup": [],
         "needsSetup": 0,
+        "official": False,
+        "officialSlug": None,
+        "officialPinnedVersion": None,
+        "visibility": "workspace",
+        "disabledByOperator": False,
     }
     async with harness.session_factory() as session:
         stored = await session.scalar(
@@ -242,7 +247,7 @@ async def test_only_an_admin_installs_rotates_or_removes_a_app(
     first = await _install(client, admin)
     for method, path, code in (
         ("POST", "/gateway/apps/store/secret", "NOT_AN_ADMIN"),
-        ("DELETE", "/gateway/apps/store", "NOT_A_MANAGER"),
+        ("DELETE", "/gateway/apps/store", "NOT_AN_ADMIN"),
     ):
         response = await client.request(method, path, cookies=cookies_for(member))
         assert (response.status_code, _code(response)) == (403, code)

@@ -1714,6 +1714,30 @@ SKILL_STORAGE_CACHE_HITS = _spec(
     "Verified S3 skill blob reads answered from the per-process memory cache.",
 )
 
+# ── Switch Apps ──────────────────────────────────────────────────────────────
+APPS_TURNED_AWAY = _spec(
+    "switch.apps.turned_away",
+    "sum",
+    "{request}",
+    "Requests to `/apps/*` turned away by admission control (`rate_limit`, "
+    "`concurrency`, `uploads`, or `slow_body`).",
+    "reason",
+)
+APPS_UPLOAD_REJECTED = _spec(
+    "switch.apps.upload_rejected",
+    "sum",
+    "{upload}",
+    "App package or kept-store uploads rejected by quota or validation.",
+    "reason",
+)
+APPS_S3_ERRORS = _spec(
+    "switch.apps.s3_errors",
+    "sum",
+    "{error}",
+    "App object storage S3 operation errors.",
+    "operation",
+)
+
 CATALOGUE: dict[str, MetricSpec] = {
     spec.name: spec
     for spec in (
@@ -1865,5 +1889,8 @@ CATALOGUE: dict[str, MetricSpec] = {
         SKILL_STORAGE_DELETE_FAILURES,
         SKILL_STORAGE_DROPPED_DELETES,
         SKILL_STORAGE_CACHE_HITS,
+        APPS_TURNED_AWAY,
+        APPS_UPLOAD_REJECTED,
+        APPS_S3_ERRORS,
     )
 }

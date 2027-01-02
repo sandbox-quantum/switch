@@ -39,11 +39,13 @@ function RailItem({
   to,
   active,
   badge,
+  tag,
 }: {
   item: RailItemDefinition;
   to: string;
   active: boolean;
   badge?: number;
+  tag?: string;
 }) {
   return (
     // A plain link: NavLink would set aria-current from its own match, which
@@ -116,11 +118,32 @@ function RailItem({
         )}
       </Box>
       {item.labelled && (
-        <Typography
-          sx={{ fontSize: LABEL, lineHeight: 1, fontWeight: 500, letterSpacing: "-0.01em" }}
-        >
-          {item.label}
-        </Typography>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.35 }}>
+          <Typography
+            sx={{ fontSize: LABEL, lineHeight: 1, fontWeight: 500, letterSpacing: "-0.01em" }}
+          >
+            {item.label}
+          </Typography>
+          {tag && (
+            <Box
+              component="span"
+              sx={{
+                fontSize: "8px",
+                fontWeight: 700,
+                lineHeight: 1,
+                letterSpacing: "0.04em",
+                px: 0.4,
+                py: 0.2,
+                borderRadius: "4px",
+                bgcolor: "#f8ecc6",
+                color: "#8a6412",
+                textTransform: "uppercase",
+              }}
+            >
+              {tag}
+            </Box>
+          )}
+        </Box>
       )}
     </Box>
   );
@@ -242,6 +265,7 @@ const NavRailContent = observer(function NavRailContent() {
                 to={linkFor(item)}
                 active={isActive(item)}
                 badge={item.label === "Chats" ? totalUnread : undefined}
+                tag={item.to === "/apps" && capabilities.appsBeta ? "Beta" : undefined}
               />
             ))}
         </Stack>

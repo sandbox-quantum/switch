@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import AddressingRule
+from switch_core.apps.packages import Brings, GoingLive
 from switch_core.bridges.agent import agent_change_requests as acr
 from switch_core.bridges.agent.callctx import CallContext, CallerSession, call_context
 from switch_core.bridges.agent.protocol.agent_management import (
@@ -39,7 +40,6 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.apps.packages import Brings, GoingLive
 
 
 class _Admin:

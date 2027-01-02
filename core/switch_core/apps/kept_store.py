@@ -431,15 +431,35 @@ def create_kept_store_router(
         if path == "" or path.endswith("/"):
             path += INDEX
         async with tenant_session(session_factory, app.tenant_id) as session:
-            file = await files.get(
+            meta = await files.get_meta(
                 session, item_owner(claims.item), claims.version, path
             )
-        if file is None:
+            if meta is None:
+                return refusal(request, 404, f"This version has no file {path!r}.")
+            etag = f'"{meta.sha256}"'
+            asked = request.headers.get("if-none-match", "")
+            if any(
+                c.strip().removeprefix("W/") == etag for c in asked.split(",")
+            ):
+                return Response(
+                    status_code=304,
+                    headers={
+                        **headers(request),
+                        "ETag": etag,
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                )
+            data = await files.blob(session, meta.sha256)
+        if data is None:
             return refusal(request, 404, f"This version has no file {path!r}.")
         return Response(
-            content=file.data,
-            media_type=file.content_type,
-            headers={**headers(request), "Access-Control-Allow-Origin": "*"},
+            content=data,
+            media_type=meta.content_type,
+            headers={
+                **headers(request),
+                "ETag": etag,
+                "Access-Control-Allow-Origin": "*",
+            },
         )
 
     @router.get(prefix + "/export/{token}", include_in_schema=False)

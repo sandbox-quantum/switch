@@ -674,45 +674,48 @@ async def _write_page_item(
     async with tenant_session(room_items.session_factory, known.tenant_id) as session:
         await blobs.lock(session)
         current = await _current_item(session, items_store, known.id, item.id)
-        next_files: dict[str, bytes] = {}
+        carried: dict[str, Any] = {}
         removed_paths: list[str] = []
+        latest = await blobs.latest_version(session, owner)
         if not replace:
-            latest = await blobs.latest_version(session, owner)
             if latest is not None:
-                for stored in await blobs.all_of_version(session, owner, latest):
-                    next_files[stored.path] = stored.data
+                for meta in await blobs.list_version(session, owner, latest):
+                    carried[meta.path] = meta
             for path in delete_paths:
-                if path not in next_files:
+                if path not in carried:
                     raise AppError(
                         404, "NO_SUCH_FILE", f"This item has no file {path!r}."
                     )
-                del next_files[path]
+                del carried[path]
                 removed_paths.append(path)
         else:
-            latest = await blobs.latest_version(session, owner)
             if latest is not None:
                 existing_meta = await blobs.list_version(session, owner, latest)
                 removed_paths = [
                     file.path for file in existing_meta if file.path not in encoded
                 ]
 
-        for path, data in encoded.items():
-            next_files[path] = data
+        # Any path written in `encoded` supersedes the carried metadata ref.
+        for path in encoded:
+            carried.pop(path, None)
 
-        if INDEX not in next_files:
+        resulting_paths = set(carried) | set(encoded)
+        if INDEX not in resulting_paths:
             raise AppError(
                 422,
                 "INVALID_PACKAGE",
                 f"A page item must have {INDEX} at its top.",
             )
-        if len(next_files) > MAX_FILES:
+        if len(resulting_paths) > MAX_FILES:
             raise AppError(
                 422,
                 "INVALID_PACKAGE",
                 f"A page version holds at most {MAX_FILES:,} files; this one "
-                f"would hold {len(next_files):,}.",
+                f"would hold {len(resulting_paths):,}.",
             )
-        total_bytes = sum(len(data) for data in next_files.values())
+        total_bytes = sum(meta.size for meta in carried.values()) + sum(
+            len(data) for data in encoded.values()
+        )
         if total_bytes > max_bytes:
             raise AppError(
                 413,
@@ -722,20 +725,25 @@ async def _write_page_item(
             )
 
         version = current.revision + 1
-        await blobs.put_version(
+        await blobs.put_version_from_refs(
             session,
             owner,
             version,
-            [
+            existing_refs=[carried[p] for p in sorted(carried)],
+            new_files=[
                 NewFile(
                     path=path,
                     content_type=content_type_of(path),
-                    data=data,
+                    data=encoded[path],
                 )
-                for path, data in sorted(next_files.items())
+                for path in sorted(encoded)
             ],
         )
-        summary = {"version": version, "files": len(next_files), "bytes": total_bytes}
+        summary = {
+            "version": version,
+            "files": len(resulting_paths),
+            "bytes": total_bytes,
+        }
         routed = await room_items.change_in(
             session,
             known,
@@ -753,7 +761,7 @@ async def _write_page_item(
         "kind": PAGE_KIND,
         "revision": version,
         "version": version,
-        "files": len(next_files),
+        "files": len(resulting_paths),
         "bytes": total_bytes,
         "written": sorted(encoded),
         "deleted": sorted(removed_paths),

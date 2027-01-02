@@ -28,6 +28,11 @@ function makeApp(overrides: Partial<App> = {}): App {
     needsSetup: 0,
     madeBy: null,
     canManage: false,
+    official: false,
+    officialSlug: null,
+    officialPinnedVersion: null,
+    visibility: "workspace",
+    disabledByOperator: false,
     createdAt: "2026-01-01T00:00:00Z",
     ...overrides,
   };
@@ -104,8 +109,8 @@ describe("the Apps pages", () => {
     expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
   });
 
-  it("gives its maker the versions and lets them make one live", async () => {
-    signedInAs("member");
+  it("gives its maker the versions and lets a workspace admin make one live", async () => {
+    signedInAs("admin");
     answer({
       "GET /apps/drafts": [200, { drafts: [DRAFT] }],
       "GET /apps": [200, { apps: [] }],
@@ -116,6 +121,27 @@ describe("the Apps pages", () => {
     expect(await screen.findByRole("button", { name: "Upload a version" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Delete" })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Make live" }).length).toBeGreaterThan(0);
+  });
+
+  it("splits official apps and workspace apps and labels Apps as Beta", async () => {
+    signedInAs("member");
+    answer({
+      "GET /apps/drafts": [200, { drafts: [] }],
+      "GET /apps": [
+        200,
+        {
+          apps: [
+            makeApp({ slug: "designs", name: "Design Playground", official: true, officialSlug: "designs" }),
+            makeApp({ slug: "custom-app", name: "Custom App", official: false }),
+          ],
+        },
+      ],
+    });
+    renderAt("/apps");
+
+    expect(await screen.findByText("Official apps")).toBeTruthy();
+    expect(screen.getByText("Workspace apps")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About Apps Beta" })).toBeTruthy();
   });
 
   it("does not open an address that is not http or https", async () => {

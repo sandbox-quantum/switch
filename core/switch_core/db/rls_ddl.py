@@ -257,6 +257,10 @@ GLOBAL_TABLES = frozenset(
         "auth_attempts",
         "revoked_sessions",
         "browser_handoffs",
+        "oidc_exchange_nonces",
+        "official_app_blobs",
+        "official_app_releases",
+        "official_app_files",
     }
 )
 

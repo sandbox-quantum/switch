@@ -1622,6 +1622,12 @@ async def _app_live_refusal(
             f"app {_code(slug)} has changed since this was asked for, so "
             "it would not do what you were shown"
         )
+    expected_hash = action.get("content_hash")
+    if expected_hash is not None and going.version.content_hash != expected_hash:
+        return (
+            f"version {version} of app {_code(slug)} changed since this was "
+            "asked for, so it would not do what you were shown"
+        )
     return None
 
 
@@ -1710,6 +1716,7 @@ async def hold_app_version_live(
                 "tenant_id": require_tenant_id(),
                 "slug": version.slug,
                 "version": version.version,
+                "content_hash": version.content_hash,
                 "installed_was": going.installed is not None,
                 "live_was": going.live_version,
             },

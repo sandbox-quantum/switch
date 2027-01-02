@@ -224,6 +224,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.agent_runs import RunService
+    from switch_core.apps.access import AppsAccessGate
     from switch_core.apps.item_files import ItemFiles
     from switch_core.apps.items import RoomItems
     from switch_core.apps.packages import AppPackages
@@ -559,6 +560,9 @@ class AgentCore:
     # The packages of apps Switch hosts (`apps/packages.py`), set by
     # the process wiring with `apps`.
     app_packages: AppPackages | None = None
+    # Per-org / per-workspace Apps rollout gate (`apps/access.py`), set by
+    # the process wiring alongside `apps`.
+    apps_access: AppsAccessGate | None = None
 
     def __init__(
         self,

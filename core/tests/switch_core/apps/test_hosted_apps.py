@@ -424,7 +424,7 @@ async def test_someone_elses_app_is_not_a_members_to_work_on(world: World) -> No
     assert [(ask.status_code, _code(ask)) for ask in asks] == [
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
-        (403, "NOT_A_MANAGER"),
+        (403, "NOT_AN_ADMIN"),
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
@@ -454,9 +454,14 @@ async def test_a_member_starts_a_app_and_makes_it_live(
     refused_bob = await world.client.post(
         "/apps/studio/versions/1/live", headers=bob
     )
-    assert (refused_bob.status_code, _code(refused_bob)) == (403, "NOT_A_MANAGER")
-    made_live = await world.client.post(
+    assert (refused_bob.status_code, _code(refused_bob)) == (403, "NOT_AN_ADMIN")
+    # Publishing live to the whole workspace requires a workspace admin (SEC-04).
+    refused_alice = await world.client.post(
         "/apps/studio/versions/1/live", headers=alice
+    )
+    assert (refused_alice.status_code, _code(refused_alice)) == (403, "NOT_AN_ADMIN")
+    made_live = await world.client.post(
+        "/apps/studio/versions/1/live", headers=world.as_user(world.admin)
     )
     assert made_live.status_code == 200, made_live.text
 
@@ -477,7 +482,12 @@ async def test_a_member_starts_a_app_and_makes_it_live(
     seen = (await world.client.get("/apps/studio", headers=alice)).json()
     assert (seen["name"], seen["about"]["color"]) == ("Studio two", "blue")
     assert (await _upload(world, package(), user=world.alice)).status_code == 201
-    removed = await world.client.delete("/apps/studio", headers=alice)
+    # Removing an already-installed workspace app requires a workspace admin (SEC-04).
+    refused_remove = await world.client.delete("/apps/studio", headers=alice)
+    assert refused_remove.status_code == 403
+    removed = await world.client.delete(
+        "/apps/studio", headers=world.as_user(world.admin)
+    )
     assert removed.status_code == 204
     assert await _counts(world.factory) == (0, 0, 0)
 
@@ -651,8 +661,9 @@ async def test_the_live_version_is_served_on_the_apps_address(world: World) -> N
     assert page.headers["content-type"] == "text/html; charset=utf-8"
     assert page.headers["cache-control"] == "no-cache"
     assert page.headers["x-content-type-options"] == "nosniff"
-    # The app itself: nothing sandboxes it.
-    assert "content-security-policy" not in page.headers
+    # Hosted apps carry a strict frame-ancestors CSP (SEC-03).
+    csp = page.headers["content-security-policy"]
+    assert "frame-ancestors" in csp
 
     script = await _apps(world, f"{STUDIO_PATH}/assets/app-1a2b.js")
     assert script.content == SCRIPT
@@ -1242,8 +1253,10 @@ async def test_package_source_is_stored_in_object_store_and_exported_without_ser
     leaked = await _apps(world, f"{STUDIO_PATH}/source/package.json")
     assert leaked.status_code == 404
 
-    # Any workspace member can export the live version (ui at root + source under source/)
-    exported = await world.client.get("/apps/studio/export", headers=alice)
+    # Exporting source is restricted to workspace admins and the app's maker.
+    refused_export = await world.client.get("/apps/studio/export", headers=alice)
+    assert refused_export.status_code == 403
+    exported = await world.client.get("/apps/studio/export", headers=admin)
     assert exported.status_code == 200, exported.text
     assert exported.headers["content-type"] == "application/zip"
     with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:

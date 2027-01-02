@@ -20,13 +20,30 @@ from pydantic import Field
 
 from switch_core.apps.item_files import ItemFiles
 from switch_core.apps.items import RoomItems
+from switch_core.apps.manifest import AppError
 from switch_core.apps.views import RoomItemView
 from switch_core.chats.views import CamelModel
 from switch_core.db.models import require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.chats import CurrentUser, Service
+from switch_core.tenant_context import current_tenant_id
 
-router = APIRouter()
+
+async def _require_workspace_apps_enabled(
+    request: Request, _user: CurrentUser
+) -> None:
+    gate = getattr(request.app.state, "apps_access", None)
+    tenant_id = current_tenant_id()
+    if gate is not None and tenant_id is not None:
+        if not await gate.is_enabled(tenant_id):
+            raise AppError(
+                403,
+                "APPS_DISABLED_FOR_WORKSPACE",
+                "Apps is not enabled for this workspace.",
+            )
+
+
+router = APIRouter(dependencies=[Depends(_require_workspace_apps_enabled)])
 
 
 def get_room_items(request: Request) -> RoomItems:

@@ -41,6 +41,8 @@ function authState(canAdminTenant: boolean) {
       membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
+      workspaceAppsEnabled: false,
+      appsBeta: true,
       features: ALL_OFF,
     },
     staleError: null,

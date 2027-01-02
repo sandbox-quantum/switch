@@ -18,11 +18,15 @@ call. A version that is live cannot be deleted.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
+
+from sqlalchemy import select
 
 from switch_core.apps.actions import check_manifest
 from switch_core.apps.apps_address import apps_url_unset
@@ -32,6 +36,7 @@ from switch_core.apps.bundle import (
     setup_value_problem,
 )
 from switch_core.apps.files import (
+    MAX_SINGLE_UI_FILE_BYTES,
     PackedFile,
     content_type_of,
     refused,
@@ -56,6 +61,9 @@ from switch_core.db.models import (
     Agent,
     AppLook,
     AppVersion,
+    OfficialAppBlob,
+    OfficialAppFile,
+    PendingAgentRequest,
     require_tenant_id,
 )
 from switch_core.db.stores.app_file_store import (
@@ -262,6 +270,18 @@ def _manifest_in(files: list[PackedFile]) -> dict[str, Any]:
     return raw
 
 
+def compute_content_hash(manifest: dict[str, Any], ui_files: list[NewFile]) -> str:
+    """Deterministic SHA-256 digest over canonical manifest JSON and sorted UI files."""
+    hasher = hashlib.sha256()
+    hasher.update(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    for file in sorted(ui_files, key=lambda f: f.path):
+        file_digest = hashlib.sha256(file.data).hexdigest()
+        hasher.update(f"\n{file.path}:{file_digest}".encode())
+    return hasher.hexdigest()
+
+
 class AppPackages:
     def __init__(
         self,
@@ -271,12 +291,16 @@ class AppPackages:
         apps_url: str | None,
         max_bytes: int,
         object_store: ObjectStore | None = None,
+        max_versions_per_app: int = 20,
+        max_workspace_blob_bytes: int = 250 * 1024 * 1024,
     ):
         self._apps = apps
         self._keyring = keyring
         self._apps_url = apps_url
         self._max_bytes = max_bytes
         self._object_store = object_store
+        self._max_versions_per_app = max_versions_per_app
+        self._max_workspace_blob_bytes = max_workspace_blob_bytes
         self._installed = AppStore()
         self._versions = AppVersionStore()
         self._files = AppFileStore()
@@ -320,7 +344,13 @@ class AppPackages:
         return f"{url}?{TICKET_PARAM}={ticket}"
 
     async def publish(
-        self, session: AsyncSession, data: bytes, *, note: str, publisher: Publisher
+        self,
+        session: AsyncSession,
+        data: bytes,
+        *,
+        note: str,
+        publisher: Publisher,
+        authorize_slug: Callable[[str], Awaitable[None]] | None = None,
     ) -> AppVersion:
         """Keep the package `data` as the next version of the app its
         manifest names, in the session's workspace. Nothing live changes."""
@@ -329,16 +359,23 @@ class AppPackages:
         if len(note) > NOTE_MAX_CHARS:
             raise refused(f"A version's note is at most {NOTE_MAX_CHARS} characters.")
         files = without_top_folder(
-            await asyncio.to_thread(unzip, data, self._max_bytes)
+            await asyncio.to_thread(
+                unzip,
+                data,
+                self._max_bytes,
+                max_file_bytes=MAX_SINGLE_UI_FILE_BYTES,
+            )
         )
         raw = _manifest_in(files)
-        checked = check_manifest(manifest_of(raw))
+        checked = await asyncio.to_thread(check_manifest, manifest_of(raw))
         if not checked.hosted:
             raise refused(
                 f"The package's {MANIFEST_FILE} does not say "
                 '`"screens": {"hosted": true}`: a package is for a app '
                 "whose screens Switch hosts."
             )
+        if authorize_slug is not None:
+            await authorize_slug(checked.slug)
         stray = next(
             (
                 file.path
@@ -377,6 +414,7 @@ class AppPackages:
             for file in files
             if file.path.startswith(SOURCE_FOLDER)
         ]
+        content_hash = await asyncio.to_thread(compute_content_hash, raw, ui)
         tenant_id = require_tenant_id()
         source_object_key: str | None = None
         source_sha256: str | None = None
@@ -403,11 +441,31 @@ class AppPackages:
                         f"Could not store the package's source: {error}",
                     ) from error
         await self._files.lock(session)
+        ui_total = sum(len(file.data) for file in ui)
+        added_db_bytes = ui_total + (
+            len(source_zip)
+            if source_zip is not None and source_object_key is None
+            else 0
+        )
+        if self._max_workspace_blob_bytes > 0:
+            used_bytes = await self._files.workspace_blob_bytes(session)
+            if used_bytes + added_db_bytes > self._max_workspace_blob_bytes:
+                if source_object_key is not None and self._object_store is not None:
+                    try:
+                        await self._object_store.delete_many([source_object_key])
+                    except ObjectStoreError:
+                        pass
+                raise AppError(
+                    413,
+                    "WORKSPACE_STORAGE_LIMIT",
+                    "This workspace has reached its hosted app storage limit. "
+                    "Delete old app versions or unused apps and try again.",
+                )
         if source_zip is not None and source_object_key is None:
             source_sha256 = await self._files.put_blob(session, source_zip)
         number = await self._versions.next_version(session, checked.slug)
         await self._files.put_version(session, ui_owner(checked.slug), number, ui)
-        return await self._versions.create(
+        created = await self._versions.create(
             session,
             AppVersion(
                 tenant_id=tenant_id,
@@ -416,15 +474,74 @@ class AppPackages:
                 note=note,
                 manifest=raw,
                 files=len(ui),
-                bytes=sum(len(file.data) for file in ui),
+                bytes=ui_total,
                 source_object_key=source_object_key,
                 source_sha256=source_sha256,
                 source_bytes=source_bytes,
+                content_hash=content_hash,
                 published_by_kind=publisher.kind,
                 published_by_id=publisher.id,
                 published_by_name=publisher.name,
             ),
         )
+        await self._prune_old_versions(session, checked.slug, keep_version=number)
+        return created
+
+    async def _pending_approval_versions(
+        self, session: AsyncSession, slug: str
+    ) -> set[int]:
+        """Versions of `slug` currently referenced by a pending `app_version_live`
+        approval request."""
+        rows = await session.scalars(
+            select(PendingAgentRequest).where(
+                PendingAgentRequest.tenant_id == require_tenant_id(),
+                PendingAgentRequest.kind == "change",
+                PendingAgentRequest.lapsed_at.is_(None),
+            )
+        )
+        locked: set[int] = set()
+        for req in rows:
+            payload = req.payload
+            action = payload.get("action") if isinstance(payload, dict) else None
+            if (
+                isinstance(action, dict)
+                and action.get("kind") == "app_version_live"
+                and action.get("slug") == slug
+                and isinstance(action.get("version"), int)
+            ):
+                locked.add(action["version"])
+        return locked
+
+    async def _prune_old_versions(
+        self, session: AsyncSession, slug: str, *, keep_version: int
+    ) -> None:
+        """Auto-prune oldest non-live, non-pending versions past the retention cap."""
+        if self._max_versions_per_app <= 0:
+            return
+        versions = await self._versions.list_for_slug(session, slug)
+        if len(versions) <= self._max_versions_per_app:
+            return
+        app = await self._installed.get_by_slug(session, slug)
+        live = app.live_version if app is not None else None
+        pending = await self._pending_approval_versions(session, slug)
+        # `versions` is newest-first; protect live, pending, and just-uploaded.
+        removable = [
+            v
+            for v in reversed(versions)
+            if v.version != keep_version
+            and v.version != live
+            and v.version not in pending
+        ]
+        excess = len(versions) - self._max_versions_per_app
+        pruned = False
+        for old in removable[:excess]:
+            if await self._versions.delete(session, slug, old.version):
+                await self._files.delete_version(
+                    session, ui_owner(slug), old.version
+                )
+                pruned = True
+        if pruned:
+            await self._files.sweep(session)
 
     async def cleanup_uncommitted_source(self, version: AppVersion) -> None:
         """Best-effort delete of an object uploaded for a version whose
@@ -541,6 +658,41 @@ class AppPackages:
         agent = await session.get(Agent, first.published_by_id)
         return agent is not None and agent.owner_id == user_id
 
+    async def first_versions_for_slugs(
+        self, session: AsyncSession, slugs: list[str]
+    ) -> dict[str, AppVersion]:
+        return await self._versions.first_versions_for_slugs(session, slugs)
+
+    async def versions_with_source(
+        self, session: AsyncSession, pairs: list[tuple[str, int]]
+    ) -> set[tuple[str, int]]:
+        return await self._versions.versions_with_source(session, pairs)
+
+    async def require_can_publish_slug(
+        self, session: AsyncSession, slug: str, user_id: str
+    ) -> None:
+        """Refuse a non-admin from uploading a package for `slug` BEFORE any
+        S3 write or version insert, if the slug belongs to someone else."""
+        installed = await self._installed.get_by_slug(session, slug)
+        first = await self.first_version(session, slug)
+        if first is None:
+            if installed is not None:
+                raise AppError(
+                    403,
+                    "NOT_A_MANAGER",
+                    f"There is already a app {slug!r} in this workspace, "
+                    "which only a workspace admin can give a package. "
+                    "Pick another slug for yours.",
+                )
+            return
+        if not await self.made_by(session, first, user_id):
+            raise AppError(
+                403,
+                "NOT_A_MANAGER",
+                "Only a workspace admin or the person who made this app "
+                "can do this.",
+            )
+
     async def require_maker(
         self, session: AsyncSession, version: AppVersion, user_id: str
     ) -> None:
@@ -589,7 +741,33 @@ class AppPackages:
             return None
         if not isinstance(path, str) or number is None:
             return None
-        return await self._files.get(session, ui_owner(slug), number, path)
+        stored = await self._files.get(session, ui_owner(slug), number, path)
+        if stored is not None or app is None or app.official_slug is None:
+            return stored
+        row = (
+            await session.execute(
+                select(
+                    OfficialAppFile.path,
+                    OfficialAppFile.content_type,
+                    OfficialAppFile.sha256,
+                    OfficialAppBlob.data,
+                )
+                .join(OfficialAppBlob, OfficialAppBlob.sha256 == OfficialAppFile.sha256)
+                .where(
+                    OfficialAppFile.slug == app.official_slug,
+                    OfficialAppFile.version == number,
+                    OfficialAppFile.path == path,
+                )
+            )
+        ).first()
+        if row is None:
+            return None
+        return StoredFile(
+            path=row.path,
+            content_type=row.content_type,
+            sha256=row.sha256,
+            data=row.data,
+        )
 
     async def looks(self, session: AsyncSession) -> dict[str, AppLook]:
         """What the workspace chose for how each app is shown, by slug."""
@@ -834,6 +1012,13 @@ class AppPackages:
                 "VERSION_LIVE",
                 f"Version {version} of app {slug!r} is the one live; make "
                 "another live first, or remove the app.",
+            )
+        if version in await self._pending_approval_versions(session, slug):
+            raise AppError(
+                409,
+                "PENDING_APPROVAL",
+                f"Version {version} of app {slug!r} has a pending approval "
+                "to go live; resolve that request before deleting it.",
             )
         if not await self._versions.delete(session, slug, version):
             raise no_such_version(slug, version)

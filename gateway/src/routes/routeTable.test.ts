@@ -97,6 +97,8 @@ describe("Connector apps", () => {
       membersFromDirectory: false,
       canManageConnectorApps,
       connectorAppsInDashboard: null,
+      workspaceAppsEnabled: false,
+      appsBeta: true,
       features: featureFlagsFrom([{ key: "agent_management", enabled: true }]),
     };
   }
@@ -178,6 +180,8 @@ describe("Organization settings for everyone else", () => {
       membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: true,
+      workspaceAppsEnabled: false,
+      appsBeta: true,
       features: flags,
     };
     for (const path of ["/settings/org", "/settings/org/general", "/settings/org/users"]) {
@@ -206,6 +210,8 @@ describe("Message routing", () => {
       membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
+      workspaceAppsEnabled: false,
+      appsBeta: true,
       features: featureFlagsFrom([{ key: "agent_management", enabled: true }]),
     };
   }
@@ -234,6 +240,8 @@ describe("the rail", () => {
     membersFromDirectory: false,
     canManageConnectorApps: false,
     connectorAppsInDashboard: null,
+    workspaceAppsEnabled: false,
+    appsBeta: true,
     features: featureFlagsFrom([]),
   };
   const item = (label: string) => railFor(member).find((each) => each.label === label);

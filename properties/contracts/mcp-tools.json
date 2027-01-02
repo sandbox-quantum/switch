@@ -1111,6 +1111,23 @@
       }
     },
     {
+      "description": "Get a pass to upload a version of a app Switch hosts, and the\naddress to upload it at.\n\nA version is a folder holding the app's manifest as ``app.json``\n(with ``\"screens\": {\"hosted\": true}``) and its built web app under\n``ui/``, ``ui/index.html`` among it. Write ``pass`` to\n``<folder>/.publish-pass`` with your file-writing tool, never in a\ncommand or a message, then fetch the publish script once and run it:\n\n    curl -fsS <url>/publish.py -o publish-app.py\n    python3 publish-app.py --url <url> --note \"what changed\" <folder>/\n\nIt prints the new version's number and its preview address. The version\nis a draft, your owner's: it shows on their Apps page in the dashboard\nand nothing live changes until it is made live\n(``request_app_version_live``, for a workspace admin's agent; anyone\nelse's owner asks an admin, who sees the draft on their own Apps page).\n\nAny agent somebody owns may publish a app under a slug nobody has\nused, and later versions of a app its owner made. Giving a package\nto someone else's app is for a workspace admin's agent.\n\nArgs:\n    app: The slug the package's ``app.json`` carries. The app\n        need not be installed yet: its first version installs it once\n        made live.\n\nReturns:\n    ``{pass, url, expires_at}``. The pass lasts five minutes\n    (``expires_at``, ISO 8601) and is for this app alone; ask for a\n    new one rather than keeping it.",
+      "name": "get_app_publish_pass",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Get a pass to one of a room's items, to hand to the app that keeps\nit. You must be in the item's room; any participant of the room may have\na pass for any access the item's type lists.\n\nFor small UTF-8 text files (JSON state, configs, notes, small pages) in\nitems Switch keeps, prefer `list_item_files`, `read_item_file`,\n`write_item_files`, and `delete_item_file` directly — they need no pass,\nshell, or direct HTTP access. Use `get_item_pass` with the HTTP store\nendpoint (`publish.py` / `files.py`) for large builds, binary files, or\noutside-store apps.\n\nArgs:\n    item_id: The item's `item_id` from `list_room_items` (or the `items`\n        of `connect_to_room` / `get_room_detail`).\n    access: What the pass allows, one of the type's `accesses`: \"read\" to\n        look at the item, \"write\" to change it.\n\nReturns:\n    {pass, url, expires_at}. `url` is where you reach the app's store\n    (through Switch, at the address you reach Switch at) and `pass` the\n    token to present there, as the item type's `instructions` describe.\n    The pass is scoped to this one item, room, and access level, and lasts\n    five minutes (`expires_at`, ISO 8601); reuse it for further requests\n    to the same item until it is close to expiring or refused as expired.",
       "name": "get_item_pass",
       "parameters": {
@@ -1138,23 +1155,6 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {},
-        "type": "object"
-      }
-    },
-    {
-      "description": "Get a pass to upload a version of a app Switch hosts, and the\naddress to upload it at.\n\nA version is a folder holding the app's manifest as ``app.json``\n(with ``\"screens\": {\"hosted\": true}``) and its built web app under\n``ui/``, ``ui/index.html`` among it. Write ``pass`` to\n``<folder>/.publish-pass`` with your file-writing tool, never in a\ncommand or a message, then fetch the publish script once and run it:\n\n    curl -fsS <url>/publish.py -o publish-app.py\n    python3 publish-app.py --url <url> --note \"what changed\" <folder>/\n\nIt prints the new version's number and its preview address. The version\nis a draft, your owner's: it shows on their Apps page in the dashboard\nand nothing live changes until it is made live\n(``request_app_version_live``, for a workspace admin's agent; anyone\nelse's owner asks an admin, who sees the draft on their own Apps page).\n\nAny agent somebody owns may publish a app under a slug nobody has\nused, and later versions of a app its owner made. Giving a package\nto someone else's app is for a workspace admin's agent.\n\nArgs:\n    app: The slug the package's ``app.json`` carries. The app\n        need not be installed yet: its first version installs it once\n        made live.\n\nReturns:\n    ``{pass, url, expires_at}``. The pass lasts five minutes\n    (``expires_at``, ISO 8601) and is for this app alone; ask for a\n    new one rather than keeping it.",
-      "name": "get_app_publish_pass",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "app": {
-            "title": "App",
-            "type": "string"
-          }
-        },
-        "required": [
-          "app"
-        ],
         "type": "object"
       }
     },
@@ -1487,6 +1487,32 @@
       }
     },
     {
+      "description": "List the versions uploaded for a app Switch hosts: each upload of\nits package is a version, and one of them at most is live.\n\nFor a app your owner made (they, or an agent of theirs, uploaded its\nfirst version), or any app when your owner is a workspace admin;\nanyone else is refused. A app whose screens Switch does not host has\nno versions.\n\nArgs:\n    app: The app's slug. It need not be installed: a first\n        version is uploaded before the app exists.\n\nReturns:\n    ``{versions: [{version, note, files, bytes, published_by: {kind, id,\n    name}, created_at, live, preview_url}], live_version}``, newest\n    first. ``published_by.kind`` is \"user\" or \"agent\". ``live`` is true\n    for the one version served to everyone, ``live_version`` its number,\n    or null when none is. ``preview_url`` is where that version alone is\n    served, live or not, to a workspace admin signed in there; whoever\n    made the app opens it from their Apps page in the dashboard.",
+      "name": "list_app_versions",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "List the apps installed in this workspace: what each brings and the\nactions it offers.\n\nA app may keep items in rooms (its ``item_types``), serve screens of\nits own, own kinds of room that only its actions make (a design room is\nmade by the design playground's action, never by ``create_room``), and\nname the agents it needs. Run an action with ``run_app_action``.\n\nReturns:\n    ``[{slug, name, description, item_types: [{name, accesses}],\n    room_kinds, agents: [{key, description}], settings, actions: [{name,\n    title, agents_may_run, params: [{name, type, multiple, required,\n    default, description}]}]}]``, by slug. ``agents_may_run`` false\n    means only a person may run it, from the app's screens. A param\n    of type ``agent`` takes an agent's name, ``person`` a member's user\n    id (``get_my_context`` lists them), ``boolean`` true or false; a\n    ``multiple`` one takes a list. ``settings`` are the app's own,\n    such as which agent plays each of its ``agents``; an action's\n    description says when one fills a param.",
+      "name": "list_apps",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "description": "List collaboration bridges available on this Switch instance.\n\nUse this when creating a room and you need to pick a bridge — present\nthe list to the user and let them choose, rather than guessing.\n\nReturns:\n    List of `{id, type, display_name, status, is_default,\n    can_create_channels, can_create_private_channels,\n    private_channel_needs_linked_account}` dicts. Only `status` == \"active\" bridges are\n    usable for new rooms; others are shown for context. `is_default`\n    marks the bridge that `create_room` uses when no `bridge_id` is given\n    (at most one).\n\n    `can_create_channels` is false when Switch cannot make a channel on\n    that bridge — the platform has no such call (Telegram), an operator\n    has withheld it, or a Microsoft Teams connection has no default team\n    yet, which it gets when Switch is added to a team. Creating a room on\n    one of those fails, so offer an existing channel instead: the chat is\n    made on the platform, the Switch app is added to it, and the room is\n    adopted from that.\n\n    `can_create_private_channels` says whether `channel_type`\n    \"channel_private\" can be asked for there. Where\n    `private_channel_needs_linked_account` is true, the room's owner,\n    your owner when you create it, must have linked and confirmed their\n    account on that platform when the room is for nobody else: Switch\n    puts them in the private channel through it, and refuses the room\n    when they have not, since nobody could get into it otherwise. When\n    you name people in `user_names`, they are who is put in, and your\n    owner is added only if none of them could be, so no linked account\n    is needed up front. Teams is the exception: a private channel there\n    is always made with your owner's linked account as its owner. A new\n    public channel puts your owner in on the same terms when they have\n    such an account (never on Teams, where that would add them to the\n    whole team).",
       "name": "list_bridges",
       "parameters": {
@@ -1563,32 +1589,6 @@
     {
       "description": "List agents and users in the connected room.\n\nArgs:\n    (none) — operates on the session's currently connected room. Call\n    connect_to_room first.\n\nReturns:\n    List of {id, name, type, status, alias} dicts for each participant.\n    `status` and `alias` are null when unset.",
       "name": "list_participants",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {},
-        "type": "object"
-      }
-    },
-    {
-      "description": "List the versions uploaded for a app Switch hosts: each upload of\nits package is a version, and one of them at most is live.\n\nFor a app your owner made (they, or an agent of theirs, uploaded its\nfirst version), or any app when your owner is a workspace admin;\nanyone else is refused. A app whose screens Switch does not host has\nno versions.\n\nArgs:\n    app: The app's slug. It need not be installed: a first\n        version is uploaded before the app exists.\n\nReturns:\n    ``{versions: [{version, note, files, bytes, published_by: {kind, id,\n    name}, created_at, live, preview_url}], live_version}``, newest\n    first. ``published_by.kind`` is \"user\" or \"agent\". ``live`` is true\n    for the one version served to everyone, ``live_version`` its number,\n    or null when none is. ``preview_url`` is where that version alone is\n    served, live or not, to a workspace admin signed in there; whoever\n    made the app opens it from their Apps page in the dashboard.",
-      "name": "list_app_versions",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "app": {
-            "title": "App",
-            "type": "string"
-          }
-        },
-        "required": [
-          "app"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "List the apps installed in this workspace: what each brings and the\nactions it offers.\n\nA app may keep items in rooms (its ``item_types``), serve screens of\nits own, own kinds of room that only its actions make (a design room is\nmade by the design playground's action, never by ``create_room``), and\nname the agents it needs. Run an action with ``run_app_action``.\n\nReturns:\n    ``[{slug, name, description, item_types: [{name, accesses}],\n    room_kinds, agents: [{key, description}], settings, actions: [{name,\n    title, agents_may_run, params: [{name, type, multiple, required,\n    default, description}]}]}]``, by slug. ``agents_may_run`` false\n    means only a person may run it, from the app's screens. A param\n    of type ``agent`` takes an agent's name, ``person`` a member's user\n    id (``get_my_context`` lists them), ``boolean`` true or false; a\n    ``multiple`` one takes a list. ``settings`` are the app's own,\n    such as which agent plays each of its ``agents``; an action's\n    description says when one fills a param.",
-      "name": "list_apps",
       "parameters": {
         "additionalProperties": false,
         "properties": {},
@@ -2173,6 +2173,28 @@
       }
     },
     {
+      "description": "Ask your owner to make a version of a app Switch hosts live: the\none served to everyone in the workspace. A app not installed yet is\ninstalled from that version's manifest; an installed one is changed to\nit. Going back to an older version is the same call.\n\nThis call changes nothing: the request is posted in the room you are\nconnected to, saying which version, its note, what is live now and what\nthe version's manifest changes, and waits for your owner to press\nApprove on Switch's notice or send ``!agent-change app:<slug>\nconfirm`` there within ten minutes. Only your owner can approve it,\nnever you or another agent. Tell the person what it changes and how\nyour owner approves it, and do not report it as done.\n\nOnly for an agent whose owner is a workspace admin; anyone else is\nrefused.\n\nArgs:\n    app: The app's slug.\n    version: The version's number, from ``list_app_versions`` or the\n        publish script's answer.\n\nReturns:\n    ``{status: \"awaiting_confirmation\", app, version, agent_name,\n    owner, fields, needs_confirmation_for, confirm_with,\n    expires_in_seconds, message}``. ``agent_name`` is what the request\n    is held under, ``app:<slug>``, and ``confirm_with`` what your\n    owner sends. Refused when there is no such version, when it is\n    already the one live, and while another request for this app\n    waits in this room.",
+      "name": "request_app_version_live",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "version"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Ask your owner to give you access to a service they connected.\n\nUse it when a job needs a service you do not have (`get_my_context` lists\nwhat your owner connected and what you were granted). This call grants\nnothing: the request is posted in the room you are connected to and waits\nfor your owner to press Approve on Switch's notice or send `!agent-change\n<your name> confirm` there within ten minutes. Only your owner can approve\nit, never you or another agent. Approved, it replaces any grant you\nalready have on that service. Tell the person what it grants and how your\nowner approves it, and do not report it as done.\n\nOnly a service your owner has connected: for one they have not, they\nconnect it first, in Switch Console or the dashboard. Needs no \"can\nmanage agents\".\n\nArgs:\n    service: The service's slug, as `get_my_context` lists it (\"github\").\n    access: \"read\" or \"write\"; omit for read. Only a level that\n        `get_my_context` lists in the service's `access_levels`: where\n        that is empty the grant is on or off and takes no `access`.\n    resources: What the service needs to know about the grant's reach\n        (e.g. `{\"repositories\": [\"owner/name\"]}`); omit for account-wide\n        connectors. Ask the person which ones.\n\nReturns:\n    {status: \"awaiting_confirmation\", agent_name, owner, fields,\n    needs_confirmation_for, confirm_with, expires_in_seconds, message}.\n    The grant is checked first, so a service your owner has not\n    connected, say, is refused here and nothing is posted.",
       "name": "request_own_service",
       "parameters": {
@@ -2262,28 +2284,6 @@
       }
     },
     {
-      "description": "Ask your owner to make a version of a app Switch hosts live: the\none served to everyone in the workspace. A app not installed yet is\ninstalled from that version's manifest; an installed one is changed to\nit. Going back to an older version is the same call.\n\nThis call changes nothing: the request is posted in the room you are\nconnected to, saying which version, its note, what is live now and what\nthe version's manifest changes, and waits for your owner to press\nApprove on Switch's notice or send ``!agent-change app:<slug>\nconfirm`` there within ten minutes. Only your owner can approve it,\nnever you or another agent. Tell the person what it changes and how\nyour owner approves it, and do not report it as done.\n\nOnly for an agent whose owner is a workspace admin; anyone else is\nrefused.\n\nArgs:\n    app: The app's slug.\n    version: The version's number, from ``list_app_versions`` or the\n        publish script's answer.\n\nReturns:\n    ``{status: \"awaiting_confirmation\", app, version, agent_name,\n    owner, fields, needs_confirmation_for, confirm_with,\n    expires_in_seconds, message}``. ``agent_name`` is what the request\n    is held under, ``app:<slug>``, and ``confirm_with`` what your\n    owner sends. Refused when there is no such version, when it is\n    already the one live, and while another request for this app\n    waits in this room.",
-      "name": "request_app_version_live",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "app": {
-            "title": "App",
-            "type": "string"
-          },
-          "version": {
-            "title": "Version",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "app",
-          "version"
-        ],
-        "type": "object"
-      }
-    },
-    {
       "description": "Ask your owner to let you run with settings of your own in the room\nyou are connected to: another model, advanced settings, or instructions\nadded to yours.\n\nUse it when someone asks you to work differently in this room (\"use a\nstronger model here\", \"higher effort in this room\"). This call changes\nnothing: the request is posted in the room and waits for your owner to\npress Approve on Switch's notice or send `!agent-change <your name>\nconfirm` there within ten minutes. Only your owner can approve it, never\nyou or another agent. Approved, the settings apply to this room alone,\nfrom your next conversation there; everywhere else you run as before.\nTell the person what it changes and how your owner approves it, and do\nnot report it as done.\n\nOnly an agent Switch runs on a machine has settings to change. What an\nagent may do (its provider, folder, permission mode, tools) is the same\nin every room and is not set here. Needs no \"can manage agents\".\n\nArgs:\n    model: The model to run in this room.\n    advanced_config: Advanced settings for this room, merged over your\n        own key by key, such as {\"effort\": \"high\"}. `get_advanced_config`\n        lists your provider's; `permissionMode`, `tools`,\n        `disallowedTools`, `isolation` and `webSearch` cannot be set for\n        one room.\n    instructions: Instructions for this room, added after your own.\n    reset: True to ask to run in this room as you do everywhere, with\n        none of the above; give nothing else with it.\n\nWhat you leave out stays as the room has it now.\n\nReturns:\n    {status: \"awaiting_confirmation\", agent_name, owner, fields,\n    needs_confirmation_for, confirm_with, expires_in_seconds, message}.\n    Everything is checked first, so a setting your provider does not\n    take, or one a room cannot have, is refused with the reason and\n    nothing is posted. Refused too while another request about you waits\n    in this room.",
       "name": "request_room_settings",
       "parameters": {
@@ -2367,14 +2367,14 @@
             "title": "Action",
             "type": "string"
           },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
           "params": {
             "additionalProperties": true,
             "title": "Params",
             "type": "object"
-          },
-          "app": {
-            "title": "App",
-            "type": "string"
           }
         },
         "required": [

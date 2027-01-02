@@ -5,14 +5,14 @@ from __future__ import annotations
 
 import pytest
 
+from switch_core.apps.bundle import AppManifest, check_basics
+from switch_core.apps.manifest import AppError
 from switch_core.gateway.client_apps import (
     MAX_CLIENT_APPS,
     NEXT_MAX_LENGTH,
     check_app_url,
     client_app_location,
 )
-from switch_core.apps.bundle import AppManifest, check_basics
-from switch_core.apps.manifest import AppError
 
 PLAYGROUND = "http://localhost:5174/"
 UNDER_A_PATH = "https://switch.example.com/playground/"

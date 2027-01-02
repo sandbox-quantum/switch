@@ -65,6 +65,22 @@ class InstalledAppUrls:
         """Read the union again at the next question: a app was written."""
         self._read_at = float("-inf")
 
+    def trusted_urls(self) -> tuple[str, ...]:
+        """Server-owned hosted app URL prefixes only (never tenant-writable
+        `App.urls`), safe for Origin checks, OIDC redirects, and unauthenticated
+        `/auth/config` without cross-tenant DB fan-out."""
+        if not getattr(self, "_enabled", False):
+            return ()
+        return self._hosted
+
+    async def trusted_origins(self) -> frozenset[str]:
+        """Origins of server-owned hosted app URLs only, for Origin checks."""
+        return frozenset(
+            origin
+            for url in self.trusted_urls()
+            if (origin := normalise_origin(url)) is not None
+        )
+
     async def urls(self) -> tuple[str, ...]:
         """Every URL an installed app is served at, sorted and once each."""
         if not self._enabled:

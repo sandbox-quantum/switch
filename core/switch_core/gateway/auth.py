@@ -60,6 +60,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
     tenants_open_to_domain,
 )
+from switch_core.feature_flags import public_apps_enabled
 from switch_core.gateway.dependencies import (
     get_config,
     get_session,
@@ -552,10 +553,14 @@ async def _authenticate(
 
 
 def _session_claims(request: HTTPConnection, config: SwitchConfig) -> dict:
-    """The session cookie's (or `public_guest` bearer token's) claims, verified.
-    Also records on the request when the session signed in, for a route that
-    mints it again (`session_auth_time`)."""
-    bearer = extract_guest_bearer(request)
+    """The session cookie's (or `public_guest` bearer token's, when `public_apps`
+    is enabled) claims, verified. Also records on the request when the session
+    signed in, for a route that mints it again (`session_auth_time`)."""
+    bearer = (
+        extract_guest_bearer(request)
+        if public_apps_enabled(getattr(config, "feature_flags", {}))
+        else None
+    )
     if bearer is not None:
         payload = decode_jwt(bearer, config.keyring)
         if payload.get("scope") != PUBLIC_GUEST_SCOPE:

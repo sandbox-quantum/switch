@@ -1670,6 +1670,8 @@ class CurrentTenantResponse(TenantMembershipResponse):
     can_delete: bool
     can_manage_data_protection: bool
     members_from_directory: bool
+    apps_enabled: bool = False
+    apps_beta: bool = True
 
 
 class TenantCreateRequest(BaseModel):

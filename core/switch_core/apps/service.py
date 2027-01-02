@@ -95,11 +95,13 @@ class Apps:
         keyring: Keyring,
         urls: InstalledAppUrls,
         apps_url: str | None,
+        max_apps_per_workspace: int = 25,
     ) -> None:
         self.session_factory = session_factory
         self._keyring = keyring
         self._apps_url = apps_url
         self._urls = urls
+        self._max_apps_per_workspace = max_apps_per_workspace
         self._apps = AppStore()
 
     def preview_url_template(self, app: App) -> str | None:
@@ -173,6 +175,15 @@ class Apps:
                 f"There is already a app {checked.slug!r} in this workspace; "
                 "change it with PUT, or remove it first.",
             )
+        if self._max_apps_per_workspace > 0:
+            existing = await self._apps.list_all(session)
+            if len(existing) >= self._max_apps_per_workspace:
+                raise AppError(
+                    429,
+                    "APP_LIMIT_REACHED",
+                    f"This workspace already has the maximum of "
+                    f"{self._max_apps_per_workspace} installed apps.",
+                )
         await self._require_kinds_free(session, checked)
         secret = new_secret() if checked.has_store else None
         app_id = uuid.uuid4().hex
@@ -249,7 +260,9 @@ class Apps:
         )
         if app is None:
             raise no_such_app(slug)
-        return Installed(app=app, secret=secret)
+        # Never reveal the internal kept-store signing secret to callers;
+        # Switch signs and verifies kept-store passes internally.
+        return Installed(app=app, secret=None if app.kept else secret)
 
     async def remove(self, session: AsyncSession, slug: str) -> None:
         """Remove the app, and with it every item it keeps in a room, the

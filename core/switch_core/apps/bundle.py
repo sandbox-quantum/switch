@@ -88,7 +88,7 @@ COVER_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.(?:png|jpe?g|webp)"
 # address, and never shown as one.
 KEPT_STORE = "switch:kept"
 # Slugs the gateway's own routes under `/apps/` are named by.
-RESERVED_SLUGS = frozenset({"drafts", "packages"})
+RESERVED_SLUGS = frozenset({"drafts", "packages", "official"})
 
 
 def invalid(message: str) -> AppError:
@@ -150,7 +150,7 @@ class AboutPart(BaseModel):
 
 
 class SetupPart(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     key: str
     type: Literal["agent", "choice", "text"]
@@ -160,6 +160,10 @@ class SetupPart(BaseModel):
     # The values a choice is picked from.
     options: list[str] = Field(default_factory=list)
     placeholder: str | None = None
+    # For type == "agent": links to an entry in `agents[]` for guided creation,
+    # and indicates whether actions auto-invite the designated agent.
+    agent_key: str | None = Field(default=None, alias="agentKey")
+    auto_invite: bool = Field(default=False, alias="autoInvite")
 
 
 class AppManifest(BaseModel):
@@ -320,6 +324,11 @@ def _check_setup(
             )
         if slot.type != "choice" and options:
             raise invalid(f"Only a choice has `options`; {slot.key!r} is not one.")
+        if slot.type != "agent" and (slot.agent_key is not None or slot.auto_invite):
+            raise invalid(
+                f"Only an agent setup slot may set `agentKey` or `autoInvite`; "
+                f"{slot.key!r} is a {slot.type!r}."
+            )
         checked = {
             "key": slot.key,
             "type": slot.type,
@@ -342,6 +351,12 @@ def _check_setup(
                 if slot.placeholder is not None
                 else None
             ),
+            **(
+                {"agentKey": require_slug(slot.agent_key, f"agentKey of {slot.key!r}")}
+                if slot.agent_key is not None
+                else {}
+            ),
+            **({"autoInvite": True} if slot.auto_invite else {}),
         }
         if slot.key in settings:
             problem = setup_value_problem(checked, settings[slot.key])

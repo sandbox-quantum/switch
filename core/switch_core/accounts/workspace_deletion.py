@@ -164,6 +164,8 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "app_item_files": "deleted",
     "app_uploads": "deleted",
     "app_object_deletions": "deleted",
+    "hidden_official_apps": "deleted",
+    "public_sandboxes": "deleted",
     "decision_settings": "deleted",
     "invitations": "deleted",
     "provider_connections": "deleted",

@@ -19,12 +19,14 @@ import {
   agentManagement,
   allOf,
   anyOf,
+  apps,
+  appsFlag,
   buddySetup,
   connectorAppManagers,
   everyone,
+  operatorOnly,
   organizationAdmins,
   organizationAdminsOnly,
-  apps,
   skills,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -35,6 +37,7 @@ import AgentListPage from "../pages/agents/AgentListPage";
 import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
 import AppPage from "../pages/apps/AppPage";
 import AppsPage from "../pages/apps/AppsPage";
+import AppsRolloutPage from "../pages/apps/AppsRolloutPage";
 import NewAppPage from "../pages/apps/NewAppPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
 import EcosystemGraphPage from "../pages/ecosystem/EcosystemGraphPage";
@@ -329,6 +332,13 @@ export const ROUTES: readonly AppRoute[] = [
     "Connector apps",
     connectorAppManagers,
     <ConnectorAppsPage />,
+  ),
+  settingsPage(
+    "/settings/org/apps-rollout",
+    "organization",
+    "Apps rollout",
+    allOf(operatorOnly, appsFlag),
+    <AppsRolloutPage />,
   ),
   settingsPage(
     "/settings/org/guardrails",

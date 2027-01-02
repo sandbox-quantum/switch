@@ -26,6 +26,12 @@ export interface AppEntry {
   madeBy: AppPublisher | null;
   /** The signed-in person may rename it, remove it and work on its versions. */
   canManage: boolean;
+  /** Official Switch catalog app. */
+  official: boolean;
+  /** Who in the workspace can open this app. */
+  visibility: "workspace" | "admins";
+  /** Emergency server-operator disable flag. */
+  disabledByOperator: boolean;
   app: App | null;
   draft: AppDraft | null;
 }
@@ -43,6 +49,9 @@ export function appEntries(apps: App[], drafts: AppDraft[]): AppEntry[] {
         needsSetup: app.needsSetup,
         madeBy: app.madeBy,
         canManage: app.canManage,
+        official: app.official ?? false,
+        visibility: app.visibility ?? "workspace",
+        disabledByOperator: app.disabledByOperator ?? false,
         app,
         draft: null,
       }),
@@ -60,6 +69,9 @@ export function appEntries(apps: App[], drafts: AppDraft[]): AppEntry[] {
           madeBy: draft.madeBy,
           // The server lists a draft only to those who manage it.
           canManage: true,
+          official: false,
+          visibility: "workspace",
+          disabledByOperator: false,
           app: null,
           draft,
         }),

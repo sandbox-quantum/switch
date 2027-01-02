@@ -189,6 +189,16 @@ def apps_enabled(flags: Mapping[str, bool]) -> bool:
     return flags.get(APPS, False)
 
 
+# Public apps: anonymous no-login visitor sandboxes, guest bearer tokens,
+# and public CORS origins. Kept off in prod by default even when `apps` is on.
+PUBLIC_APPS = "public_apps"
+
+
+def public_apps_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment allows public no-login apps."""
+    return flags.get(PUBLIC_APPS, False)
+
+
 # Local app connectors in Switch Console (Blender, Unreal Engine): Settings →
 # Local apps, the Local Tool Broker, local/managed MCP tool provisioning, and
 # applying `local_apps:` from templates. Core has nothing of its own behind it
@@ -205,7 +215,8 @@ CONTROLLER_FEATURE_FLAGS: frozenset[str] = frozenset({GROK_BUILD})
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
 FLAG_REQUIRES: dict[str, frozenset[str]] = {
-    CUSTOM_CONNECTORS: frozenset({SERVICE_CONNECTIONS})
+    CUSTOM_CONNECTORS: frozenset({SERVICE_CONNECTIONS}),
+    PUBLIC_APPS: frozenset({APPS}),
 }
 
 
@@ -278,6 +289,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         SKILLS,
         AGENT_SECRETS,
         APPS,
+        PUBLIC_APPS,
         LOCAL_APPS,
     }
 )

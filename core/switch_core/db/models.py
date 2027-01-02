@@ -148,6 +148,8 @@ class Organization(Base):
     trial_purge_scheduled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Per-organization Apps feature toggle: null inherits server rollout mode.
+    apps_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -251,6 +253,8 @@ class Tenant(Base):
         ForeignKey("users.id", ondelete="SET NULL", name="fk_tenants_archived_by"),
         nullable=True,
     )
+    # Per-workspace Apps feature override: null inherits organization setting.
+    apps_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class TenantMember(Base):
@@ -7340,6 +7344,9 @@ class App(TenantScoped, Base):
         CheckConstraint(
             "(base_url IS NULL) = (encrypted_secret IS NULL)", name="ck_apps_store"
         ),
+        CheckConstraint(
+            "visibility IN ('workspace', 'admins')", name="ck_apps_visibility"
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
@@ -7391,6 +7398,18 @@ class App(TenantScoped, Base):
     # Optional public guest access policy (`PublicAppConfig` JSON): allowed
     # origins, allowed demo agents, allowed room actions, sandbox limits, TTL.
     public_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Official catalog provenance & update pinning.
+    official_slug: Mapped[str | None] = mapped_column(Text, nullable=True)
+    official_pinned_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Who in the workspace may open/use this app: 'workspace' or 'admins'.
+    visibility: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'workspace'")
+    )
+    # Platform-operator emergency kill-switch for one app in one workspace.
+    disabled_by_operator: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    disabled_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("users.id", name="fk_apps_created_by", ondelete="SET NULL"),
@@ -7683,6 +7702,9 @@ class AppVersion(TenantScoped, Base):
     source_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Integrity digest over canonical manifest + UI file tree, pinned on
+    # pending `app_version_live` approvals so version content cannot swap.
+    content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     published_by_kind: Mapped[str] = mapped_column(Text, nullable=False)
     published_by_id: Mapped[str] = mapped_column(Text, nullable=False)
     published_by_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -7726,11 +7748,129 @@ class AppLook(TenantScoped, Base):
     setup: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
+    # Strictly monotonic counter for hosted package versions of this slug so
+    # deleting a version never allows its number to be reused.
+    next_version_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class OidcExchangeNonce(Base):
+    """Consumed single-use OIDC handoff exchange code JTIs.
+
+    Not tenant-scoped: an OIDC handoff code is exchanged before any workspace
+    is bound. Rows expire with the code's short TTL and are pruned on write.
+    """
+
+    __tablename__ = "oidc_exchange_nonces"
+    __table_args__ = (Index("ix_oidc_exchange_nonces_expires_at", "expires_at"),)
+
+    jti: Mapped[str] = mapped_column(Text, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class OfficialAppBlob(Base):
+    """Content-addressed UI/source bytes shared by official catalog apps.
+
+    Global table: official apps are shipped by Switch itself for every
+    workspace and contain no customer data.
+    """
+
+    __tablename__ = "official_app_blobs"
+
+    sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class OfficialAppRelease(Base):
+    """An immutable official app release shipped in the deployment's catalog.
+
+    Global table: workspaces materialize rows into their own `apps` table from
+    here and serve UI files without duplicating bytes per tenant.
+    """
+
+    __tablename__ = "official_app_releases"
+    __table_args__ = (
+        PrimaryKeyConstraint("slug", "version"),
+        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_official_apps_slug"),
+        CheckConstraint("version >= 1", name="ck_official_apps_version"),
+        Index("ix_official_app_releases_current", "slug", "is_current"),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    source_sha256: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "official_app_blobs.sha256",
+            name="fk_official_app_releases_source_blob",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
+    )
+    is_current: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class OfficialAppFile(Base):
+    """File tree entry belonging to an `OfficialAppRelease`."""
+
+    __tablename__ = "official_app_files"
+    __table_args__ = (
+        PrimaryKeyConstraint("slug", "version", "path"),
+        ForeignKeyConstraint(
+            ["slug", "version"],
+            ["official_app_releases.slug", "official_app_releases.version"],
+            name="fk_official_app_files_release",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["sha256"],
+            ["official_app_blobs.sha256"],
+            name="fk_official_app_files_blob",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class HiddenOfficialApp(TenantScoped, Base):
+    """Official catalog apps a workspace admin chose to hide from this workspace."""
+
+    __tablename__ = "hidden_official_apps"
+    __table_args__ = (PrimaryKeyConstraint("tenant_id", "slug"),)
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    hidden_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_hidden_official_apps_hidden_by", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    hidden_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

@@ -124,6 +124,7 @@ export const PAGES: readonly MatrixPage[] = [
   // The deployment's connector apps. An organization's admin may set them up
   // only on a deployment with no other organization, which this is not.
   page("/settings/org/connector-apps", OPERATOR),
+  page("/settings/org/apps-rollout", OPERATOR, "apps"),
   page("/settings/org/guardrails", ORGANIZATION_ADMIN),
   page("/settings/org/devices", ORGANIZATION_ADMIN),
   page("/settings/org/audit-log", ORGANIZATION_ADMIN),
@@ -228,7 +229,7 @@ const WORKSPACE_MENU_ADMIN = [
  * label, and the flag: where it is off, the menu leaves the row out. */
 export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
   workspace: {},
-  organization: {},
+  organization: { "Apps rollout": "apps" },
 };
 
 /** Each settings area's menu, in order, with every flag on: the pages it
@@ -255,7 +256,7 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
       ],
       workspaceAdmin: null,
       member: null,
-      operator: ["General", "Workspaces", "Users", "Connector apps"],
+      operator: ["General", "Workspaces", "Users", "Connector apps", "Apps rollout"],
     },
   };
 

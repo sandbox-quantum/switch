@@ -535,7 +535,15 @@ export default function NewAppPage() {
     <Box>
       <Crumb />
       <Box sx={{ mb: "30px" }}>
-        <PageTitle>New app</PageTitle>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+          <PageTitle>New app</PageTitle>
+          {auth.capabilities.appsBeta && <StateChip tone="beta">Beta</StateChip>}
+        </Box>
+        {auth.capabilities.appsBeta && (
+          <Box component="p" sx={{ color: INK_2, m: "8px 0 0", fontSize: 14 }}>
+            Apps built during Beta are private to your workspace—anonymous public access is disabled.
+          </Box>
+        )}
       </Box>
       <Box
         sx={{

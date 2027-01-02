@@ -76,6 +76,12 @@ from switch_core.apps.actions import action_params
 from switch_core.apps.bundle import AppManifest, setup_missing
 from switch_core.apps.files import too_large
 from switch_core.apps.manifest import AppError
+from switch_core.apps.official_catalog import (
+    ensure_workspace_official_apps,
+    hide_official_app,
+    list_hidden_official_apps,
+    restore_official_app,
+)
 from switch_core.apps.packages import (
     COVER_MAX_BYTES,
     AppPackages,
@@ -87,12 +93,22 @@ from switch_core.apps.packages import (
 from switch_core.apps.service import Apps, Installed, manifest_json
 from switch_core.body_limit import PartTooLarge, read_part
 from switch_core.bridges.agent.operations.agent_management import management_port
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.agent.protocol.agent_core import (
+    AgentCore,
+    AgentExistsError,
+)
+from switch_core.bridges.agent.protocol.agent_management import (
+    AgentManagementRefused,
+    NewManagedAgent,
+)
+from switch_core.bridges.agent.protocol.types import IntegrationProfile
 from switch_core.bridges.collaboration.models import ChannelInUse
 from switch_core.chats.service import ChatService
 from switch_core.chats.views import CamelModel, ChatSummary, chat_summaries
 from switch_core.config import SwitchConfig
+from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
+    Agent,
     App,
     AppLook,
     AppVersion,
@@ -101,6 +117,7 @@ from switch_core.db.models import (
     User,
     require_tenant_id,
 )
+from switch_core.feature_flags import public_apps_enabled
 from switch_core.gateway.auth import (
     caller_principal,
     get_current_user,
@@ -124,8 +141,25 @@ from switch_core.gateway.rooms import refused_run, run_as_person
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import RoomReader, RoomYamlService
 from switch_core.template_runs import AgentsNotCreated, room_ids_of
+from switch_core.tenant_context import current_tenant_id
 
-router = APIRouter()
+
+async def _require_workspace_apps_enabled(
+    request: Request,
+    _user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    gate = getattr(request.app.state, "apps_access", None)
+    tenant_id = current_tenant_id()
+    if gate is not None and tenant_id is not None:
+        if not await gate.is_enabled(tenant_id):
+            raise AppError(
+                403,
+                "APPS_DISABLED_FOR_WORKSPACE",
+                "Apps is not enabled for this workspace.",
+            )
+
+
+router = APIRouter(dependencies=[Depends(_require_workspace_apps_enabled)])
 
 
 def get_apps(request: Request) -> Apps:
@@ -226,14 +260,58 @@ class SetupView(CamelModel):
     placeholder: str | None
     # What it is filled with; empty where it is not.
     value: str
+    # For type == "agent": links to manifest `agents[]` entry + live status.
+    agent_key: str | None = None
+    auto_invite: bool = False
+    agent_status: str | None = None
 
     @classmethod
     def of(
-        cls, setup: list[dict[str, Any]], settings: dict[str, Any]
+        cls,
+        setup: list[dict[str, Any]],
+        settings: dict[str, Any],
+        *,
+        agent_statuses: dict[str, str] | None = None,
     ) -> list[SetupView]:
-        return [
-            cls(**slot, value=str(settings.get(slot["key"]) or "")) for slot in setup
-        ]
+        out: list[SetupView] = []
+        for slot in setup:
+            value = str(settings.get(slot["key"]) or "")
+            status: str | None = None
+            if slot.get("type") == "agent" and value and agent_statuses is not None:
+                status = agent_statuses.get(value, "missing")
+            out.append(
+                cls(
+                    key=slot["key"],
+                    type=slot["type"],
+                    label=slot["label"],
+                    description=slot["description"],
+                    required=bool(slot.get("required", False)),
+                    options=list(slot.get("options") or []),
+                    placeholder=slot.get("placeholder"),
+                    value=value,
+                    agent_key=slot.get("agentKey"),
+                    auto_invite=bool(slot.get("autoInvite", False)),
+                    agent_status=status,
+                )
+            )
+        return out
+
+
+async def _workspace_agent_statuses(
+    session: AsyncSession, protocol: AgentCore | None
+) -> dict[str, str]:
+    """Map agent name -> 'online' | 'offline' for agents in the bound workspace."""
+    if protocol is None:
+        return {}
+    rows = (await session.execute(select(Agent.id, Agent.name))).all()
+    connections = getattr(protocol, "connections", None)
+    live_fn = getattr(connections, "live_agents", None)
+    live: set[str] = (
+        live_fn([agent_id for agent_id, _ in rows]) if callable(live_fn) else set()
+    )
+    return {
+        name: ("online" if agent_id in live else "offline") for agent_id, name in rows
+    }
 
 
 class PublisherView(CamelModel):
@@ -298,6 +376,12 @@ class AppView(CamelModel):
     made_by: PublisherView | None
     # The caller may rename it, remove it and work on its versions.
     can_manage: bool
+    # Official catalog metadata & per-app visibility / operator kill-switch.
+    official: bool = False
+    official_slug: str | None = None
+    official_pinned_version: int | None = None
+    visibility: str = "workspace"
+    disabled_by_operator: bool = False
     created_at: str
 
     @classmethod
@@ -310,6 +394,7 @@ class AppView(CamelModel):
         look: AppLook | None,
         can_manage: bool,
         has_source: bool = False,
+        agent_statuses: dict[str, str] | None = None,
     ) -> AppView:
         look_now = shown(
             name=app.name,
@@ -357,10 +442,17 @@ class AppView(CamelModel):
             has_source=has_source,
             preview_url_template=apps.preview_url_template(app),
             about=AboutView.of(look_now),
-            setup=SetupView.of(app.setup, app.settings),
+            setup=SetupView.of(
+                app.setup, app.settings, agent_statuses=agent_statuses
+            ),
             needs_setup=len(setup_missing(app.setup, app.settings)),
             made_by=_made_by(first),
             can_manage=can_manage,
+            official=app.official_slug is not None,
+            official_slug=app.official_slug,
+            official_pinned_version=app.official_pinned_version,
+            visibility=app.visibility,
+            disabled_by_operator=app.disabled_by_operator,
             created_at=app.created_at.isoformat(),
         )
 
@@ -393,7 +485,12 @@ class VersionView(CamelModel):
 
     @classmethod
     def of(
-        cls, version: AppVersion, packages: AppPackages, live: int | None
+        cls,
+        version: AppVersion,
+        packages: AppPackages,
+        live: int | None,
+        *,
+        include_ticket: bool = True,
     ) -> VersionView:
         return cls(
             slug=version.slug,
@@ -409,7 +506,11 @@ class VersionView(CamelModel):
             created_at=version.created_at.isoformat(),
             live=live == version.version,
             has_source=version.has_source,
-            preview_url=packages.ticketed_preview_url(version),
+            preview_url=(
+                packages.ticketed_preview_url(version)
+                if include_ticket
+                else packages.preview_url(version)
+            ),
         )
 
 
@@ -440,6 +541,7 @@ class DraftView(CamelModel):
         look: AppLook | None,
         setup: list[dict[str, Any]],
         settings: dict[str, Any],
+        include_ticket: bool = True,
     ) -> DraftView:
         description = draft.latest.manifest.get("description")
         look_now = shown(
@@ -458,7 +560,9 @@ class DraftView(CamelModel):
             needs_setup=len(setup_missing(setup, settings)),
             made_by=_made_by(first),
             versions=draft.versions,
-            latest=VersionView.of(draft.latest, packages, None),
+            latest=VersionView.of(
+                draft.latest, packages, None, include_ticket=include_ticket
+            ),
         )
 
 
@@ -514,6 +618,46 @@ async def _require_manager(
         )
 
 
+class VisibilityUpdate(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visibility: str
+
+
+class OfficialPinUpdate(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pinned: bool
+
+
+class HiddenOfficialAppView(CamelModel):
+    slug: str
+    name: str
+    description: str | None
+    hidden_at: str
+
+
+class HiddenOfficialAppList(CamelModel):
+    apps: list[HiddenOfficialAppView]
+
+
+class CreateSetupAgentRequest(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    setup_key: str
+    name: str | None = None
+    machine: str | None = None
+    provider: str | None = None
+    model: str | None = None
+
+
+class CreateSetupAgentResponse(CamelModel):
+    agent_id: str
+    agent_name: str
+    managed: bool
+    api_key: str | None = None
+
+
 async def _view(
     session: AsyncSession,
     app: App,
@@ -521,6 +665,8 @@ async def _view(
     packages: AppPackages,
     user: User,
     is_admin: bool,
+    *,
+    protocol: AgentCore | None = None,
 ) -> AppView:
     first = await packages.first_version(session, app.slug)
     live = (
@@ -528,6 +674,7 @@ async def _view(
         if app.live_version is not None
         else None
     )
+    statuses = await _workspace_agent_statuses(session, protocol)
     return AppView.of(
         app,
         apps,
@@ -535,6 +682,7 @@ async def _view(
         look=await packages.look(session, app.slug),
         can_manage=await _manages(session, packages, user, is_admin, first),
         has_source=live.has_source if live is not None else False,
+        agent_statuses=statuses or None,
     )
 
 
@@ -596,11 +744,75 @@ async def list_apps(
     session: Session,
     apps: AppsService,
     packages: Packages,
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> AppList:
-    return AppList(
+    await ensure_workspace_official_apps(
+        session,
+        apps=apps,
+        packages=packages,
+        keyring=getattr(config, "keyring", None),
+        apps_url=getattr(config, "apps_url", None),
+    )
+    all_apps = await apps.list_apps(session)
+    visible = [
+        p
+        for p in all_apps
+        if is_admin or p.visibility != "admins"
+    ]
+    if not visible:
+        return AppList(apps=[])
+    slugs = [p.slug for p in visible]
+    looks = await packages.looks(session)
+    firsts = await packages.first_versions_for_slugs(session, slugs)
+    live_pairs = [
+        (p.slug, p.live_version)
+        for p in visible
+        if p.live_version is not None
+    ]
+    sourced = await packages.versions_with_source(session, live_pairs)
+    agent_statuses = await _workspace_agent_statuses(session, protocol)
+    views: list[AppView] = []
+    for p in visible:
+        first = firsts.get(p.slug)
+        can_manage = await _manages(session, packages, user, is_admin, first)
+        has_source = (
+            (p.slug, p.live_version) in sourced
+            if p.live_version is not None
+            else False
+        )
+        views.append(
+            AppView.of(
+                p,
+                apps,
+                first=first,
+                look=looks.get(p.slug),
+                can_manage=can_manage,
+                has_source=has_source,
+                agent_statuses=agent_statuses,
+            )
+        )
+    return AppList(apps=views)
+
+
+@router.get("/official/hidden", response_model=HiddenOfficialAppList)
+async def get_hidden_official_apps(
+    _user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+) -> HiddenOfficialAppList:
+    """Official catalog apps hidden from this workspace (workspace admins only)."""
+    _require_admin(is_admin)
+    items = await list_hidden_official_apps(session)
+    return HiddenOfficialAppList(
         apps=[
-            await _view(session, p, apps, packages, user, is_admin)
-            for p in await apps.list_apps(session)
+            HiddenOfficialAppView(
+                slug=item["slug"],
+                name=item["name"],
+                description=item["description"],
+                hidden_at=item["hiddenAt"],
+            )
+            for item in items
         ]
     )
 
@@ -612,14 +824,24 @@ async def list_drafts(
     """The slugs with versions uploaded and no app installed yet, those
     the caller manages: all of them for an admin, their own for anyone else."""
     drafts: list[DraftView] = []
+    raw_drafts = await packages.drafts(session)
     looks = await packages.looks(session)
-    for draft in await packages.drafts(session):
-        first = await packages.first_version(session, draft.slug)
+    firsts = await packages.first_versions_for_slugs(
+        session, [d.slug for d in raw_drafts]
+    )
+    for draft in raw_drafts:
+        first = firsts.get(draft.slug)
         if await _manages(session, packages, user, is_admin, first):
             setup, settings = await packages.setup_of(session, draft.slug)
             drafts.append(
                 DraftView.of(
-                    draft, packages, first, looks.get(draft.slug), setup, settings
+                    draft,
+                    packages,
+                    first,
+                    looks.get(draft.slug),
+                    setup,
+                    settings,
+                    include_ticket=is_admin,
                 )
             )
     return DraftList(drafts=drafts)
@@ -658,23 +880,22 @@ async def publish_package(
     names. Nothing live changes until a version is made live. The body is
     multipart: the zip as `package`, and optionally a `note`."""
     data, note = await _package_form(request, packages.max_bytes)
+
+    async def _check_slug(slug: str) -> None:
+        if not is_admin:
+            await packages.require_can_publish_slug(session, slug, user.id)
+
     version = await packages.publish(
         session,
         data,
         note=note,
         publisher=Publisher(kind="user", id=user.id, name=user.name),
+        authorize_slug=_check_slug,
     )
     live = await packages.live_version(session, version.slug)
-    if not is_admin:
-        # Nothing is committed yet, so a refusal here keeps nothing.
-        try:
-            await packages.require_maker(session, version, user.id)
-        except AppError:
-            await packages.cleanup_uncommitted_source(version)
-            raise
     await session.commit()
     await session.refresh(version)
-    return VersionView.of(version, packages, live)
+    return VersionView.of(version, packages, live, include_ticket=is_admin)
 
 
 @router.get("/{slug}", response_model=AppView)
@@ -686,6 +907,7 @@ async def get_app(
     session: Session,
     apps: AppsService,
     packages: Packages,
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> AppView:
     if user.sandbox_id is not None:
         guest = guest_context(request)
@@ -694,8 +916,252 @@ async def get_app(
                 status_code=403,
                 detail="Guest sessions can only access their own public app.",
             )
-    return await _view(
-        session, await apps.get(session, slug), apps, packages, user, is_admin
+    app = await apps.get(session, slug)
+    if app.visibility == "admins" and not is_admin:
+        raise AppError(
+            403,
+            "APP_ADMINS_ONLY",
+            "This app is restricted to workspace admins.",
+        )
+    return await _view(session, app, apps, packages, user, is_admin, protocol=protocol)
+
+
+@router.put("/{slug}/visibility", response_model=AppView)
+async def set_app_visibility(
+    slug: str,
+    body: VisibilityUpdate,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    apps: AppsService,
+    packages: Packages,
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+) -> AppView:
+    """Restrict who in the workspace can see and open this app (`workspace` or `admins`)."""
+    _require_admin(is_admin)
+    if body.visibility not in ("workspace", "admins"):
+        raise AppError(
+            422,
+            "INVALID_VISIBILITY",
+            "Visibility must be 'workspace' or 'admins'.",
+        )
+    app = await apps.get(session, slug)
+    previous = app.visibility
+    app.visibility = body.visibility
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_VISIBILITY_CHANGED,
+        target_type="app",
+        target_id=slug,
+        details={"from": previous, "to": body.visibility},
+    )
+    await session.commit()
+    return await _view(session, app, apps, packages, user, is_admin, protocol=protocol)
+
+
+@router.put("/{slug}/official-pin", response_model=AppView)
+async def set_official_app_pin(
+    slug: str,
+    body: OfficialPinUpdate,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    apps: AppsService,
+    packages: Packages,
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+) -> AppView:
+    """Pin an official app to its current live version or resume auto-updates."""
+    _require_admin(is_admin)
+    app = await apps.get(session, slug)
+    if app.official_slug is None:
+        raise AppError(
+            400,
+            "NOT_OFFICIAL_APP",
+            "Only official Switch apps can be pinned or unpinned.",
+        )
+    app.official_pinned_version = app.live_version if body.pinned else None
+    await session.commit()
+    return await _view(session, app, apps, packages, user, is_admin, protocol=protocol)
+
+
+@router.post("/{slug}/hide", status_code=204)
+async def hide_official(
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    apps: AppsService,
+) -> Response:
+    """Hide an official app from this workspace (workspace admins only)."""
+    _require_admin(is_admin)
+    await hide_official_app(session, slug, user_id=user.id, apps=apps)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_OFFICIAL_HIDDEN,
+        target_type="app",
+        target_id=slug,
+        details={},
+    )
+    await session.commit()
+    apps.written()
+    return Response(status_code=204)
+
+
+@router.post("/{slug}/restore", response_model=AppView)
+async def restore_official(
+    slug: str,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    apps: AppsService,
+    packages: Packages,
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+) -> AppView:
+    """Restore a previously hidden official app to this workspace."""
+    _require_admin(is_admin)
+    app = await restore_official_app(
+        session,
+        slug,
+        apps=apps,
+        packages=packages,
+        keyring=getattr(config, "keyring", None),
+        apps_url=getattr(config, "apps_url", None),
+    )
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_OFFICIAL_RESTORED,
+        target_type="app",
+        target_id=slug,
+        details={},
+    )
+    await session.commit()
+    apps.written()
+    return await _view(session, app, apps, packages, user, is_admin, protocol=protocol)
+
+
+@router.post("/{slug}/setup/create-agent", response_model=CreateSetupAgentResponse, status_code=201)
+async def create_setup_agent(
+    slug: str,
+    body: CreateSetupAgentRequest,
+    user: CurrentUser,
+    is_admin: IsAdmin,
+    session: Session,
+    apps: AppsService,
+    packages: Packages,
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+) -> CreateSetupAgentResponse:
+    """Create the recommended designated agent for an app setup slot and bind
+    its name into the app's setup settings in one step."""
+    await _require_manager(session, packages, slug, user, is_admin)
+    app = await apps.get(session, slug)
+    slot = next((s for s in app.setup if s["key"] == body.setup_key), None)
+    if slot is None or slot.get("type") != "agent":
+        raise AppError(
+            422,
+            "INVALID_SETUP_SLOT",
+            f"App {slug!r} has no agent setup slot {body.setup_key!r}.",
+        )
+    agent_key = slot.get("agentKey")
+    spec_def = (
+        next((a for a in app.agents if a["key"] == agent_key), None)
+        if agent_key
+        else (app.agents[0] if len(app.agents) == 1 else None)
+    )
+    agent_name = (
+        body.name.strip()
+        if body.name and body.name.strip()
+        else (spec_def["key"] if spec_def is not None else f"{slug}-{body.setup_key}")
+    )
+    description = (
+        spec_def["description"]
+        if spec_def is not None
+        else f"Designated agent for {app.name}"
+    )
+    instructions = spec_def["instructions"] if spec_def is not None else ""
+
+    tenant_id = require_tenant_id()
+    port = management_port()
+    if port is not None and body.machine:
+        provider = body.provider or next(
+            iter(offered_provider_ids(config.feature_flags)), "claude"
+        )
+        try:
+            created = await port.create_agent(
+                tenant_id,
+                user.id,
+                NewManagedAgent(
+                    name=agent_name,
+                    description=description,
+                    display_name=None,
+                    icon_url=None,
+                    machine=body.machine,
+                    provider=provider,
+                    model=body.model,
+                    advanced_config={},
+                    instructions=instructions,
+                    directory=None,
+                    auto_mode=None,
+                    auto_approve=False,
+                    isolation="none",
+                    start=True,
+                ),
+                protocol,
+            )
+        except AgentManagementRefused as exc:
+            raise AppError(400, exc.code.upper(), str(exc)) from exc
+        agent_id = str(created.get("id") or created.get("agent_id") or "")
+        managed = True
+        api_key = None
+    else:
+        try:
+            reg = await protocol.register_agent(
+                registration_path="gateway",
+                name=agent_name,
+                description=description,
+                connector_type="custom",
+                integration_profile=IntegrationProfile(
+                    connection_model="always_on",
+                    message_exchange=True,
+                    pre_invocation_mediation=[],
+                    post_invocation_mediation=[],
+                    event_reporting=[],
+                ),
+                metadata={"instructions": instructions} if instructions else None,
+                owner_id=user.id,
+            )
+        except AgentExistsError as exc:
+            raise AppError(409, "AGENT_EXISTS", str(exc)) from exc
+        except ValueError as exc:
+            raise AppError(400, "INVALID_AGENT", str(exc)) from exc
+        agent_id = reg.agent_id
+        managed = False
+        api_key = reg.api_key
+
+    await packages.fill_setup(session, slug, {body.setup_key: agent_name})
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_SETUP_UPDATED,
+        target_type="app",
+        target_id=slug,
+        details={"keys": [body.setup_key], "created_agent": agent_name},
+    )
+    await session.commit()
+    apps.written()
+    return CreateSetupAgentResponse(
+        agent_id=agent_id,
+        agent_name=agent_name,
+        managed=managed,
+        api_key=api_key,
     )
 
 
@@ -706,8 +1172,13 @@ async def get_app_public_config(
     is_admin: IsAdmin,
     session: Session,
     apps: AppsService,
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> PublicAppConfigResponse:
     """Read this app's public visitor sandbox configuration (workspace admin)."""
+    if not public_apps_enabled(config.feature_flags):
+        raise HTTPException(
+            status_code=404, detail="Public apps are not enabled on this server."
+        )
     _require_admin(is_admin)
     app = await apps.get(session, slug)
     pub = parse_public_config(app.public_config)
@@ -734,11 +1205,25 @@ async def put_app_public_config(
     is_admin: IsAdmin,
     session: Session,
     apps: AppsService,
+    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> PublicAppConfigResponse:
     """Configure public no-login visitor access and sandbox policy for this app."""
+    if not public_apps_enabled(config.feature_flags):
+        raise HTTPException(
+            status_code=404, detail="Public apps are not enabled on this server."
+        )
     _require_admin(is_admin)
     app = await apps.get(session, slug)
     app.public_config = dump_public_config(body)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_PUBLIC_CONFIG_CHANGED,
+        target_type="app",
+        target_id=app.slug,
+        details={"enabled": body.enabled, "origins": len(body.allowed_origins)},
+    )
     await session.commit()
     origins_cache = getattr(request.app.state, "public_app_origins", None)
     if origins_cache is not None:
@@ -808,6 +1293,16 @@ async def install_app(
 ) -> InstalledApp:
     _require_admin(is_admin)
     installed = await apps.install(session, body, created_by=user.id)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_INSTALLED,
+        target_type="app",
+        target_id=installed.app.slug,
+        details={"hosted": installed.app.hosted, "kept": installed.app.kept},
+    )
+    await session.commit()
     return await _installed(session, installed, apps, packages, user, is_admin)
 
 
@@ -825,6 +1320,16 @@ async def replace_app(
     installed = await apps.replace(session, slug, body, changed_by=user.id)
     await packages.follow_manifest(session, slug)
     await packages.keep_choices(session, installed.app)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_UPDATED,
+        target_type="app",
+        target_id=slug,
+        details={"hosted": installed.app.hosted, "kept": installed.app.kept},
+    )
+    await session.commit()
     return await _installed(session, installed, apps, packages, user, is_admin)
 
 
@@ -868,6 +1373,15 @@ async def fill_app_setup(
     installed yet, which starts with it once a version is live."""
     await _require_manager(session, packages, slug, user, is_admin)
     await packages.fill_setup(session, slug, body.values)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_SETUP_UPDATED,
+        target_type="app",
+        target_id=slug,
+        details={"keys": sorted(body.values.keys())},
+    )
     await session.commit()
     apps.written()
     return Response(status_code=204)
@@ -961,6 +1475,16 @@ async def rotate_app_secret(
     stops working at once: passes it signed fail, and so do its notices."""
     _require_admin(is_admin)
     installed = await apps.rotate_secret(session, slug)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_SECRET_ROTATED,
+        target_type="app",
+        target_id=slug,
+        details={"kept": installed.app.kept},
+    )
+    await session.commit()
     return await _installed(session, installed, apps, packages, user, is_admin)
 
 
@@ -974,13 +1498,25 @@ async def remove_app(
     apps: AppsService,
     packages: Packages,
 ) -> Response:
-    """Remove the app; one not installed yet loses its versions."""
+    """Remove the app; one not installed yet loses its versions. Only a
+    workspace admin may remove an installed app (drafts may be discarded by
+    their maker)."""
     installed = await apps.find(session, slug)
-    await _require_manager(session, packages, slug, user, is_admin)
     if installed is None:
+        await _require_manager(session, packages, slug, user, is_admin)
         await packages.discard(session, slug)
     else:
+        _require_admin(is_admin)
         await apps.remove(session, slug)
+        await record_audit_event(
+            session,
+            tenant_id=require_tenant_id(),
+            actor_user_id=user.id,
+            action=AuditAction.APP_REMOVED,
+            target_type="app",
+            target_id=slug,
+            details={"official": installed.official_slug is not None},
+        )
     await session.commit()
     apps.written()
     await get_item_files(request).delete_queued_objects(require_tenant_id())
@@ -999,7 +1535,7 @@ async def list_versions(
     live = await packages.live_version(session, slug)
     return VersionList(
         versions=[
-            VersionView.of(version, packages, live)
+            VersionView.of(version, packages, live, include_ticket=is_admin)
             for version in await packages.versions(session, slug)
         ],
         live_version=live,
@@ -1017,9 +1553,19 @@ async def make_version_live(
     packages: Packages,
 ) -> InstalledApp:
     """Serve this version: install the app from its manifest, or change
-    the installed one to it. Going back to an older version is this too."""
-    await _require_manager(session, packages, slug, user, is_admin)
+    the installed one to it. Workspace admins only."""
+    _require_admin(is_admin)
     installed = await packages.make_live(session, slug, version, changed_by=user.id)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_VERSION_LIVE,
+        target_type="app",
+        target_id=slug,
+        details={"version": version},
+    )
+    await session.commit()
     return await _installed(session, installed, apps, packages, user, is_admin)
 
 
@@ -1033,11 +1579,21 @@ async def export_app_source(
     packages: Packages,
 ) -> Response:
     """Export the app's live (or latest draft) version with its saved
-    source as a studio-ready zip. One not installed yet is restricted to its
-    managers."""
-    if await apps.find(session, slug) is None:
-        await _require_manager(session, packages, slug, user, is_admin)
+    source as a studio-ready zip. Restricted to workspace admins and the
+    app's maker."""
+    del apps
+    await _require_manager(session, packages, slug, user, is_admin)
     ver, archive = await packages.export_source(session, slug)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_EXPORTED,
+        target_type="app",
+        target_id=slug,
+        details={"version": ver.version},
+    )
+    await session.commit()
     return Response(
         content=archive,
         media_type="application/zip",
@@ -1060,11 +1616,20 @@ async def export_version_source(
     packages: Packages,
 ) -> Response:
     """Export a specific version of a hosted app with its saved source as
-    a studio-ready zip. Non-live versions are restricted to managers."""
-    installed = await apps.find(session, slug)
-    if installed is None or installed.live_version != version:
-        await _require_manager(session, packages, slug, user, is_admin)
+    a studio-ready zip. Restricted to workspace admins and the app's maker."""
+    del apps
+    await _require_manager(session, packages, slug, user, is_admin)
     ver, archive = await packages.export_source(session, slug, version)
+    await record_audit_event(
+        session,
+        tenant_id=require_tenant_id(),
+        actor_user_id=user.id,
+        action=AuditAction.APP_EXPORTED,
+        target_type="app",
+        target_id=slug,
+        details={"version": ver.version},
+    )
+    await session.commit()
     return Response(
         content=archive,
         media_type="application/zip",
@@ -1136,6 +1701,19 @@ async def run_action(
                 status_code=429,
                 detail=f"Sandbox room limit ({sandbox.max_rooms}) reached.",
             )
+    target_app = await apps.get(session, slug)
+    if target_app.disabled_by_operator:
+        raise AppError(
+            403,
+            "APP_DISABLED",
+            "This app has been temporarily disabled by a Switch administrator.",
+        )
+    if target_app.visibility == "admins" and not is_admin:
+        raise AppError(
+            403,
+            "APP_ADMINS_ONLY",
+            "This app is restricted to workspace admins.",
+        )
     action = await apps.runnable(session, slug, name)
     await session.commit()
     try:

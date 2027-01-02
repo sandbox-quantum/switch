@@ -94,6 +94,12 @@ export const appSetupSchema = z.object({
   placeholder: z.string().nullable(),
   /** Empty where it is not filled in. */
   value: z.string(),
+  /** Links an agent slot to a manifest `agents[]` entry for guided creation. */
+  agentKey: z.string().nullable().optional().default(null),
+  /** Whether actions auto-invite the designated agent into rooms. */
+  autoInvite: z.boolean().optional().default(false),
+  /** Live presence of the bound agent ('online' | 'offline' | 'sleeping' | 'missing' | null). */
+  agentStatus: z.enum(['online', 'offline', 'sleeping', 'missing']).nullable().optional().default(null),
 });
 export type AppSetup = z.infer<typeof appSetupSchema>;
 
@@ -138,9 +144,62 @@ export const appSchema = z.object({
    * it, where only admins manage apps and the server refuses the rest.
    */
   canManage: z.boolean().default(false),
+  /** True when this app is provisioned from the official Switch catalog. */
+  official: z.boolean().optional().default(false),
+  officialSlug: z.string().nullable().optional().default(null),
+  officialPinnedVersion: z.number().int().nullable().optional().default(null),
+  /** Who in the workspace may see and open this app. */
+  visibility: z.enum(['workspace', 'admins']).optional().default('workspace'),
+  /** Emergency server-operator disable flag. */
+  disabledByOperator: z.boolean().optional().default(false),
   createdAt: z.string(),
 });
 export type App = z.infer<typeof appSchema>;
+
+export const hiddenOfficialAppSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  hiddenAt: z.string(),
+});
+export type HiddenOfficialApp = z.infer<typeof hiddenOfficialAppSchema>;
+
+export const createSetupAgentResponseSchema = z.object({
+  agentId: z.string(),
+  agentName: z.string(),
+  managed: z.boolean(),
+  apiKey: z.string().nullable().optional().default(null),
+});
+export type CreateSetupAgentResponse = z.infer<typeof createSetupAgentResponseSchema>;
+
+export const appsRolloutWorkspaceSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  organizationId: z.string().nullable(),
+  appsEnabled: z.boolean().nullable(),
+  effectiveEnabled: z.boolean(),
+  effectiveSource: z.enum(['flag', 'workspace', 'organization', 'server_default']),
+  installedApps: z.number().int(),
+});
+export type AppsRolloutWorkspace = z.infer<typeof appsRolloutWorkspaceSchema>;
+
+export const appsRolloutOrgSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  appsEnabled: z.boolean().nullable(),
+  workspaces: z.array(appsRolloutWorkspaceSchema),
+});
+export type AppsRolloutOrg = z.infer<typeof appsRolloutOrgSchema>;
+
+export const appsRolloutOverviewSchema = z.object({
+  flagEnabled: z.boolean(),
+  rolloutMode: z.enum(['allowlist', 'enabled_by_default']),
+  organizations: z.array(appsRolloutOrgSchema),
+  unassignedWorkspaces: z.array(appsRolloutWorkspaceSchema),
+});
+export type AppsRolloutOverview = z.infer<typeof appsRolloutOverviewSchema>;
 
 /**
  * One uploaded package of a app Switch hosts. A version is kept as

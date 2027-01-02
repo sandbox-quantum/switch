@@ -1181,6 +1181,14 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: APPS_URL
   value: {{ . | quote }}
 {{- end }}
+{{- with .Values.apps.rolloutMode }}
+- name: APPS_ROLLOUT_MODE
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.apps.officialAppsDir }}
+- name: OFFICIAL_APPS_DIR
+  value: {{ . | quote }}
+{{- end }}
 {{- $appS3 := (.Values.apps.files | default dict).s3 | default dict }}
 {{- with $appS3.bucket }}
 - name: APP_S3_BUCKET

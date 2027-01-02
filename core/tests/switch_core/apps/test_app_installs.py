@@ -128,6 +128,11 @@ async def test_anyone_in_the_workspace_sees_the_apps_and_what_their_actions_take
         "about": {"howItWorks": [], "color": None, "cover": None},
         "setup": [],
         "needsSetup": 0,
+        "official": False,
+        "officialSlug": None,
+        "officialPinnedVersion": None,
+        "visibility": "workspace",
+        "disabledByOperator": False,
     }
     assert app["agents"] == manifest["agents"]
     [action] = app["actions"]
@@ -243,7 +248,7 @@ async def test_only_an_admin_manages_apps(world: World) -> None:
         (403, "NOT_AN_ADMIN"),
         (403, "NOT_AN_ADMIN"),
         (403, "NOT_AN_ADMIN"),
-        (403, "NOT_A_MANAGER"),
+        (403, "NOT_AN_ADMIN"),
         (403, "NOT_A_MANAGER"),
         (403, "NOT_A_MANAGER"),
     ]

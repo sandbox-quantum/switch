@@ -300,6 +300,14 @@ _ALLOWED_MODULES = {
     # Public apps resolve an unauthenticated visitor's slug/origin across
     # tenants before binding that tenant for the guest sandbox session.
     "switch_core.gateway.public_apps",
+    # Periodic Apps storage GC enumerates tenants via `all_tenant_ids`, then
+    # binds each workspace with `tenant_session` to sweep orphaned blobs and
+    # expired public sandboxes.
+    "switch_core.apps.gc",
+    # Per-org / per-workspace Apps rollout gate enumerates organizations and
+    # workspaces for the operator overview, then binds each with
+    # `organization_session` / `tenant_session`.
+    "switch_core.apps.access",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -603,6 +611,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # `no_tenant()`. Neither reads anything in a workspace.
     "switch_core.auto_route_admin",
     "switch_core.decision.gate",
+    # Apps rollout mode lives in `server_settings` (global) and official catalog
+    # releases/files/blobs live in global tables, read/written under `no_tenant()`.
+    "switch_core.apps.access",
+    "switch_core.apps.official_catalog",
 }
 
 # Calls that end in `session_factory` but hand one back rather than open a

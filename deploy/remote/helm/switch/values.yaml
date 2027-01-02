@@ -78,12 +78,9 @@ ingress:
     - /oauth
     - /.well-known
     - /messaging
-    # Apps telling Switch one of their items changed, signed with the
-    # secret each shares with Switch, and agents reaching apps' stores
-    # through Switch's relay, with a pass.
-    - /apps
-    # The screens of apps Switch hosts. switch-core answers them only on
-    # the apps address (apps.appsUrl) and 404 on any other host.
+    # Apps telling Switch one of their items changed, agents reaching apps'
+    # stores through Switch's relay, and the screens of apps Switch hosts
+    # (answered only on the apps address, apps.appsUrl, and 404 elsewhere).
     - /apps
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
@@ -153,6 +150,12 @@ apps:
   # no Ingress for that host: route every path on it (/apps, /apps and
   # /gateway) to switch-core's API port.
   appsUrl: ""
+  # Default per-org/workspace rollout mode (APPS_ROLLOUT_MODE): "allowlist"
+  # (only explicitly enabled orgs/workspaces) or "enabled_by_default".
+  rolloutMode: ""
+  # Optional directory containing built official apps (<slug>/app.json + ui/)
+  # synced into the global catalog at boot (OFFICIAL_APPS_DIR).
+  officialAppsDir: ""
   # Optional object store for the files of items of kind `files` that Switch
   # keeps for apps (APP_S3_*). With a bucket, such a file is an object
   # there: switch-core signs a link to put it and one to get it, and browsers

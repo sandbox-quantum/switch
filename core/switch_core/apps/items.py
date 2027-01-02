@@ -218,11 +218,13 @@ class RoomItems:
         router: MessageRouter,
         keyring: Keyring,
         apps_url: str | None,
+        max_items_per_room: int = 50,
     ) -> None:
         self.session_factory = session_factory
         self._router = router
         self._keyring = keyring
         self._apps_url = apps_url
+        self._max_items_per_room = max_items_per_room
         self._apps = AppStore()
         self._items = RoomItemStore()
         self._clients = ClientStore()
@@ -299,6 +301,15 @@ class RoomItems:
             )
             if await self._items.ref_taken(session, app.id, type_, ref):
                 raise exists
+            if self._max_items_per_room > 0:
+                existing_in_room = await self._items.list_for_room(session, room.id)
+                if len(existing_in_room) >= self._max_items_per_room:
+                    raise AppError(
+                        429,
+                        "ROOM_ITEM_LIMIT_REACHED",
+                        f"This room already holds the maximum of "
+                        f"{self._max_items_per_room} items.",
+                    )
             try:
                 item = await self._items.create(
                     session,

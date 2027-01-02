@@ -21,18 +21,6 @@ import pytest
 from fastapi import FastAPI, Request
 from sqlalchemy import func, select
 
-from switch_core.chats.service import ChatError
-from switch_core.clients.consumer import Consumer
-from switch_core.clients.workspace_consumer import WorkspaceConsumer
-from switch_core.db.models import AgentEventRow, Client, Message, User
-from switch_core.db.stores.message_store import MessageStore
-from switch_core.gateway.auth import get_current_user
-from switch_core.gateway.chats import chat_error_response
-from switch_core.gateway.chats import router as chats_router
-from switch_core.gateway.dependencies import get_config
-from switch_core.gateway.apps import app_error_response
-from switch_core.gateway.room_items import router as room_items_router
-from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.apps.bundle import AppManifest
 from switch_core.apps.item_files import FileLimits, ItemFiles
 from switch_core.apps.items import KnownApp, RoomItems
@@ -40,6 +28,18 @@ from switch_core.apps.manifest import AppError
 from switch_core.apps.passes import verify_pass
 from switch_core.apps.service import Apps
 from switch_core.apps.urls import installed_app_urls
+from switch_core.chats.service import ChatError
+from switch_core.clients.consumer import Consumer
+from switch_core.clients.workspace_consumer import WorkspaceConsumer
+from switch_core.db.models import AgentEventRow, Client, Message, User
+from switch_core.db.stores.message_store import MessageStore
+from switch_core.gateway.apps import app_error_response
+from switch_core.gateway.auth import get_current_user
+from switch_core.gateway.chats import chat_error_response
+from switch_core.gateway.chats import router as chats_router
+from switch_core.gateway.dependencies import get_config
+from switch_core.gateway.room_items import router as room_items_router
+from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.transport import InboundCustomEvent, RoomRef
 from tests.conftest import TEST_KEYRING
 from tests.routing import router_on

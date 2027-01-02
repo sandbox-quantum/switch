@@ -1163,12 +1163,34 @@ class SwitchConfig(BaseSettings):
     app_s3_allow_insecure_endpoint: bool = False
     app_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
     app_s3_kms_key_id: str | None = None
-    # The largest file sent to the bucket: at most what S3 takes in one PUT.
+    # The largest file sent to the bucket: capped at 500 MiB by default (at
+    # most what S3 takes in one PUT).
     app_file_max_bytes: int = Field(
-        default=SINGLE_PUT_MAX_BYTES, ge=1, le=SINGLE_PUT_MAX_BYTES
+        default=500 * 1024 * 1024, ge=1, le=SINGLE_PUT_MAX_BYTES
+    )
+    # Largest hosted app package zip (zipped or unpacked).
+    app_package_max_bytes: int = Field(
+        default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024
     )
     # How many files one item of kind `files` holds.
     app_item_max_files: int = Field(default=5000, ge=1)
+    # Per-workspace & per-room Apps resource quotas.
+    apps_max_per_workspace: int = Field(default=25, ge=1)
+    apps_max_versions_per_app: int = Field(default=20, ge=1)
+    apps_max_workspace_blob_bytes: int = Field(default=250 * 1024 * 1024, ge=1024)
+    apps_max_items_per_room: int = Field(default=50, ge=1)
+    # Admission / rate-limit ceilings on `/apps/*` per switch-core replica.
+    apps_requests_at_once: int = Field(default=12, ge=1)
+    apps_uploads_at_once: int = Field(default=3, ge=1)
+    apps_rate_limit_per_second: float = Field(default=30.0, gt=0)
+    apps_rate_limit_burst: int = Field(default=60, ge=1)
+    # Default server rollout mode for Apps when no server_settings override is
+    # set: 'allowlist' (opt-in per org/workspace, safe for prod Beta) or
+    # 'enabled_by_default' (every workspace unless explicitly disabled).
+    apps_rollout_mode: Literal["allowlist", "enabled_by_default"] = "enabled_by_default"
+    # Optional directory of built official app packages (`<slug>/app.json` + `ui/`)
+    # loaded into the global official catalog by `switch-official-apps sync`.
+    official_apps_dir: str | None = None
 
     @property
     def app_object_store_settings(self) -> ObjectStoreSettings:

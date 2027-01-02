@@ -133,9 +133,96 @@ class AppFileStore:
                     "content_type": file.content_type,
                 }
             )
-        for data in blobs.values():
-            await self.put_blob(session, data)
-        await session.execute(insert(AppFile), rows)
+        blob_rows: list[dict[str, Any]] = [
+            {
+                "tenant_id": tenant_id,
+                "sha256": digest,
+                "size": len(data),
+                "data": data,
+            }
+            for digest, data in blobs.items()
+        ]
+        # Chunked multi-row inserts avoid N sequential round-trips per upload.
+        for start in range(0, len(blob_rows), 200):
+            chunk = blob_rows[start : start + 200]
+            await session.execute(
+                insert(AppBlob)
+                .values(chunk)
+                .on_conflict_do_nothing(
+                    index_elements=[AppBlob.tenant_id, AppBlob.sha256]
+                )
+            )
+        for start in range(0, len(rows), 500):
+            await session.execute(insert(AppFile), rows[start : start + 500])
+
+    async def put_version_from_refs(
+        self,
+        session: AsyncSession,
+        owner: str,
+        version: int,
+        *,
+        existing_refs: list[FileMeta],
+        new_files: list[NewFile],
+    ) -> None:
+        """Store `owner`'s `version` reusing already-stored blob digests for
+        unchanged files (`existing_refs`) without re-reading their BYTEA."""
+        await self.lock(session)
+        tenant_id = require_tenant_id()
+        blobs: dict[str, bytes] = {}
+        rows: list[dict[str, Any]] = [
+            {
+                "tenant_id": tenant_id,
+                "owner": owner,
+                "version": version,
+                "path": ref.path,
+                "sha256": ref.sha256,
+                "size": ref.size,
+                "content_type": ref.content_type,
+            }
+            for ref in existing_refs
+        ]
+        for file in new_files:
+            digest = hashlib.sha256(file.data).hexdigest()
+            blobs[digest] = file.data
+            rows.append(
+                {
+                    "tenant_id": tenant_id,
+                    "owner": owner,
+                    "version": version,
+                    "path": file.path,
+                    "sha256": digest,
+                    "size": len(file.data),
+                    "content_type": file.content_type,
+                }
+            )
+        blob_rows = [
+            {
+                "tenant_id": tenant_id,
+                "sha256": digest,
+                "size": len(data),
+                "data": data,
+            }
+            for digest, data in blobs.items()
+        ]
+        for start in range(0, len(blob_rows), 200):
+            await session.execute(
+                insert(AppBlob)
+                .values(blob_rows[start : start + 200])
+                .on_conflict_do_nothing(
+                    index_elements=[AppBlob.tenant_id, AppBlob.sha256]
+                )
+            )
+        for start in range(0, len(rows), 500):
+            await session.execute(insert(AppFile), rows[start : start + 500])
+
+    async def workspace_blob_bytes(self, session: AsyncSession) -> int:
+        """Total bytes stored in `app_blobs` for the bound workspace."""
+        total = await session.scalar(
+            select(func.coalesce(func.sum(AppBlob.size), 0)).where(
+                AppBlob.tenant_id == require_tenant_id()
+            )
+        )
+        return int(total or 0)
 
     async def put_blob(self, session: AsyncSession, data: bytes) -> str:
         """Keep `data` once for the bound workspace; its SHA-256. The caller
@@ -378,15 +465,81 @@ class AppFileStore:
 
 class AppVersionStore:
     async def next_version(self, session: AsyncSession, slug: str) -> int:
-        """The number the next version uploaded for `slug` takes. The caller
-        holds the workspace's file lock."""
+        """The strictly monotonic number the next version uploaded for `slug`
+        takes (deleted version numbers are never reused). The caller holds the
+        workspace's file lock."""
+        tenant_id = require_tenant_id()
         latest: int | None = await session.scalar(
             select(func.max(AppVersion.version)).where(
-                AppVersion.tenant_id == require_tenant_id(),
+                AppVersion.tenant_id == tenant_id,
                 AppVersion.slug == slug,
             )
         )
-        return (latest or 0) + 1
+        look: AppLook | None = await session.scalar(
+            select(AppLook).where(
+                AppLook.tenant_id == tenant_id,
+                AppLook.slug == slug,
+            )
+        )
+        floor = look.next_version_number if look is not None else 1
+        number = max((latest or 0) + 1, floor)
+        if look is None:
+            look = AppLook(
+                tenant_id=tenant_id,
+                slug=slug,
+                next_version_number=number + 1,
+            )
+            session.add(look)
+            await session.flush()
+        else:
+            look.next_version_number = number + 1
+            await session.flush()
+        return number
+
+    async def first_versions_for_slugs(
+        self, session: AsyncSession, slugs: list[str]
+    ) -> dict[str, AppVersion]:
+        """Oldest version for each slug in one query (eliminates list N+1)."""
+        if not slugs:
+            return {}
+        tenant_id = require_tenant_id()
+        oldest = (
+            select(AppVersion.slug, func.min(AppVersion.version).label("version"))
+            .where(AppVersion.tenant_id == tenant_id, AppVersion.slug.in_(slugs))
+            .group_by(AppVersion.slug)
+            .subquery()
+        )
+        rows = await session.scalars(
+            select(AppVersion)
+            .join(
+                oldest,
+                (oldest.c.slug == AppVersion.slug)
+                & (oldest.c.version == AppVersion.version),
+            )
+            .where(AppVersion.tenant_id == tenant_id)
+        )
+        return {row.slug: row for row in rows}
+
+    async def versions_with_source(
+        self, session: AsyncSession, pairs: list[tuple[str, int]]
+    ) -> set[tuple[str, int]]:
+        """Subset of `(slug, version)` pairs that carry saved source, in one query."""
+        if not pairs:
+            return set()
+        tenant_id = require_tenant_id()
+        slugs = list({slug for slug, _ in pairs})
+        wanted = set(pairs)
+        rows = await session.execute(
+            select(AppVersion.slug, AppVersion.version).where(
+                AppVersion.tenant_id == tenant_id,
+                AppVersion.slug.in_(slugs),
+                (AppVersion.source_object_key.is_not(None))
+                | (AppVersion.source_sha256.is_not(None)),
+            )
+        )
+        return {
+            (slug, ver) for slug, ver in rows.tuples() if (slug, ver) in wanted
+        }
 
     async def create(
         self, session: AsyncSession, version: AppVersion

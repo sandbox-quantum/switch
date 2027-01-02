@@ -37,6 +37,9 @@ from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.accounts.workos_offboarding import WorkOSOffboarding
 from switch_core.announcer import Announcer
+from switch_core.apps.access import AppsAccessGate
+from switch_core.apps.admission import AppsAdmissionMiddleware
+from switch_core.apps.gc import run_apps_gc_loop
 from switch_core.apps.hosted import create_hosted_router, workspace_admins
 from switch_core.apps.item_files import (
     FileLimits,
@@ -50,6 +53,7 @@ from switch_core.apps.object_storage import (
     object_store_of,
     set_active_object_store,
 )
+from switch_core.apps.official_catalog import sync_official_apps_from_directory
 from switch_core.apps.packages import AppPackages
 from switch_core.apps.publishing import create_package_publish_router
 from switch_core.apps.relay import TIMEOUT_SECONDS as RELAY_TIMEOUT_SECONDS
@@ -255,7 +259,11 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS, apps_enabled
+from switch_core.feature_flags import (
+    CUSTOM_CONNECTORS,
+    apps_enabled,
+    public_apps_enabled,
+)
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -1691,6 +1699,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         router=router,
         keyring=config.keyring,
         apps_url=config.apps_url,
+        max_items_per_room=config.apps_max_items_per_room,
     )
     gateway_app.state.room_items = room_items
     protocol.room_items = room_items
@@ -1709,24 +1718,43 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.item_files = item_files
     protocol.item_files = item_files
     protocol.decisions = DecisionAvailability.from_config(config)
+    apps_access = AppsAccessGate(
+        session_factory,
+        flag_enabled=apps_enabled(config.feature_flags),
+        default_rollout_mode=config.apps_rollout_mode,
+        signal_bus=signal_bus,
+    )
+    apps_access.subscribe_signals()
+    gateway_app.state.apps_access = apps_access
+    protocol.apps_access = apps_access
     apps = Apps(
         session_factory=session_factory,
         keyring=config.keyring,
         urls=gateway_app.state.app_urls,
         apps_url=config.apps_url,
+        max_apps_per_workspace=config.apps_max_per_workspace,
     )
     gateway_app.state.apps = apps
     app_packages = AppPackages(
         apps=apps,
         keyring=config.keyring,
         apps_url=config.apps_url,
-        max_bytes=config.app_relay_max_bytes,
+        max_bytes=config.app_package_max_bytes,
         object_store=app_object_store,
+        max_versions_per_app=config.apps_max_versions_per_app,
+        max_workspace_blob_bytes=config.apps_max_workspace_blob_bytes,
     )
     gateway_app.state.app_packages = app_packages
     protocol.apps = apps
     protocol.app_packages = app_packages
     if apps_enabled(config.feature_flags):
+        agent_bridge_app.add_middleware(
+            AppsAdmissionMiddleware,
+            limit=config.apps_requests_at_once,
+            upload_limit=config.apps_uploads_at_once,
+            rate_per_second=config.apps_rate_limit_per_second,
+            rate_burst=config.apps_rate_limit_burst,
+        )
         agent_bridge_app.include_router(
             create_app_notice_router(room_items), tags=["apps"]
         )
@@ -1776,6 +1804,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 apps_url=config.apps_url,
                 keyring=config.keyring,
                 viewer_of=workspace_admins(session_factory, user_store, config),
+                access_check=apps_access.is_enabled,
             ),
             tags=["apps"],
         )
@@ -1809,20 +1838,29 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     await shared_connections.start()
 
     agent_bridge_app.mount("/gateway", gateway_app)
-    agent_bridge_app.add_middleware(
-        PublicAppsCORSMiddleware,
-        origins=gateway_app.state.public_app_origins.origins,
-        path_prefixes=("/apps/v1/kept/",),
-    )
+    if public_apps_enabled(config.feature_flags):
+        agent_bridge_app.add_middleware(
+            PublicAppsCORSMiddleware,
+            origins=gateway_app.state.public_app_origins.origins,
+            path_prefixes=("/apps/v1/kept/",),
+        )
 
     # ── Ensure system clients exist ────────────────────────────────────────
     # Under the boot lock: it checks, then creates, and two processes starting
     # on a fresh install would otherwise both create tenant zero's admin.
     async with boot_lock(config):
         await client_lifecycle.ensure_system_client("admin")
-    # Read once now, so a database that cannot answer stops the start rather
-    # than the first browser request that needs a app's origin.
-    await gateway_app.state.app_urls.urls()
+        if (
+            apps_enabled(config.feature_flags)
+            and config.official_apps_dir
+            and Path(config.official_apps_dir).is_dir()
+        ):
+            synced = await sync_official_apps_from_directory(
+                session_factory, Path(config.official_apps_dir)
+            )
+            logger.info("Synced %d official Switch app(s) at boot", len(synced))
+    # Trusted hosted app URLs come purely from server config (no tenant fan-out).
+    gateway_app.state.app_urls.trusted_urls()
 
     probes = RuntimeProbes(
         listener_connected=message_listener.connected.is_set,
@@ -2152,6 +2190,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 if telemetry.enabled
                 else None
             )
+            apps_gc_task = (
+                asyncio.create_task(
+                    run_apps_gc_loop(session_factory, item_files),
+                    name="apps-gc",
+                )
+                if apps_enabled(config.feature_flags)
+                else None
+            )
             await announcer.start()
             await message_listener.start()
             await session_activity_listener.start()
@@ -2164,6 +2210,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     alerts_task.cancel()
                 if bulk_alerts_task is not None:
                     bulk_alerts_task.cancel()
+                if apps_gc_task is not None:
+                    apps_gc_task.cancel()
                 sweep_task.cancel()
                 retention_task.cancel()
                 attachment_group_task.cancel()
