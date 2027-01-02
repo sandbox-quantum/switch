@@ -1113,7 +1113,7 @@ async def test_k_5_the_table_is_global_and_holds_no_tenant(session_factory) -> N
 
 def test_k_5_the_migration_is_expand_only() -> None:
     assert migration.expand_only is True
-    assert migration.down_revision == "f6a1b4c7d508"
+    assert migration.down_revision == "f4b8d1e2a9c3"
 
 
 # ── C8-1: the devices' release, by name ──
