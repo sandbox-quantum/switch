@@ -1,7 +1,7 @@
 """Who owns the room a channel becomes when someone adds Switch to it.
 
 The platform account that added the app owns it through the Switch user who
-linked that account. Otherwise nobody owns it, and only workspace admins may
+linked that account. Otherwise nobody owns it, and only the operator may
 change it: the platform didn't say who, nobody linked the account, or more than
 one person did and nobody can tell which of them it was. Only people still in
 the bridge's workspace count.
