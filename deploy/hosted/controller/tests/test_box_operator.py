@@ -85,13 +85,21 @@ class FakeCore:
         self.calls: list[tuple] = []
         self.reports: list = []  # what each claim told Core (revision and capabilities)
 
-    def claim(self, report=None):  # type: ignore[no-untyped-def]
+    def claim(self, report=None, wait=True):  # type: ignore[no-untyped-def]
         self.reports.append(report)
         return self.actions.pop(0) if self.actions else None
 
     def result(self, action_id, claim_token, result, namespace, failed_at):  # type: ignore[no-untyped-def]
         assert claim_token == TOKEN
         self.calls.append(("result", action_id, result, namespace, failed_at))
+
+    # Core's word on box health: a Core from before (404) unless a test sets `health` (a function of the report).
+    def rollout_health(self, report):  # type: ignore[no-untyped-def]
+        self.__dict__.setdefault("health_asked", []).append(report)
+        answer = self.__dict__.get("health")
+        if answer is None:
+            raise HTTPError("/rollout/health", 404, "not found", {}, None)  # type: ignore[arg-type]
+        return answer(report)
 
     # Removals (box-removals): none waiting unless a test queues some.
     def removal_claim(self):  # type: ignore[no-untyped-def]
@@ -137,12 +145,17 @@ class FakeKube:
         saved = self.__dict__.get("rollout_saved")
         return (None, None) if saved is None else saved
 
-    def write_rollout_state(self, state, resource_version, press_held=None):  # type: ignore[no-untyped-def]
+    def rollout_progress(self):  # type: ignore[no-untyped-def]
+        return self.__dict__.get("progress_saved")
+
+    def write_rollout_state(self, state, resource_version, progress, press_held=None):  # type: ignore[no-untyped-def]
         current = self.__dict__.get("rollout_saved")
         if (current[1] if current else None) != resource_version:
             raise BoxMapConflict()
         version = str(int(resource_version or 0) + 1)
         self.rollout_saved = (state, version)
+        # A write without them leaves none, as the real ConfigMap's replace does.
+        self.progress_saved = progress
         self.press_held_saved = press_held
         return version
 

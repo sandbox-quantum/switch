@@ -83,6 +83,30 @@ export interface ProviderItem {
    * a subagent's or server's display name.
    */
   tool?: string;
+  /** For `context_compaction`: what the provider said about it, once it has. */
+  compaction?: Compaction;
+}
+
+/**
+ * One compaction of the conversation's context. `trigger` is `auto` when the
+ * provider decided on its own, `manual` when it was asked, and `early` when
+ * the session host compacted past the agent's threshold. The token counts
+ * are the context's size before and after, null where the provider does not
+ * say.
+ */
+export interface Compaction {
+  trigger: 'auto' | 'manual' | 'early';
+  tokensBefore: number | null;
+  tokensAfter: number | null;
+}
+
+/**
+ * How full the conversation's context window is, as the provider measures it.
+ * `windowTokens` is null when the provider does not say how large it is.
+ */
+export interface ContextFill {
+  usedTokens: number;
+  windowTokens: number | null;
 }
 
 /** Why a provider is blocked waiting for a decision. */

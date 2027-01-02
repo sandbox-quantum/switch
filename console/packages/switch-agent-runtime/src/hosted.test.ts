@@ -210,6 +210,59 @@ describe('the tool catalog', () => {
     writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
     const result = await catalog.call(ctx, 'send_attachment', { path: 'notes.md' });
     expect(result.content[0]!.text).not.toContain('Not delivered');
+    expect(result.structuredContent).toEqual({ event_id: 'event', room_id: 'room' });
+  });
+
+  it('sends an attachment to another room, forwards caller headers, and returns structuredContent.room_id', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ event_id: 'event-b', room_id: 'other' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = { ...context(), selector: { 'X-Switch-Room-Id': 'room' } };
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    const result = await catalog.call(ctx, 'send_attachment', {
+      path: 'notes.md',
+      room_id: 'other',
+    });
+    expect(result.isError).toBeUndefined();
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+      'https://switch.test/agents/agent/rooms/other/media'
+    );
+    const headers = fetchMock.mock.calls[0]![1]?.headers as Record<string, string>;
+    expect(headers['X-Switch-Connection-Id']).toBe(ctx.connectionId);
+    expect(headers['X-Switch-Room-Id']).toBe('room');
+    expect(result.structuredContent).toEqual({ event_id: 'event-b', room_id: 'other' });
+  });
+
+  it('allows send_attachment with room_id when not connected to any room', async () => {
+    const fetchMock = vi.fn(async (_url: string) =>
+      Response.json({ event_id: 'event-c', room_id: 'other' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = { ...context(), room: null };
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    const result = await catalog.call(ctx, 'send_attachment', {
+      path: 'notes.md',
+      room_id: 'other',
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toEqual({ event_id: 'event-c', room_id: 'other' });
+  });
+
+  it('refuses an empty or blank explicit room_id on send_attachment without uploading', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ event_id: 'event' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = context();
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    for (const bad of ['', '   ']) {
+      const result = await catalog.call(ctx, 'send_attachment', {
+        path: 'notes.md',
+        room_id: bad,
+      });
+      expect(result.isError).toBe(true);
+      expect(result.content[0]!.text).toContain('room_id must be a non-empty string');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   describe('send_attachment', () => {
@@ -503,6 +556,23 @@ describe('the tool catalog', () => {
     expect(url).toBe(
       'https://switch.test/agents/agent/rooms/..%2F..%2Finternal%2Fadmin%2Fcredentials%3F/media'
     );
+  });
+
+  it('uses the friendly dead-connection message when send_attachment gets 409 for this connection', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('{"detail":"connection conn is not open"}', {
+            status: 409,
+          })
+      )
+    );
+    const ctx = context();
+    writeFileSync(join(ctx.cwd, 'notes.md'), 'hello');
+    const result = await catalog.call(ctx, 'send_attachment', { path: 'notes.md' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toBe('dead: send_attachment');
   });
 });
 

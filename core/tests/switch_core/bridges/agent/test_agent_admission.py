@@ -124,6 +124,33 @@ async def test_the_process_share_turns_away_every_caller_past_it() -> None:
         assert "as many requests" in _busy(refused)["message"]
         routes.release.set()
         await held
+    assert app._callers == {}
+
+
+async def test_refused_requests_do_not_release_a_callers_held_turns() -> None:
+    routes = _Routes()
+    app = AgentAdmission(routes, limit=10, per_caller=2)  # type: ignore[arg-type]
+    async with _client(app, "token-a") as a:
+        held = [
+            asyncio.create_task(a.post("/agents/a1/hold")),
+            asyncio.create_task(a.post("/agents/a1/hold")),
+        ]
+        await _until(lambda: len(routes.started) == 2)
+
+        refused_batch = await asyncio.gather(
+            a.post("/agents/a1/message"),
+            a.post("/agents/a1/message"),
+        )
+        assert [r.status_code for r in refused_batch] == [429, 429]
+
+        still_refused = await a.post("/agents/a1/message")
+        assert still_refused.status_code == 429
+
+        routes.release.set()
+        assert [r.status_code for r in await asyncio.gather(*held)] == [200, 200]
+        assert app._callers == {}
+        assert (await a.post("/agents/a1/message")).status_code == 200
+    assert app._callers == {}
 
 
 async def test_long_polls_sockets_and_other_apps_are_not_counted() -> None:

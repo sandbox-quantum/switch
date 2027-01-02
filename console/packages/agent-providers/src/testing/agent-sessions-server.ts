@@ -27,11 +27,13 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
   const state = {
     outcomes,
     unavailable: false,
+    failNextActivity: false,
     refusesUsage: false,
     refusesSubagent: false,
     refusesDelivery: false,
     refusesStatusLine: false,
     refusesTool: false,
+    refusesTargetRoom: false,
     startUnknown: false,
     startRefused: false,
   };
@@ -58,6 +60,10 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
     }
     if (path.endsWith('/activity')) {
       const body = calls.at(-1)!.body as Record<string, unknown>;
+      if (state.failNextActivity && body.kind === 'tool-activity') {
+        state.failNextActivity = false;
+        return new Response('unavailable', { status: 503 });
+      }
       if (state.refusesSubagent && 'subagent' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesDelivery && 'delivery' in body)
@@ -69,6 +75,16 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesTool && 'tool' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+      if (state.refusesTargetRoom && 'target_room_id' in body)
+        return Response.json(
+          { detail: [{ type: 'extra_forbidden', loc: ['body', 'target_room_id'] }] },
+          { status: 422 }
+        );
+      if (typeof body.target_room_id === 'string' && body.target_room_id.length > 200)
+        return Response.json(
+          { detail: [{ type: 'string_too_long', loc: ['body', 'target_room_id'] }] },
+          { status: 422 }
+        );
       if (state.refusesUsage && 'usage' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       return Response.json({ recorded: true });

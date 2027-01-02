@@ -20,7 +20,7 @@ import asyncio
 import logging
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
@@ -417,7 +417,7 @@ class WebexAdapter(PlatformAdapter):
         if self._owns_http:
             await self._http.aclose()
 
-    async def withdraw(self) -> None:
+    async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """Remove the bot's device, so Webex stops holding events for it."""
         if self._stream is None and self._catalog.wdm_url is None:
             await self._read_catalog()

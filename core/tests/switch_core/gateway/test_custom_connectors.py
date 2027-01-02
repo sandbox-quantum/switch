@@ -40,8 +40,10 @@ from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
+    CustomConnector,
     ServiceConnection,
     ServiceGrant,
+    ServiceOAuthClient,
     User,
 )
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
@@ -53,6 +55,12 @@ from switch_core.gateway.service_connections import (
 )
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
 from tests.conftest import TEST_KEYRING
+from tests.switch_core.connections.fake_vendor import (
+    ISSUER,
+    MCP_URL,
+    SITE,
+    FakeOAuthServer,
+)
 from tests.switch_core.connections.service_harness import STORE
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.management.harness import (
@@ -71,9 +79,12 @@ PNG_DATA_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
 
 
 class World:
-    def __init__(self, harness: Harness, broker: ServiceBroker) -> None:
+    def __init__(
+        self, harness: Harness, broker: ServiceBroker, vendor: FakeOAuthServer
+    ) -> None:
         self.harness = harness
         self.broker = broker
+        self.vendor = vendor
         self.mcp_headers: list[dict[str, str]] = []
 
     async def call(
@@ -155,8 +166,18 @@ def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
 
 @pytest.fixture
 def world(session_factory, monkeypatch) -> World:
+    # A server that signs in is the fake OAuth vendor's, at its own site.
+    vendor = FakeOAuthServer()
     monkeypatch.setattr(
-        outbound, "guarded_transport", lambda policy, **_: httpx.MockTransport(_network)
+        outbound,
+        "guarded_transport",
+        lambda policy, **_: httpx.MockTransport(
+            lambda request: (
+                vendor.handle(request)
+                if request.url.host.endswith(SITE)
+                else _network(request)
+            )
+        ),
     )
     harness = build_harness(session_factory)
     broker = _broker(session_factory)
@@ -166,7 +187,7 @@ def world(session_factory, monkeypatch) -> World:
     harness.gateway_app.state.service_flows = ServiceFlows(
         PUBLIC_URL, {}, SignInFlows(session_factory, TEST_KEYRING), "auto", frozenset()
     )
-    w = World(harness, broker)
+    w = World(harness, broker, vendor)
 
     def transport(url, *, headers, httpx_client_factory):
         w.mcp_headers.append(headers)
@@ -505,7 +526,7 @@ async def test_an_oauth_connector_can_be_signed_in_to_on_the_web(
     ada = await add_member(session_factory, "ada")
 
     created = await world.call(
-        "POST", "/custom-connectors", ada, _body(auth_type="oauth")
+        "POST", "/custom-connectors", ada, _body(url=MCP_URL, auth_type="oauth")
     )
 
     assert created.status_code == 201, created.text
@@ -516,12 +537,62 @@ async def test_an_oauth_connector_can_be_signed_in_to_on_the_web(
     assert item["levels_from_vendor"] is True
 
 
+async def test_an_oauth_connector_registers_switch_as_it_is_added(
+    world, session_factory
+):
+    ada = await add_member(session_factory, "ada")
+
+    created = await world.call(
+        "POST", "/custom-connectors", ada, _body(url=MCP_URL, auth_type="oauth")
+    )
+
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    [registration] = world.vendor.registrations
+    assert "scope" not in registration
+    async with session_factory() as session:
+        stored = await session.get(ServiceOAuthClient, (slug, ""))
+    assert stored is not None
+    # A sign-in, here or in another process, starts through that client.
+    for broker in (world.broker, await _other_process(session_factory)):
+        assert broker.custom_connectors is not None
+        entry = broker.custom_connectors.get(slug)
+        assert entry is not None
+        assert await entry.adapter.client_id({}) == stored.oauth_client_id  # type: ignore[attr-defined]
+    assert len(world.vendor.registrations) == 1
+
+
+async def test_an_oauth_connector_whose_server_refuses_to_register_switch_is_not_added(
+    world, session_factory
+):
+    ada = await add_member(session_factory, "ada")
+    world.vendor.fail[f"{ISSUER}/register"] = (
+        400,
+        {"error": "invalid_scope", "error_description": "Invalid scope"},
+    )
+
+    refused = await world.call(
+        "POST", "/custom-connectors", ada, _body(url=MCP_URL, auth_type="oauth")
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == (
+        "Example refused to register Switch as a client (HTTP 400: Invalid scope)."
+    )
+    async with session_factory() as session:
+        for model in (CustomConnector, ServiceOAuthClient):
+            assert await session.scalar(select(func.count()).select_from(model)) == 0
+    assert await _listed(world, ada) == {}
+
+
 async def test_an_oauth_connector_hands_out_a_token_that_lasts_over_a_day(
     world, session_factory
 ):
     ada = await add_member(session_factory, "ada")
     slug = (
-        await world.call("POST", "/custom-connectors", ada, _body(auth_type="oauth"))
+        await world.call(
+            "POST", "/custom-connectors", ada, _body(url=MCP_URL, auth_type="oauth")
+        )
     ).json()["slug"]
     # DataForSEO's access tokens live 36 hours.
     expires_at = time.time() + 36 * 3600

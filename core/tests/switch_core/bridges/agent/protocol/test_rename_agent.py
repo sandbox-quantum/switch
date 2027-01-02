@@ -92,7 +92,9 @@ class _FakeAdapter:
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
         self.created.append(agent.name)
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         if self.conflict is not None:
             raise AgentIdentityConflict(self.conflict)
 
@@ -589,6 +591,41 @@ class TestRefusals:
 
         assert (await _agent(session_factory, agent_id)).name == "flint-tracker"
         assert adapter.renamed == []
+
+    async def test_a_display_name_a_platform_refuses_changes_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        adapter = _FakeAdapter(conflict="Zulip already has an account named 'Ops'")
+        svc = _service(session_factory, adapter)
+        owner = await make_owner(session_factory)
+        agent_id = await register(
+            svc, "notes-helper", owner, display_name="Notes Helper"
+        )
+
+        with pytest.raises(AgentRenameRefused, match="'Ops'"):
+            await svc.rename_agent(
+                agent_id=agent_id, new_name="notes-helper", display_name="Ops"
+            )
+
+        assert (await _agent(session_factory, agent_id)).display_name == "Notes Helper"
+        assert adapter.updated == []
+
+    async def test_a_display_name_a_platform_refuses_is_refused_up_front(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Changed outside a rename (the agent page, `update_agent_detail`),
+        a display name is checked with the platforms first too, and one the
+        agent already has asks nothing."""
+        adapter = _FakeAdapter(conflict="Zulip already has an account named 'Ops'")
+        svc = _service(session_factory, adapter)
+        owner = await make_owner(session_factory)
+        agent_id = await register(
+            svc, "notes-helper", owner, display_name="Notes Helper"
+        )
+
+        with pytest.raises(AgentRenameRefused, match="'Ops'"):
+            await svc.check_display_name(agent_id, "Ops")
+        await svc.check_display_name(agent_id, "Notes Helper")
 
     async def test_a_subagent_and_its_parent(
         self, session_factory: async_sessionmaker[AsyncSession]

@@ -28,6 +28,8 @@ export type RoomCard = {
   appLabel: string;
   bridgeType: string | null;
   privateChannel: boolean;
+  /** A direct conversation on its app, which has no channel name to write as `#name`. */
+  direct: boolean;
   isConsoleChat: boolean;
   groupId: string | null;
   groupName: string | null;
@@ -79,6 +81,7 @@ export function roomCard(
     appLabel: bridged ? (room.bridgeDisplayName ?? platformLabel(bridgeType)) : CONSOLE_APP_LABEL,
     bridgeType: room.bridgeType,
     privateChannel: isConsoleChat || room.channelType === 'channel_private',
+    direct: room.channelType === 'direct',
     isConsoleChat,
     groupId: room.groupId ?? null,
     groupName: room.groupName ?? null,

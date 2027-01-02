@@ -16,7 +16,11 @@ import pytest
 from pydantic import ValidationError
 
 from switch_core.management.schemas import DefinitionV1
-from switch_core.working_directory import MAX_DIRECTORY_CHARS
+from switch_core.text_limits import AGENT_NAME_MAX_CHARS
+from switch_core.working_directory import (
+    MAX_DIRECTORY_CHARS,
+    check_workspace_agent_name,
+)
 
 
 @pytest.mark.parametrize(
@@ -88,3 +92,47 @@ def test_checking_it_leaves_the_assignment_format_alone() -> None:
         "default": None,
         "title": "Directory",
     }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "reviewer",
+        "notes-taker",
+        "claude-code.reviewer",
+        "switch_dev",
+        "a",
+        "9",
+        "a" * AGENT_NAME_MAX_CHARS,
+    ],
+)
+def test_a_valid_agent_name_is_a_safe_workspace_segment(name: str) -> None:
+    assert check_workspace_agent_name(name) == name
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "   ",
+        ".",
+        "..",
+        ".ssh",
+        "a..b",
+        "../../etc",
+        "..\\..\\Windows",
+        "/root/.ssh",
+        "/etc/passwd",
+        "C:\\Windows\\System32",
+        "C:/Windows",
+        "\\\\server\\share",
+        "foo/bar",
+        "foo\\bar",
+        "a\x00b",
+        "a\nb",
+        "a" * (AGENT_NAME_MAX_CHARS + 1),
+    ],
+)
+def test_an_unsafe_agent_name_is_refused_for_a_workspace_directory(name: str) -> None:
+    with pytest.raises(ValueError, match="Invalid agent name"):
+        check_workspace_agent_name(name)

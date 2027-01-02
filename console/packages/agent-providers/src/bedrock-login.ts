@@ -65,3 +65,32 @@ export function parseBedrockLogin(credential: string): BedrockLogin {
     throw new Error(`The Amazon Bedrock login is invalid: ${problems(parsed.error)}`);
   return parsed.data;
 }
+
+/**
+ * A Bedrock application inference profile's ARN, in AWS's commercial
+ * partition: its region (group 1), account (group 2) and id (group 3).
+ */
+const APPLICATION_PROFILE_ARN =
+  /^arn:aws:bedrock:([a-z]{2}(?:-[a-z]+)+-\d):(\d{12}):application-inference-profile\/([a-z0-9]{1,64})$/;
+
+/** Whether `model` is the ARN of an application inference profile in `region`. */
+export function isApplicationProfileArn(model: string, region: string): boolean {
+  return APPLICATION_PROFILE_ARN.exec(model)?.[1] === region;
+}
+
+/**
+ * Why a Switch Cloud box can't call Bedrock with `model` for a key made in
+ * `region`, or null where it can. The box's gateway takes an ARN only when it
+ * is an application inference profile in the key's own region, and then only
+ * that one ARN (the login's own model); any other ARN is refused here, with
+ * what to give instead, rather than at the agent's first message.
+ */
+export function bedrockModelBoxRefusal(model: string | undefined, region: string): string | null {
+  if (!model?.startsWith('arn:')) return null;
+  const match = APPLICATION_PROFILE_ARN.exec(model);
+  if (!match)
+    return "On Switch Cloud a Bedrock model given as an ARN must be an application inference profile's (arn:aws:bedrock:<region>:<account>:application-inference-profile/<id>). Give that, or the model or inference profile id, such as eu.anthropic.claude-opus-5-5.";
+  if (match[1] !== region)
+    return `This application inference profile is in ${match[1]}, but the Bedrock API key is for ${region}. On Switch Cloud the box calls Bedrock only in the key's own region: give a profile made in ${region}, or a key made in ${match[1]}.`;
+  return null;
+}

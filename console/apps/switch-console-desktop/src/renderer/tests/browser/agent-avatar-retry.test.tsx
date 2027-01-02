@@ -54,3 +54,32 @@ it('tries a failed avatar again, then keeps the initials after the last try', as
   expect(container.querySelector('img')).toBeNull();
   expect(container.textContent).toBe('AL');
 });
+
+it('shows an already-complete cached avatar immediately without waiting for onLoad', async () => {
+  const completeSpy = vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true);
+  const widthSpy = vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(32);
+  try {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <AgentAvatar
+            agentId="agent-2"
+            name="Ada Lovelace"
+            iconUrl="https://avatars.invalid/cached.svg"
+            serverId={null}
+          />
+        </QueryClientProvider>
+      )
+    );
+    const img = container.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.className).not.toContain('opacity-0');
+    expect(container.textContent).toBe('');
+  } finally {
+    completeSpy.mockRestore();
+    widthSpy.mockRestore();
+  }
+});

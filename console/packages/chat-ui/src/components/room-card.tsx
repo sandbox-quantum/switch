@@ -27,10 +27,11 @@ import type { BridgeIcons } from './messaging-app-selector';
 
 /**
  * A room's name as it is written where the room actually lives: `#name` for
- * channels bridged into a messaging app, plain `name` otherwise.
+ * channels bridged into a messaging app, plain `name` otherwise, a direct
+ * conversation on an app included.
  */
-function roomCardTitle(room: { name: string; bridgeType: string | null }): string {
-  if (!room.bridgeType || room.name.startsWith('#')) return room.name;
+function roomCardTitle(room: { name: string; bridgeType: string | null; direct: boolean }): string {
+  if (!room.bridgeType || room.direct || room.name.startsWith('#')) return room.name;
   return `#${room.name}`;
 }
 
@@ -106,7 +107,7 @@ export function RoomCard({
           </span>
           {/* A channel reads as one, `#name`, as it does in the sidebar and the room's title. */}
           <h3 className="min-w-0 truncate font-medium text-foreground">
-            {roomCardTitle({ name: card.name, bridgeType: card.bridgeType })}
+            {roomCardTitle({ name: card.name, bridgeType: card.bridgeType, direct: card.direct })}
           </h3>
           {showYours && card.mine && <Badge variant="secondary">Yours</Badge>}
         </div>

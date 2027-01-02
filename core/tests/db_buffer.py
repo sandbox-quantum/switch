@@ -24,6 +24,7 @@ from switch_core.db.models import (
     ApiKey,
     Client,
     ClientRoom,
+    CollaborationBridge,
     Message,
     Room,
     User,
@@ -171,6 +172,33 @@ async def seed_room(
     return room_id
 
 
+async def seed_bridge(
+    session_factory: async_sessionmaker[AsyncSession],
+    kind: str,
+    *,
+    tenant_id: str = TENANT_ZERO_ID,
+) -> str:
+    """A messaging app connection of this platform, and the client it posts
+    as. Returns its id, for `seed_room(bridge_id=...)`."""
+    async with tenant_session(session_factory, tenant_id) as session:
+        client = Client(
+            transport_user_id=f"@bridge-{uuid.uuid4().hex[:8]}:test",
+            display_name="bridge",
+            type="bridge",
+        )
+        session.add(client)
+        await session.flush()
+        bridge = CollaborationBridge(
+            type=kind,
+            display_name=kind,
+            client_id=client.id,
+            status="active",
+        )
+        session.add(bridge)
+        await session.commit()
+        return bridge.id
+
+
 async def seed_member(
     session_factory: async_sessionmaker[AsyncSession],
     agent_id: str,
@@ -232,6 +260,7 @@ async def say(
     sent_at: datetime | None = None,
     event_type: str = "m.room.message",
     content: dict[str, Any] | None = None,
+    thread_root: str | None = None,
 ) -> Message:
     """Write one row to a room's log and return it (its `seq` is its place
     in the room). The room must exist.
@@ -257,6 +286,7 @@ async def say(
                 formatted_body=None,
                 content=content if content is not None else {"body": body},
                 sent_at=sent_at,
+                thread_root_event_id=thread_root,
             ),
             [],
         )

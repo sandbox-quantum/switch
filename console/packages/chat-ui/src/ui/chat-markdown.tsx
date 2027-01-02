@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import {
   defaultComponents,
   defaultRehypePlugins,
+  defaultRemarkPlugins,
   defaultUrlTransform,
   Streamdown,
   type Components,
@@ -30,6 +31,48 @@ const REHYPE_PLUGINS: PluggableList = [
   withConsoleLinks(defaultRehypePlugins.sanitize),
   defaultRehypePlugins.harden,
 ];
+
+type MdastNode = {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+};
+
+/**
+ * Turns single newlines inside Markdown text nodes into hard `<br>` breaks so
+ * chat messages match Slack, Mattermost, Teams, Telegram, Discord and WhatsApp.
+ * Code blocks (`code`) and inline code (`inlineCode`) are leaf nodes with no
+ * `text` children, so their whitespace stays untouched; blank-line paragraphs,
+ * lists, tables and headings are already parsed into their own block nodes.
+ */
+function remarkSoftBreaks() {
+  return (tree: MdastNode) => {
+    visitSoftBreaks(tree);
+  };
+}
+
+function visitSoftBreaks(node: MdastNode): void {
+  const { children } = node;
+  if (!children) return;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.type === 'text' && typeof child.value === 'string' && /[\r\n]/.test(child.value)) {
+      const parts = child.value.split(/\r?\n|\r/);
+      const replacement: MdastNode[] = [];
+      for (let j = 0; j < parts.length; j += 1) {
+        if (parts[j].length > 0) replacement.push({ type: 'text', value: parts[j] });
+        if (j < parts.length - 1) replacement.push({ type: 'break' });
+      }
+      children.splice(i, 1, ...replacement);
+      i += replacement.length - 1;
+    } else {
+      visitSoftBreaks(child);
+    }
+  }
+}
+
+const REMARK_PLUGINS_STRICT: PluggableList = Object.values(defaultRemarkPlugins);
+const REMARK_PLUGINS_BREAKS: PluggableList = [...REMARK_PLUGINS_STRICT, remarkSoftBreaks];
 
 type SanitizeSchema = { protocols?: Record<string, string[]> };
 
@@ -198,12 +241,22 @@ const COMPONENTS: Components = {
 };
 
 /** Markdown for chat messages, tolerant of a reply that is still streaming in. */
-export function ChatMarkdown({ children, className }: { children: string; className?: string }) {
+export function ChatMarkdown({
+  children,
+  className,
+  breaks = true,
+}: {
+  children: string;
+  className?: string;
+  /** Render single newlines as `<br>` line breaks (on for chat, off for documents). */
+  breaks?: boolean;
+}) {
   const plugins = useMemo<PluginConfig>(() => ({ mermaid }), []);
   return (
     <Streamdown
       className={cn('min-w-0 text-sm text-foreground', className)}
       components={COMPONENTS}
+      remarkPlugins={breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS_STRICT}
       rehypePlugins={REHYPE_PLUGINS}
       urlTransform={urlTransform}
       skipHtml

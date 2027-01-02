@@ -177,7 +177,7 @@ async def test_a_refused_bridge_config_does_not_echo_its_token() -> None:
     assert refused.value.status_code == 422
     _assert_no_token(refused.value.detail)
     assert refused.value.detail == (
-        "Value error, app_token is required: without it Switch opens no Socket "
+        "app_token is required: without it Switch opens no Socket "
         "Mode connection and this bridge would receive no Slack events at all."
     )
 

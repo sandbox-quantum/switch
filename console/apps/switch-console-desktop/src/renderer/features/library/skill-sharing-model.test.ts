@@ -7,7 +7,6 @@ import {
   keptPageText,
   keptRowText,
   othersText,
-  outdatedControllerAttachWarning,
   removalNoticeText,
   removeQuestionText,
   removedText,
@@ -130,39 +129,6 @@ describe('skill sharing words', () => {
       attachBlock({ ...base, maxSkillsPerAgent: null, attached: [{ id: 's2', slug: 'a' }] })
     ).toBeNull();
 
-    // Old-controller warning names the viewer's agent's machine by kind.
-    expect(
-      outdatedControllerAttachWarning({
-        id: 'm1',
-        name: 'Studio Mac',
-        kind: 'console',
-        state: 'online',
-      })
-    ).toBe(
-      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated."
-    );
-    expect(
-      outdatedControllerAttachWarning({
-        id: 'm2',
-        name: 'Cloud box',
-        kind: 'ec2',
-        state: 'online',
-      })
-    ).toBe(
-      'Your cloud machine is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.'
-    );
-    expect(
-      outdatedControllerAttachWarning({
-        id: 'm3',
-        name: 'Build Box',
-        kind: 'agent_controller',
-        state: 'online',
-      })
-    ).toBe(
-      "The agent controller on Build Box is too old to deliver skills. It'll be attached now and starts working once it's updated."
-    );
-    expect(outdatedControllerAttachWarning(null)).toContain('on its machine');
-
     expect(
       attachSuccessToast([
         {
@@ -191,6 +157,16 @@ describe('skill sharing words', () => {
       "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone."
     );
     expect(removeQuestionText('Triage', 5, 3).body).toContain('5 agents belonging to 3 people');
+    // On rooms and no agent: neither "0 agents" nor "No agents have it".
+    expect(removeQuestionText('Triage', 0, 0, 2).body).toBe(
+      "Attached to 2 rooms. It will be deleted for its owner and taken off those rooms. This can't be undone."
+    );
+    expect(removeQuestionText('Triage', 0, 0, 1).body).toBe(
+      "Attached to 1 room. It will be deleted for its owner and taken off that room. This can't be undone."
+    );
+    expect(removeQuestionText('Triage', 5, 3, 2).body).toContain(
+      'Attached to 5 agents and 2 rooms.'
+    );
     expect(removeQuestionText('Triage', 0, 0).body).toBe(
       "It will be deleted for its owner. No agents have it. This can't be undone."
     );

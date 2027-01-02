@@ -10,7 +10,13 @@ import { z } from 'zod';
 export const roomItemSchema = z.object({
   itemId: z.string(),
   roomId: z.string(),
-  plugin: z.object({ slug: z.string(), name: z.string(), baseUrl: z.string() }),
+  plugin: z.object({
+    slug: z.string(),
+    name: z.string(),
+    /** Null where Switch keeps the plug-in's items itself (`kept`). */
+    baseUrl: z.string().nullable(),
+    kept: z.boolean().default(false),
+  }),
   type: z.string(),
   /** The plug-in's own id for the item. */
   ref: z.string(),

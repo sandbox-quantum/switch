@@ -87,6 +87,35 @@ def test_a_controller_held_again_after_a_lapse_reads_online_on_the_recheck(
         machine.teardown()
 
 
+@pytest.mark.property("presence.online-iff-lease")
+def test_a_stopped_holder_controller_reads_offline_once_move_grace_expires(
+    postgres_schema: str,
+) -> None:
+    """A controller whose holder shut down stays online during `MOVE_GRACE`
+    and reads offline once `MOVE_GRACE` expires, whether the other process
+    checked leases before or after expiry."""
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.connect_controller(0)
+        machine.hear()
+        machine.stop(_drawing(machine.processes[0]))
+        machine.check_the_leases(1)
+        machine.expire_move_grace(_drawing(machine.processes[0]))
+        machine.check_the_leases(1)
+    finally:
+        machine.teardown()
+
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.connect_controller(0)
+        machine.hear()
+        machine.stop(_drawing(machine.processes[0]))
+        machine.expire_move_grace(_drawing(machine.processes[0]))
+        machine.check_the_leases(1)
+    finally:
+        machine.teardown()
+
+
 class _drawing:
     """A stand-in for `st.data()` that draws `value` whatever is asked."""
 

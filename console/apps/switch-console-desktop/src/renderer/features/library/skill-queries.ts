@@ -1,4 +1,5 @@
-import type { QueryClient } from '@tanstack/react-query';
+import { type QueryClient, queryOptions } from '@tanstack/react-query';
+import { rpc } from '@renderer/lib/ipc';
 import type { SkillListScope } from '@shared/core/switch-servers/skills';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
@@ -19,8 +20,33 @@ export const librarySkillsKey = (workspaceId: string, scope: SkillListScope) =>
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
   ['library-skill', workspaceId, skillId] as const;
 
+/**
+ * Shared query options for reading a single skill's detail (used by both the
+ * titlebar breadcrumb and the skill detail page so they share one cache entry
+ * and never retry a 404 "not found" response).
+ */
+export function skillDetailQueryOptions(
+  workspaceId: string | null,
+  skillId: string | null | undefined,
+  enabled = true
+) {
+  return queryOptions({
+    queryKey: skillDetailKey(workspaceId ?? '', skillId ?? ''),
+    queryFn: () =>
+      rpc.workspaces.getSkill({
+        workspaceId: workspaceId as string,
+        skillId: skillId as string,
+      }),
+    enabled: enabled && workspaceId !== null && Boolean(skillId),
+    retry: (failures, err) => !isSkillNotFound(err) && failures < 3,
+  });
+}
+
 export const agentSkillsKey = (workspaceId: string, agentId: string) =>
   ['agent-skills', workspaceId, agentId] as const;
+
+export const agentRoomSkillsKey = (workspaceId: string, agentId: string) =>
+  ['agent-room-skills', workspaceId, agentId] as const;
 
 /** Whether the workspace lets members share skills. */
 export const skillSharingKey = (workspaceId: string) => ['skill-sharing', workspaceId] as const;
@@ -36,6 +62,12 @@ export async function invalidateSkills(queryClient: QueryClient, workspaceId: st
     queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: ['agent-room-skills', workspaceId] }),
+    // A room's Skills section, the rooms a skill can go on (which depend on
+    // its short name) and a room's attach picker.
+    queryClient.invalidateQueries({ queryKey: ['room-skills', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: ['skill-room-candidates', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: ['room-skill-library', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: skillSharingKey(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }),
   ]);

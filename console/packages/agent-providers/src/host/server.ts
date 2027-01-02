@@ -55,6 +55,7 @@ export const startSchema = z.strictObject({
     runtimeMode: z.enum(['approval-required', 'auto-accept-edits', 'auto', 'full-access']),
     env,
     mcpServers: z.record(z.string(), mcp),
+    connectorMcpServers: z.array(z.string().min(1)).optional(),
     model: z.object({ id: z.string(), options: env.optional() }).optional(),
     systemContext: z.string().optional(),
     agentName: z.string().optional(),

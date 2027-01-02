@@ -112,6 +112,8 @@ async function start(service = 'example', choices: Record<string, string> = {}) 
 it('starts with what the person picked, and takes the code back past what the vendor adds', async () => {
   const { id, input, url } = await start('example', { site: 'eu.example.test' });
   expect(input.choices).toEqual({ site: 'eu.example.test' });
+  // The catalog's name, for a refusal that names the service.
+  expect(vi.mocked(startServiceConnection).mock.calls[0]![3]).toBe('Example');
   // Datadog sends its site, domain and organization beside the code.
   const extras = new URLSearchParams({
     code: 'SYNTHETIC',

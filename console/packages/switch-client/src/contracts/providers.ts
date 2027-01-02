@@ -30,7 +30,8 @@ export type ServedProviderSupport = {
     model: 'required' | 'optional' | 'none';
     base_url: boolean;
   } | null;
-  browser_sign_in: { account: string } | null;
+  /** `cloud_only`: offered on a Switch Cloud box alone (Pi's and Cline's ChatGPT sign-in). */
+  browser_sign_in: { account: string; cloud_only?: boolean } | null;
   cloud: {
     login: 'gateway' | 'kept';
     browser_sign_in: boolean;

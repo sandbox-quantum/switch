@@ -1163,6 +1163,75 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
   });
 });
 
+it('says on a card what a GitHub grant goes without, and opens where that is added', async () => {
+  const reach: GrantReach = {
+    state: 'ok',
+    checked_at: '2026-12-01T09:00:00Z',
+    repositories: [{ id: 1, name: 'ada/repo-1', state: 'ok', reason: null, fix_url: null }],
+  };
+  const withheld = [
+    {
+      permission: 'issues',
+      level: 'write' as const,
+      given: null,
+      missing_from: 'installation' as const,
+      account: 'ada',
+      url: 'https://github.com/settings/installations/7',
+    },
+  ];
+  workspaces.getServiceConnections.mockResolvedValue([
+    entry({
+      slug: 'github',
+      name: 'GitHub',
+      status: 'connected',
+      external_identity: 'ada',
+      pass_through: false,
+    }),
+  ]);
+  workspaces.getGitHubConnection.mockResolvedValue({
+    status: 'connected',
+    login: 'ada',
+    install_url: null,
+    installations: [{ id: 7, account: 'ada', repositories: [{ id: 1, name: 'ada/repo-1' }] }],
+  });
+  workspaces.getConnectionAgents.mockResolvedValue([
+    {
+      agent_id: 'm1',
+      name: 'M1',
+      granted: true,
+      grant: {
+        access: 'write',
+        resources: { installation_id: 7, repository_ids: [1] },
+        reach,
+        withheld_permissions: withheld,
+      },
+      addressing_open: false,
+    },
+  ]);
+  workspaces.checkServiceGrant.mockResolvedValue({
+    service: 'github',
+    name: 'GitHub',
+    access: 'write',
+    resources: {},
+    summary: '',
+    reach,
+    withheld_permissions: withheld,
+  });
+  const page = await render();
+
+  await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
+  await act(async () => button(/^GitHub/, grid(page)!)!.click());
+  const line = () => page.querySelector<HTMLElement>('[data-testid="connector-agent-withheld-m1"]');
+  await vi.waitFor(() => expect(line()?.textContent).toBe('No Issues for nowReview on GitHub'));
+  expect(line()!.title).toContain("ada hasn't accepted it for the Switch GitHub App yet");
+  expect(page.querySelector('[data-testid="connector-agent-warning-m1"]')).toBeNull();
+  await act(async () => button(/^Review on GitHub$/, line()!)!.click());
+  expect(opened).toHaveBeenCalledWith(
+    'https://github.com/settings/installations/7',
+    'Could not open GitHub'
+  );
+});
+
 it('marks GitHub grants that fall short, and fixes one from its card', async () => {
   const repository = (id: number, missing: string | null) => ({
     id,

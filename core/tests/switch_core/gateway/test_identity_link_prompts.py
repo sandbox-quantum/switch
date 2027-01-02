@@ -17,7 +17,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import chat_account_links
-from switch_core.account_links import PROMPT_LIMIT, PROMPT_WINDOW, is_prompt_token
+from switch_core.account_links import (
+    PROMPT_LIMIT,
+    PROMPT_WINDOW,
+    is_prompt_token,
+    prompt_offer_value,
+)
 from switch_core.bridges.collaboration import link_prompts
 from switch_core.bridges.collaboration.link_prompts import NOT_ME_LABEL, answer_prompt
 from switch_core.bridges.collaboration.models import (
@@ -232,6 +237,38 @@ async def _tap(
             action_id=position_action(position),
             value=prompt.token,
             message_ref="D-U-ada:1",
+        ),
+        adapter=adapter,  # type: ignore[arg-type]
+        session_factory=world.session_factory,
+        tenant_id=TENANT_ZERO_ID,
+        external_user_store=_STORE,
+        user_store=UserStore(),
+        bridge_id=world.bridge_id if bridge_id is None else bridge_id,
+        telemetry=world.telemetry,
+    )
+
+
+async def _vote(
+    world: _World,
+    adapter: _Adapter,
+    prompt: DirectPrompt,
+    *,
+    label: str,
+    sender: str = "U-ada",
+    bridge_id: str | None = None,
+) -> None:
+    """Vote for `label` on `prompt` where the platform's control carries no
+    token (a Zulip poll): the press names the numbers the prompt offered."""
+    position = prompt.labels.index(label) + 1
+    await answer_prompt(
+        InboundInteraction(
+            channel_id=f"dm:{sender}",
+            sender_id=sender,
+            sender_name="ada",
+            sender_display_name="Ada",
+            action_id=position_action(position),
+            value=prompt_offer_value([int(n) for n in prompt.labels[:-1]]),
+            message_ref="poll-1",
         ),
         adapter=adapter,  # type: ignore[arg-type]
         session_factory=world.session_factory,
@@ -629,6 +666,93 @@ class TestTappingAPrompt:
             await session.commit()
 
         assert await _verified(world)
+
+
+class TestAVoteThatCarriesNoToken:
+    """A Zulip poll can't carry the prompt's token, so its vote names the
+    numbers the prompt offered, and those with the account that voted find
+    the request the token would."""
+
+    async def test_the_right_number_confirms_the_link(self, world: _World) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _vote(world, adapter, prompt, label=str(code.prompt.number))
+
+        assert await _verified(world)
+        [(ref, text)] = adapter.settled
+        assert ref == "poll-1" and "Linked" in text
+
+    async def test_a_wrong_number_or_not_me_cancels_the_request(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+        wrong = next(
+            label for label in prompt.labels[:-1] if label != str(code.prompt.number)
+        )
+
+        await _vote(world, adapter, prompt, label=wrong)
+
+        assert not await _verified(world)
+        assert not await _waiting(world)
+        assert adapter.settled[0][1] == link_prompts.WRONG_NUMBER
+
+        await _claim(world, adapter)
+        await _vote(world, adapter, adapter.sent[-1][1], label=NOT_ME_LABEL)
+        assert adapter.settled[1][1] == link_prompts.DECLINED
+
+    async def test_another_account_voting_the_same_numbers_finds_nothing(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _vote(
+            world, adapter, prompt, label=str(code.prompt.number), sender="U-mallory"
+        )
+        await _vote(
+            world,
+            adapter,
+            prompt,
+            label=str(code.prompt.number),
+            bridge_id=str(uuid.uuid4()),
+        )
+
+        assert not await _verified(world)
+        assert await _waiting(world)
+        assert adapter.told == [link_prompts.NOT_WAITING] * 2
+
+    async def test_a_newer_code_retires_the_older_polls_numbers(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        first = await _claim(world, adapter)
+        [(_to, old_prompt)] = adapter.sent
+        await _issue(world, adapter)
+
+        await _vote(world, adapter, old_prompt, label=str(first.prompt.number))
+
+        assert not await _verified(world)
+        assert await _waiting(world)
+        assert adapter.told == [link_prompts.NOT_WAITING]
+
+    async def test_a_second_vote_does_not_undo_the_first(self, world: _World) -> None:
+        adapter = _Adapter()
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+        wrong = next(
+            label for label in prompt.labels[:-1] if label != str(code.prompt.number)
+        )
+
+        await _vote(world, adapter, prompt, label=str(code.prompt.number))
+        await _vote(world, adapter, prompt, label=wrong)
+
+        assert await _verified(world)
+        assert adapter.told == [link_prompts.NOT_WAITING]
 
 
 BACK = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"

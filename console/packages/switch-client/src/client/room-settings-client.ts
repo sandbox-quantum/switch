@@ -1,4 +1,5 @@
 import type {
+  AgentModelOption,
   ChannelRetirement,
   LinkedRoom,
   RetireOutcome,
@@ -61,11 +62,13 @@ type RoomJson = {
   agent_room_settings?: Record<string, RoomAgentSettings>;
   agent_settings_editable?: string[];
   agent_settings_fields?: Record<string, RoomSettingField[]>;
+  agent_settings_models?: Record<string, AgentModelOption[]>;
   bridge_id?: string | null;
   bridge_type?: string | null;
   bridge_display_name: string | null;
   is_console_chat?: boolean;
   archived: boolean;
+  freeze?: object | null;
   created_at: string;
   owner_name?: string | null;
   viewer_is_room_admin?: boolean;
@@ -89,6 +92,7 @@ type RoomJson = {
   can_archive: boolean;
   can_manage_admins: boolean;
   can_unlink: boolean;
+  can_attach_skills?: boolean | null;
 };
 
 type ScheduleJson = {
@@ -196,11 +200,13 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
     agentRoomSettings: json.agent_room_settings,
     agentSettingsEditable: json.agent_settings_editable,
     agentSettingsFields: json.agent_settings_fields,
+    agentSettingsModels: json.agent_settings_models,
     bridgeId: json.bridge_id ?? null,
     bridgeType: json.bridge_type ?? null,
     bridgeDisplayName: json.bridge_display_name,
     isConsoleChat: json.is_console_chat ?? false,
     archived: json.archived,
+    ...(json.freeze !== undefined ? { frozen: json.freeze !== null } : {}),
     createdAt: json.created_at,
     ownerName: json.owner_name ?? null,
     viewerIsRoomAdmin: json.viewer_is_room_admin ?? false,
@@ -226,6 +232,9 @@ export function roomSettingsDetail(json: RoomJson): RoomSettingsDetail {
       canArchive: json.can_archive,
       canManageAdmins: json.can_manage_admins,
       canUnlink: json.can_unlink,
+      ...(typeof json.can_attach_skills === 'boolean'
+        ? { canAttachSkills: json.can_attach_skills }
+        : {}),
     },
   };
 }

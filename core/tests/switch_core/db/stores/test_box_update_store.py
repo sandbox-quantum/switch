@@ -200,3 +200,48 @@ async def test_the_record_goes_with_its_machine(session_factory, machine_id) -> 
             await session.commit()
         async with session_factory() as session:
             assert await update_record(session, machine_id, IMAGE) is None
+
+
+async def test_a_lagging_core_never_takes_a_box_s_generation_back(
+    session_factory, machine_id
+) -> None:  # type: ignore[no-untyped-def]
+    """Two Core processes across a resume: one has written generation 1; the other, still on 0, mustn't wipe it."""
+    from switch_core.db.stores.box_update_store import record_movable, record_notified
+
+    async with session_factory() as session:
+        first = await record_movable(
+            session, machine_id, IMAGE, "low", NOW, generation=1
+        )
+        await record_notified(session, machine_id, IMAGE, "low", NOW, NOW, generation=1)
+        await session.commit()
+    later = NOW + timedelta(minutes=1)
+    async with session_factory() as session:
+        lagging = await record_movable(
+            session, machine_id, IMAGE, "low", later, generation=0
+        )
+        told = await record_notified(
+            session, machine_id, IMAGE, "low", later, later, generation=0
+        )
+        await session.commit()
+    assert lagging == first == NOW and not told
+    async with session_factory() as session:
+        record = await update_record(session, machine_id, IMAGE, generation=1)
+    assert record is not None and record.movable_at == NOW and record.notified_at == NOW
+
+
+async def test_the_operator_s_generation_never_goes_back_for_its_target(
+    session_factory,
+) -> None:  # type: ignore[no-untyped-def]
+    from switch_core.db.stores.hosted_pool_store import (
+        operator,
+        record_operator,
+        record_rollout_generation,
+    )
+
+    async with session_factory() as session:
+        await record_operator(session, template_revision=None, capabilities=[], now=NOW)
+        await record_rollout_generation(session, "b" * 12, 2)
+        await record_rollout_generation(session, "b" * 12, 1)
+        await session.commit()
+        row = await operator(session)
+    assert row is not None and row.rollout_generation == 2

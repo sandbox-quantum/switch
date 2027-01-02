@@ -29,7 +29,7 @@ def _adapter() -> MattermostAdapter:
 async def test_withdrawing_is_a_no_op_for_a_bridge_that_holds_nothing_on_the_platform() -> (
     None
 ):
-    assert await _adapter().withdraw() is None
+    assert await _adapter().withdraw([]) is None
 
 
 def test_an_adapter_does_not_place_its_app_in_teams_by_default() -> None:

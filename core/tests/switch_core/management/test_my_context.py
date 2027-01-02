@@ -730,8 +730,36 @@ async def test_it_tells_an_agent_what_it_was_granted(
             "state": "ok",
             "repositories": ["example-org/app"],
             "missing_repositories": [],
+            "withheld_permissions": [],
         }
     ]
+
+
+async def test_it_tells_an_agent_what_its_last_token_was_made_without(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """So "why can't you read our issues?" gets who fixes it, not a guess."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    await _grant_github(harness, buddy_id, ada_id, "1001")
+    withheld = {
+        "permission": "issues",
+        "level": "read",
+        "given": None,
+        "missing_from": "installation",
+        "account": "example-org",
+        "url": "https://github.com/organizations/example-org/settings/installations/456",
+    }
+    async with harness.session_factory() as session:
+        store = ServiceConnectionStore()
+        grant = await store.get_grant(session, buddy_id, "github")
+        assert grant is not None
+        await store.set_withheld_permissions(session, grant.id, [withheld])
+        await session.commit()
+
+    (grant,) = (await _context(client, buddy_id, key))["you"]["grants"]
+
+    assert grant["withheld_permissions"] == [withheld]
 
 
 async def _grant_github(harness: Harness, buddy_id: str, ada_id: str, account: str):

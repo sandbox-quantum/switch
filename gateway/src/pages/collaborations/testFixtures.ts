@@ -17,6 +17,7 @@ export function bridgeDetail(overrides: Partial<BridgeDetail> = {}): BridgeDetai
     room_count: 2,
     created_at: "2026-01-01",
     attention: null,
+    agent_bots_owner: null,
     team_placement_supported: false,
     can_manage: true,
     can_delete: true,

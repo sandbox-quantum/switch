@@ -129,6 +129,7 @@ auto-route is turned on there.
             { "command": "/switch-interrupt-all-agents", "url": "https://HOST/messaging/slack/commands", "description": "Stop every agent's current turn here", "should_escape": false },
             { "command": "/switch-list-agents", "url": "https://HOST/messaging/slack/commands", "description": "List the agents here", "should_escape": false },
             { "command": "/switch-agents-status", "url": "https://HOST/messaging/slack/commands", "description": "Show each agent's status", "should_escape": false },
+            { "command": "/switch-usage", "url": "https://HOST/messaging/slack/commands", "description": "Show how full an agent's context is", "usage_hint": "<target>", "should_escape": true },
             { "command": "/switch-roles", "url": "https://HOST/messaging/slack/commands", "description": "List roles and who holds them", "should_escape": false },
             { "command": "/switch-list-documents", "url": "https://HOST/messaging/slack/commands", "description": "List the room's documents", "should_escape": false },
             { "command": "/switch-list-references", "url": "https://HOST/messaging/slack/commands", "description": "List the room's references", "should_escape": false },
@@ -165,7 +166,6 @@ auto-route is turned on there.
             "bot": [
                 "files:read",
                 "files:write",
-                "assistant:write",
                 "channels:history",
                 "channels:manage",
                 "channels:read",

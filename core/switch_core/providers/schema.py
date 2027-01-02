@@ -27,7 +27,10 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
         "browser_sign_in": (
             None
             if provider.browser_sign_in is None
-            else {"account": provider.browser_sign_in.account}
+            else {
+                "account": provider.browser_sign_in.account,
+                **({"cloud_only": True} if provider.browser_sign_in.cloud_only else {}),
+            }
         ),
         "cloud": (
             None

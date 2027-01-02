@@ -190,6 +190,7 @@ describe('advancedSettings', () => {
       smallModel: 'text',
     });
     expect(advancedSettings('cursor')).toEqual({});
+    expect(advancedSettings('muse')).toEqual({});
     expect(advancedSettings('antigravity')).toEqual({});
     expect(advancedSettings('droid')).toEqual({});
   });

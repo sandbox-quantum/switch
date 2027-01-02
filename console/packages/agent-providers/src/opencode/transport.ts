@@ -28,6 +28,8 @@ export interface OpencodeSessionTransport {
   readonly events: AsyncIterable<OpencodeEvent>;
   compact?(model: { providerID: string; modelID: string } | undefined): Promise<void>;
   listModels?(): Promise<ModelChoice[]>;
+  /** The model's context window in tokens, or null when OpenCode's catalog does not say. */
+  contextWindow?(model: { providerID: string; modelID: string }): Promise<number | null>;
   prompt(input: OpencodePromptInput): Promise<void>;
   abort(): Promise<void>;
   sessionStatus(): Promise<'busy' | 'idle' | 'unknown'>;
@@ -170,6 +172,13 @@ export function createHttpTransport(options: HttpTransportOptions): OpencodeTran
                   : {},
               }))
             );
+        },
+        async contextWindow(model) {
+          const { data } = await client.provider.list<true>({ directory: input.cwd });
+          const limit = data.all.find((provider) => provider.id === model.providerID)?.models[
+            model.modelID
+          ]?.limit.context;
+          return typeof limit === 'number' && limit > 0 ? limit : null;
         },
         async prompt(promptInput) {
           await client.session.promptAsync<true>({

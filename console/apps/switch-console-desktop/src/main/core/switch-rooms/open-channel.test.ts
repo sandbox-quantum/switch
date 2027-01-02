@@ -36,9 +36,17 @@ describe('openRoomChannel', () => {
     expect(openExternal).toHaveBeenCalledWith('https://discord.com/channels/123/456');
   });
 
+  it('opens a Zulip channel at the narrow its link names', async () => {
+    await openRoomChannel('https://zulip.example.com/#narrow/channel/12-general');
+
+    expect(openExternal).toHaveBeenCalledWith(
+      'https://zulip.example.com/#narrow/channel/12-general'
+    );
+  });
+
   it('refuses a link it cannot translate rather than opening nothing', async () => {
-    await expect(openRoomChannel('zulip://stream/general')).rejects.toThrow(
-      /zulip:\/\/stream\/general/
+    await expect(openRoomChannel('unknown-app://channel/general')).rejects.toThrow(
+      /unknown-app:\/\/channel\/general/
     );
     expect(openExternal).not.toHaveBeenCalled();
   });
@@ -58,6 +66,7 @@ describe('openRoomChannel', () => {
         'msteams://': 'Microsoft Teams',
         'tg://': 'Telegram',
         'mattermost://': 'Mattermost',
+        'zulip://': 'Zulip',
       };
       getApplicationNameForProtocol.mockImplementation(
         (protocol: string) => installed[protocol] ?? ''
@@ -107,6 +116,14 @@ describe('openRoomChannel', () => {
       await openRoomChannel('https://t.me/example_bot?start=hello');
 
       expect(openExternal).toHaveBeenCalledWith('tg://resolve?domain=example_bot&start=hello');
+    });
+
+    it('opens a Zulip channel on the web, since the Zulip app has no link for one', async () => {
+      await openRoomChannel('https://zulip.example.com/#narrow/channel/12-general');
+
+      expect(openExternal).toHaveBeenCalledWith(
+        'https://zulip.example.com/#narrow/channel/12-general'
+      );
     });
 
     it('opens a link no app has its own form of on the web', async () => {

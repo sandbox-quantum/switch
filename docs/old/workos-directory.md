@@ -59,6 +59,8 @@ configuration):
 switch-link-workos organization <switch organization id> <WorkOS organization id>
 switch-link-workos accounts            # report only
 switch-link-workos accounts --apply    # write the links
+switch-link-workos user-ids            # report only
+switch-link-workos user-ids --apply    # write each account's id onto its WorkOS user
 ```
 
 Two flags are for moving a server:
@@ -77,6 +79,19 @@ Two flags are for moving a server:
   one WorkOS organization to another, for a server moving to another WorkOS
   environment, whose organizations have other ids there. Each switch-core
   process follows the new one once it next starts.
+
+A sign-in through AuthKit writes the Switch account's id onto the WorkOS user
+it signed in as, as `metadata.switch_user_id`, when the user does not carry
+it already. switch-core's logs name a person by that id (`user_id`), so
+whoever looks someone up in WorkOS can find their log lines from there. The
+write happens after the sign-in has answered, and one WorkOS refuses is
+logged and tried again at the next sign-in. `user-ids` does the same for
+every account linked to a WorkOS user, for those that have not signed in
+since; it needs `GATEWAY_SIGN_IN_PROVIDER=workos`. Both need the API key to
+be allowed to update users. `external_id` is left alone: a user has one,
+unique in the environment, and other products may share the environment.
+Two Switch servers signing in through one WorkOS environment would each
+write their own id under the same key, the last sign-in winning.
 
 - **Organizations.** Only the linked WorkOS organization counts: being in, or
   `org_admin` of, any other WorkOS organization, even one beneath the same

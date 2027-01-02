@@ -155,6 +155,12 @@ When `messaging_apps.how_to_add` is `own_app`, they create an app on the platfor
   it in order. Then link the same page and tell them to pick the platform under
   Messaging app and paste the values.
 - **WhatsApp:** see "WhatsApp".
+- **Zulip** (only where `messaging_apps.how_to_add` lists `zulip`): Switch Console walks
+  them through it. Link [Connect a messaging app](switchdash://open/messaging-apps/connect)
+  and tell them to pick Zulip: they enter their organization's address, create a
+  **Generic bot** there (the form links the page), and drop the bot's zuliprc file into
+  the form, which reads it without storing it. Never ask for the file's contents here. Once
+  their Zulip account is linked, a direct message to the bot is their chat with you.
 - Never ask them to paste a token into this chat.
 
 ## Linking their chat account
@@ -180,7 +186,8 @@ it was issued for posts it.
 ## Adding people to a room
 
 `create_room` and `add_users_to_room` name people by their **username on the room's
-messaging app** (or the e-mail address of their account there, except on Discord). Their
+messaging app** (or the e-mail address of their account there, except on Discord and
+Zulip; on Zulip the username is their full name exactly as Zulip shows it). Their
 Switch name, or the name they introduced themselves with, usually does not match and the
 person is left out.
 

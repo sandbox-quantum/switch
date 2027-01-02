@@ -58,9 +58,6 @@ export function getWindowsPathExts(
   });
 }
 
-/** What cmd.exe treats specially on a command line. */
-const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
-
 /**
  * cmd.exe ends a command at a line break, and no escaping, carets or quotes,
  * stops it: what follows runs as a command of its own.
@@ -99,29 +96,39 @@ export class CmdExePercentExpansionError extends Error {
   }
 }
 
+/** Thrown when a program path contains a double quote, which Windows paths cannot contain and cmd.exe would use to break out of the quoted command token. */
+export class CmdExeQuoteError extends Error {
+  constructor(what: string) {
+    super(
+      `Refusing to run a Windows batch file with a double quote in its ${what}: cmd.exe would break out of the quoted command token.`
+    );
+    this.name = 'CmdExeQuoteError';
+  }
+}
+
 /**
  * A program path for a cmd.exe command line: forward slashes normalized to
- * backslashes so cmd.exe does not read them as option switches, and each
- * metacharacter caret-escaped.
+ * backslashes so cmd.exe does not read them as option switches, and wrapped in
+ * double quotes so spaces and other cmd.exe metacharacters stay inside the
+ * executable token.
  */
 export function escapeCmdExeCommand(command: string): string {
   if (LINE_BREAK.test(command)) throw new CmdExeLineBreakError('program path');
   if (PERCENT_EXPANSION.test(command)) throw new CmdExePercentExpansionError('program path');
-  return command.replaceAll('/', '\\').replace(CMD_EXE_META, '^$1');
+  if (command.includes('"')) throw new CmdExeQuoteError('program path');
+  return `"${command.replaceAll('/', '\\')}"`;
 }
 
 /**
  * One argument for a cmd.exe command line that runs a batch file: quoted for
- * the C runtime parser of the program the batch file starts (backslashes
- * before a quote doubled, embedded quotes doubled as `""` so cmd.exe's quote
- * state stays balanced), then caret-escaped for cmd.exe — twice, since the
- * batch file's `%*` is parsed by cmd.exe a second time.
+ * cmd.exe and the C runtime parser of the program the batch file starts
+ * (backslashes before a quote or the closing quote doubled, and embedded quotes
+ * doubled as `""` so cmd.exe's quote state never opens outside the argument).
  */
 export function escapeCmdExeArgument(argument: string): string {
   if (LINE_BREAK.test(argument)) throw new CmdExeLineBreakError('arguments');
   if (PERCENT_EXPANSION.test(argument)) throw new CmdExePercentExpansionError('arguments');
-  const quoted = `"${argument.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1')}"`;
-  return quoted.replace(CMD_EXE_META, '^$1').replace(CMD_EXE_META, '^$1');
+  return `"${argument.replace(/(\\*)"/g, '$1$1""').replace(/(\\*)$/, '$1$1')}"`;
 }
 
 function hasWindowsPathSeparator(command: string): boolean {

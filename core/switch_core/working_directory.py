@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from switch_core.text_limits import AGENT_NAME_MAX_CHARS
+
 # Linux's PATH_MAX, the longest of the systems a controller runs on to cap a
 # path at all (Windows allows longer only with long paths turned on).
 MAX_DIRECTORY_CHARS = 4096
@@ -24,6 +26,28 @@ _ABSOLUTE_DIRECTORY = re.compile(
     r"/|~$|~[/\\]|[A-Za-z]:[/\\]|\\\\[^\\/?.][^\\/]*[\\/][^\\/]"
 )
 _PATH_SEPARATORS = re.compile(r"[/\\]")
+_WORKSPACE_AGENT_NAME = re.compile(r"\A[a-z0-9][a-z0-9._-]*\Z")
+
+
+def check_workspace_agent_name(name: str) -> str:
+    """`name` as a single safe path segment for an agent's workspace directory,
+    or a ValueError saying what is wrong with it."""
+    if any(unicodedata.category(char) == "Cc" for char in name):
+        raise ValueError(
+            f"Invalid agent name {name!r} for workspace directory: "
+            "must not contain control characters."
+        )
+    if (
+        not _WORKSPACE_AGENT_NAME.match(name)
+        or ".." in name
+        or len(name) > AGENT_NAME_MAX_CHARS
+    ):
+        raise ValueError(
+            f"Invalid agent name {name!r} for workspace directory: "
+            "must be a single safe path segment (lowercase letters, digits, "
+            "'.', '-' and '_', with no '..' segment or path separators)."
+        )
+    return name
 
 
 def check_directory(value: str) -> str:

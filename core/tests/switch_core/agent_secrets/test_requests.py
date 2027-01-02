@@ -14,6 +14,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -51,6 +52,7 @@ from switch_core.db.models import (
     Agent,
     AgentSecret,
     AgentSecretGrant,
+    AgentSessionActivityItem,
     AuditEvent,
     PendingAgentRequest,
     Room,
@@ -87,6 +89,7 @@ class Notice:
     body: str
     message_type: AdminMessageType
     extra: dict[str, object]
+    thread_root_id: str | None = None
 
     @property
     def content(self) -> dict[str, object]:
@@ -105,12 +108,38 @@ class World:
     transport_room_id: str
     notices: list[Notice] = field(default_factory=list)
 
-    async def ask(self, **overrides: Any) -> httpx.Response:
+    async def ask(self, *, in_room: bool = False, **overrides: Any) -> httpx.Response:
+        """`in_room`: as the agent's session in the room, as its controller
+        names it, so its turn there is what asked."""
+        room = {"X-Switch-Room-Id": self.room_id} if in_room else {}
         return await self.client.post(
             f"/agents/{self.agent_id}/ops/request_secret",
             json={"name": NAME, "purpose": PURPOSE, **overrides},
-            headers=self.controller.headers,
+            headers={**self.controller.headers, **room},
         )
+
+    async def turn(self, *, message_id: str, thread_id: str) -> None:
+        """The agent's turn under way in the room, started by `message_id`."""
+        async with tenant_session(self.harness.session_factory, TENANT_ZERO_ID) as s:
+            s.add(
+                AgentSessionActivityItem(
+                    tenant_id=TENANT_ZERO_ID,
+                    agent_id=self.agent_id,
+                    session_id="s-1",
+                    turn_id="turn-1",
+                    item_id="turn",
+                    kind="turn",
+                    revision=1,
+                    status="running",
+                    title="",
+                    text="",
+                    room_id=self.room_id,
+                    thread_id=thread_id,
+                    message_id=message_id,
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+            await s.commit()
 
     async def requests(self, user: User) -> list[dict[str, Any]]:
         response = await self.client.get(
@@ -205,7 +234,13 @@ async def world(
             extra_content: dict[str, object],
         ) -> str:
             world.notices.append(
-                Notice(transport_room_id, body, message_type, extra_content)
+                Notice(
+                    transport_room_id,
+                    body,
+                    message_type,
+                    extra_content,
+                    thread_root_id,
+                )
             )
             return "$posted"
 
@@ -264,6 +299,34 @@ class TestRequestSecret:
         assert event.details["name"] == NAME
         assert event.details["purpose"] == PURPOSE
         assert event.details["request_id"] == result["request_id"]
+
+    async def test_asked_from_a_thread_it_is_told_and_answered_in_that_thread(
+        self, world: World
+    ) -> None:
+        await world.turn(message_id="$reply", thread_id="$asked")
+
+        request_id = (await world.ask(in_room=True)).json()["result"]["request_id"]
+        declined = await world.client.post(
+            f"/gateway/agent-secrets/requests/{request_id}/decline",
+            cookies=cookies_for(world.owner),
+        )
+
+        assert declined.status_code == 200, declined.text
+        asked, told = world.notices
+        assert (asked.thread_root_id, told.thread_root_id) == ("$asked", "$asked")
+        assert notice_addressed_to(told.content) == world.agent_id
+
+    async def test_asked_at_the_root_it_is_answered_under_its_notice(
+        self, world: World
+    ) -> None:
+        request_id = (await world.ask(in_room=True)).json()["result"]["request_id"]
+        await world.client.post(
+            f"/gateway/agent-secrets/requests/{request_id}/decline",
+            cookies=cookies_for(world.owner),
+        )
+
+        asked, told = world.notices
+        assert (asked.thread_root_id, told.thread_root_id) == (None, "$posted")
 
     async def test_asking_again_returns_the_waiting_request(self, world: World) -> None:
         first = (await world.ask()).json()["result"]

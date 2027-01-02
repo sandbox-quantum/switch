@@ -32,7 +32,8 @@ describe('the sign-in Console runs with no terminal', () => {
     const runtime = providerRuntime('pi');
     expect(runtime.loginCommand).toBeNull();
     expect(consoleLoginCommandOf(runtime, '/bin/pi')).toBeNull();
-    expect(runtime.loginKinds).toEqual(['model-key']);
+    // A model provider's key, or an OpenCode Go key.
+    expect(runtime.loginKinds).toEqual(['model-key', 'api-key']);
     // Only Pi has none.
     expect(
       PROVIDER_RUNTIMES.filter((each) => each.loginCommand === null).map((each) => each.id)

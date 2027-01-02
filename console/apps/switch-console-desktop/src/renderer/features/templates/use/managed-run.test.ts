@@ -50,6 +50,7 @@ function entry(overrides: Partial<ParsedAgentEntry>): ParsedAgentEntry {
     autoApprove: null,
     permissionsAsWritten: { autoApprove: undefined, addressing: undefined },
     connections: [],
+    localApps: [],
     directory: null,
     join: [],
     placeholders: [],

@@ -1,7 +1,7 @@
 import {
   AREAS,
   PAGES,
-  RAIL,
+  rail as railOf,
   REDIRECTS,
   SETTINGS_MENUS,
   settingsMenu,
@@ -27,6 +27,8 @@ const CONNECTOR = 'github';
  * for whoever may see Devices, saying the device is not one of theirs.
  */
 const DEVICE = 'no-such-device';
+/** An app nobody installed: its page opens and says so, where apps are turned on. */
+const APP = 'no-such-app';
 
 /** The object an `:id` parameter names, by what the path starts with. */
 const ID_BY_PREFIX: readonly [string, Exclude<keyof PageObjects, 'names'>][] = [
@@ -45,7 +47,8 @@ export function fill(path: string, objects: PageObjects): string {
     .replace(':documentId', objects.documentId)
     .replace(':agentId', objects.agentId)
     .replace(':connectorId', CONNECTOR)
-    .replace(':deviceId', DEVICE);
+    .replace(':deviceId', DEVICE)
+    .replace(':slug', APP);
   if (filled.includes(':id')) {
     const entry = ID_BY_PREFIX.find(([prefix]) => path.startsWith(prefix));
     if (entry === undefined) {
@@ -226,10 +229,14 @@ export async function checkRedirects(
   return wrong;
 }
 
-/** The rail's labels, in order. */
-export async function checkRail(ui: GatewayUi, persona: Persona): Promise<string[]> {
+/** The rail's labels, in order, on a server with `flags` on. */
+export async function checkRail(
+  ui: GatewayUi,
+  persona: Persona,
+  flags: ReadonlySet<string>
+): Promise<string[]> {
   const rail = (await ui.navLinks()).map((link) => link.label);
-  const expected = RAIL[persona];
+  const expected = railOf(persona, flags);
   return sameList(rail, expected) ? [] : [`rail: wanted ${list(expected)}, got ${list(rail)}`];
 }
 

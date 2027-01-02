@@ -12,8 +12,10 @@
   "release": {
     "wanted": "0.2.0",
     "running": "0.1.0",
-    "current": false
+    "current": false,
+    "behind": true
   },
+  "release_withheld": null,
   "browser_sign_in": true,
   "model_logins": false,
   "antigravity_vertex": false,

@@ -160,7 +160,7 @@ def restore_unless_finalising(restore: Callable[[], None]) -> Iterator[None]:
     all.
 
     Shared by every scope built on a context-variable token — `log_context`
-    below, and the call context in `bridges/agent/operations/callctx.py`,
+    below, and the call context in `bridges/agent/callctx.py`,
     which restores both a call token and a log token together — so the
     finalisation check is written once rather than duplicated per token type.
     """

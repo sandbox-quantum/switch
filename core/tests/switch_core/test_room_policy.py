@@ -89,6 +89,7 @@ MATRIX = [
     ("delete_document", RA, RA),
     ("set_alias", RA, RA),
     ("agent_settings", RA, RA),
+    ("skills", RA, RA),
 ]
 
 
@@ -122,6 +123,10 @@ class TestOwnThings:
     def test_resource_owner_may_unlink_only_if_in_the_room(self) -> None:
         assert allows(MEMBER, PUBLIC, "unlink", owns_target=True)
         assert not allows(BYSTANDER, PUBLIC, "unlink", owns_target=True)
+
+    def test_skill_owner_may_take_their_skill_off_only_if_in_the_room(self) -> None:
+        assert allows(MEMBER, PUBLIC, "skills", owns_target=True)
+        assert not allows(BYSTANDER, PUBLIC, "skills", owns_target=True)
 
     def test_owning_the_target_does_not_unlock_room_settings(self) -> None:
         assert not allows(MEMBER, PUBLIC, "configure", owns_target=True)

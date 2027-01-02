@@ -8,13 +8,16 @@ import {
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_CONFIGURATION, EXIT_FAILURE, EXIT_OK } from './exit-codes';
+import { createLogger } from './log';
 import {
+  announceUpdate,
   boxModeFrom,
   infoChange,
   installerFor,
   isSupervised,
   main,
   planServiceReleases,
+  updateCommand,
 } from './main';
 import { dataLayout, defaultDataDir } from './paths';
 import { CONTROLLER_CREDENTIAL, FileSecretStore } from './secrets';
@@ -757,6 +760,64 @@ describe('main', () => {
   it("leaves a Console controller's sessions where Console reads them", async () => {
     await main(['run', '--data-dir', dir, '--shared-host-bundle', bundle, '--updated-by-console']);
     expect(process.env[SDK_SESSIONS_DIR_ENV]).toBeUndefined();
+  });
+});
+
+describe('announceUpdate', () => {
+  const published = (async () =>
+    new Response(
+      JSON.stringify([
+        {
+          tag_name: 'switch-agent-controller-v0.33.4',
+          draft: false,
+          prerelease: false,
+          assets: [
+            {
+              name: 'switch-agent-controller-0.33.4.tgz',
+              browser_download_url: 'https://example.invalid/switch-agent-controller-0.33.4.tgz',
+            },
+          ],
+        },
+      ])
+    )) as unknown as typeof fetch;
+
+  function logged() {
+    const lines: string[] = [];
+    return { lines, log: createLogger({ level: 'debug', write: (line) => void lines.push(line) }) };
+  }
+
+  it('offers a newer stable release to a stable build', async () => {
+    const { lines, log } = logged();
+    await announceUpdate(log, '/data', '0.33.3', published);
+    expect(lines.join('')).toContain(
+      'switch-agent-controller 0.33.4 is available (this is 0.33.3)'
+    );
+  });
+
+  it('offers nothing to a development build, which a stable release would take back to older code', async () => {
+    const { lines, log } = logged();
+    let asked = false;
+    await announceUpdate(log, '/data', '0.33.4-dev.997.g84b768d', (async (...args) => {
+      asked = true;
+      return published(...args);
+    }) as typeof fetch);
+    expect(asked).toBe(false);
+    expect(lines).toEqual([]);
+  });
+});
+
+describe('updateCommand', () => {
+  it('refuses on a development build before it looks for a release, with or without --check', async () => {
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const args of [['--check'], []])
+        await expect(updateCommand(args, '0.33.4-dev.997.g84b768d')).rejects.toThrow(
+          /This is a development build, 0.33.4-dev.997.g84b768d: it follows the development build its Switch server names/
+        );
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      fetched.mockRestore();
+    }
   });
 });
 

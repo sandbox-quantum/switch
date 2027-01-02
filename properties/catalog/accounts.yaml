@@ -16,3 +16,41 @@ properties:
       and `accounts/member_belongings.py` (`owns_agents_refusal`, `Belongings`).
       Checked by `test_org_offboarding.py` over generated `AgentTransferFacts`
       combinations and `to_owner` flags.
+  - id: accounts.org-admin-and-membership-lifecycle
+    title: Organizations and workspaces preserve admin invariants and cross-org isolation
+    statement: >
+      Across workspace creation, archive/restore, role changes, member removals,
+      and self-leaves, every organization always retains at least one org_admin,
+      every workspace retains at least one admin while non-empty, every workspace
+      member belongs to the workspace's organization, organization and workspace
+      member rows match the performed operations, and no caller can list or
+      mutate another organization's workspaces or members.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `gateway/organizations.py`, `gateway/organization_workspaces.py`, and
+      `gateway/tenants.py`. Checked by `org_lifecycle_machine.py` over two
+      organizations, four people, dynamic workspaces, and real Postgres via the
+      gateway HTTP routes.
+  - id: accounts.invitation-single-use-and-bound
+    title: Workspace invitations are single-use, email-bound, and revoked when their maker loses admin
+    statement: >
+      A single-use workspace invitation can be consumed at most once, is refused
+      for a caller whose email does not match an addressed email, is refused
+      after explicit revocation or after its maker loses admin standing, and
+      grants only the invitation's workspace role without elevating the caller to
+      org_admin.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `gateway/tenants.py` (`create_invitation`, `accept_invitation`,
+      `revoke_invitation`, `change_member_role`, `remove_member`) and
+      `gateway/organizations.py` (`update_organization_member_role`,
+      `remove_organization_member`). Checked by `org_lifecycle_machine.py` over
+      real Postgres via the gateway HTTP routes.

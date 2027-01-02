@@ -65,6 +65,24 @@ export function isPlainVersion(value: string): boolean {
   return parsed !== null && parsed.pre.length === 0;
 }
 
+/**
+ * Which line a version is on: a release's `x.y.z` is stable, a dev build's
+ * `x.y.z-<prerelease>` is not; null for one in neither shape. The lines don't
+ * mix: dev builds made after 0.33.4 are `0.33.4-dev.N`, which semver ranks
+ * below 0.33.4 although they are newer code.
+ */
+export function releaseLine(value: string | null): 'stable' | 'prerelease' | null {
+  const parsed = value === null ? null : parseVersion(value);
+  if (!parsed) return null;
+  return parsed.pre.length === 0 ? 'stable' : 'prerelease';
+}
+
+/** Whether both versions are readable and on the same line (`releaseLine`), as Switch names releases. */
+export function onSameLine(a: string | null, b: string | null): boolean {
+  const line = releaseLine(a);
+  return line !== null && line === releaseLine(b);
+}
+
 /** Semver precedence of two prerelease identifiers. */
 function compareIdentifier(a: string, b: string): number {
   const numericA = /^\d+$/.test(a);

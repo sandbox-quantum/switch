@@ -27,6 +27,7 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
+import type { KiroSignInChoice } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
   boxModelLoginSupport,
   boxModelProviders,
@@ -112,6 +113,7 @@ import {
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
+import { managedAgentView } from './managed-agent-view';
 import {
   type LocalControllers,
   machineDetails,
@@ -131,15 +133,23 @@ import {
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 async function localControllersOn(serverId: string): Promise<LocalControllers> {
-  const [thisComputer, hosts, thisComputerKey] = await Promise.all([
+  const [thisComputer, hosts, cleanups, thisComputerKey] = await Promise.all([
     embeddedControllerService.enrolledControllerId(serverId),
     hostControllerService.recordsOn(serverId),
+    hostControllerService.cleanupsOn(serverId),
     embeddedControllerService.sealingPublicKey(serverId).catch(() => null),
   ]);
   return {
     thisComputer,
     thisComputerKeyed: thisComputerKey !== null,
-    sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+    sshHosts: [
+      ...hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
+      ...cleanups.map(({ controllerId, sshHost }) => ({
+        controllerId,
+        sshHost,
+        cleanup: true as const,
+      })),
+    ],
   };
 }
 
@@ -261,44 +271,18 @@ export const managedAgentsController = createRPCController({
         if (error instanceof AgentManagementUnavailableError) return null;
         throw error;
       }
-      return agents.map((agent): ManagedAgentView => {
-        const machine =
+      return agents.map((agent) =>
+        managedAgentView(
+          serverId,
+          workspace.id,
+          agent,
           agent.machine !== undefined
             ? agent.machine
             : agent.controllerId
               ? machines.get(agent.controllerId)
-              : undefined;
-        return {
-          serverId,
-          workspaceId: workspace.id,
-          agentId: agent.agentId,
-          name: agent.name,
-          displayName: agent.displayName,
-          iconUrl: agent.iconUrl,
-          description: agent.description,
-          machine: machine
-            ? { id: machine.id, name: machine.name, kind: machine.kind, state: machine.state }
-            : null,
-          desiredState: agent.desiredState,
-          revision: agent.revision,
-          ...(agent.canEdit !== undefined ? { canEdit: agent.canEdit } : {}),
-          ...(agent.controllerSupportsSkills !== undefined
-            ? { controllerSupportsSkills: agent.controllerSupportsSkills }
-            : {}),
-          ...(agent.template !== undefined ? { template: agent.template } : {}),
-          definition: {
-            provider: agent.provider,
-            model: agent.model,
-            advancedConfig: agent.advancedConfig,
-            instructions: agent.instructions,
-            autoMode: agent.autoMode,
-            autoApprove: agent.autoApprove,
-            directory: agent.directory,
-            isolation: agent.isolation,
-          },
-          status: agent.status,
-        };
-      });
+              : undefined
+        )
+      );
     });
   },
 
@@ -620,9 +604,18 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     machineId: string;
     provider: AgentProviderId;
+    /** Kiro: the account to sign in with; its default, a Builder ID, without. */
+    kiro?: KiroSignInChoice;
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
-      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+      inSwitchsWords(() =>
+        startMachineBrowserSignIn(
+          server,
+          params.machineId,
+          params.provider,
+          params.kiro ? { kiro: params.kiro } : {}
+        )
+      )
     ),
 
   /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */

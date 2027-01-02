@@ -85,7 +85,14 @@ export const HOLD_TIMEOUT_MS = 30_000;
 type HeldCommand = { command: SessionCommand; key: string; at: number };
 
 type Buffered =
-  | { kind: 'event'; seq: number; notifiable: boolean; data: AgentBridgeEvent }
+  | {
+      kind: 'event';
+      seq: number;
+      notifiable: boolean;
+      /** A message passed to a running agent host as context (`isContext`). */
+      context: boolean;
+      data: AgentBridgeEvent;
+    }
   | { kind: 'gap'; seq: number; data: GapData };
 
 type GapData = {
@@ -173,6 +180,16 @@ export function isNotifiable(type: string, payload: Record<string, unknown>): bo
   if (type === 'room_join') return payload.listening === true;
   if (type === 'command') return false;
   return type.startsWith('task_');
+}
+
+/**
+ * Whether this is a message nobody asked the agent, passed to it as context
+ * while it works in a room whose threads are one conversation. Switch hands
+ * it to an agent host filtering to what addresses the agent, but it is no
+ * reason to start one: it goes only to an agent host already running.
+ */
+export function isContext(type: string, payload: Record<string, unknown>): boolean {
+  return type === 'message' && payload.context === true;
 }
 
 function approvalOutcome(data: Record<string, unknown>): ApprovalOutcome | null {
@@ -446,7 +463,8 @@ export class AgentHub {
     if (agent.head !== null && seq <= agent.head) return;
     const data = { ...frame.event, sequence: seq } as unknown as AgentBridgeEvent;
     const notifiable = isNotifiable(frame.event.type, frame.event.payload);
-    agent.buffer.push({ kind: 'event', seq, notifiable, data });
+    const context = isContext(frame.event.type, frame.event.payload);
+    agent.buffer.push({ kind: 'event', seq, notifiable, context, data });
     if (agent.host?.started && agent.host.cursor === null) agent.host.cursor = seq - 1;
     agent.head = seq;
     this.pump(agent);
@@ -950,7 +968,7 @@ export class AgentHub {
             await host.deps.onEvent(item.data);
             agent.lastAddressedAt = this.now();
             this.deps.onAddressedTaken?.(agent.agentId, item.data);
-          }
+          } else if (item.context) await host.deps.onEvent(item.data);
           if (agent.host !== host || host.closed) break;
           host.cursor = item.seq;
           this.confirm(agent, item.seq);

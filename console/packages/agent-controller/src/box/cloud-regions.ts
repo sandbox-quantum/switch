@@ -107,6 +107,12 @@ export const VERTEX_REGIONS: readonly string[] = [
   'australia-southeast1',
 ];
 
+/**
+ * Vertex AI's multi-regions, each served at `aiplatform.<region>.rep.googleapis.com`,
+ * where Claude Code calls them (`CLOUD_ML_REGION=us` or `eu`).
+ */
+export const VERTEX_MULTI_REGIONS: readonly string[] = ['us', 'eu'];
+
 /** Vertex AI's location with no region: its own global host. */
 export const VERTEX_GLOBAL = 'global';
 
@@ -120,7 +126,11 @@ export function isMantleRegion(region: string): boolean {
   return MANTLE_REGIONS.includes(region);
 }
 
-/** Whether `region` is a Vertex AI location the gateway may call: a listed region, or `global`. */
+/** Whether `region` is a Vertex AI location the gateway may call: a listed region or multi-region, or `global`. */
 export function isVertexRegion(region: string): boolean {
-  return region === VERTEX_GLOBAL || VERTEX_REGIONS.includes(region);
+  return (
+    region === VERTEX_GLOBAL ||
+    VERTEX_REGIONS.includes(region) ||
+    VERTEX_MULTI_REGIONS.includes(region)
+  );
 }

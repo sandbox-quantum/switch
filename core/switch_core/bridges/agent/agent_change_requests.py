@@ -14,8 +14,13 @@ connection to a service (`set_agent_service`); and a rule letting more
 people or agents talk to an agent (`request_agent_rule`), which an agent may
 also ask for itself, as it may ask for settings of its own in one room
 (`request_room_settings`) or everywhere (`request_own_settings`: its model,
-advanced settings and instructions, never what it may do). It is posted in the room the
-asking agent is connected to and kept in Postgres (`AgentRequests`) until the
+advanced settings and instructions, never what it may do); and making a
+version of a plug-in Switch hosts live (`request_plugin_version_live`),
+which installs or changes a plug-in for the whole workspace and is held
+under the plug-in's name (`plugin_target`), not an agent's. It is posted in the room the
+asking agent is connected to, in the thread its turn there answers
+(`turn_thread`), tagging the owner by their account on the room's platform
+where they have one (`approver_in`), and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
 answers in time is announced as expired by the lapse sweep
@@ -43,7 +48,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -56,6 +61,7 @@ from switch_core.addressing import (
     parse_policy,
 )
 from switch_core.agent_display_name import agent_label_with_identifier
+from switch_core.approver_mention import approver_in
 from switch_core.bridges.agent.protocol.agent_core import VALID_AGENT_NAME_RE
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
 from switch_core.bridges.agent.protocol.agent_management import (
@@ -64,6 +70,7 @@ from switch_core.bridges.agent.protocol.agent_management import (
     ManagedAgentChanges,
     NewManagedAgent,
 )
+from switch_core.bridges.agent.turn_asker import turn_thread
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import (
     AGENT_CHANGE_KEY,
@@ -80,6 +87,8 @@ from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
+from switch_core.platform_access import administers_on_record
+from switch_core.plugins.manifest import PluginError
 from switch_core.room_read_only import read_only_state, require_postable
 from switch_core.skill_access import can_read_skill
 from switch_core.skills_service import (
@@ -99,6 +108,7 @@ from switch_core.ui_spec import UI_CONTENT_KEY
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
     from switch_core.ownership import Fence, OwnedKind, Ownership
+    from switch_core.plugins.packages import Brings, GoingLive, PluginPackages
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +122,12 @@ CONFIRM_COMMAND = "agent-change"
 PERMISSION_MODE = "permissionMode"
 BYPASS_PERMISSION_MODE = "bypassPermissions"
 AUTO_PERMISSION_MODE = "auto"
+
+# What a request to make a plug-in's version live is held, and answered,
+# under: `plugin:<slug>`. No agent's name has a colon, so it never takes the
+# place of a change waiting for an agent, the asking one included.
+PLUGIN_TARGET_PREFIX = "plugin:"
+PLUGIN_VERSION_LIVE = "plugin_version_live"
 
 # How much of an agent's text the owner is shown in a request.
 _SHOWN_CHARS = 200
@@ -168,6 +184,12 @@ def again_card(nonce: str) -> dict[str, Any]:
     """The Ask again button on the notice once it expired. A press runs
     `!agent-change <agent> again <nonce>` as the presser."""
     return _card(nonce, (("again", "Ask again", "primary"),))
+
+
+def plugin_target(slug: str) -> str:
+    """What the request about plug-in `slug` is held under, and what its
+    owner names to answer it: `!agent-change plugin:<slug> confirm`."""
+    return f"{PLUGIN_TARGET_PREFIX}{slug}"
 
 
 def _code(value: object) -> str:
@@ -340,6 +362,9 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
             rule=AddressingRule.model_validate(action["rule"]),
         )
         return
+    if kind == PLUGIN_VERSION_LIVE:
+        await _apply_plugin_version_live(protocol, request, action, tenant_id=tenant_id)
+        return
     if kind == "room_settings":
         agent_id = str(action["agent_id"])
         async with protocol.session_factory() as session:
@@ -428,6 +453,8 @@ def room_settings_lines(settings: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not settings:
         return ("no settings of its own in this room: it runs as it does everywhere",)
     lines = []
+    if settings.get("provider"):
+        lines.append(f"provider {_shown(settings['provider'])}")
     if settings.get("model"):
         lines.append(f"model {_shown(settings['model'])}")
     if settings.get("advanced_config"):
@@ -592,7 +619,11 @@ def addressing_widens(current: dict[str, Any] | None, choice: str) -> bool:
 def _own_workspace(placement: CheckedPlacement, name: str) -> set[str]:
     """The folder the machine makes for an agent named `name`, written either
     way round, or nothing when the machine has not said where it keeps them."""
-    if placement.workspaces_dir is None:
+    if (
+        placement.workspaces_dir is None
+        or not VALID_AGENT_NAME_RE.match(name)
+        or ".." in name
+    ):
         return set()
     root = placement.workspaces_dir.rstrip("/\\")
     return {f"{root}/{name}", f"{root}\\{name}"}
@@ -789,30 +820,33 @@ def _bullets(lines: Sequence[str]) -> str:
     return "".join(f"- {line}\n" for line in lines)
 
 
-def waiting_text(request: ChangeRequest) -> str:
+def waiting_text(request: ChangeRequest, owner: str) -> str:
     """The notice while it waits, where the platform draws its Approve and
-    Drop buttons and its expiry beside them."""
+    Drop buttons and its expiry beside them. `owner` is how it names the
+    owner: tagged when it is first posted (`Approver.tagged`), by name in
+    an edit, which notifies nobody again."""
     return (
         f"{_heading(request, past=False)}\n\n{_bullets(_waiting_lines(request))}\n"
-        f"Only {request.owner_name} can approve"
+        f"Only {owner} can approve"
     )
 
 
-def owner_can_reply(request: ChangeRequest) -> str:
-    """What the owner types to answer `request` while it waits, and by when."""
+def owner_can_reply(request: ChangeRequest, owner: str) -> str:
+    """What the owner, named `owner`, types to answer `request` while it
+    waits, and by when."""
     return (
-        f"{request.owner_name} can reply `{confirm_with(request.agent_name)}` or "
+        f"{owner} can reply `{confirm_with(request.agent_name)}` or "
         f"`… drop` within {_CHANGE_MINUTES} minutes."
     )
 
 
-def typed_text(request: ChangeRequest) -> str:
+def typed_text(request: ChangeRequest, owner: str) -> str:
     """The notice while it waits, as text that says what to type: the room
     message itself, read by agents and on every platform that draws no
-    buttons."""
+    buttons. `owner` as for `waiting_text`."""
     return (
         f"{_heading(request, past=False)}\n\n{_bullets(_waiting_lines(request))}\n"
-        + owner_can_reply(request)
+        + owner_can_reply(request, owner)
     )
 
 
@@ -844,6 +878,12 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "has the new rule"
     elif kind == "room_settings":
         made = "runs with these settings in this room"
+    elif kind == PLUGIN_VERSION_LIVE:
+        action = request.action or {}
+        return (
+            f"✅ **Approved by {approver}** · version {action['version']} of "
+            f"plug-in {_code(action['slug'])} is live"
+        )
     else:
         made = "was changed"
     return f"✅ **Approved by {approver}** · {request.agent_name} {made}"
@@ -901,22 +941,34 @@ def _requests(protocol: AgentCore) -> AgentRequests:
     return protocol.agent_requests
 
 
+class AskedIn(NamedTuple):
+    """Where an agent asks: the asking agent, the transport id of the room,
+    the thread its turn under way there answers (`turn_thread`; None for the
+    room's root) and the platform bridging the room, if any."""
+
+    caller: Agent
+    transport_room_id: str
+    thread_root_id: str | None
+    bridge_id: str | None
+
+
 async def _caller_and_room(
     protocol: AgentCore, caller_id: str, room_id: str
-) -> tuple[Agent, str]:
-    """The asking agent, and the transport id of the room it asks in.
+) -> AskedIn:
+    """Where the agent `caller_id` asks, in `room_id`.
 
     Raises `RoomReadOnly` for a frozen or archived room: it takes no
     command, so the owner could never confirm a request held there."""
     async with protocol.session_factory() as session:
         caller = await protocol.agent_store.get(session, caller_id)
         room = await protocol.room_store.get(session, room_id)
-    if caller is None:
-        raise ValueError(f"Unknown agent: {caller_id}")
-    if room is None:
-        raise ValueError(f"Room not found: {room_id}")
-    require_postable(room)
-    return caller, room.transport_room_id
+        if caller is None:
+            raise ValueError(f"Unknown agent: {caller_id}")
+        if room is None:
+            raise ValueError(f"Room not found: {room_id}")
+        require_postable(room)
+        thread_root_id = await turn_thread(session, caller, room_id)
+    return AskedIn(caller, room.transport_room_id, thread_root_id, room.bridge_id)
 
 
 async def suspension_refusal(
@@ -993,7 +1045,8 @@ async def hold_change(
 
     Raises `ChangeAlreadyWaiting` while another change to the agent waits."""
     tenant_id = require_tenant_id()
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     async with protocol.session_factory() as session:
         target = await protocol.agent_store.get(session, agent_id)
     if target is None:
@@ -1022,7 +1075,7 @@ async def hold_change(
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=confirming,
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1077,7 +1130,8 @@ async def hold_new_agent(
             "lowercase letters, digits, '.', '-' and '_', starting with a "
             "letter or digit."
         )
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     async with protocol.session_factory() as session:
         if await protocol.agent_store.get_by_name_insensitive(session, spec.name):
             raise ValueError(
@@ -1092,7 +1146,7 @@ async def hold_new_agent(
     result = await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=confirming,
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1137,7 +1191,8 @@ async def hold_service_grant(
     """Hold, for its owner to confirm in `room_id`, giving `agent` the
     owner's own connection to `service`, which `apply` makes, and return
     what the asking agent is told."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     summary = [
         f"use {owner.name}'s {_shown(service)} connection, "
         f"access {_shown(access or 'default')}"
@@ -1147,7 +1202,7 @@ async def hold_service_grant(
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("service",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1283,7 +1338,8 @@ async def hold_skill_attach(
 ) -> dict[str, Any]:
     """Hold, for its owner to confirm in `room_id`, attaching another member's
     shared skill that has files besides `SKILL.md` to `agent`."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     scripts_note = " (includes scripts)" if has_scripts else ""
     shown_owner = _shown(skill_owner_label)
     summary = [
@@ -1297,13 +1353,13 @@ async def hold_skill_attach(
     if warning is not None:
         summary.append(warning)
     summary.append(
-        f"later changes {shown_owner} saves, scripts included, reach "
+        f"later changes {shown_owner} or their agents save, scripts included, reach "
         f"{_code(agent.name)} automatically"
     )
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("skill",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1353,14 +1409,15 @@ async def hold_addressing_rule(
     talk to `agent`, and return what the asking agent is told. `who` names
     the people and agents it lets in (empty for anyone) and `where` says the
     rooms, both in words for the notice."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     itself = caller.id == agent.id
     label = agent_label_with_identifier(agent.display_name, agent.name)
     subjects = ", ".join(_shown(name) for name in who) if who else "anyone"
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("addressing_rule",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1407,12 +1464,13 @@ async def hold_room_settings(
     """Hold, for its owner to confirm in `room_id`, `agent` running in that
     room with `settings` (None: as it does everywhere) in place of `was`, the
     ones it has there now, and return what the asking agent is told."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
     label = agent_label_with_identifier(agent.display_name, agent.name)
     return await _hold(
         protocol,
         room_id=room_id,
-        transport_room_id=transport_room_id,
+        asked=asked,
         confirming=("room_settings",),
         request=ChangeRequest(
             requested_by_id=caller.id,
@@ -1448,6 +1506,218 @@ async def hold_room_settings(
     )
 
 
+def _packages(protocol: AgentCore) -> PluginPackages:
+    """The packages of plug-ins Switch hosts.
+
+    Raises ValueError, said to the owner, when plug-ins are not set up."""
+    if protocol.plugin_packages is None or protocol.plugins is None:
+        raise ValueError("Nothing was changed: plug-ins are not set up on this server.")
+    return protocol.plugin_packages
+
+
+def _names(names: Sequence[str]) -> str:
+    return ", ".join(_shown(name) for name in names)
+
+
+def _added_and_removed(what: str, new: Sequence[str], was: Sequence[str]) -> list[str]:
+    added = [name for name in new if name not in was]
+    removed = [name for name in was if name not in new]
+    lines = []
+    if added:
+        lines.append(f"adds {what} {_names(added)}")
+    if removed:
+        lines.append(f"removes {what} {_names(removed)}")
+    return lines
+
+
+def _store_line(brings: Brings) -> str:
+    if brings.kept:
+        return "Switch keeps its items"
+    if brings.store_url is not None:
+        return f"its items are kept in its own store at {_shown(brings.store_url)}"
+    return "it keeps no items"
+
+
+def _screens_line(brings: Brings) -> str:
+    return (
+        "Switch hosts its screens"
+        if brings.hosted
+        else "its screens are not hosted by Switch"
+    )
+
+
+def plugin_change_lines(brings: Brings, installed: Brings | None) -> tuple[str, ...]:
+    """What a version's manifest changes against the installed plug-in, a
+    line per change, as the owner is shown it; against no plug-in
+    (`installed` None), what it brings."""
+    if installed is None:
+        lines = [
+            f"{what} {_names(names)}"
+            for what, names in (
+                ("item types", brings.item_types),
+                ("room kinds", brings.room_kinds),
+                ("actions", brings.actions),
+            )
+            if names
+        ]
+        return (*lines, _screens_line(brings), _store_line(brings))
+    lines = [
+        *_added_and_removed("item types", brings.item_types, installed.item_types),
+        *_added_and_removed("room kinds", brings.room_kinds, installed.room_kinds),
+        *_added_and_removed("actions", brings.actions, installed.actions),
+    ]
+    if brings.hosted != installed.hosted:
+        lines.append(_screens_line(brings))
+    if (brings.kept, brings.store_url) != (installed.kept, installed.store_url):
+        lines.append(f"{_store_line(brings)} (was: {_store_line(installed)})")
+    if not lines:
+        lines.append(
+            "its item types, room kinds, actions and store stay as they are; "
+            "names, instructions or settings in its manifest may differ"
+        )
+    return tuple(lines)
+
+
+def _plugin_live_lines(going: GoingLive) -> tuple[str, ...]:
+    version = going.version
+    lines = [
+        f"version {version.version}, published by {_shown(version.published_by_name)}"
+        + (f": {_shown(version.note)}" if version.note else ", with no note"),
+        "installs the plug-in for the whole workspace: it is not installed yet"
+        if going.installed is None
+        else f"takes over from version {going.live_version}, the one live"
+        if going.live_version is not None
+        else "the plug-in is installed with no version live",
+        *plugin_change_lines(going.brings, going.installed),
+    ]
+    had_store = going.installed is not None and (
+        going.installed.kept or going.installed.store_url is not None
+    )
+    if going.brings.store_url is not None and not had_store:
+        lines.append(
+            "its store gets a secret, which is not shown in this room: an "
+            "admin gets a new one from the plug-in's page in the dashboard"
+        )
+    return tuple(lines)
+
+
+async def _plugin_live_refusal(
+    session: AsyncSession,
+    packages: PluginPackages,
+    action: Mapping[str, Any],
+) -> str | None:
+    """Why the held request to make a plug-in's version live would no longer
+    do what its owner was shown, or None: the version is gone, or the plug-in
+    was installed, removed or given another live version since."""
+    slug, version = str(action["slug"]), int(action["version"])
+    try:
+        going = await packages.going_live(session, slug, version)
+    except PluginError as error:
+        return error.message.rstrip(".")
+    if (going.installed is not None, going.live_version) != (
+        bool(action["installed_was"]),
+        action["live_was"],
+    ):
+        return (
+            f"plug-in {_code(slug)} has changed since this was asked for, so "
+            "it would not do what you were shown"
+        )
+    return None
+
+
+async def _apply_plugin_version_live(
+    protocol: AgentCore,
+    request: ChangeRequest,
+    action: Mapping[str, Any],
+    *,
+    tenant_id: str,
+) -> None:
+    """Make the held version live once its owner confirmed, if the owner
+    still administers the workspace and the plug-in is as they were shown
+    it. A secret an install makes is not posted anywhere."""
+    packages = _packages(protocol)
+    slug, version = str(action["slug"]), int(action["version"])
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        owner = await session.get(User, request.owner_id)
+        if owner is None or not await administers_on_record(
+            session,
+            protocol.session_factory,
+            protocol.user_store,
+            owner,
+            target_type="plugin",
+            target_id=slug,
+            details={"event": PLUGIN_VERSION_LIVE, "version": version},
+        ):
+            raise ValueError(
+                f"Nothing was changed: {request.owner_name} no longer "
+                "administers this workspace, and only a workspace admin makes "
+                "a plug-in's version live."
+            )
+        stale = await _plugin_live_refusal(session, packages, action)
+        if stale is not None:
+            raise ValueError(f"Nothing was changed: {stale}. Ask the agent again.")
+        try:
+            await packages.make_live(session, slug, version, changed_by=owner.id)
+        except PluginError as error:
+            raise ValueError(f"Nothing was changed: {error.message}") from error
+        await session.commit()
+    assert protocol.plugins is not None
+    protocol.plugins.written()
+
+
+async def hold_plugin_version_live(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    going: GoingLive,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, making the version
+    `going` describes live, and return what the asking agent is told. It is
+    held under the plug-in (`plugin_target`), so it waits beside any change
+    to the asking agent itself."""
+    asked = await _caller_and_room(protocol, caller_id, room_id)
+    caller = asked.caller
+    version = going.version
+    result = await _hold(
+        protocol,
+        room_id=room_id,
+        asked=asked,
+        confirming=(PLUGIN_VERSION_LIVE,),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=plugin_target(version.slug),
+            agent_id=caller.id,
+            asks_to=(
+                f"install plug-in {_code(version.slug)} for this workspace"
+                if going.installed is None
+                else f"make version {version.version} of plug-in "
+                f"{_code(version.slug)} live"
+            ),
+            fields=(PLUGIN_VERSION_LIVE,),
+            summary=_plugin_live_lines(going),
+            before={},
+            apply=None,
+            action={
+                "kind": PLUGIN_VERSION_LIVE,
+                "tenant_id": require_tenant_id(),
+                "slug": version.slug,
+                "version": version.version,
+                "installed_was": going.installed is not None,
+                "live_was": going.live_version,
+            },
+        ),
+    )
+    return {**result, "plugin": version.slug, "version": version.version}
+
+
 def _admin(protocol: AgentCore, tenant_id: str) -> SystemActor | None:
     """The tenant's admin actor, which posts Switch's notices."""
     return next(
@@ -1464,13 +1734,24 @@ async def _hold(
     protocol: AgentCore,
     *,
     room_id: str,
-    transport_room_id: str,
+    asked: AskedIn,
     confirming: Sequence[str],
     request: ChangeRequest,
 ) -> dict[str, Any]:
+    """Hold `request`, and post its notice in the thread the asking agent's
+    turn answers, tagging the owner by their account on the room's platform
+    (`approver_in`)."""
     tenant_id = require_tenant_id()
     waiting = _requests(protocol)
-    request = replace(request, nonce=secrets.token_urlsafe(9))
+    async with protocol.session_factory() as session:
+        approver = await approver_in(
+            session, request.owner_id, request.owner_name, asked.bridge_id
+        )
+    request = replace(
+        request,
+        nonce=secrets.token_urlsafe(9),
+        thread_root_id=asked.thread_root_id,
+    )
     held = await waiting.hold_change_async(room_id, request)
     extra: dict[str, object] = {
         UI_CONTENT_KEY: notice_card(request.nonce),
@@ -1479,9 +1760,10 @@ async def _hold(
             "nonce": request.nonce,
             "owner_id": request.owner_id,
             "owner": request.owner_name,
-            "text": waiting_text(request),
+            "text": waiting_text(request, approver.tagged),
             "expires_at": int(held.expires_at.timestamp()),
         },
+        **approver.content(),
     }
     if held.replaced is not None:
         extra |= (
@@ -1502,10 +1784,10 @@ async def _hold(
     try:
         posted = (
             await admin.send_admin(
-                transport_room_id,
-                typed_text(request),
+                asked.transport_room_id,
+                typed_text(request, approver.tagged),
                 message_type=AdminMessageType.AGENT_LIFECYCLE,
-                thread_root_id=None,
+                thread_root_id=asked.thread_root_id,
                 extra_content=extra,
             )
             if admin is not None
@@ -1603,6 +1885,16 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
             if request.agent_id is not None
             else None
         )
+    if kind == PLUGIN_VERSION_LIVE:
+        if target is None or target.owner_id != request.owner_id:
+            return (
+                f"{_code(request.requested_by)}, which asked for it, is no "
+                f"longer {request.owner_name}'s agent"
+            )
+        if protocol.plugin_packages is None:
+            return "plug-ins are not set up on this server"
+        async with protocol.session_factory() as session:
+            return await _plugin_live_refusal(session, protocol.plugin_packages, action)
     if target is None or target.owner_id != request.owner_id:
         return f"{_code(request.agent_name)} is no longer {request.owner_name}'s agent"
     if kind == "room_settings":
@@ -1683,8 +1975,9 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
 
 async def announce_lapses(protocol: AgentCore) -> None:
     """One pass of the lapse sweep: every change nobody answered in time is
-    claimed and announced as expired in its room, threaded under its notice,
-    which the announcement edits to say so and offer Ask again.
+    claimed and announced as expired in its room, in its notice's thread
+    (under the notice, for one posted at the root), and the announcement
+    edits the notice to say so and offer Ask again.
 
     A tenant whose admin actor this process lacks keeps its requests for one
     that has it. A request whose room is frozen or archived stays claimed
@@ -1734,7 +2027,7 @@ async def _announce_lapse(
             f"{request.owner_name} can reopen it for {_CHANGE_MINUTES} minutes "
             f"with `!{CONFIRM_COMMAND} {request.agent_name} again`.",
             message_type=AdminMessageType.AGENT_LIFECYCLE,
-            thread_root_id=request.notice_event_id,
+            thread_root_id=request.thread_root_id or request.notice_event_id,
             extra_content=settled_extra(
                 request,
                 state="expired",

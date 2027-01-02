@@ -186,12 +186,15 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
             />
           </Stack>
           <TextField
-            label="When should an agent use this skill?"
+            label="Description"
             value={description}
             onChange={(e) => handleDescriptionChange(e.target.value)}
             placeholder="Steps to verify, tag, and announce a release."
             error={Boolean(descriptionError)}
-            helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
+            helperText={
+              descriptionError ??
+              "This is the only text an agent reads to decide whether to use this skill, so say when it should be used. Synced with frontmatter description (max 1024 chars)."
+            }
             required
             fullWidth
             sx={{ flexShrink: 0 }}

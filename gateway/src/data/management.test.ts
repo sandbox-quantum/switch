@@ -92,6 +92,21 @@ describe("createManagedAgent", () => {
   });
 });
 
+describe("managementClient.startBrowserSignIn", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends Kiro's account choice as the body, and no body otherwise", async () => {
+    const fetch = respond(200, { operation: { id: "op-1" } });
+    expect((await managementClient.startBrowserSignIn("c-1", "claude")).id).toBe("op-1");
+    expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body).toBeUndefined();
+    await managementClient.startBrowserSignIn("c-1", "kiro", { kiro: { via: "google" } });
+    const [url, init] = fetch.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url).toContain("/controllers/c-1/provider-logins/kiro/browser");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ kiro: { via: "google" } });
+  });
+});
+
 describe("enrollCommand", () => {
   it("names the server and the code", () => {
     expect(

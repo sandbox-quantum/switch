@@ -370,6 +370,43 @@ def test_a_subagent_outliving_its_turn_keeps_spinning() -> None:
     assert _header(items, _turn("completed")) == "Sub-agent: Review the diff"
 
 
+def test_unnamed_calls_and_background_tasks_do_not_fail_or_claim_each_other() -> None:
+    unnamed_call = _open("c1").model_copy(update={"title": None, "description": None})
+    assert _header([unnamed_call], _turn()) == "Running a tool call"
+    assert _cards([unnamed_call], _turn()) == [("Running a tool call", "in_progress")]
+    assert (
+        status_line([unnamed_call], _turn(), elapsed_seconds=10, awaiting=None)
+        == "Running a tool call"
+    )
+    assert (
+        render_activity_stream([unnamed_call], _turn()).title == "Running a tool call"
+    )
+
+    unnamed_subagent = _subagent("a1", "").model_copy(
+        update={"title": None, "description": None}
+    )
+    assert _header([unnamed_subagent], _turn("completed")) == "Sub-agent: untitled"
+    assert _cards([unnamed_subagent], _turn("completed")) == [
+        ("Sub-agent: untitled", "in_progress")
+    ]
+
+    unnamed_done = _call("d1", tool="Bash").model_copy(
+        update={"title": None, "description": None}
+    )
+    unnamed_bg = _turn("completed").model_copy(
+        update={
+            "background": [
+                SimpleNamespace(task_id="b1", description=None, kind="shell")
+            ]
+        }
+    )
+    assert _header([unnamed_done], unnamed_bg) == "Background task"
+    assert _cards([unnamed_done], unnamed_bg) == [
+        ("Ran a command · OK", "complete"),
+        ("Background task", "in_progress"),
+    ]
+
+
 # ── Both transports agree ────────────────────────────────────────────────────
 
 

@@ -229,14 +229,15 @@ and where dsh prints nothing on that Node (22.13 to 22.17, 24.0 and 24.1, which
 lack `import.meta.main`) it reads the provider as unusable and a launch refuses
 with the same words. Model choices are its `[provider, model]` route pairs. It
 is not offered on Windows until verified there, and it stays behind the
-`additional_agent_providers` flag and off Switch Cloud while it is a 0.x
-preview (its SAFETY.md says it is not production-ready): promoting it at 1.0
-means a conformance run of 9/10 or better on that release (on DeepSeek's own
+`additional_agent_providers` flag. On Switch Cloud the box's provider gateway
+holds its login: a DeepSeek key is fronted as DeepSeek's Anthropic-shaped API
+(`$DEEPSEEK_BASE_URL` and `$DEEPSEEK_SEARCH_BASE_URL` at the gateway), a model
+provider's key as that provider, the route's endpoint being the gateway (for
+Bedrock too, through pi-ai's runtime endpoint). Promoting it out of the flag
+means a conformance run of 9/10 or better on its release (on DeepSeek's own
 API, which needs a key), moving `DSH_INSTALL_VERSION` and
 `DSH_GATE_VERSIONS` to it, setting `flag=None` on its core entry and dropping it
-from `PROVIDER_FLAGS` and `test_it_gates_exactly_the_additional_providers`,
-and, for Switch Cloud, a `cloud` entry, the box image, its egress hosts and the
-legal read.
+from `PROVIDER_FLAGS` and `test_it_gates_exactly_the_additional_providers`.
 
 **GitHub Copilot** runs `copilot --acp --stdio`. Its `initialize` lists
 `copilot-login` whether or not it is signed in, so the sign-in check reads
@@ -305,10 +306,14 @@ offline, on 3.10.0). A login stored on the machine wins over the key, and
 `kiro-cli login` refuses to start while one is set: with both, the check says
 signed in and warns that the key is unused (`KIRO_KEY_UNUSED`), which the
 device row shows beside "Signed in". A machine nobody sits at signs in through
-`kiro-cli login --use-device-flow`, which prints an AWS Builder ID page and
-code without a terminal and leaves the login on the machine; Console's own
-sign-in runs it too. Accounts made with Google, GitHub or IAM Identity Center
-sign in on the machine itself or with a key.
+`kiro-cli login --use-device-flow`, which prints a page and code without a
+terminal and leaves the login on the machine; Console's own sign-in runs it
+too. The person chooses the account their Kiro account was made with: an AWS
+Builder ID (`--license free`, and Kiro's default), Google or GitHub
+(`--social google|github`), or IAM Identity Center (`--license pro
+--identity-provider <start URL> --region <region>`), the flags 3.10.0 takes by
+device flow (`kiroLoginArgs`). A controller that takes the choice says so
+(`provider.login.kiro_choice`).
 
 Updates: the session host sets `KIRO_NO_AUTO_UPDATE=1`, which Kiro reads on
 Windows only. On macOS and Linux only Kiro's own `app.disableAutoupdates`
@@ -330,7 +335,9 @@ tool; that is asked as a question. On V2 the model list is the session's
 `session/set_model`; on V3 it is the `model` config option. Sub-agent tasks are tool calls with
 `_meta.kiro.kind` set to `agent-subtask`.
 
-**Mistral Vibe** signs in with a Mistral API key, read from `MISTRAL_API_KEY`,
+**Mistral Vibe** signs in by default with a Mistral account, in a browser
+(`vibe-acp --setup` on the machine). Switch gives it a Mistral API key in
+`MISTRAL_API_KEY`, which wins over a saved sign-in; Vibe also reads a key from
 `$VIBE_HOME/.env` or the OS keyring. Its handshake offers browser sign-in
 either way, so its sign-in check asks Vibe's read-only `_auth/status` instead.
 Sessions are given no keyring bus and the check runs without one too, so on

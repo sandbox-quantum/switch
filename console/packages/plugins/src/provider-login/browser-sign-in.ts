@@ -7,12 +7,15 @@ import {
   asksForCode,
   callsBackHere,
   deviceCodeIn,
+  labelledCodeIn,
   linesOf,
   linksIn,
+  musePaymentRequired,
   setupTokenIn,
   signInSnag,
   terminalText,
 } from './output';
+import { QWEN_SUBSCRIPTION_FILE, startQwenSignIn } from './qwen-sign-in';
 
 /** The providers whose CLI can sign in through a browser on a machine nobody sits at. */
 export const BROWSER_SIGN_IN_PROVIDERS = [
@@ -24,6 +27,9 @@ export const BROWSER_SIGN_IN_PROVIDERS = [
   'kiro',
   'copilot',
   'muse',
+  'qwen',
+  'pi',
+  'cline',
 ] as const;
 export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
@@ -32,11 +38,81 @@ export function isBrowserSignInProvider(provider: string): provider is BrowserSi
 }
 
 /**
+ * The CLI whose own sign-in a provider's browser sign-in runs: its own, but
+ * for Pi and Cline, whose ChatGPT sign-in has no flow without a browser on
+ * the machine. Theirs is Codex's (`codex login --device-auth`), whose
+ * ChatGPT sign-in their own ChatGPT providers take, as they sign in with
+ * Codex's OAuth client: a Switch Cloud box carries Codex, and its provider
+ * gateway fronts the sign-in for them.
+ */
+export function browserSignInCli(provider: BrowserSignInProvider): BrowserSignInProvider {
+  return provider === 'pi' || provider === 'cline' ? 'codex' : provider;
+}
+
+/**
  * Whether the CLI at `binaryPath` is Grok Build's `grok` (Cursor's successor) by its name,
  * signed in as Grok Build: only with the server's `grok_build` flag on (`grokBuildEnabled`).
  */
 function isGrokBuild(binaryPath: string): boolean {
   return grokBuildEnabled() && /^grok(\.exe)?$/i.test(win32.basename(binaryPath));
+}
+
+/**
+ * Which account a Kiro sign-in is with, as `kiro-cli login` 3.10.0 offers
+ * them by device flow: an AWS Builder ID, Google or GitHub (Kiro's social
+ * sign-in), or the person's organization's IAM Identity Center, at its start
+ * URL and region.
+ */
+export type KiroSignIn =
+  | { via: 'builder-id' }
+  | { via: 'google' }
+  | { via: 'github' }
+  | { via: 'identity-center'; startUrl: string; region: string };
+
+/** An AWS region's name, as Identity Center's region is given. */
+const AWS_REGION = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/;
+
+/**
+ * The arguments `kiro-cli login` (3.10.0) runs with for `choice`, always by
+ * device flow, since nobody's browser is on the machine: `--license free` for
+ * a Builder ID, `--social google|github`, or `--license pro` with
+ * `--identity-provider <start URL>` and `--region` for Identity Center, the
+ * pair it needs to sign in without a terminal. Without a choice, as before:
+ * its default, a Builder ID. Throws for a start URL or region it would refuse.
+ */
+export function kiroLoginArgs(choice: KiroSignIn | undefined): string[] {
+  const device = ['--use-device-flow'];
+  if (!choice) return ['login', ...device];
+  switch (choice.via) {
+    case 'builder-id':
+      return ['login', '--license', 'free', ...device];
+    case 'google':
+    case 'github':
+      return ['login', '--social', choice.via, ...device];
+    case 'identity-center': {
+      let url: URL;
+      try {
+        url = new URL(choice.startUrl.trim());
+      } catch {
+        throw new Error('The Identity Center start URL is not a web address.');
+      }
+      if (url.protocol !== 'https:')
+        throw new Error('The Identity Center start URL must start with https://.');
+      const region = choice.region.trim();
+      if (!AWS_REGION.test(region))
+        throw new Error(`${region || 'An empty region'} is not an AWS region's name.`);
+      return [
+        'login',
+        '--license',
+        'pro',
+        '--identity-provider',
+        url.toString(),
+        '--region',
+        region,
+        ...device,
+      ];
+    }
+  }
 }
 
 /** Where the sign-in stands: the page to open, a code to type there, and whether one is pasted back. */
@@ -52,14 +128,27 @@ export type SignedInLogin = { kind: 'setup-token' | 'auth-json' | 'api-key'; cre
  * (with the scope it signed in for). The first of each is the login itself.
  */
 export const KEPT_LOGIN_FILES = {
-  cursor: ['.config/cursor/auth.json'],
+  cursor: ['.config/cursor/auth.json', '.cursor/cli-config.json'],
   antigravity: [
     '.gemini/antigravity-cli/antigravity-oauth-token',
     '.config/antigravity/credential-user-scope',
   ],
   muse: ['.config/muse/auth.json'],
+  qwen: [QWEN_SUBSCRIPTION_FILE],
 } as const satisfies Record<string, readonly string[]>;
 export type KeptLoginProvider = keyof typeof KEPT_LOGIN_FILES;
+
+/**
+ * Login files that are also the CLI's own settings, of which only one key is
+ * the login's: Cursor's `~/.cursor/cli-config.json`, whose `authInfo` holds
+ * the account and the team chosen at sign-in (`activeTeamId`, which Cursor's
+ * CLI sends as `x-cursor-team-id` with every request). A sign-in passes on
+ * that key alone, and keeping or forgetting the login changes only that key,
+ * so the agents' other settings in the file stay as they were.
+ */
+export const KEPT_LOGIN_SETTINGS: Readonly<Record<string, string>> = {
+  '.cursor/cli-config.json': 'authInfo',
+};
 
 /**
  * How a sign-in ended: with a login to give the machine, or (Cursor,
@@ -163,6 +252,18 @@ export function copilotTokenIn(text: string): string | null {
   return typeof token === 'string' && token.trim() ? token.trim() : null;
 }
 
+/** The value under `key` in a JSON object `text`, or undefined where it holds none or is no object. */
+export function settingsKey(text: string, key: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function quoted(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -205,6 +306,8 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  * - Codex: `codex login --device-auth` prints a page and a one-time code to
  *   type there, and writes `auth.json` once the person signs in. It runs with
  *   a `CODEX_HOME` of its own, whose `auth.json` is read and then removed.
+ * - Pi and Cline: Codex's sign-in (`browserSignInCli`), run with the Codex
+ *   CLI as `binaryPath`, ending in a ChatGPT sign-in the same as Codex's.
  * - OpenCode: `opencode auth login` with ChatGPT's device-code method, the
  *   same page and code as Codex, writes its `auth.json` under an
  *   `XDG_DATA_HOME` of its own, read and then removed.
@@ -220,9 +323,11 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  *   (or the address) the page ends on to be pasted back, and keeps the login
  *   on the machine (the system keychain, or a file in `~/.gemini` without
  *   one), the only place Google's agy reads a Google sign-in from.
- * - Kiro: `kiro-cli login --use-device-flow` prints an AWS Builder ID page
- *   and a one-time code to type there, and keeps the login on the machine
- *   (its own database), where its agents read it.
+ * - Kiro: `kiro-cli login --use-device-flow` prints a page and a one-time
+ *   code to type there, and keeps the login on the machine (its own
+ *   database), where its agents read it. The page is the account chosen
+ *   (`kiro`): an AWS Builder ID by default, Google or GitHub, or the
+ *   organization's Identity Center.
  * - Copilot: `copilot login --device-code` prints GitHub's page and a code to
  *   type there. It runs with a `COPILOT_HOME` of its own whose
  *   `settings.json` sets `storeTokenPlaintext`, so it keeps the token in that
@@ -233,9 +338,17 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  *   now and then refuses its first request for a code, so a refusal is tried
  *   once more.
  *
+ * - Qwen Code, on a Switch Cloud box only (`keepLoginFiles`): its
+ *   subscription sign-in through `qwen serve`'s sign-in routes
+ *   (`qwen-sign-in.ts`), which show chat.qwen.ai's page with the code in its
+ *   address, and end with `subscription_credentials.json` in a home of its
+ *   own. On a machine of the person's own Qwen keeps that login where only a
+ *   session set up for it reads it, so the sign-in is made in Qwen there.
+ *
  * With `keepLoginFiles`, Cursor and Antigravity sign in with a home of their
  * own and their file store (never a keyring), and it ends with the files
- * they wrote (`KEPT_LOGIN_FILES`).
+ * they wrote (`KEPT_LOGIN_FILES`): for Cursor, beside `auth.json`, the
+ * account and team it chose, from its `cli-config.json`.
  *
  * Fails with the CLI's last lines when it ends without a login, and kills it
  * on `timeoutMs`, on `signal` and on `cancel`. The login is never logged.
@@ -255,7 +368,10 @@ export function startBrowserSignIn(input: {
   keepLoginFiles?: boolean;
   /** Variables the CLI runs with on top of this process's, e.g. a proxy of its own. */
   env?: Record<string, string>;
+  /** Kiro: which account to sign in with (`kiroLoginArgs`); its default, a Builder ID, without. */
+  kiro?: KiroSignIn;
 }): BrowserSignIn {
+  if (input.provider === 'qwen') return qwenSignIn();
   let page: SignInPage | null = null;
   let child: ChildProcess | null = null;
   let entered: string | null = null;
@@ -266,6 +382,44 @@ export function startBrowserSignIn(input: {
   const done = run();
   // The caller may not be listening yet when it fails early.
   done.catch(() => {});
+
+  /** Qwen's subscription sign-in, through its daemon rather than a CLI to read (`qwen-sign-in.ts`). */
+  function qwenSignIn(): BrowserSignIn {
+    if (!input.keepLoginFiles) {
+      const refused = Promise.reject(
+        new Error(
+          "Qwen Code's subscription sign-in is kept through Switch only on a Switch Cloud box. On this machine, run qwen and choose Qwen Account with Subscription under /auth."
+        )
+      );
+      refused.catch(() => {});
+      return {
+        page: () => null,
+        enterCode: () => {
+          throw new Error('The sign-in has already ended.');
+        },
+        cancel: () => {},
+        done: refused,
+      };
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of CLEARED) delete env[name];
+    Object.assign(env, input.env);
+    const qwen = startQwenSignIn({
+      binaryPath: input.binaryPath,
+      env,
+      timeoutMs: input.timeoutMs,
+      signal: input.signal,
+      onPage: input.onPage,
+    });
+    return {
+      page: qwen.page,
+      enterCode: () => {
+        throw new Error("Qwen's sign-in takes no code here: the person signs in on its page.");
+      },
+      cancel: qwen.cancel,
+      done: qwen.done.then(({ files }) => ({ kind: 'login-files' as const, files })),
+    };
+  }
 
   async function run(): Promise<SignedIn> {
     const home = await mkdtemp(join(tmpdir(), `switch-${input.provider}-sign-in-`));
@@ -310,7 +464,7 @@ export function startBrowserSignIn(input: {
       env.SHELL = '/bin/sh';
       ({ file, args } = underTerminal(input.binaryPath, ['setup-token']));
       what = 'claude setup-token';
-    } else if (provider === 'codex') {
+    } else if (browserSignInCli(provider) === 'codex') {
       env.CODEX_HOME = home;
       args = ['login', '--device-auth', '-c', 'cli_auth_credentials_store="file"'];
       what = 'codex login --device-auth';
@@ -337,7 +491,11 @@ export function startBrowserSignIn(input: {
       args = ['login', '--device-code'];
       what = 'grok login';
     } else if (provider === 'kiro') {
-      args = ['login', '--use-device-flow'];
+      try {
+        args = kiroLoginArgs(input.kiro);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       what = 'kiro-cli login --use-device-flow';
     } else if (provider === 'copilot') {
       env.COPILOT_HOME = home;
@@ -376,7 +534,7 @@ export function startBrowserSignIn(input: {
     }
     /** Whether it shows a one-time code to type on its page, which is how its page is known. */
     const deviceCode =
-      provider === 'codex' ||
+      browserSignInCli(provider) === 'codex' ||
       provider === 'opencode' ||
       (provider === 'cursor' && isGrokBuild(input.binaryPath)) ||
       provider === 'kiro' ||
@@ -446,7 +604,9 @@ export function startBrowserSignIn(input: {
           const url = linksIn(lines).find(
             (link) => link.startsWith('https://') && !callsBackHere(link)
           );
-          const userCode = deviceCode ? deviceCodeIn(lines) : null;
+          const userCode = deviceCode
+            ? (deviceCodeIn(lines) ?? (provider === 'kiro' ? labelledCodeIn(lines) : null))
+            : null;
           if (url && (!deviceCode || userCode)) {
             const next = { url, userCode, needsCode: asksForCode(lines) };
             if (
@@ -508,6 +668,9 @@ export function startBrowserSignIn(input: {
             return finish({
               error: new Error(`${what} signed in but kept no token. It printed:\n${lastLines()}`),
             });
+          const unpaid =
+            provider === 'muse' ? musePaymentRequired(linesOf(terminalText(raw))) : null;
+          if (unpaid) return finish({ error: new Error(unpaid) });
           if (code !== 0)
             return finish({
               error: new Error(
@@ -565,16 +728,28 @@ export function startBrowserSignIn(input: {
     });
   }
 
-  /** The login files the CLI wrote under `home`: the first must be there, the others are read if they are. */
+  /**
+   * The login files the CLI wrote under `home`: the first must be there, the
+   * others are read if they are. Of a settings file (`KEPT_LOGIN_SETTINGS`)
+   * only the login's key is kept, and none where the file holds no such key.
+   */
   async function readKept(home: string, paths: readonly string[]): Promise<Record<string, string>> {
     const files: Record<string, string> = {};
     for (const [index, path] of paths.entries()) {
+      let text: string;
       try {
-        files[path] = await readFile(join(home, path), 'utf8');
+        text = await readFile(join(home, path), 'utf8');
       } catch (error) {
         if (index > 0 && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw new Error(`signed in but wrote no login at ~/${path}: ${(error as Error).message}`);
       }
+      const key = KEPT_LOGIN_SETTINGS[path];
+      if (key === undefined) {
+        files[path] = text;
+        continue;
+      }
+      const value = settingsKey(text, key);
+      if (value !== undefined) files[path] = JSON.stringify({ [key]: value });
     }
     if (!files[paths[0]!]?.trim()) throw new Error(`signed in but left ~/${paths[0]} empty.`);
     return files;

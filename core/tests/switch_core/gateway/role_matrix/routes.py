@@ -231,6 +231,11 @@ ROUTES: dict[str, Case] = {
         owner(refused=403),
         "Only the agent's owner may inspect or manage its skills.",
     ),
+    "GET /gateway/agents/{agent_id}/room-skills": get(
+        f"{G}/agents/{{agent}}/room-skills",
+        owner(refused=403),
+        "Only the agent's owner may see what its rooms give it.",
+    ),
     "POST /gateway/agents/{agent_id}/skills/{skill_id}": post(
         f"{G}/agents/{{agent}}/skills/{{skill}}",
         owner(refused=403),
@@ -1156,6 +1161,24 @@ ROUTES: dict[str, Case] = {
         f"{G}/rooms/{{room_reference}}/references/{{reference}}",
         hidden(owner_or_operator()),
     ),
+    "GET /gateway/skills/{skill_id}/room-candidates": get(
+        f"{G}/skills/{{skill}}/room-candidates",
+        owner(),
+        "Rooms the caller may put a skill on, for any skill they may use; anyone else is told the skill isn't there.",
+    ),
+    "GET /gateway/rooms/{room_id}/skills": get(
+        f"{G}/rooms/{{room}}/skills", owner_or_operator(refused=404)
+    ),
+    "POST /gateway/rooms/{room_id}/skills/{skill_id}": post(
+        f"{G}/rooms/{{room}}/skills/{{shared_skill}}",
+        # Shared, so the operator, who may change any room, may use it too.
+        hidden(owner_or_operator()),
+        why="The room's owner or a room admin, with a skill they may use.",
+    ),
+    "DELETE /gateway/rooms/{room_id}/skills/{skill_id}": delete(
+        f"{G}/rooms/{{room_skill}}/skills/{{skill}}",
+        hidden(owner_or_operator()),
+    ),
     "GET /gateway/rooms/{room_id}/documents": get(
         f"{G}/rooms/{{room}}/documents", owner_or_operator(refused=404)
     ),
@@ -1372,6 +1395,32 @@ ROUTES: dict[str, Case] = {
         json={"bot_token": "not-a-bot-token", "app_token": "not-an-app-token"},
         why="Let through, then refused before Slack is asked: neither token is one.",
     ),
+    "POST /gateway/collaborations/setup/zulip/server": post(
+        f"{G}/collaborations/setup/zulip/server",
+        admins(ok=422),
+        json={"server_url": "not-an-address"},
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
+    "POST /gateway/collaborations/setup/zulip/account": post(
+        f"{G}/collaborations/setup/zulip/account",
+        admins(ok=422),
+        json={
+            "server_url": "not-an-address",
+            "email": "person@zulip.example.com",
+            "api_key": "not-a-key",
+        },
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
+    "POST /gateway/collaborations/setup/zulip/check": post(
+        f"{G}/collaborations/setup/zulip/check",
+        admins(ok=422),
+        json={
+            "server_url": "not-an-address",
+            "bot_email": "bot@zulip.example.com",
+            "api_key": "not-a-key",
+        },
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
     "POST /gateway/collaborations": post(
         f"{G}/collaborations",
         admins(),
@@ -1499,6 +1548,11 @@ ROUTES: dict[str, Case] = {
         },
     ),
     "GET /gateway/management/controllers": get(f"{G}/management/controllers", SELF),
+    "GET /gateway/management/controller-release": get(
+        f"{G}/management/controller-release",
+        SELF,
+        why="What Switch Console installs on an SSH host, for anyone who may add one.",
+    ),
     "GET /gateway/management/workspace": get(
         f"{G}/management/workspace",
         SELF,
@@ -1805,7 +1859,45 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/plugins/{slug}/manifest": get(
         f"{G}/plugins/no-such-plugin/manifest",
         admins(ok=404),
-        why="Only an admin reads a plug-in's manifest; there is no such plug-in here.",
+        why="An admin or its maker reads a plug-in's manifest; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/cover": get(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=404),
+        why="A plug-in not installed shows its cover to an admin or its maker; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/export": get(
+        f"{G}/plugins/no-such-plugin/export",
+        admins(ok=404),
+        why="A plug-in not installed exports its source only to an admin or its maker; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/{slug}/versions/{version}/export": get(
+        f"{G}/plugins/no-such-plugin/versions/1/export",
+        admins(ok=404),
+        why="A non-live version exports its source only to an admin or its maker; there is no such plug-in here.",
+    ),
+    "PATCH /gateway/plugins/{slug}": patch(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        json={"name": "Renamed", "description": None, "color": None},
+        why="An admin or its maker renames one; there is no such plug-in here.",
+    ),
+    "PUT /gateway/plugins/{slug}/setup": put(
+        f"{G}/plugins/no-such-plugin/setup",
+        admins(ok=404),
+        json={"values": {}},
+        why="An admin or its maker fills in what one needs; there is no such plug-in here.",
+    ),
+    "PUT /gateway/plugins/{slug}/cover": put(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=415),
+        json={"not": "multipart"},
+        why="An admin or its maker sets one's cover; refused then, the body being no multipart form.",
+    ),
+    "DELETE /gateway/plugins/{slug}/cover": delete(
+        f"{G}/plugins/no-such-plugin/cover",
+        admins(ok=404),
+        why="An admin or its maker removes one's cover; there is no such plug-in here.",
     ),
     "POST /gateway/plugins": post(
         f"{G}/plugins",
@@ -1827,7 +1919,33 @@ ROUTES: dict[str, Case] = {
     "DELETE /gateway/plugins/{slug}": delete(
         f"{G}/plugins/no-such-plugin",
         admins(ok=404),
-        why="Only an admin removes one; there is no such plug-in here.",
+        why="An admin or its maker removes one; there is no such plug-in here.",
+    ),
+    "GET /gateway/plugins/drafts": get(
+        f"{G}/plugins/drafts",
+        anyone(),
+        why="Anyone lists the plug-ins not installed yet that they manage.",
+    ),
+    "POST /gateway/plugins/packages": post(
+        f"{G}/plugins/packages",
+        anyone(ok=415),
+        json={"not": "multipart"},
+        why="Anyone uploads a package; refused, the body being no multipart form.",
+    ),
+    "GET /gateway/plugins/{slug}/versions": get(
+        f"{G}/plugins/no-such-plugin/versions",
+        admins(),
+        why="An admin or its maker lists a plug-in's versions; a slug with none has an empty list.",
+    ),
+    "POST /gateway/plugins/{slug}/versions/{version}/live": post(
+        f"{G}/plugins/no-such-plugin/versions/1/live",
+        admins(ok=404),
+        why="An admin or its maker makes a version live; there is no such version here.",
+    ),
+    "DELETE /gateway/plugins/{slug}/versions/{version}": delete(
+        f"{G}/plugins/no-such-plugin/versions/1",
+        admins(ok=404),
+        why="An admin or its maker deletes a version; there is no such version here.",
     ),
     "POST /gateway/plugins/{slug}/actions/{name}": post(
         f"{G}/plugins/no-such-plugin/actions/start",
@@ -2152,5 +2270,8 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-provisioner/removals/listed": (
         "Box removal's remover's, with its own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-provisioner/rollout/health": (
+        "The box provisioner's, with its own token; no session reaches it."
     ),
 }

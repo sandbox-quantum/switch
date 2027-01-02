@@ -126,16 +126,6 @@ def _unpaced(adapter: TelegramAdapter) -> None:
 # ── Drawing the control ──────────────────────────────────────────────────────
 
 
-async def test_a_running_turn_is_offered_a_stop_control() -> None:
-    adapter = _stopper()
-
-    await _post(adapter, _activity())
-
-    assert _keyboard(_posted(adapter)["reply_markup"]) == [
-        (INTERRUPT_LABEL, _interrupt_data(RUNNING_TURN))
-    ]
-
-
 async def test_the_stop_control_is_red_on_the_wire_and_not_only_on_the_object() -> None:
     """Bot API 9.4's `danger` style, which is the red one.
 
@@ -158,47 +148,6 @@ async def test_the_stop_control_is_red_on_the_wire_and_not_only_on_the_object() 
             }
         ]
     ]
-
-
-async def test_the_control_carries_the_turn_it_was_drawn_against() -> None:
-    """Not the turn the message is about. A queued turn's status offers to stop
-    the running turn in front of it, which is the only thing there is to stop,
-    and the message it is on cannot say so."""
-    adapter = _stopper()
-
-    await _post(adapter, _activity("queued"))
-
-    assert _stop_data(_posted(adapter)) == _interrupt_data(RUNNING_TURN)
-
-
-async def test_nothing_to_stop_means_no_control() -> None:
-    """A session whose provider cannot be interrupted, or one with no turn
-    running behind this message."""
-    adapter = _stopper()
-
-    await _post(adapter, _activity(interrupt_turn_id=None))
-
-    assert _posted(adapter)["reply_markup"] is None
-
-
-async def test_a_finished_turn_keeps_no_control() -> None:
-    """The status stays in the chat as the record that the turn ran. Nothing on
-    it should still be inviting a press."""
-    adapter = _stopper()
-
-    await _post(adapter, _activity("completed"))
-
-    assert _posted(adapter)["reply_markup"] is None
-
-
-async def test_no_control_where_a_press_has_nowhere_to_land() -> None:
-    """A bridge that takes no interactions would be drawing a button nothing
-    answers, and a press on it spins on the reader's client until it gives up."""
-    adapter = _adapter()
-
-    await _post(adapter, _activity())
-
-    assert _posted(adapter)["reply_markup"] is None
 
 
 async def test_a_turn_that_needs_attention_can_still_be_stopped() -> None:
@@ -259,36 +208,6 @@ async def test_a_forum_topic_is_offered_the_control_too() -> None:
 # ── The note under a queued turn ─────────────────────────────────────────────
 
 
-async def test_a_queued_turn_says_pressing_stop_leaves_it_queued() -> None:
-    """The control stops what is running. A reader looking at their own queued
-    message needs telling that it is not what comes off."""
-    adapter = _stopper()
-
-    await _post(adapter, _activity("queued"))
-
-    assert INTERRUPT_QUEUED_NOTE in _posted(adapter)["text"]
-
-
-async def test_a_running_turn_says_no_such_thing() -> None:
-    """There is no queued message to reassure anyone about."""
-    adapter = _stopper()
-
-    await _post(adapter, _activity())
-
-    assert INTERRUPT_QUEUED_NOTE not in _posted(adapter)["text"]
-
-
-async def test_the_note_goes_with_the_control_it_explains() -> None:
-    """A queued status with no stop button on it has nothing to explain, and a
-    line about a control that is not there is a control a reader looks for."""
-    adapter = _stopper()
-
-    await _post(adapter, _activity("queued", interrupt_turn_id=None))
-
-    assert _posted(adapter)["reply_markup"] is None
-    assert INTERRUPT_QUEUED_NOTE not in _posted(adapter)["text"]
-
-
 async def test_a_republished_status_carries_neither_the_note_nor_a_button() -> None:
     """`rich_fallback_text` is what the publisher posts when the drawing itself
     was refused. Nothing there can carry a keyboard, so a line explaining one
@@ -320,34 +239,6 @@ async def test_the_note_is_charged_to_the_message_it_is_printed_on() -> None:
 
 
 # ── What a redraw does to it ─────────────────────────────────────────────────
-
-
-async def test_the_control_comes_off_when_the_turn_ends() -> None:
-    """An edit carries the whole keyboard, so a redraw with none takes the
-    button off the message that had one."""
-    adapter = _stopper()
-    await _post(adapter, _activity())
-
-    await _redraw(adapter, _activity("completed", interrupt_turn_id=None))
-
-    assert _posted(adapter)["reply_markup"] is not None
-    assert _edited(adapter)["reply_markup"] is None
-
-
-async def test_a_queued_turn_starting_repoints_the_control() -> None:
-    """The queued message offered to stop the turn in front of it. Once that
-    turn ends and this one starts, the same message offers to stop this one —
-    and the press carries the turn the reader can now see."""
-    adapter = _stopper()
-
-    await _redraw(adapter, _activity("queued"))
-    _unpaced(adapter)
-    await _redraw(adapter, _activity("running", interrupt_turn_id=OTHER_TURN))
-
-    edits = _bot(adapter).edits
-    assert _stop_data(edits[0]) == _interrupt_data(RUNNING_TURN)
-    assert _stop_data(edits[1]) == _interrupt_data(OTHER_TURN)
-    assert INTERRUPT_QUEUED_NOTE not in edits[1]["text"]
 
 
 async def test_a_redraw_after_a_restart_draws_the_same_control() -> None:

@@ -1,3 +1,4 @@
+import { removalRoomsText, removalWithoutAgentsText } from "@switch-console/chat-ui/model/room-skills";
 import type { SkillKept, SkillSummary } from "@switch-console/switch-client/contracts/skills";
 import { ApiError } from "../../data/gatewayCall";
 import { formatDate, formatRelative } from "../../theme/format";
@@ -213,21 +214,6 @@ export function outdatedControllerNotice(info: ControllerDeviceInfo, hasAttached
   return `${lead}: the agent controller${place} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
 }
 
-/**
- * Warning under an attachable agent row when its controller is too old to
- * deliver skills yet. Names the viewer's agent's device.
- */
-export function outdatedControllerAttachWarning(info: ControllerDeviceInfo): string {
-  if (info.controller_kind === "ec2") {
-    return "Your Switch Cloud device is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.";
-  }
-  const place = info.controller_name || "its device";
-  if (info.controller_kind === "console") {
-    return `Switch Console on ${place} is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.`;
-  }
-  return `The agent controller on ${place} is too old to deliver skills. It'll be attached now and starts working once it's updated.`;
-}
-
 /** One sentence in the post-attach toast for an agent whose device needs an update. */
 export function outdatedControllerToastSentence(agentLabel: string, info: ControllerDeviceInfo): string {
   if (info.controller_kind === "ec2") {
@@ -310,12 +296,18 @@ export function turnOffQuestionText(agents: number): { title: string; body: stri
 }
 
 /** The question asked before "Delete for everyone". */
-export function removeQuestionText(title: string, agents: number, people: number): { title: string; body: string } {
+export function removeQuestionText(
+  title: string,
+  agents: number,
+  people: number,
+  rooms?: number,
+): { title: string; body: string } {
   const body =
     agents === 0
-      ? "It will be deleted for its owner. No agents have it. This can't be undone."
+      ? removalWithoutAgentsText(rooms)
       : `It will be deleted for its owner and taken off ${agentsText(agents)} belonging to ${peopleText(people)}, including any frozen copies. This can't be undone.`;
-  return { title: `Delete "${title}" for everyone?`, body };
+  const inRooms = removalRoomsText(agents === 0 ? null : agentsText(agents), rooms);
+  return { title: `Delete "${title}" for everyone?`, body: inRooms === null ? body : `${inRooms} ${body}` };
 }
 
 /** Said once it is done. Its owner may have made it private, or deleted it,

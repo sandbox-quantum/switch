@@ -72,6 +72,8 @@ from switch_core.sessions.contract import (
     ApprovalResult,
     QuestionsResult,
     RequestResult,
+    TurnCompaction,
+    TurnContext,
 )
 from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import current_attribution
@@ -82,6 +84,7 @@ logger = logging.getLogger(__name__)
 _WRITER_ANNOUNCES = text(f"SELECT {SET_WRITER_ANNOUNCES}")
 
 MAX_TITLE_CHARS = 500
+MAX_ID_CHARS = 200
 # How much of an agent's background work a turn's row keeps.
 MAX_BACKGROUND_TASKS = 20
 MAX_TEXT_CHARS = 8000
@@ -92,6 +95,7 @@ MAX_QUESTION_OPTIONS = 50
 MAX_CUSTOM_ANSWER_CHARS = 4000
 MAX_MODEL_CHARS = 200
 MAX_MODELS_PER_TURN = 50
+MAX_COMPACTIONS_PER_TURN = 50
 # The most model names one agent's token usage is counted under in one hour,
 # the period a usage row covers. A turn naming another that hour is counted
 # under `OTHER_MODELS` rather than adding rows of its own.
@@ -251,8 +255,11 @@ class AgentSessionActivityService:
         error_kind: str | None = None,
         description: str | None = None,
         tool: str | None = None,
+        target_room_id: str | None = None,
         output_tokens: int | None = None,
         background: list[dict[str, str]] | None = None,
+        context: TurnContext | None = None,
+        compactions: list[TurnCompaction] | None = None,
         announcer: Announcer | None = None,
     ) -> bool:
         """Record one step of a turn. False when a revision at least as new is stored.
@@ -260,6 +267,9 @@ class AgentSessionActivityService:
         `usage` is what the turn spent, and only a turn's own row, reported as
         ended, carries it. `error_kind` is why a turn ended in an error, as
         its host read the provider's failure, and only that row carries it.
+        `context` (how full the provider's context was as the turn ended) and
+        `compactions` (those it made during the turn) are an ended turn's
+        own too, and are kept with its row.
         The first report of a turn's end is counted (`turn_ended`).
 
         With an `announcer`, the step is announced through it once its
@@ -291,6 +301,13 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT",
                 f"A tool's name is at most {MAX_TITLE_CHARS} characters.",
+            )
+        if target_room_id is not None and kind != "tool-activity":
+            raise SessionError("INVALID_EVENT", "Only a tool call names a target room.")
+        if target_room_id is not None and len(target_room_id) > MAX_ID_CHARS:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A target room id is at most {MAX_ID_CHARS} characters.",
             )
         if description is not None and len(description) > MAX_TITLE_CHARS:
             raise SessionError(
@@ -335,6 +352,18 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT", "Only an ended turn's own row carries its usage."
             )
+        if (context is not None or compactions) and not (
+            kind == "turn" and status in TURN_ENDED
+        ):
+            raise SessionError(
+                "INVALID_EVENT",
+                "Only an ended turn's own row says how full its context was.",
+            )
+        if compactions and len(compactions) > MAX_COMPACTIONS_PER_TURN:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A turn reports at most {MAX_COMPACTIONS_PER_TURN} compactions.",
+            )
         if error_kind is not None and not (
             kind == "turn" and status == "error" and error_kind in TURN_ERROR_KINDS
         ):
@@ -355,6 +384,16 @@ class AgentSessionActivityService:
                 await db.execute(_WRITER_ANNOUNCES)
             if room_id is not None:
                 await self._require_member(db, agent_id, room_id)
+            stored_target_room_id = target_room_id
+            if stored_target_room_id is not None:
+                target_found = await self._rooms.get_with_membership(
+                    db, stored_target_room_id, agent_id
+                )
+                if target_found is None or not target_found[1]:
+                    # Never store a non-member/unknown room id, but keep an
+                    # empty-string sentinel on failed cross-room calls so
+                    # Console can still show "couldn't post in another room".
+                    stored_target_room_id = "" if status == "failed" else None
             prior_status, prior_background = (
                 await self._activity.prior_for_update(
                     db, agent_id, session_id, turn_id, item_id
@@ -388,8 +427,20 @@ class AgentSessionActivityService:
                         delivery=delivery,
                         description=description,
                         tool=tool,
+                        target_room_id=stored_target_room_id,
                         output_tokens=output_tokens,
                         background=background,
+                        context_used_tokens=(
+                            context.used_tokens if context is not None else None
+                        ),
+                        context_window_tokens=(
+                            context.window_tokens if context is not None else None
+                        ),
+                        compactions=(
+                            [c.model_dump() for c in compactions]
+                            if compactions
+                            else None
+                        ),
                         revision=revision,
                         status=status,
                         title=title,

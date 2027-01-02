@@ -44,12 +44,15 @@ export function shortId(): string {
   return Math.random().toString(36).slice(2, 8).padEnd(6, '0');
 }
 
-// One character each, so every name is as long whichever scope it is in: a
-// longer scope would take from the role what a Mattermost username allows.
-// The letters come first; a run of more scenarios than letters goes on to
-// the digits, whose names the scheduled wipe does not recognise
-// (`NameScope.wipeable`), so only a stack thrown away after the run may.
-const SCOPE_LETTERS = 'abcdefghijklmnopqrstuvwxyz0123456789';
+// The letters come first (26 wipeable scopes, one character each); a run of
+// more scenarios than letters goes on to single digits (10 more) and then
+// two-digit codes (`00`..`99`, 100 more). Names in digit scopes are not
+// recognised by the scheduled wipe (`NameScope.wipeable`), so only a stack
+// thrown away after the run may use them.
+const SCOPE_CODES: readonly string[] = [
+  ...'abcdefghijklmnopqrstuvwxyz0123456789',
+  ...Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0')),
+];
 
 export class RunContext {
   readonly runId: string;
@@ -64,12 +67,12 @@ export class RunContext {
 
   /** A fresh set of names for one scenario (or one setup), distinct from every other scope's. */
   scope(): NameScope {
-    const letter = SCOPE_LETTERS[this.scopes];
-    if (letter === undefined) {
-      throw new Error(`Run ${this.runId} ran out of name scopes (${SCOPE_LETTERS.length}).`);
+    const code = SCOPE_CODES[this.scopes];
+    if (code === undefined) {
+      throw new Error(`Run ${this.runId} ran out of name scopes (${SCOPE_CODES.length}).`);
     }
     this.scopes += 1;
-    return new NameScope(this.runId, letter);
+    return new NameScope(this.runId, code);
   }
 
   /** How many scopes this run has handed out. */

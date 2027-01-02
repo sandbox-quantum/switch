@@ -215,7 +215,7 @@ class TestCheckName:
     def _check(self, adapter: MattermostAdapter, name: str) -> None:
         async def _go() -> None:
             adapter._main_loop = asyncio.get_running_loop()
-            await adapter.check_agent_identity_name("agent-1", name)
+            await adapter.check_agent_identity_name("agent-1", name, None)
 
         _run(_go())
 

@@ -6,7 +6,7 @@ import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { ServiceState } from './service';
 import type { LocatedProvider } from './status';
 import type { Identity } from './store';
-import { type ControllerRelease, isNewer } from './update';
+import { type ControllerRelease, isNewer, releaseLine } from './update';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
 export type Check = { name: string; status: CheckStatus; detail: string };
@@ -207,30 +207,39 @@ export async function runDoctor(inputs: DoctorInputs): Promise<Check[]> {
               }
             : { name: 'Service', status: 'warn', detail: `Cannot tell: ${service}` }
   );
-  try {
-    const latest = await inputs.latest();
-    checks.push(
-      !latest
-        ? {
-            name: 'Version',
-            status: 'ok',
-            detail: `${inputs.version}; no release is published yet`,
-          }
-        : isNewer(latest.version, inputs.version)
-          ? {
-              name: 'Version',
-              status: 'warn',
-              detail: `${inputs.version}; ${latest.version} is available: switch-agent-controller update${inputs.flags}`,
-            }
-          : { name: 'Version', status: 'ok', detail: `${inputs.version}, the latest` }
-    );
-  } catch (error) {
+  // GitHub's newest release is a stable one, which a development build ranks
+  // above although it is older code: such a build follows its server instead.
+  if (releaseLine(inputs.version) === 'prerelease')
     checks.push({
       name: 'Version',
-      status: 'warn',
-      detail: `${inputs.version}; could not check for a newer one: ${errorMessage(error)}`,
+      status: 'ok',
+      detail: `${inputs.version}, a development build: it follows the release its Switch server names`,
     });
-  }
+  else
+    try {
+      const latest = await inputs.latest();
+      checks.push(
+        !latest
+          ? {
+              name: 'Version',
+              status: 'ok',
+              detail: `${inputs.version}; no release is published yet`,
+            }
+          : isNewer(latest.version, inputs.version)
+            ? {
+                name: 'Version',
+                status: 'warn',
+                detail: `${inputs.version}; ${latest.version} is available: switch-agent-controller update${inputs.flags}`,
+              }
+            : { name: 'Version', status: 'ok', detail: `${inputs.version}, the latest` }
+      );
+    } catch (error) {
+      checks.push({
+        name: 'Version',
+        status: 'warn',
+        detail: `${inputs.version}; could not check for a newer one: ${errorMessage(error)}`,
+      });
+    }
   return checks;
 }
 

@@ -597,3 +597,60 @@ def test_the_local_tunnel_is_called_over_plain_http_and_nothing_else_is():
 
     with pytest.raises(URLError):
         _open(Request("http://core.example.invalid/hosted-controller/machines"), None)
+
+
+def test_scale_and_set_replicas_name_a_user_box_namespace_only():
+    from switch_hosted_controller.box_scaler import KubeApi
+
+    api = KubeApi.__new__(KubeApi)
+    api._template_images = {}
+    seen = []
+
+    def call(method, path, body=None, timeout=20):
+        seen.append((method, path, body))
+        return {"spec": {"replicas": 1}, "status": {"readyReplicas": 1}}
+
+    api._call = call  # type: ignore[method-assign]
+    assert api.scale("agents-user-b") == (1, 1)
+    api.set_replicas("agents-user-b", 0)
+    for namespace in (
+        "kube-system",
+        "../../api/v1/namespaces/kube-system/pods",
+        "agents-user-b/../kube-system",
+        "agents-user-B",
+        "",
+    ):
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.scale(namespace)
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.set_replicas(namespace, 1)
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.last_template_image(namespace)
+    assert seen == [
+        ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale", None),
+        ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box", None),
+        (
+            "PATCH",
+            "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale",
+            {"spec": {"replicas": 0}},
+        ),
+    ]
+
+
+def test_core_api_observe_validates_machine_id_as_uuid():
+    from switch_hosted_controller.box_scaler import CoreApi
+
+    paths = []
+    api = CoreApi("https://core.example.invalid", "t")
+    api._call = lambda path, body=None: paths.append(path)  # type: ignore[method-assign,assignment,misc,return-value]
+    api.observe(M, "running", 3)
+    assert paths == [f"/machines/{M}/observation"]
+    for bad_id in (
+        "../custom_endpoint",
+        "11111111-1111-1111-1111-111111111111/../../custom",
+        "not-a-uuid",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            api.observe(bad_id, "running", 3)
+    assert paths == [f"/machines/{M}/observation"]

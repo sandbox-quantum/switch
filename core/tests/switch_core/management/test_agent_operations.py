@@ -1621,7 +1621,7 @@ class TestTheOwnerConfirms:
             "nonce": waiting.nonce,
             "owner_id": waiting.owner_id,
             "owner": "ada",
-            "text": waiting_text(waiting),
+            "text": waiting_text(waiting, "ada"),
             "expires_at": change["expires_at"],
         }
         assert change["text"].endswith("Only ada can approve")
@@ -1756,7 +1756,7 @@ class TestTheOwnerConfirms:
             "agent": "builder",
             "nonce": nonce,
             "state": "waiting",
-            "text": waiting_text(waiting),
+            "text": waiting_text(waiting, "ada"),
             "brief": "Reopened for 10 minutes.",
             "expires_at": int(
                 (agent_admin._wall_now() + timedelta(minutes=10)).timestamp()
@@ -3019,6 +3019,7 @@ class TestGetAdvancedConfig:
             "verbosity",
             "reasoningSummary",
             "webSearch",
+            "compactAtTokens",
         ]
         assert fields[3]["options"] == [
             {"value": "", "label": "Default"},
@@ -4056,8 +4057,105 @@ class TestAgentSettingsCommand:
         await _builder_at_the_desk(harness, client, desk, owner)
         sender = await desk.in_person(owner)
 
-        for args in ("", "builder provider codex", "builder model"):
+        for args in ("", "builder unknown codex", "builder model"):
             assert (await _agent_settings(desk, sender, args)).startswith("Usage:")
+
+    async def test_managed_agent_refuses_per_room_provider(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, _ = await _builder_at_the_desk(harness, client, desk, owner)
+        sender = await desk.in_person(owner)
+
+        refused = await _agent_settings(desk, sender, "builder provider codex")
+
+        assert refused.startswith("⚠️ Nothing was changed"), refused
+        assert "provider" in refused
+        assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_direct_agent_with_models_sets_provider_model_and_instructions(
+        self, harness: Harness, desk: OwnersDesk
+    ) -> None:
+        from switch_core.bridges.agent.operations.agent_management import (
+            disable_agent_management,
+        )
+        from switch_core.db.models import Model
+
+        owner = await add_member(harness.session_factory, "ada")
+        api_id, _ = await _agent_with_key(
+            harness, owner, "buddy", can_manage_agents=False
+        )
+        async with harness.session_factory() as session:
+            session.add_all(
+                [
+                    Model(
+                        name="gemini-4-hydrogen",
+                        description="Default Gemini",
+                        agent_id=api_id,
+                        metadata_={
+                            "provider": "gemini",
+                            "display_name": "Gemini 4 Hydrogen",
+                        },
+                    ),
+                    Model(
+                        name="gemini-4-neon",
+                        description="Fast Gemini",
+                        agent_id=api_id,
+                        metadata_={
+                            "provider": "gemini",
+                            "display_name": "Gemini 4 Neon",
+                        },
+                    ),
+                    Model(
+                        name="gpt-5",
+                        description="OpenAI GPT-5",
+                        agent_id=api_id,
+                        metadata_={"provider": "openai", "display_name": "GPT-5"},
+                    ),
+                ]
+            )
+            await session.execute(
+                insert(room_agents).values(room_id=desk.room_id, agent_id=api_id)
+            )
+            await session.commit()
+
+        sender = await desk.in_person(owner)
+        # Works even when agent management is turned off.
+        previous_port = harness.protocol.management_port
+        harness.protocol.management_port = None
+        disable_agent_management()
+        try:
+            changed = await _agent_settings(desk, sender, "@buddy provider gemini")
+            assert "provider `gemini`" in changed
+            changed = await _agent_settings(desk, sender, "buddy model gemini-4-neon")
+            assert "model `gemini-4-neon`" in changed
+            changed = await _agent_settings(
+                desk, sender, "buddy instructions Keep answers short."
+            )
+            assert "Keep answers short." in changed
+            assert await _in_the_room(harness, desk, api_id) == {
+                "provider": "gemini",
+                "model": "gemini-4-neon",
+                "instructions": "Keep answers short.",
+            }
+
+            # Switching provider clears incompatible model while preserving instructions.
+            switched = await _agent_settings(desk, sender, "buddy provider openai")
+            assert "provider `openai`" in switched
+            assert await _in_the_room(harness, desk, api_id) == {
+                "provider": "openai",
+                "instructions": "Keep answers short.",
+            }
+
+            # Invalid model for the selected provider is refused.
+            bad = await _agent_settings(desk, sender, "buddy model gemini-4-neon")
+            assert bad.startswith("⚠️ Nothing was changed"), bad
+
+            reset = await _agent_settings(desk, sender, "buddy reset")
+            assert "runs as it does everywhere" in reset
+            assert await _in_the_room(harness, desk, api_id) is None
+        finally:
+            harness.protocol.management_port = previous_port
 
 
 class TestAPersonSetsAnAgentsRoomSettingsFromTheDashboard:
@@ -4156,3 +4254,164 @@ class TestAPersonSetsAnAgentsRoomSettingsFromTheDashboard:
 
         assert response.status_code in (403, 404)
         assert await _in_the_room(harness, desk, builder_id) is None
+
+    async def test_direct_agent_room_settings_via_gateway_including_management_off(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        from switch_core.bridges.agent.operations.agent_management import (
+            disable_agent_management,
+        )
+        from switch_core.bridges.agent.protocol.types import (
+            IntegrationProfile,
+            ModelSpec,
+        )
+        from switch_core.db.stores.agent_store import AgentStore
+        from switch_core.db.stores.user_store import UserStore
+        from switch_core.gateway.agents import router as agents_router
+
+        harness.gateway_app.include_router(agents_router, prefix="/agents")
+        harness.gateway_app.dependency_overrides[gw_deps.get_agent_store] = lambda: (
+            AgentStore()
+        )
+        harness.gateway_app.dependency_overrides[gw_deps.get_user_store] = lambda: (
+            UserStore()
+        )
+        owner = await add_member(harness.session_factory, "ada")
+        reg = await harness.protocol.register_agent(
+            name="buddy-api",
+            description="API agent",
+            connector_type="api-agent",
+            integration_profile=IntegrationProfile(
+                connection_model="always_on",
+                message_exchange=True,
+                pre_invocation_mediation=[],
+                post_invocation_mediation=[],
+                event_reporting=[],
+            ),
+            models=[
+                ModelSpec(
+                    name="gemini-4-hydrogen",
+                    description="Default Gemini",
+                    provider="gemini",
+                    display_name="Gemini 4 Hydrogen",
+                ),
+                ModelSpec(
+                    name="gemini-4-neon",
+                    description="Fast Gemini",
+                    provider="gemini",
+                    display_name="Gemini 4 Neon",
+                ),
+                ModelSpec(
+                    name="gpt-5",
+                    description="OpenAI",
+                    provider="openai",
+                    display_name="GPT-5",
+                ),
+            ],
+            owner_id=owner.id,
+        )
+        direct_id = reg.agent_id
+        plain_id, _ = await _agent_with_key(
+            harness, owner, "no-models", can_manage_agents=False
+        )
+        async with harness.session_factory() as session:
+            await session.execute(
+                insert(room_agents).values(
+                    [
+                        {"room_id": desk.room_id, "agent_id": direct_id},
+                        {"room_id": desk.room_id, "agent_id": plain_id},
+                    ]
+                )
+            )
+            await session.commit()
+
+        # GET /gateway/agents exposes models with provider & display_name
+        listed = await client.get("/gateway/agents", cookies=cookies_for(owner))
+        assert listed.status_code == 200, listed.text
+        by_id = {entry["id"]: entry for entry in listed.json()}
+        assert by_id[direct_id]["models"] == [
+            {
+                "name": "gemini-4-hydrogen",
+                "description": "Default Gemini",
+                "provider": "gemini",
+                "display_name": "Gemini 4 Hydrogen",
+            },
+            {
+                "name": "gemini-4-neon",
+                "description": "Fast Gemini",
+                "provider": "gemini",
+                "display_name": "Gemini 4 Neon",
+            },
+            {
+                "name": "gpt-5",
+                "description": "OpenAI",
+                "provider": "openai",
+                "display_name": "GPT-5",
+            },
+        ]
+
+        # Works even when agent management is turned off
+        disable_agent_management()
+
+        room_res = await client.get(
+            f"/gateway/rooms/{desk.room_id}", cookies=cookies_for(owner)
+        )
+        assert room_res.status_code == 200, room_res.text
+        room_json = room_res.json()
+        assert room_json["agent_settings_editable"] == [direct_id]
+        assert room_json["agent_settings_fields"] == {direct_id: []}
+        assert len(room_json["agent_settings_models"][direct_id]) == 3
+        assert plain_id not in room_json["agent_settings_editable"]
+
+        path = f"/gateway/rooms/{desk.room_id}/agents/{direct_id}/settings"
+        saved = await client.put(
+            path,
+            json={
+                "provider": "gemini",
+                "model": "gemini-4-neon",
+                "instructions": "Be super crisp.",
+            },
+            cookies=cookies_for(owner),
+        )
+        assert saved.status_code == 200, saved.text
+        expected = {
+            "provider": "gemini",
+            "model": "gemini-4-neon",
+            "instructions": "Be super crisp.",
+        }
+        assert saved.json()["agent_room_settings"] == {direct_id: expected}
+        assert await _in_the_room(harness, desk, direct_id) == expected
+
+        # Agent-facing get_room_detail returns provider, model, instructions
+        agent_detail = await harness.protocol.get_room_detail(direct_id, desk.room_id)
+        assert agent_detail.agent_room_settings == {"buddy-api": expected}
+
+        # Invalid provider/model combinations and advanced_config are rejected
+        bad_pair = await client.put(
+            path,
+            json={"provider": "openai", "model": "gemini-4-neon"},
+            cookies=cookies_for(owner),
+        )
+        assert bad_pair.status_code == 409
+        assert "Nothing was changed" in bad_pair.json()["detail"]
+
+        bad_adv = await client.put(
+            path,
+            json={"advanced_config": {"effort": "high"}},
+            cookies=cookies_for(owner),
+        )
+        assert bad_adv.status_code == 409
+
+        # Direct agent with no advertised models is rejected
+        no_models_res = await client.put(
+            f"/gateway/rooms/{desk.room_id}/agents/{plain_id}/settings",
+            json={"model": "anything"},
+            cookies=cookies_for(owner),
+        )
+        assert no_models_res.status_code == 409
+
+        # Reset clears settings cleanly
+        cleared = await client.put(path, json={}, cookies=cookies_for(owner))
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["agent_room_settings"] == {}
+        assert await _in_the_room(harness, desk, direct_id) is None

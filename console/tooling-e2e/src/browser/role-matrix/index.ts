@@ -204,7 +204,7 @@ function personaScenario(persona: Persona): BrowserScenario {
       );
 
       const wrong = [
-        ...(await checkRail(ui, persona)),
+        ...(await checkRail(ui, persona, flags)),
         ...(await checkSettingsMenus(ui, persona, flags)),
         ...(await checkPages(ui, persona, flags, objects, log)),
         ...(await checkRedirects(ui, persona, flags, objects, log)),
@@ -230,7 +230,7 @@ async function checkView(
   where: string
 ): Promise<string[]> {
   const wrong = [
-    ...(await checkRail(ui, asPersona)),
+    ...(await checkRail(ui, asPersona, flags)),
     ...(await checkSettingsMenus(ui, asPersona, flags)),
   ];
   // Their paths name nothing, so there is nothing to fill in.

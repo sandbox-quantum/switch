@@ -431,6 +431,13 @@ async def create(
         custom.check(row)
     except CustomConnectorError as error:
         raise _unprocessable(error) from None
+    if body.auth_type == "oauth":
+        # Before the row exists, so a server that refuses leaves nothing behind.
+        await session.commit()
+        try:
+            await custom.register(row)
+        except ServiceAdapterError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
     session.add(row)
     await session.commit()
     tenant_id = require_tenant_id()

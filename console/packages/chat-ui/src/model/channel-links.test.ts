@@ -47,14 +47,20 @@ describe('browserUrlForChannelLink', () => {
   });
 
   it('passes an https link through untouched', () => {
-    // Discord, Teams and Telegram already hand out web URLs, which open anywhere.
+    // Discord, Teams, Telegram and Zulip already hand out web URLs, which open anywhere.
     expect(browserUrlForChannelLink('https://discord.com/channels/123/456')).toBe(
       'https://discord.com/channels/123/456'
     );
   });
 
+  it("passes a Zulip channel's narrow through untouched", () => {
+    expect(browserUrlForChannelLink('https://zulip.example.com/#narrow/channel/12-general')).toBe(
+      'https://zulip.example.com/#narrow/channel/12-general'
+    );
+  });
+
   it('gives up on a scheme it does not know', () => {
-    expect(browserUrlForChannelLink('zulip://stream/general')).toBeNull();
+    expect(browserUrlForChannelLink('unknown-app://channel/general')).toBeNull();
   });
 });
 
@@ -138,7 +144,11 @@ describe('appUrlForChannelLink', () => {
   it('leaves links no desktop app has its own form of alone', () => {
     expect(appUrlForChannelLink('https://matrix.to/#/!room:example.com')).toBeNull();
     expect(appUrlForChannelLink('https://example.com/client/T1')).toBeNull();
-    expect(appUrlForChannelLink('zulip://stream/general')).toBeNull();
+    expect(appUrlForChannelLink('unknown-app://channel/general')).toBeNull();
+  });
+
+  it("leaves a Zulip channel's narrow alone, since the Zulip app has no link for one", () => {
+    expect(appUrlForChannelLink('https://zulip.example.com/#narrow/channel/12-general')).toBeNull();
   });
 });
 
@@ -176,6 +186,11 @@ describe('webPageChannelLinks', () => {
       primary: 'https://matrix.to/#/!room:example.com',
       browser: null,
     });
+  });
+
+  it('opens a Zulip channel on the web, with nothing beside it', () => {
+    const link = 'https://zulip.example.com/#narrow/channel/12-general';
+    expect(webPageChannelLinks(link)).toEqual({ primary: link, browser: null });
   });
 
   it('opens Teams through its own web link, which picks the app or Teams on the web', () => {

@@ -1,3 +1,4 @@
+import { deleteRoomsText, unshareRoomsText } from '@switch-console/chat-ui/model/room-skills';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -6,14 +7,13 @@ import {
   TooltipTrigger,
 } from '@switch-console/chat-ui/primitives/tooltip';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, type LucideIcon, Snowflake, Users } from 'lucide-react';
+import { type LucideIcon, Snowflake, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import type {
-  LibrarySkillAttachedAgent,
   LibrarySkillDetail,
   LibrarySkillSummary,
   SkillRemovalNotice,
@@ -53,7 +53,8 @@ export function SharedBadge({ mine = false }: { mine?: boolean }) {
     <Tooltip>
       <TooltipTrigger render={badge} />
       <TooltipContent>
-        Everyone in the workspace can see it and attach it to their agents. Only you change it.
+        Everyone in the workspace can see it and attach it to their agents. Only you and your agents
+        can change it.
       </TooltipContent>
     </Tooltip>
   );
@@ -107,49 +108,6 @@ export function SkillCallout({
   );
 }
 
-/** The caller's agents that have a skill, as chips. */
-export function SkillAgentChips({
-  agents,
-  onDetach,
-  trailing,
-}: {
-  agents: readonly LibrarySkillAttachedAgent[];
-  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
-  onDetach?: (agent: LibrarySkillAttachedAgent) => void;
-  /** Optional trailing chip (e.g. "+ Attach") rendered at the end of the chip row. */
-  trailing?: ReactNode;
-}) {
-  return (
-    <ul className="flex flex-wrap items-center gap-2">
-      {agents.map((agent) => (
-        <li
-          key={agent.id}
-          className="bg-muted/40 inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-foreground"
-        >
-          <Bot className="text-muted-foreground size-3.5" />
-          {agent.displayName || agent.name}
-          {agent.controllerSupportsSkills === false && (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 emdark:text-amber-200">
-              not active yet
-            </span>
-          )}
-          {onDetach && (
-            <button
-              type="button"
-              className="ml-1 text-foreground-muted hover:text-destructive"
-              aria-label={`Detach from ${agent.displayName || agent.name}`}
-              onClick={() => onDetach(agent)}
-            >
-              Detach
-            </button>
-          )}
-        </li>
-      ))}
-      {trailing && <li className="inline-flex">{trailing}</li>}
-    </ul>
-  );
-}
-
 type Question = Pick<
   ConfirmActionDialogArgs,
   'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'pendingLabel' | 'variant'
@@ -158,12 +116,16 @@ type Question = Pick<
 type Asked = Pick<
   LibrarySkillSummary,
   'title' | 'hasScripts' | 'attachedAgentsCount' | 'othersAgentsCount' | 'othersPeopleCount'
->;
+> &
+  Partial<Pick<LibrarySkillSummary, 'roomsCount'>>;
 
-const lines = (first: ReactNode, second: ReactNode) => (
+const lines = (...paragraphs: ReactNode[]) => (
   <div className="flex flex-col gap-2">
-    <p>{first}</p>
-    <p>{second}</p>
+    {paragraphs
+      .filter((paragraph) => paragraph !== null)
+      .map((paragraph, index) => (
+        <p key={index}>{paragraph}</p>
+      ))}
   </div>
 );
 
@@ -172,7 +134,7 @@ export function shareQuestion(skill: Asked): Question {
   return {
     title: `Share "${skill.title}"?`,
     description: lines(
-      'Everyone in the workspace will be able to see it and attach it to their agents. Only you can change it.',
+      'Everyone in the workspace will be able to see it and attach it to their agents. Only you and your agents can change it.',
       <>
         <strong>Every change you save reaches their agents</strong>
         {skill.hasScripts ? ', including its scripts.' : '.'}
@@ -190,16 +152,21 @@ export function shareQuestion(skill: Asked): Question {
  * nobody else has it: there is nothing to warn about, so it just switches.
  */
 export function makePrivateQuestion(skill: Asked): Question | null {
-  if (othersAgents(skill) === 0) return null;
+  const inRooms = unshareRoomsText(skill.roomsCount);
+  if (othersAgents(skill) === 0 && inRooms === null) return null;
   return {
     title: `Make "${skill.title}" private?`,
-    description: lines(
-      <>
-        It&apos;s on <strong>{othersText(skill)}</strong>. They keep the version they have now, but
-        it stops getting your updates.
-      </>,
-      "Your own agents aren't affected."
-    ),
+    description:
+      othersAgents(skill) === 0
+        ? lines(inRooms)
+        : lines(
+            <>
+              It&apos;s on <strong>{othersText(skill)}</strong>. They keep the version they have
+              now, but it stops getting your updates.
+            </>,
+            "Your own agents aren't affected.",
+            inRooms
+          ),
     cancelLabel: 'Cancel',
     confirmLabel: 'Make private',
     pendingLabel: 'Making private…',
@@ -217,14 +184,13 @@ export function deleteQuestion(skill: Asked): Question {
     pendingLabel: 'Deleting…',
     variant: 'destructive',
   } as const;
+  const inRooms = deleteRoomsText(skill.roomsCount);
   if (othersAgents(skill) === 0) {
-    return {
-      ...base,
-      description:
-        own > 0
-          ? `It will be detached from ${agentsText(own)}. This cannot be undone.`
-          : 'This cannot be undone.',
-    };
+    const first =
+      own > 0
+        ? `It will be detached from ${agentsText(own)}. This cannot be undone.`
+        : 'This cannot be undone.';
+    return { ...base, description: inRooms === null ? first : lines(first, inRooms) };
   }
   return {
     ...base,
@@ -242,7 +208,8 @@ export function deleteQuestion(skill: Asked): Question {
           ? 'keeps the version it has now.'
           : 'keep the version they have now.'}{' '}
         It won&apos;t get updates.
-      </>
+      </>,
+      inRooms
     ),
   };
 }
@@ -257,7 +224,7 @@ export function detachKeptQuestion(
   const first =
     "It's no longer shared, so you won't be able to attach it again. Duplicate it first if you want to keep a copy.";
   return {
-    title: `Detach "${skill.title}"?`,
+    title: `Detach \u201c${skill.title}\u201d?`,
     description:
       skill.attachedAgentsCount > 1
         ? lines(first, 'Your other agents that have it keep it.')
@@ -265,6 +232,21 @@ export function detachKeptQuestion(
     cancelLabel: 'Cancel',
     confirmLabel: 'Detach',
     pendingLabel: 'Detaching…',
+    variant: 'destructive',
+  };
+}
+
+/** Asked before removing a skill from an agent via the skill page's panel. */
+export function removeFromAgentQuestion(
+  skill: Pick<LibrarySkillSummary, 'title'>,
+  agentName: string
+): Question {
+  return {
+    title: `Remove \u201c${skill.title}\u201d from ${agentName}?`,
+    description: `${agentName} stops getting this skill from its next message.`,
+    cancelLabel: 'Cancel',
+    confirmLabel: 'Remove',
+    pendingLabel: 'Removing…',
     variant: 'destructive',
   };
 }
@@ -299,7 +281,8 @@ export function removeQuestion(preview: SkillRemovalPreview): Question {
   const { title, body } = removeQuestionText(
     preview.title,
     preview.agentsCount,
-    preview.peopleCount
+    preview.peopleCount,
+    preview.roomsCount
   );
   return {
     title,

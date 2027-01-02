@@ -1,7 +1,17 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Fetch } from './api';
@@ -9,8 +19,15 @@ import { ConfigurationError } from './errors';
 import { errorMessage, type Logger } from './log';
 import type { TrustedReleaseKey } from './release-keys';
 import { assertTrustedKeys, verifyDownloadedRelease } from './release-signing';
-import { pointCurrent, prefixBin, pruneReleases, readCurrent } from './releases';
-import { compareVersions, RELEASE_VERSION, UnreadableVersionError } from './update';
+import {
+  installedVersion,
+  packageDir,
+  pointCurrent,
+  prefixBin,
+  pruneReleases,
+  readCurrent,
+} from './releases';
+import { compareVersions, RELEASE_VERSION, releaseLine, UnreadableVersionError } from './update';
 
 /**
  * Updating this controller to the release Switch names in its status
@@ -27,6 +44,12 @@ import { compareVersions, RELEASE_VERSION, UnreadableVersionError } from './upda
 export const MAX_PACKAGE_BYTES = 200 * 1024 * 1024;
 /** How long a failed attempt at one release keeps another from starting. */
 export const RETRY_AFTER_MS = 60 * 60 * 1000;
+/**
+ * How long a release that was installed but did not start is held back: a
+ * start failure is almost always the same next time, and each try takes the
+ * device away for a while (`start-guard.ts`).
+ */
+export const START_FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_PROBLEM = 500;
@@ -295,12 +318,14 @@ export class PrefixInstaller implements ReleaseInstaller {
 /**
  * Installs into a releases directory (`releases.ts`): into
  * `<version>.partial`, checked, renamed to `<version>`, then `current` is
- * pointed at it and older releases are pruned.
+ * pointed at it and older releases are pruned. Once `current` has moved the
+ * switch is made, so a prune that fails is logged, not thrown: the caller
+ * would otherwise take the switch for undone.
  */
 export class ReleasesDirInstaller implements ReleaseInstaller {
   readonly unavailable = null;
 
-  constructor(private readonly deps: { npm: NpmSetup; releasesDir: string }) {}
+  constructor(private readonly deps: { npm: NpmSetup; releasesDir: string; log?: Logger }) {}
 
   async prepare(version: string, file: string, signal: AbortSignal | null): Promise<void> {
     const partial = join(this.deps.releasesDir, `${version}.partial`);
@@ -325,10 +350,17 @@ export class ReleasesDirInstaller implements ReleaseInstaller {
     const before = await readCurrent(this.deps.releasesDir);
     const target = join(this.deps.releasesDir, version);
     await pointCurrent(this.deps.releasesDir, target, null);
-    await pruneReleases(this.deps.releasesDir, [
-      target,
-      ...(before.kind === 'link' ? [before.target] : []),
-    ]);
+    try {
+      await pruneReleases(this.deps.releasesDir, [
+        target,
+        ...(before.kind === 'link' ? [before.target] : []),
+      ]);
+    } catch (error) {
+      this.deps.log?.warn('Switched to the new release, but could not remove older ones', {
+        releasesDir: this.deps.releasesDir,
+        error: errorMessage(error),
+      });
+    }
   }
 }
 
@@ -341,6 +373,76 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * `install-release`: installs `release` into a new npm prefix, as Switch
+ * Console does on an SSH host before it enrolls from that prefix and installs
+ * the service (`install.sh` does the same with the newest stable release).
+ * The package is downloaded and checked as the updater does (`download`: the
+ * SHA-256 Switch named, then the signature), installed with no install
+ * scripts into `<prefix>.partial`, checked to say its version, and renamed
+ * into place. Nothing is left behind when any of that fails: the download
+ * and npm's cache are in a temporary folder beside the prefix, removed either
+ * way. A prefix it already installed this release into (by its SHA-256,
+ * recorded there) is left as it is; one it installed from another package is
+ * replaced; anything else in the way is refused. The prefix's folder is made
+ * owner-only when it is new. Resolves to the CLI to run from it.
+ */
+export async function installRelease(input: {
+  release: ControllerReleaseTarget;
+  prefix: string;
+  npm: Omit<NpmSetup, 'cacheDir'>;
+  download: (release: ControllerReleaseTarget, dir: string) => Promise<string>;
+}): Promise<string> {
+  const { release, prefix } = input;
+  const cli = join(packageDir(prefix), 'cli.mjs');
+  // Which package this command put there: a retried setup reuses it only
+  // when it is the very release asked for, hash and all.
+  const installedFrom = join(prefix, INSTALLED_FROM);
+  const kind = await stat(prefix).then(
+    (found) => (found.isDirectory() ? 'folder' : 'other'),
+    () => 'none' as const
+  );
+  if (kind === 'other')
+    throw new ConfigurationError(
+      `${prefix} is not a folder; install-release installs into a new prefix of its own.`
+    );
+  if (kind === 'folder') {
+    const recorded = await readFile(installedFrom, 'utf8').then(
+      (text) => text.trim(),
+      () => null
+    );
+    if (recorded === release.sha256 && (await installedVersion(prefix)) === release.version)
+      return cli;
+    if (recorded === null && (await readdir(prefix)).length > 0)
+      throw new ConfigurationError(
+        `${prefix} is not empty; install-release installs into a new prefix of its own.`
+      );
+    // One this command installed from another package: replaced.
+  }
+  await mkdir(dirname(prefix), { recursive: true, mode: 0o700 });
+  const work = await mkdtemp(join(dirname(prefix), '.install-release-'));
+  const partial = `${prefix}.partial`;
+  const npm: NpmSetup = { ...input.npm, cacheDir: join(work, 'npm-cache') };
+  try {
+    const file = await input.download(release, work);
+    await rm(partial, { recursive: true, force: true });
+    await npmInstall(npm, partial, file, null);
+    await assertCliVersion(npm, prefixBin(partial), release.version);
+    await writeFile(join(partial, INSTALLED_FROM), `${release.sha256}\n`);
+    await rm(prefix, { recursive: true, force: true });
+    await rename(partial, prefix);
+  } catch (error) {
+    await rm(partial, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+  return cli;
+}
+
+/** In a prefix install-release made: the SHA-256 of the package it installed. */
+const INSTALLED_FROM = '.installed-sha256';
+
 /** What the controller reports about an update it has not made (`update` in its status). */
 export type UpdateReport = {
   target: string;
@@ -348,8 +450,46 @@ export type UpdateReport = {
   problem?: string;
 };
 
-/** The last attempt at a release, kept across restarts so a failing one is not retried at each start. */
-export type UpdateAttempt = { target: string; at: number; problem: string | null };
+/**
+ * The last attempt at a release, kept across restarts so a failing one is not
+ * retried at each start. Keyed by version and SHA-256, so a corrected package
+ * under the same version is a new attempt; one saved by an older controller
+ * has no `sha256` and holds that version whatever its hash. `hold` is how long
+ * it holds: an hour, or a day for a release that did not start.
+ */
+export type UpdateAttempt = {
+  target: string;
+  sha256: string | null;
+  at: number;
+  problem: string | null;
+  hold: 'hour' | 'day';
+};
+
+/** How long `attempt` keeps its release from being tried again. */
+export function holdMs(attempt: UpdateAttempt): number {
+  return attempt.hold === 'day' ? START_FAILURE_HOLD_MS : RETRY_AFTER_MS;
+}
+
+/** Whether `attempt` was at this very release: its version, and its hash when it recorded one. */
+export function sameRelease(attempt: UpdateAttempt, release: ControllerReleaseTarget): boolean {
+  return (
+    attempt.target === release.version &&
+    (attempt.sha256 === null || attempt.sha256 === release.sha256)
+  );
+}
+
+/**
+ * What makes a switch to a new release undoable when the new release does
+ * not start (`start-guard.ts`): armed after the release is installed and
+ * before it is switched to; disarmed when the switch then fails. `arm` says
+ * false when this controller runs where no guard can be armed, and the
+ * update goes ahead as before; it throws when arming failed, and nothing is
+ * switched.
+ */
+export type StartGuard = {
+  arm(release: ControllerReleaseTarget): Promise<boolean>;
+  disarm(): Promise<void>;
+};
 
 export type SelfUpdaterDeps = {
   version: string;
@@ -357,6 +497,8 @@ export type SelfUpdaterDeps = {
   /** Fetches the release and checks it; the verified file, which the updater deletes. */
   download: (release: ControllerReleaseTarget, signal: AbortSignal) => Promise<string>;
   attempts: { last(): UpdateAttempt | null; save(attempt: UpdateAttempt | null): void };
+  /** Null where switching is not guarded (a prefix install, another supervisor). */
+  guard: StartGuard | null;
   /** Whether exiting with `EXIT_RESTARTING` brings the controller back, as a service does. */
   supervised: boolean;
   log: Logger;
@@ -388,6 +530,17 @@ function unreadableVersionProblem(
     : `Switch names '${target}', which cannot be compared with the ${version} this controller runs: it is not x.y.z or x.y.z-<prerelease>, so this controller installs nothing.`;
 }
 
+/** Why a release on the other line from this controller's is not followed. */
+function otherLineProblem(
+  target: string,
+  version: string,
+  running: 'stable' | 'prerelease'
+): string {
+  return running === 'prerelease'
+    ? `Switch names ${target}, a stable release; this controller runs a development build, ${version}, and follows only development builds. To move it to ${target}, install ${target} on this machine yourself.`
+    : `Switch names ${target}, a development build; this controller runs a stable release, ${version}, and follows only stable releases. To move it to ${target}, install ${target} on this machine yourself.`;
+}
+
 /**
  * Follows the release Switch names: a newer version than this one is
  * installed while no session is mid-turn, and the controller restarts into
@@ -395,8 +548,9 @@ function unreadableVersionProblem(
  * signed, so a server that could roll a controller back could take it back
  * to a release with a fixed vulnerability; rolling back is for whoever runs
  * the machine. So is one this controller cannot rank against its own
- * version, said as that. A failed attempt is not repeated for an hour; what
- * stands in the way is reported (`status()`).
+ * version, said as that. A failed attempt at a release is not repeated for
+ * an hour, or for a day when the release was installed and did not start;
+ * what stands in the way is reported (`status()`).
  */
 export class SelfUpdater {
   private report: UpdateReport | null = null;
@@ -444,34 +598,39 @@ export class SelfUpdater {
       return;
     }
     const target = release.version;
+    const lines = { named: releaseLine(target), running: releaseLine(version) };
+    if (lines.named && lines.running && lines.named !== lines.running) {
+      this.fail(target, otherLineProblem(target, version, lines.running), null);
+      return;
+    }
     let order: number;
     try {
       order = compareVersions(target, version);
     } catch (error) {
       if (!(error instanceof UnreadableVersionError)) throw error;
-      this.fail(target, unreadableVersionProblem(error, target, version), false);
+      this.fail(target, unreadableVersionProblem(error, target, version), null);
       return;
     }
     if (order < 0) {
       this.fail(
         target,
         `Switch names ${target}, which is older than the ${version} this controller runs; a controller does not install an older release on Switch's word. To roll back, install ${target} on this machine yourself.`,
-        false
+        null
       );
       return;
     }
     if (this.report?.target === target && this.report.state === 'restart_needed') return;
     if (installer.unavailable) {
-      this.fail(target, installer.unavailable, false);
+      this.fail(target, installer.unavailable, null);
       return;
     }
     const last = this.deps.attempts.last();
-    if (last && last.target === target && this.deps.now() - last.at < RETRY_AFTER_MS) {
+    if (last && sameRelease(last, release) && this.deps.now() - last.at < holdMs(last)) {
       this.fail(
         target,
         last.problem ??
           `An attempt at ${target} at ${new Date(last.at).toISOString()} did not finish, or restarted into it and still ran ${version}.`,
-        true
+        last.hold
       );
       return;
     }
@@ -479,8 +638,16 @@ export class SelfUpdater {
     if (host.signal.aborted) return;
     log.info('Updating this controller to the release Switch names', { from: version, to: target });
     const at = this.deps.now();
-    this.deps.attempts.save({ target, at, problem: null });
+    const attempt = (problem: string | null): UpdateAttempt => ({
+      target,
+      sha256: release.sha256,
+      at,
+      problem,
+      hold: 'hour',
+    });
+    this.deps.attempts.save(attempt(null));
     let file: string | null = null;
+    let armed = false;
     try {
       file = await this.deps.download(release, host.signal);
       await installer.prepare(target, file, host.signal);
@@ -492,15 +659,35 @@ export class SelfUpdater {
         this.deps.attempts.save(null);
         return this.waitForIdle(target);
       }
+      if (this.deps.guard) {
+        try {
+          armed = await this.deps.guard.arm(release);
+        } catch (error) {
+          throw new Error(
+            `Could not arm the start guard, so ${target} was not switched to: ${errorMessage(error)}`
+          );
+        }
+        if (!armed)
+          log.info(
+            'This controller runs where no start guard can be armed; switching without one',
+            { to: target }
+          );
+      }
       await installer.activate(target, file);
     } catch (error) {
+      if (armed)
+        await this.deps.guard
+          ?.disarm()
+          .catch((disarmError: unknown) =>
+            log.warn('Could not disarm the start guard', { error: errorMessage(disarmError) })
+          );
       if (host.signal.aborted) {
         this.deps.attempts.save(null);
         return;
       }
       const problem = errorMessage(error).slice(0, MAX_PROBLEM);
-      this.deps.attempts.save({ target, at, problem });
-      this.fail(target, problem, true);
+      this.deps.attempts.save(attempt(problem));
+      this.fail(target, problem, 'hour');
       return;
     } finally {
       if (file) await rm(file, { force: true });
@@ -534,12 +721,13 @@ export class SelfUpdater {
     );
   }
 
-  private fail(target: string, problem: string, retrying: boolean): void {
+  /** `retry`: how soon it is tried again, or null when it is not. */
+  private fail(target: string, problem: string, retry: UpdateAttempt['hold'] | null): void {
     this.report = { target, state: 'failed', problem: problem.slice(0, MAX_PROBLEM) };
     this.logOnce(`failed:${target}:${problem}`, () =>
       this.deps.log.warn(
-        retrying
-          ? 'This controller could not update to the release Switch names; it tries again in an hour'
+        retry
+          ? `This controller could not update to the release Switch names; it tries again in ${retry === 'day' ? 'a day' : 'an hour'}`
           : 'This controller cannot update itself to the release Switch names',
         { from: this.deps.version, to: target, problem }
       )

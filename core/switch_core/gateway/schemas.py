@@ -11,6 +11,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SecretStr,
     StringConstraints,
     TypeAdapter,
     ValidationError,
@@ -273,6 +274,13 @@ class RoomFreezeRequest(BaseModel):
     reason: str
 
 
+class AgentModelSummary(BaseModel):
+    name: str
+    description: str
+    provider: str | None = None
+    display_name: str | None = None
+
+
 class RoomDetail(RoomSummary):
     transport_room_id: str
     # Deprecated alias of `transport_room_id`, sent for the compatibility
@@ -293,17 +301,27 @@ class RoomDetail(RoomSummary):
     agent_ids: list[str]
     agent_statuses: dict[str, str]
     # What each agent runs with in this room in place of its own settings
-    # (`model`, `advanced_config`, `instructions`, each only when set), by
-    # agent id; an agent that runs here as it does everywhere is left out.
+    # (`provider`, `model`, `advanced_config`, `instructions`, each only when
+    # set), by agent id; an agent that runs here as it does everywhere is left
+    # out.
     agent_room_settings: dict[str, dict[str, Any]] = {}
+    # Whether the caller may put skills on the room or take them off (its
+    # owner and room admins). Absent where the server has skills turned off,
+    # so a client shows the room's skills only where it is set.
+    can_attach_skills: bool | None = None
     # The agents whose settings for this room the caller may change
-    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents, for the
-    # room's owner or a room admin, or the agent's own owner.
+    # (`PUT /rooms/{id}/agents/{agent_id}/settings`): managed agents and direct
+    # agents that advertise selectable models, for the room's owner or a room
+    # admin, or the agent's own owner.
     agent_settings_editable: list[str] = []
     # For each of those agents, its provider's advanced settings a room may
     # set, as `GET /management/advanced-config` describes a field: what the
-    # form offers, with a select's choices.
+    # form offers, with a select's choices. Direct agents have `[]`.
     agent_settings_fields: dict[str, list[dict[str, Any]]] = {}
+    # For each room agent that advertises selectable models (direct agents),
+    # its advertised model catalog (with optional `provider` and
+    # `display_name`), by agent id. Absent for agents with no advertised catalog.
+    agent_settings_models: dict[str, list[AgentModelSummary]] = {}
     roles: list[RoomRoleDetail] = []
     # Agent ids configured to receive `room_join` and `room_leave` events in this room.
     join_event_listeners: list[str] = []
@@ -385,6 +403,7 @@ class RoomAgentSettingsRequest(BaseModel):
     a field left out is the agent's own again, and none at all has it run in
     the room as it does everywhere."""
 
+    provider: str | None = None
     model: str | None = None
     advanced_config: dict[str, Any] = {}
     instructions: str | None = None
@@ -547,6 +566,7 @@ class AgentSummary(BaseModel):
     connection_model: str | None
     tool_count: int
     model_count: int
+    models: list[AgentModelSummary] = []
     owner_id: str | None = None
     owner_name: str | None
     oauth_client_id: str | None
@@ -574,11 +594,6 @@ class AgentSummary(BaseModel):
 
 
 class AgentToolSummary(BaseModel):
-    name: str
-    description: str
-
-
-class AgentModelSummary(BaseModel):
     name: str
     description: str
 
@@ -1037,6 +1052,10 @@ class BridgeDetail(BaseModel):
     # plain words for a banner on the connection. None while nothing is known
     # to be wrong, or the bridge is not running.
     attention: str | None = None
+    # The email of the account the connection makes a bot per agent with
+    # (Zulip's agent bots owner), for an admin; None when it makes none, or to
+    # anyone else.
+    agent_bots_owner: str | None = None
     # Whether the workspace chooses, here, which of the platform's teams the
     # connection's app is in (the distributed Teams app); see
     # `/collaborations/{id}/teams`. False while the bridge is not running.
@@ -3174,6 +3193,54 @@ class SlackTokensChecked(BaseModel):
     workspace_id: str
     workspace_name: str
     bot_name: str
+
+
+class ZulipServerCheck(BaseModel):
+    server_url: str
+
+
+class ZulipServerChecked(BaseModel):
+    # The organization's own address, from its server settings: what the
+    # connection is saved with, whatever address was typed.
+    realm_url: str
+    realm_name: str
+    zulip_version: str
+    feature_level: int
+    # Whether Switch can run on this version of Zulip.
+    supported: bool
+
+
+class ZulipBotCheck(BaseModel):
+    server_url: str
+    bot_email: str
+    api_key: SecretStr
+    # The account that makes one bot per agent, where the person gives one;
+    # both or neither.
+    owner_email: str | None = None
+    owner_api_key: SecretStr | None = None
+
+
+class ZulipBotChecked(ZulipServerChecked):
+    bot_full_name: str
+    bot_email: str
+    owner_name: str | None
+    # The agent bots owner, as Zulip names them; None where none was given.
+    agent_bots_owner_name: str | None
+    # How a turn shows: by editing Switch's message ("live"), where the
+    # organization lets messages be edited any time, else by reactions.
+    turn_mode: Literal["live", "reactions"]
+
+
+class ZulipAccountCheckRequest(BaseModel):
+    server_url: str
+    email: str
+    api_key: SecretStr
+
+
+class ZulipAccountChecked(ZulipServerChecked):
+    # The account as Zulip names it: whoever Switch makes the bot with.
+    full_name: str
+    turn_mode: Literal["live", "reactions"]
 
 
 # ── Data retention ──────────────────────────────────────────────────────────

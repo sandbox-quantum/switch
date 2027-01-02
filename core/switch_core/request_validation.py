@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 _PUBLIC_FIELDS = ("type", "loc", "msg")
+_VALUE_ERROR = "Value error, "
 
 
 def public_errors(
@@ -34,11 +35,17 @@ def public_errors(
 
 
 def describe_errors(exc: ValidationError) -> str:
-    """The errors as one sentence, for a route whose `detail` is text."""
+    """The errors as one sentence, for a route whose `detail` is text and is
+    shown to a person as it is: without pydantic's "Value error, " ahead of
+    what a validator said."""
+
+    def said(error: dict[str, Any]) -> str:
+        return str(error["msg"]).removeprefix(_VALUE_ERROR)
+
     return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+        f"{'.'.join(str(part) for part in error['loc'])}: {said(error)}"
         if error["loc"]
-        else error["msg"]
+        else said(error)
         for error in public_errors(exc)
     )
 

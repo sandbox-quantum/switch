@@ -20,13 +20,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, ControllerPrincipal
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations import registry
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations import registry
 from switch_core.bridges.agent.operations.definitions import connect_to_room
 from switch_core.bridges.agent.protocol.agent_connections import ClientDeclaration
 from switch_core.bridges.agent.protocol.controller_presence import Binding
@@ -38,6 +38,7 @@ from switch_core.db.models import (
     ApiKey,
     Client,
     User,
+    room_agents,
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
@@ -545,6 +546,15 @@ class TestOperationsTakeTheRoomFromTheHeader:
 
         assert result["room_id"] == room_id
         assert result["warning"] is None
+        # Connecting is a use of the room, recorded for ranking its rooms.
+        async with harness.session_factory() as session:
+            used = await session.scalar(
+                select(room_agents.c.last_connected_at).where(
+                    room_agents.c.room_id == room_id,
+                    room_agents.c.agent_id == agent_id,
+                )
+            )
+        assert used is not None
         assert protocol.connections.placements(agent_id) == {}
         assert protocol.connections.for_agent(agent_id) == []
         async with harness.session_factory() as session:

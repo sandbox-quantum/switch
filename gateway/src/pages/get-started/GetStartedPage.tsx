@@ -1554,7 +1554,7 @@ function LoginForm({
           onChange={(event) => setCredential(event.target.value)}
         />
           {modelKeyed && draft && (
-            <ModelKeyDetails support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+            <ModelKeyDetails cli={provider} support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
           )}
         </>
       )}

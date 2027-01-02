@@ -25,6 +25,7 @@ same, so the odds of confirming a request one did not start are one in
 import hashlib
 import secrets
 import string
+from collections.abc import Sequence
 from datetime import timedelta
 
 LINK_CODE_TTL = timedelta(minutes=30)
@@ -45,6 +46,11 @@ PROMPT_WINDOW = timedelta(hours=1)
 # token is `secrets.token_urlsafe`, whose alphabet has no ".", so the two can
 # never be mistaken for each other.
 PROMPT_TOKEN_PREFIX = "lnk."
+# Marks a press that names its prompt by the numbers it offered, where the
+# platform's control carries no token of Switch's (a Zulip poll). The numbers,
+# with the account that pressed, find the same request the token would: a newer
+# code offers new numbers, so an older message's numbers find nothing.
+PROMPT_OFFER_PREFIX = "lnko."
 
 # Crockford's base32: no I, L, O or U, so nothing reads as another character.
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -89,6 +95,22 @@ def new_prompt_token() -> str:
 
 def is_prompt_token(value: str) -> bool:
     return value.startswith(PROMPT_TOKEN_PREFIX)
+
+
+def prompt_offer_value(choices: Sequence[int]) -> str:
+    """What a press on a prompt that carries no token says instead: the
+    numbers the prompt offered, in its order."""
+    return PROMPT_OFFER_PREFIX + ",".join(str(choice) for choice in choices)
+
+
+def prompt_offer_in(value: str) -> list[int] | None:
+    """The numbers `prompt_offer_value` wrote, or None for any other value."""
+    if not value.startswith(PROMPT_OFFER_PREFIX):
+        return None
+    parts = value.removeprefix(PROMPT_OFFER_PREFIX).split(",")
+    if not parts or not all(part.isascii() and part.isdecimal() for part in parts):
+        return None
+    return [int(part) for part in parts]
 
 
 def new_prompt_choices() -> tuple[int, list[int]]:

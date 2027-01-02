@@ -29,6 +29,7 @@ from switch_core.management.schemas import (
     connection_view,
     operation_view,
     release_view,
+    release_withheld_view,
     updated_by_console,
     wire_time,
     wire_time_or_none,
@@ -155,6 +156,7 @@ def _device(
         # install and sign-in as it last reported them.
         "connection": connection_view(controller, leases),
         "release": release_view(controller, release),
+        "release_withheld": release_withheld_view(controller, release),
         "update": _update_report(controller),
         "updated_by_console": updated_by_console(controller),
         "provider_reports": _provider_reports(controller),

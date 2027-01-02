@@ -93,13 +93,18 @@ export async function startServiceBrowserFlow(
   active.set(key(server, service, state), entry);
   let started = false;
   try {
-    const flow = await startServiceConnection(server, service, {
-      port: listener.port,
-      state,
-      completion_secret: secret,
-      choices,
-      level,
-    });
+    const flow = await startServiceConnection(
+      server,
+      service,
+      {
+        port: listener.port,
+        state,
+        completion_secret: secret,
+        choices,
+        level,
+      },
+      name
+    );
     started = true;
     try {
       await open(flow.url);

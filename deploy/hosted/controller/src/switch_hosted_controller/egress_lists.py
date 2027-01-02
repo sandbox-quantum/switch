@@ -107,9 +107,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
-    # OpenCode signs in with; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
-    # and its Mantle API) and Vertex, one for each region in the gateway's lists (`cloud-regions.ts`, which a test
-    # holds equal to these). Claude
+    # OpenCode signs in with; DeepSeek's API, for DeepSeek Harness; xAI, OpenRouter, Groq and the Gemini API; and the
+    # regional hosts of Bedrock (its runtime and its Mantle API) and Vertex (its regions and its us and eu
+    # multi-regions), one for each region in the gateway's lists (`cloud-regions.ts`, which a test holds equal to
+    # these). Claude
     # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
     # controller's login may reach them, so every AI call goes through the gateway, which holds the key, so the key
     # never reaches the agents. A provider the gateway doesn't forward stays off this list. Squid reads them from one
@@ -123,6 +124,7 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.openai.com",
         "platform.claude.com",
         "opencode.ai",
+        "api.deepseek.com",
         "api.x.ai",
         "openrouter.ai",
         "api.groq.com",
@@ -202,6 +204,8 @@ PARTS: dict[str, tuple[str, ...]] = {
         "asia-south1-aiplatform.googleapis.com",
         "asia-southeast1-aiplatform.googleapis.com",
         "australia-southeast1-aiplatform.googleapis.com",
+        "aiplatform.us.rep.googleapis.com",
+        "aiplatform.eu.rep.googleapis.com",
     ),
     # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
     # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
@@ -239,8 +243,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     "provider-droid": (
         "app.factory.ai",
         "api.factory.ai",
+        "prem.factory.ai",
         "app.eu.factory.ai",
         "api.eu.factory.ai",
+        "prem.eu.factory.ai",
     ),
     "provider-cline": ("api.cline.bot", "app.cline.bot"),
     "provider-junie": (
@@ -257,6 +263,24 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.meta.com",
         "dev.meta.ai",
     ),
+    # Qwen Code on the Qwen subscription sign-in a box keeps (Qwen OAuth, `qwen serve`'s sign-in in the controller):
+    # Qwen's sign-in and renewal host, and the API its sessions call with that sign-in (checked with Qwen Code 0.29.7
+    # behind a logging proxy). A model provider's key for it is fronted by the gateway, on `ai-providers`.
+    "provider-qwen": ("auth.qwen.ai", "api.qwen.ai"),
+    # What a flagged provider's browser sign-in needs that its agents never call, run by the controller: Copilot's
+    # device sign-in (`copilot login --device-code`), which asks github.com for a device code and then for the token
+    # (`/login/device/code`, `/login/oauth/access_token`). On a split box's controller login only, where the flagged
+    # providers are on (`CONTROLLER_PROVIDER_PARTS`): squid can't tell those paths from the rest of github.com, so the
+    # agents never get it, which stays the operator's `github` part. An unsplit box doesn't get it either, as its
+    # agents share its one login; there Copilot signs in with a pasted token unless the box has the `github` part.
+    "provider-copilot-sign-in": ("github.com",),
+    # Mistral Vibe with a Mistral API key: Mistral's API, and the chat, console and sign-in hosts Vibe 3.2.2 reaches.
+    "provider-mistral-vibe": (
+        "api.mistral.ai",
+        "chat.mistral.ai",
+        "console.mistral.ai",
+        "auth.mistral.ai",
+    ),
 }
 # The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
 # every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
@@ -271,7 +295,18 @@ PROVIDER_PARTS = (
     "provider-cline",
     "provider-junie",
     "provider-muse",
+    "provider-qwen",
+    "provider-mistral-vibe",
 )
+# The flagged providers' parts on a split box's controller login alone (`BoxEgress.ctl_hosts`), where they are on.
+CONTROLLER_PROVIDER_PARTS = ("provider-copilot-sign-in",)
+# Copilot with a token made in a GitHub Enterprise Cloud with data residency (GHE.com) tenant: its CLI signs in to the
+# tenant (`COPILOT_GH_HOST`) and calls the tenant's API and Copilot API, `api.<tenant>.ghe.com` and
+# `copilot-api.<tenant>.ghe.com`. Tenants can't be listed, so these two shapes, and nothing else under ghe.com, are
+# one squid regex acl (`box_files`), on every box's agents' and controller's logins where the flagged providers are
+# on, as `provider-copilot` is. It opens no new way out: `provider-copilot` already has api.github.com, which takes
+# any account's token. One DNS label for the tenant; squid matches the host alone, never its port.
+GHE_COPILOT_HOST_RE = r"^(api|copilot-api)\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com$"
 # switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
 FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
 OPTIONAL_PARTS = (
@@ -285,6 +320,9 @@ OPTIONAL_PARTS = (
         "provider-cline",
         "provider-junie",
         "provider-muse",
+        "provider-qwen",
+        "provider-copilot-sign-in",
+        "provider-mistral-vibe",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
 # where the flagged providers are on (`flagged_providers`): none is an operator's choice
@@ -348,8 +386,14 @@ class BoxEgress:
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
-        """The controller's login's list, on a split box only: the box's list plus the provider hosts."""
-        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]))
+        """The controller's login's list, on a split box only: the box's list plus the provider hosts, and where the
+        flagged providers are on, the hosts only their browser sign-ins reach (`CONTROLLER_PROVIDER_PARTS`)."""
+        sign_in = (
+            {h for n in CONTROLLER_PROVIDER_PARTS for h in PARTS[n]}
+            if self.flagged_providers and self.fixed_hosts is None
+            else set()
+        )
+        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]) | sign_in)
 
     @property
     def profile(self) -> str | None:
@@ -791,7 +835,11 @@ def box_files(box: BoxEgress) -> dict[str, str]:
     Open web: the box's login may reach any host; squid's own rules before the include refuse the block list,
     every port but 443 for CONNECT, and every method but GET and HEAD on 80. On a split box the AI provider hosts
     are refused to the agents' login (every AI call goes through the controller's gateway, which holds the key);
-    the controller's login keeps its list."""
+    the controller's login keeps its list.
+
+    Where the flagged providers are on, both logins may also reach a GHE.com tenant's API and Copilot API
+    (`GHE_COPILOT_HOST_RE`), through one regex acl beside the lists. Its name keeps the `l_` prefix that every
+    generated acl is held to."""
     i = box.box_id
     rules, files = _login_rules(
         box, i, box.user, box.ctl_user if box.split else None, SQUID_BOXES_DIR, i
@@ -808,16 +856,25 @@ def _login_rules(
     ctls: str | None,
     folder: str,
     stem: str,
+    ghe_suffix: str = "_ghe",
 ) -> tuple[list[str], dict[str, str]]:
     """squid's rules for `box`'s rules, and the list files they name, keyed `<stem>.list` and `<stem>.ctl.list` and
     read from `folder`. `agents` and `ctls` are what the logins' `proxy_auth` acls match (a user, or a quoted file
-    of users); None leaves that login's rules out. `tag` keeps the acl names apart from every other include's."""
+    of users); None leaves that login's rules out. `tag` keeps the acl names apart from every other include's.
+    The GHE.com acl is `l_<tag><ghe_suffix>`: `_ghe` per box, as before the groups, and `_g` in a group, whose
+    names stay within `group_tag`'s bound."""
     conf: list[str] = []
     files: dict[str, str] = {}
     ai = set(PARTS["ai-providers"])
     shared = f'"{SQUID_BOXES_DIR}/{AI_PROVIDERS_LIST}"'
+    ghe = box.flagged_providers and box.fixed_hosts is None
+    ghe_acl = f"l_{tag}{ghe_suffix}"
+    ghe_line = f"acl {ghe_acl} dstdom_regex -n -i {GHE_COPILOT_HOST_RE}"
     if agents is not None:
         conf.append(f"acl b_{tag} proxy_auth {agents}")
+    if ghe:
+        conf.append(ghe_line)  # after the agents' login, as the per-box file had it
+    if agents is not None:
         if box.open_web and box.fixed_hosts is None:
             if box.split:
                 # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
@@ -833,6 +890,8 @@ def _login_rules(
                 hosts = [h for h in hosts if h not in ai]
                 conf.append(f"acl l_{tag} dstdomain -n {shared}")
             conf.append(f"http_access allow CONNECT b_{tag} l_{tag}")
+            if ghe:
+                conf.append(f"http_access allow CONNECT b_{tag} {ghe_acl}")
             files[f"{stem}.list"] = "\n".join(hosts) + "\n"
     if box.split and ctls is not None:
         conf += [
@@ -841,6 +900,8 @@ def _login_rules(
             f"acl lc_{tag} dstdomain -n {shared}",
             f"http_access allow CONNECT c_{tag} lc_{tag}",
         ]
+        if ghe:
+            conf.append(f"http_access allow CONNECT c_{tag} {ghe_acl}")
         files[f"{stem}.ctl.list"] = "\n".join(h for h in box.ctl_hosts() if h not in ai) + "\n"
     return conf, files
 
@@ -914,7 +975,7 @@ def group_files(
         profile = box.profile
         agents_file = f'"{folder}/{stem}.agents"' if agents else None
         ctls_file = f'"{folder}/{stem}.ctl"' if ctls else None
-        rules, lists = _login_rules(box, tag, agents_file, ctls_file, folder, stem)
+        rules, lists = _login_rules(box, tag, agents_file, ctls_file, folder, stem, "_g")
         conf += [f"# profile {profile}", *rules]
         files |= lists
         if agents:

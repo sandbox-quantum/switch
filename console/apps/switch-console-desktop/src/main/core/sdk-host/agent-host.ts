@@ -248,7 +248,7 @@ export async function configureAgentHostFor(
   // Console does. Only an SSH host gets a detached shared host of its own.
   if (transport.kind !== 'ssh') {
     if (state.connected) await startLocalWatcher(config, { intent, spawning: state.spawning });
-    else await stopLocalWatcher(config.session.agentId);
+    else await stopLocalWatcher(config.session.agentId, config.session.sessionId);
     return;
   }
   // A subagent's watcher runs with its parent's setting, which the parent's

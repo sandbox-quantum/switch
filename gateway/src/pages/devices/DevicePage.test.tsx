@@ -6,6 +6,10 @@ import { providersQueryClient } from "../ai-providers/DeviceProviders";
 import DevicePage from "./DevicePage";
 import type { CloudVersion } from "@switch-console/chat-ui/model/cloud-update";
 import { THEIRS, cloud, controller, device, managed, serve } from "./testFixtures";
+import type {
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "@switch-console/switch-client/contracts/management";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -50,7 +54,9 @@ describe("DevicePage", () => {
     expect(await screen.findByRole("heading", { name: "laptop" })).toBeTruthy();
     expect(screen.getByText("Ada · The CI runner")).toBeTruthy();
     expect(screen.getAllByText("Standalone device").length).toBeGreaterThan(0);
-    expect(screen.getByText("Controller: behind")).toBeTruthy();
+    // It updates itself: its Controller updates card says it is behind.
+    expect(screen.getByText("Controller updates")).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
     expect(screen.getByText("Takes logins")).toBeTruthy();
     expect(screen.getByText("Agents · 1")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Recheck Claude Code on laptop" })).toBeTruthy();
@@ -179,6 +185,37 @@ describe("DevicePage", () => {
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/management/controllers/grace-laptop")).toBe(true);
   });
 
+  it("tells an admin why someone else's device is on another release line, not only in a hover", async () => {
+    signedInAs("admin");
+    serve([
+      {
+        ...THEIRS,
+        updated_by_console: false,
+        version: "0.33.4-dev.997.g84b768d",
+        release_withheld: { reason: "different_line", named: "0.33.4", running: "0.33.4-dev.997.g84b768d" },
+      },
+    ]);
+    renderAt("grace-laptop");
+    expect(await screen.findByText("Different release line")).toBeTruthy();
+    expect(screen.getByText(/runs a development build \(0\.33\.4-dev\.997\.g84b768d\)/)).toBeTruthy();
+  });
+
+  it("shows an admin whether someone else's self-updating device is up to date or behind", async () => {
+    signedInAs("admin");
+    serve([
+      {
+        ...THEIRS,
+        updated_by_console: false,
+        version: "0.33.4-dev.998.gd043cf2",
+        release: { wanted: "0.33.4-dev.1002.ga99bd0c", running: "0.33.4-dev.998.gd043cf2", current: false, behind: true },
+      },
+    ]);
+    renderAt("grace-laptop");
+    expect(await screen.findByText("Controller updates")).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
+    expect(screen.getByText("Updates itself")).toBeTruthy();
+  });
+
   it("stops your cloud device from its page", async () => {
     signedInAs("member");
     const calls = serve(
@@ -241,6 +278,77 @@ function serveCloud(version: CloudVersion | undefined, more: Record<string, [num
     more,
   );
 }
+
+/** The person's cloud device as a box reports it: updated with the cloud's release, so `updated_by` "console". */
+function serveBox(
+  providerReports: WorkspaceDevice["provider_reports"],
+  agents: WorkspaceManagedAgent[] = [],
+) {
+  const row = device("cloud-1", {
+    name: "Switch cloud",
+    kind: "ec2",
+    type: "cloud",
+    can_edit: false,
+    can_remove: false,
+    provider_reports: providerReports,
+  });
+  const own = controller(row);
+  own.status!.controller.updated_by = "console";
+  return serve([row], agents, [cloud({ controller_id: "cloud-1" })], [], {
+    "GET /management/controllers": [200, [own]],
+  });
+}
+
+const report = (provider: string, auth: string): WorkspaceDevice["provider_reports"][number] => ({
+  provider,
+  installed: true,
+  version: "1.0.0",
+  auth,
+  auth_source: "local",
+  checked_at: "2026-11-12T10:00:00Z",
+});
+
+describe("DevicePage: a Switch Cloud box", () => {
+  afterEach(() => {
+    cleanup();
+    providersQueryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("says Switch Cloud updates it, not Switch Console", async () => {
+    signedInAs("member");
+    serveBox([report("claude", "ok")]);
+    renderAt("cloud-1");
+
+    const software = (await screen.findByText("Software")).closest("section") as HTMLElement;
+    expect(within(software).getByText("Updated with each Switch Cloud release")).toBeTruthy();
+    expect(screen.queryByText("Updated with Switch Console")).toBeNull();
+  });
+
+  it("warns of no provider merely not signed in, when no agent here runs on it", async () => {
+    signedInAs("member");
+    serveBox([report("claude", "ok"), report("codex", "missing"), report("pi", "missing")]);
+    renderAt("cloud-1");
+
+    expect(await screen.findByText("Software")).toBeTruthy();
+    expect(screen.queryByText(/cannot run agents/)).toBeNull();
+  });
+
+  it("warns of a provider an agent here runs on that is not signed in, and of an expired sign-in", async () => {
+    signedInAs("member");
+    serveBox(
+      [report("claude", "ok"), report("codex", "missing"), report("pi", "missing"), report("goose", "expired")],
+      [managed("coder", { provider: "codex", controller_id: "cloud-1", controller_kind: "ec2" })],
+    );
+    renderAt("cloud-1");
+
+    expect(await screen.findByText("Some providers cannot run agents")).toBeTruthy();
+    const notice = screen.getByText("Some providers cannot run agents").parentElement as HTMLElement;
+    expect(notice.textContent).toContain("not signed in");
+    expect(notice.textContent).toContain("sign-in expired");
+    expect(notice.textContent).not.toMatch(/pi: /i);
+  });
+});
 
 describe("DevicePage: updating a cloud device", () => {
   afterEach(() => {

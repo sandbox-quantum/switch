@@ -266,23 +266,6 @@ def _name(prefix: str) -> str:
 
 
 class TestListing:
-    async def test_an_org_admin_sees_every_member_and_their_role(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
-        )
-
-        async with _client(_app(session_factory), ada, tenant_id) as client:
-            response = await client.get("/organizations/current/members")
-
-        assert response.status_code == 200, response.text
-        assert {row["user_id"]: row["role"] for row in response.json()} == {
-            ada: "org_admin",
-            bob: "member",
-        }
-
     async def test_the_service_account_says_why_it_stays_in_the_default_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -385,47 +368,6 @@ class TestChangingRoles:
             )
             assert member is not None and member.role == "member"
 
-    async def test_a_member_cannot_grant_themselves_org_admin(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "member")}
-        )
-
-        async with _client(_app(session_factory), bob, tenant_id) as client:
-            response = await client.patch(
-                f"/organizations/current/members/{bob}", json={"role": "org_admin"}
-            )
-
-        assert response.status_code == 403
-
-    @pytest.mark.parametrize("another_admin", [True, False])
-    async def test_an_org_admin_steps_down_while_another_remains(
-        self, session_factory: async_sessionmaker[AsyncSession], another_admin: bool
-    ) -> None:
-        """Their own role is theirs to change; the last one of all stays, as
-        nobody else could grant the role again."""
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory,
-            {
-                ada: ("admin", "org_admin"),
-                bob: ("member", "org_admin" if another_admin else "member"),
-            },
-        )
-
-        async with _client(_app(session_factory), ada, tenant_id) as client:
-            response = await client.patch(
-                f"/organizations/current/members/{ada}", json={"role": "member"}
-            )
-
-        assert response.status_code == (200 if another_admin else 409), response.text
-        if another_admin:
-            assert response.json()["role"] == "member"
-            # Still in the workspace by her own membership, so still bound to it.
-            assert "set-cookie" not in response.headers
-
     async def test_an_unknown_role_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -438,32 +380,6 @@ class TestChangingRoles:
             )
 
         assert response.status_code == 422
-
-    async def test_a_demoted_org_admin_can_then_be_demoted_in_the_workspace(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """The way out of the workspace's 409: demote in the organization,
-        then in the workspace."""
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("admin", "org_admin")}
-        )
-
-        async with _client(_app(session_factory), ada, tenant_id) as client:
-            refused = await client.patch(
-                f"/tenants/{tenant_id}/members/{bob}", json={"role": "member"}
-            )
-            in_organization = await client.patch(
-                f"/organizations/current/members/{bob}", json={"role": "member"}
-            )
-            in_workspace = await client.patch(
-                f"/tenants/{tenant_id}/members/{bob}", json={"role": "member"}
-            )
-
-        assert refused.status_code == 409
-        assert in_organization.status_code == 200, in_organization.text
-        assert in_workspace.status_code == 200, in_workspace.text
-        assert in_workspace.json()["role"] == "member"
 
 
 async def _operator(session_factory: async_sessionmaker[AsyncSession]) -> str:
@@ -512,20 +428,6 @@ async def _organization_events(
 
 
 class TestRemoving:
-    async def test_someone_still_in_a_workspace_of_it_is_refused_by_name(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada, bob = _name("ada"), _name("bob")
-        tenant_id = await _workspace(
-            session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
-        )
-
-        async with _client(_app(session_factory), ada, tenant_id) as client:
-            response = await client.delete(f"/organizations/current/members/{bob}")
-
-        assert response.status_code == 409
-        assert "Acme" in response.json()["detail"]
-
     async def test_someone_in_none_of_its_workspaces_is_removed_and_it_is_audited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

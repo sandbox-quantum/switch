@@ -37,6 +37,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.protocol.agent_core import AgentRenameRefused
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
@@ -382,6 +383,26 @@ class TemplateUpdates:
                 fingerprints[name] = fingerprint(new[name])
             else:
                 differs.append(name)
+        if "display_name" in changes:
+            try:
+                async with tenant_session(self._session_factory, tenant_id):
+                    await self._protocol.check_display_name(
+                        agent.id, changes["display_name"]
+                    )
+            except AgentRenameRefused as exc:
+                # Kept as it is, and tried again with the next revision.
+                logger.warning(
+                    "%s would give agent %s the display name %r, so it keeps "
+                    "the one it has: %s",
+                    template.id,
+                    agent.name,
+                    changes.pop("display_name"),
+                    exc,
+                )
+                if "display_name" in resource.fingerprints:
+                    fingerprints["display_name"] = resource.fingerprints["display_name"]
+                else:
+                    fingerprints.pop("display_name", None)
         await self._apply(tenant_id, agent, row, current, changes)
         held = held_permissions(plan, agent)
         notice = (

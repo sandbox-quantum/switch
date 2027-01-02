@@ -65,6 +65,12 @@
       "purpose": "gateway-email-confirmation"
     },
     {
+      "derived_hex": "0647716913def5081acc07b00eb7690842aae80f0d36d0feb175a52398d66f02",
+      "info": "switch:plugin-publish-pass",
+      "key_id": "k2",
+      "purpose": "plugin-publish-pass"
+    },
+    {
       "derived_hex": "895584c1c44fc1b36fd0df005e4631dd0f85873df1d7413a43aa7cae16daa572",
       "info": "switch:gateway-session-jwt",
       "key_id": "k1",
@@ -105,6 +111,12 @@
       "info": "switch:gateway-email-confirmation",
       "key_id": "k1",
       "purpose": "gateway-email-confirmation"
+    },
+    {
+      "derived_hex": "27ccb7f5bdd52d00c3fa6a541e8f9e6476d26ef9b348bd73f43143fca9e05b69",
+      "info": "switch:plugin-publish-pass",
+      "key_id": "k1",
+      "purpose": "plugin-publish-pass"
     }
   ],
   "legacy_secret": "legacy-jwt-secret-contract-test-value",

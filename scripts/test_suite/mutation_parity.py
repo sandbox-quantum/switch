@@ -465,6 +465,8 @@ def _baseline(
         "--cov-context=test",
         "--cov-report=",
     ]
+    if (sel.project_dir / "pyproject.toml").exists():
+        cmd += ["--cov-config", str(sel.project_dir / "pyproject.toml")]
     for directory in sorted({str(m.parent) for m in modules}):
         cmd += ["--cov", directory]
     if workers and sel.xdist:

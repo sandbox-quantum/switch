@@ -217,8 +217,8 @@ async def test_a_message_or_placement_never_wakes_a_box_being_deleted(
         machine = await CloudMachineStore().get(session, machine_id)
         assert machine is not None
         controller_id = (await link_controller(session, machine)).id
-        # Asleep, as `turned_off` for another workspace, which a wake would start.
-        machine.desired_state, machine.stop_reason = "stopped", "turned_off"
+        # Asleep as `idle`, which a wake would start if the box weren't being deleted.
+        machine.desired_state, machine.stop_reason = "stopped", "idle"
         await session.commit()
     app, _, _ = _app(session_factory, enabled=True)
     async with _client(app, user_id, email, solo) as client:

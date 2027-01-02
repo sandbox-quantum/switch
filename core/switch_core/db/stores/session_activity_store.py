@@ -412,8 +412,12 @@ class AgentSessionActivityStore:
                 "delivery",
                 "description",
                 "tool",
+                "target_room_id",
                 "output_tokens",
                 "background",
+                "context_used_tokens",
+                "context_window_tokens",
+                "compactions",
                 "occurred_at",
             )
         }
@@ -480,6 +484,22 @@ class AgentSessionActivityStore:
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def newest_turns_in_room(
+        self, session: AsyncSession, agent_id: str, room_id: str, limit: int
+    ) -> list[AgentSessionActivityItem]:
+        """The agent's `limit` most recently started turns in `room_id`, newest first."""
+        result = await session.execute(
+            select(AgentSessionActivityItem)
+            .where(
+                AgentSessionActivityItem.agent_id == agent_id,
+                AgentSessionActivityItem.room_id == room_id,
+                AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+            )
+            .order_by(AgentSessionActivityItem.created_at.desc())
+            .limit(limit)
+        )
+        return list(result.scalars())
 
     async def newest_running_turn(
         self, session: AsyncSession, agent_id: str

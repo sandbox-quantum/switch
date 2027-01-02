@@ -78,6 +78,8 @@ class _Protocol:
         self.room_role_store = RoomRoleStore()
         self.agent_store = AgentStore()
         self.connections = SimpleNamespace(live_connection_ids=lambda: set())
+        # Skills off: room detail leaves `can_attach_skills` out.
+        self.config = SimpleNamespace(feature_flags={})
 
     async def get_agent_statuses_by_ids_in_session(
         self, session: AsyncSession, room_id: str, agent_ids: list[str]

@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from switch_core.addressing import AddressingRule, parse_policy
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
@@ -26,10 +26,12 @@ from switch_core.bridges.agent.operations.definitions import (
     run_plugin_action,
 )
 from switch_core.chats import room_kind_of
-from switch_core.db.models import Agent, Message, Plugin, Room
+from switch_core.db.models import Agent, Message, Plugin, Room, Skill
 from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.decision.routing import RoomRouting, RoutingMode
+from switch_core.feature_flags import SKILLS
 from switch_core.plugins.bundle import PluginManifest
 from switch_core.plugins.manifest import PluginError
 from tests.switch_core.plugins.conftest import World, playground_manifest
@@ -346,3 +348,67 @@ async def test_no_other_path_makes_a_room_of_kind_design(world: World) -> None:
         await _as_agent(world, create_room_from_yaml, yaml=document)
 
     assert await _room_count(world) == 0
+
+
+# ── Plug-in actions declaring room skills ────────────────────────────────────
+
+
+async def test_plugin_action_attaches_declared_skills_to_created_room(
+    world: World,
+) -> None:
+    world.protocol.config.feature_flags_enabled = SKILLS
+    store = SkillStore()
+    async with world.factory() as session:
+        shared_skill = (
+            await store.create_with_files(
+                session,
+                Skill(
+                    owner_id=world.admin.id,
+                    slug="switch-workspace-plugin",
+                    title="Switch Workspace Plug-in",
+                    description="Build apps on Switch.",
+                ),
+                content="# Switch Workspace Plug-in\n",
+                files={"starter/unpack.py": "print('ok')\n"},
+            )
+        ).skill
+        await store.set_read_visibility(session, shared_skill, "public")
+
+        manifest = playground_manifest()
+        manifest["rooms"]["actions"][0]["template"]["resources"]["design"]["skills"] = [
+            {"name": "switch-workspace-plugin", "optional": True},
+            {"name": "not-installed-yet", "optional": True},
+        ]
+        await world.plugins.replace(
+            session,
+            "playground",
+            PluginManifest.model_validate(manifest),
+            changed_by=world.admin.id,
+        )
+        await session.commit()
+
+    # Human running the action gets the shared skill attached automatically,
+    # while the missing optional skill is skipped cleanly.
+    response = await world.run(
+        world.alice, {"name": "With Skill", "designer": "designer"}
+    )
+    assert response.status_code == 201, response.text
+    [summary] = response.json()["rooms"]
+    async with world.factory() as session:
+        attachments = await store.list_room_attachments(session, [summary["roomId"]])
+        assert [a.skill.id for a in attachments] == [shared_skill.id]
+
+    # Agent running the same action still creates the room because the skill is
+    # optional, while refusing to attach another member's shared skill with files.
+    agent_result = await _as_agent(
+        world,
+        run_plugin_action,
+        plugin="playground",
+        action="new-design",
+        params={"name": "Agent With Skill", "designer": "designer"},
+    )
+    assert agent_result["attached_skill_ids"] == []
+    assert any(
+        f["kind"] == "skill" and f["id"] == "switch-workspace-plugin"
+        for f in agent_result["failed_attachments"]
+    )

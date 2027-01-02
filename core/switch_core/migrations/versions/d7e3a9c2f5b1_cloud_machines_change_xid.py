@@ -30,7 +30,7 @@ Expand only: a release from before this revision never reads the column, and
 its writes are stamped by the default and the trigger.
 
 Revision ID: d7e3a9c2f5b1
-Revises: e3b9d4a7c612
+Revises: f4b8d1e2a9c3
 Create Date: 2026-12-15 12:00:00.000000
 
 """
@@ -41,7 +41,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d7e3a9c2f5b1"
-down_revision: str | None = "e3b9d4a7c612"
+down_revision: str | None = "f4b8d1e2a9c3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

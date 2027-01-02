@@ -23,8 +23,8 @@ from switch_core.bridges.agent.agent_change_requests import (
     hold_addressing_rule,
     owner_of,
 )
+from switch_core.bridges.agent.callctx import current_call_context
 from switch_core.bridges.agent.operations.agent_management import permitted_to_manage
-from switch_core.bridges.agent.operations.callctx import current_call_context
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
     get_protocol,

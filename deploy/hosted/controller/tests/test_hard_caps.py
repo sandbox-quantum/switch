@@ -3,11 +3,9 @@ what's kept under it still fits where it's kept."""
 
 from __future__ import annotations
 
-import base64
 import copy
 import json
 import logging
-import zlib
 from email.message import Message
 from urllib.error import HTTPError
 
@@ -16,18 +14,18 @@ from test_box_image_rollout import NEW, OLD, Kube, settings
 from test_box_operator import FakeCore, FakeKube, cfg
 from test_cluster_watch import node
 
-from switch_hosted_controller import box_operator, cluster_watch, contract, network_report
-from switch_hosted_controller.box_image_rollout import Moved, Rollout, kept_moves, rollout_pass
+from switch_hosted_controller import cluster_watch, contract, network_report
+from switch_hosted_controller.box_image_rollout import Moved, Rollout, rollout_pass
 from switch_hosted_controller.box_operator import (
     MAX_CEILING,
-    ROLLOUT_MAX_BYTES,
-    ROLLOUT_PLAIN_MAX_BYTES,
+    MAX_SAVED_MOVES,
+    ROLLOUT_SAVE_MAX_BYTES,
     BoxOperator,
     ClaimTooLarge,
     ConfigError,
-    RolloutTooLarge,
     rollout_from_json,
     rollout_to_json,
+    saved_texts,
 )
 from switch_hosted_controller.cluster_watch import ClusterWatch
 from switch_hosted_controller.network_report import (
@@ -65,21 +63,22 @@ def _waiting(count: int, start: int = 0, passes: int = 15) -> Rollout:
     return state
 
 
-def test_the_saved_progress_names_only_moves_that_still_matter() -> None:
+def test_the_saved_progress_names_only_moves_not_yet_ready() -> None:
     state = Rollout(image=NEW)
-    a, b, c = ("agents-box-k1-" + x * 16 for x in "abc")
-    state.moved = {
-        a: Moved(a, "rest", 0.0, ready=True),
-        b: Moved(b, "rest", 0.0),
-        c: Moved(c, "canary", 0.0, ready=True),
-    }
+    a, b = ("agents-box-k1-" + x * 16 for x in "ab")
+    state.moved = {a: Moved(a, "rest", 0.0, ready=True), b: Moved(b, "rest", 0.0)}
     back = rollout_from_json(rollout_to_json(state, now=10.0, wall=100.0), now=10.0, wall=100.0)
-    assert sorted(back.moved) == [b, c]
-    assert {m.namespace for m in kept_moves(state)} == set(back.moved)
+    assert sorted(back.moved) == [b]
 
 
-def test_progress_that_fits_is_saved_plain_as_an_operator_from_before_reads_it() -> None:
-    text = rollout_to_json(_waiting(8_000), now=0.0, wall=1.8e9)
+@pytest.mark.parametrize("passes", [15, 50_000])
+def test_50000_boxes_waiting_still_fit_the_configmap_cut_to_the_latest(passes: int) -> None:
+    """At the ceiling, with every box moved and none ready yet: `state` and the progress beside it are cut
+    (`saved_texts`) until they fit, the latest moves kept, and read back as an operator from before reads them."""
+    state = _waiting(50_000, passes=passes)
+    state.stopped = box_ns(7)
+    text, progress = saved_texts(state, now=0.0, wall=1.8e9)
+    assert len(text) + len(progress or "") <= ROLLOUT_SAVE_MAX_BYTES
     raw = json.loads(text)
     assert set(raw) == {
         "image",
@@ -87,125 +86,8 @@ def test_progress_that_fits_is_saved_plain_as_an_operator_from_before_reads_it()
         "saved_at",
         "moved",
     }  # exactly what an older operator takes
-    assert len(raw["moved"]) == 8_000 and len(text) <= ROLLOUT_PLAIN_MAX_BYTES
-
-
-def test_50000_boxes_waiting_are_saved_packed_none_held_back_and_read_back_whole() -> None:
-    state = _waiting(50_000)
-    state.stopped = box_ns(7)
-    text = rollout_to_json(state, now=0.0, wall=1.8e9)
-    raw = json.loads(text)
-    assert set(raw) == {"image", "stopped", "saved_at", "moved_packed"}
-    assert len(text) < 800_000 < ROLLOUT_MAX_BYTES  # about 730 KB: room under the ConfigMap's 1 MiB
     back = rollout_from_json(text, now=100.0, wall=1.8e9 + 30)
-    assert back.stopped == box_ns(7) and len(back.moved) == 50_000
-    for i in (0, 1, 14, 49_999):
-        m = back.moved[box_ns(i)]
-        assert (m.stage, m.ready) == ("critical", False)
-        assert m.at == pytest.approx(100.0 - 30 - 60.0 * (i % 15))
-
-
-def test_the_worst_case_at_the_ceiling_still_fits() -> None:
-    """Every one of 50,000 boxes moved at a different time: still under the ConfigMap's limit."""
-    text = rollout_to_json(_waiting(50_000, passes=50_000), now=0.0, wall=1.8e9)
-    assert len(text) < ROLLOUT_MAX_BYTES
-
-
-def test_progress_too_large_even_packed_is_refused_not_cut(monkeypatch) -> None:
-    monkeypatch.setattr(box_operator, "MAX_ROLLOUT_PACKED", 10_000)
-    with pytest.raises(RolloutTooLarge):
-        rollout_to_json(_waiting(10_001), now=0.0, wall=1.8e9)
-    monkeypatch.setattr(box_operator, "MAX_ROLLOUT_PACKED", 100_000)
-    monkeypatch.setattr(box_operator, "ROLLOUT_MAX_BYTES", 1000)
-    with pytest.raises(RolloutTooLarge):
-        rollout_to_json(_waiting(10_001), now=0.0, wall=1.8e9)
-
-
-def _packed(groups) -> str:  # type: ignore[no-untyped-def]
-    body = base64.b64encode(zlib.compress(json.dumps(groups).encode())).decode()
-    return json.dumps({"image": NEW, "stopped": None, "saved_at": 1.0, "moved_packed": body})
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        _packed(
-            [{"stage": "critical", "age_s": 1.0, "ready": False, "namespaces": ["kube-system"]}]
-        ),
-        _packed([{"stage": "critical", "age_s": 1.0, "ready": "no", "namespaces": [box_ns(1)]}]),
-        _packed(
-            [
-                {
-                    "stage": "critical",
-                    "age_s": 1.0,
-                    "ready": False,
-                    "extra": 1,
-                    "namespaces": [box_ns(1)],
-                }
-            ]
-        ),
-        _packed(
-            [
-                {
-                    "stage": "critical",
-                    "age_s": 1.0,
-                    "ready": False,
-                    "namespace": box_ns(2),
-                    "namespaces": [],
-                }
-            ]
-        ),
-        _packed({"not": "a list"}),
-        json.dumps({"image": NEW, "stopped": None, "saved_at": 1.0, "moved_packed": "not base64!"}),
-        json.dumps(
-            {
-                "image": NEW,
-                "stopped": None,
-                "saved_at": 1.0,
-                "moved_packed": base64.b64encode(b"x").decode(),
-            }
-        ),
-        # Cut short.
-        json.dumps(
-            {
-                "image": NEW,
-                "stopped": None,
-                "saved_at": 1.0,
-                "moved_packed": base64.b64encode(zlib.compress(b"[" * 100)[:-4]).decode(),
-            }
-        ),
-        json.dumps(
-            {"image": NEW, "stopped": None, "saved_at": 1.0, "moved": [], "moved_packed": ""}
-        ),
-    ],
-)
-def test_packed_progress_that_is_off_is_refused_whole(text: str) -> None:
-    with pytest.raises(ValueError):
-        rollout_from_json(text, now=0.0, wall=2.0)
-
-
-def test_packed_progress_that_unpacks_too_far_is_refused_while_unpacking(monkeypatch) -> None:
-    monkeypatch.setattr(box_operator, "ROLLOUT_UNPACKED_MAX_BYTES", 1000)
-    body = base64.b64encode(zlib.compress(b" " * 100_000 + b"[]")).decode()
-    text = json.dumps({"image": NEW, "stopped": None, "saved_at": 1.0, "moved_packed": body})
-    with pytest.raises(ValueError, match="too many"):
-        rollout_from_json(text, now=0.0, wall=2.0)
-
-
-def test_packed_progress_with_more_boxes_than_ever_saved_is_refused(monkeypatch) -> None:
-    monkeypatch.setattr(box_operator, "MAX_ROLLOUT_PACKED", 2)
-    text = _packed(
-        [
-            {
-                "stage": "critical",
-                "age_s": 1.0,
-                "ready": False,
-                "namespaces": [box_ns(i) for i in range(3)],
-            }
-        ]
-    )
-    with pytest.raises(ValueError):
-        rollout_from_json(text, now=0.0, wall=2.0)
+    assert back.stopped == box_ns(7) and 0 < len(back.moved) <= MAX_SAVED_MOVES
 
 
 # ---- the network report ----
@@ -417,7 +299,7 @@ def test_a_claim_too_large_is_retried_by_the_run_loop() -> None:
 
 
 def _restarted(state: Rollout, now: float) -> Rollout:
-    """The state as a restarted operator reads it back: ready boxes (not canaries) gone."""
+    """The state as a restarted operator reads it back: ready boxes gone."""
     return rollout_from_json(rollout_to_json(state, now=now, wall=now), now=now, wall=now)
 
 
@@ -433,7 +315,7 @@ def test_a_restart_mid_rollout_makes_the_same_stop_and_stage_decisions(
     kube = Kube(boxes)
     s = settings(ready_within_s=60, urgency=urgency)
     state = rollout_pass(kube, boxes, s, Rollout(), now=0.0)
-    for _ in range(3):  # the canary proves the image, then the rest move
+    for _ in range(3):  # the moved boxes wake and come ready
         for ns in kube.updated:
             kube.wake(ns)
         state = rollout_pass(kube, boxes, s, state, now=10.0)
@@ -456,6 +338,11 @@ def test_a_restart_mid_rollout_makes_the_same_stop_and_stage_decisions(
     back = rollout_pass(kube_b, boxes, s, restarted, now=30.0)
     kept = rollout_pass(kube, boxes, s, kept, now=200.0)
     back = rollout_pass(kube_b, boxes, s, back, now=200.0)
-    assert kept.stopped == back.stopped == (None if comes_ready else box_ns(11))
+    # One stuck box doesn't stop the update under #2775's failure share: with no image to go back to, it's left
+    # for a person, the same with or without the restart.
+    assert kept.stopped == back.stopped
+    assert (
+        kept.left_for_a_person == back.left_for_a_person == (set() if comes_ready else {box_ns(11)})
+    )
     assert (kept.stage, kept.blocked, kept.movable) == (back.stage, back.blocked, back.movable)
     assert kube.updated == kube_b.updated

@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertNoShadowingServers,
   PI_BASE_URL_ENV,
+  PI_CHATGPT_BASE_URL_ENV,
+  PI_CHATGPT_PLACEHOLDER_ACCOUNT,
   PI_EXTENSION_SOURCE,
+  PI_OPENAI_COMPATIBLE_MODEL_ENV,
   PI_SESSION_ENV,
   PI_SESSION_KEY,
   PI_TOOL_CALL_DIALOG,
@@ -90,6 +93,57 @@ describe('the Switch extension', () => {
       ['anthropic', { baseUrl: 'http://127.0.0.1:7000/anthropic' }],
       ['openai', { baseUrl: 'http://127.0.0.1:7000/openai/v1' }],
     ]);
+  });
+
+  it('registers an OpenAI-compatible endpoint’s model over Chat Completions, which Pi’s catalogue lacks', async () => {
+    await withSession({});
+    const providers: Array<[string, unknown]> = [];
+    const registerProvider = (name: string, config: unknown) => providers.push([name, config]);
+    vi.stubEnv(PI_BASE_URL_ENV.openai, 'https://llm.example.test/v1');
+    vi.stubEnv(PI_OPENAI_COMPATIBLE_MODEL_ENV, 'qwen3-coder');
+    await load({ registerProvider });
+    expect(providers).toEqual([
+      [
+        'openai',
+        {
+          baseUrl: 'https://llm.example.test/v1',
+          api: 'openai-completions',
+          models: [
+            {
+              id: 'qwen3-coder',
+              name: 'qwen3-coder',
+              reasoning: false,
+              input: ['text'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128000,
+              maxTokens: 16384,
+            },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it('points Pi’s ChatGPT provider at the gateway with a placeholder token naming no account', async () => {
+    await withSession({});
+    const providers: Array<[string, { baseUrl: string; apiKey?: string }]> = [];
+    const registerProvider = (name: string, config: { baseUrl: string; apiKey?: string }) =>
+      providers.push([name, config]);
+    vi.stubEnv(PI_CHATGPT_BASE_URL_ENV, 'http://127.0.0.1:7000/t/swpg_token/backend-api');
+    vi.stubEnv(PI_BASE_URL_ENV['opencode-go'], 'http://127.0.0.1:7000');
+    await load({ registerProvider });
+    expect(providers.map(([name]) => name)).toEqual(['opencode-go', 'openai-codex']);
+    const [, chatgpt] = providers[1]!;
+    expect(chatgpt.baseUrl).toBe('http://127.0.0.1:7000/t/swpg_token/backend-api');
+    // As Pi 1.8.0 reads the account: three parts, the second plain base64 JSON.
+    const parts = chatgpt.apiKey!.split('.');
+    expect(parts).toHaveLength(3);
+    expect(JSON.parse(atob(parts[1]!))).toEqual({
+      'https://api.openai.com/auth': { chatgpt_account_id: PI_CHATGPT_PLACEHOLDER_ACCOUNT },
+    });
+    expect(JSON.parse(atob(parts[0]!))).toEqual({ alg: 'none', typ: 'JWT' });
+    // Literal to Pi: nothing it reads as a variable or a command.
+    expect(chatgpt.apiKey).not.toMatch(/[$!]/);
   });
 
   it('lets a tool call run only when the adapter says yes, tied to the turn', async () => {

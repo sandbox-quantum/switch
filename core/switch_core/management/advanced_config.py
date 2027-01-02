@@ -21,7 +21,11 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from switch_core.providers.advanced_fields import AdvancedField
+from switch_core.providers.advanced_fields import (
+    COMPACT_AT_TOKENS_KEY,
+    MIN_COMPACT_AT_TOKENS,
+    AdvancedField,
+)
 from switch_core.providers.box_model_logins import MODEL_LOGIN_CONFIG_KEY
 from switch_core.providers.registry import agent_provider
 
@@ -74,6 +78,13 @@ def _value_problem(field: AdvancedField, value: Any) -> str | None:
     return None
 
 
+def _compact_at_problem(value: int | float) -> str | None:
+    """What is wrong with `value` as a token count to compact early at."""
+    if not float(value).is_integer() or value < MIN_COMPACT_AT_TOKENS:
+        return f"must be a whole number of tokens, at least {MIN_COMPACT_AT_TOKENS}"
+    return None
+
+
 def _model_login_problem(provider: str, value: Any) -> str | None:
     """What is wrong with `value` as the box model login an agent of
     `provider` uses, or None when it is one its provider takes."""
@@ -110,6 +121,8 @@ def validate_advanced_config(provider: str, config: dict[str, Any]) -> None:
             problems.append(f"{provider} has no setting {key!r} ({known})")
             continue
         problem = _value_problem(field, value)
+        if problem is None and key == COMPACT_AT_TOKENS_KEY:
+            problem = _compact_at_problem(value)
         if problem is not None:
             problems.append(f"{provider} setting {key!r} {problem}")
     if problems:

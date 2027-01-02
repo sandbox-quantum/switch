@@ -281,6 +281,7 @@ class TestAnEditIsHeldToTheSameRules:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="discord",
+                    current=_DISCORD,
                     connection_config=dict(_DISCORD),
                 )
 
@@ -304,6 +305,7 @@ class TestAnEditIsHeldToTheSameRules:
             await _service(session_factory).check_edited_connection_config(
                 bridge_id=bridge.id,
                 bridge_type="discord",
+                current=bridge.connection_config,
                 connection_config={**_DISCORD, "agent_roles": False},
             )
 
@@ -316,6 +318,7 @@ class TestAnEditIsHeldToTheSameRules:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="slack",
+                    current=_SLACK,
                     connection_config={**_SLACK, "workspace_id": "T2"},
                 )
 
@@ -400,6 +403,7 @@ class TestMattermostUrlIsCheckedUpFront:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="mattermost",
+                    current=_MATTERMOST,
                     connection_config={**_MATTERMOST, "url": url},
                 )
 

@@ -8,7 +8,6 @@ import {
   isSkillGone,
   keptPageText,
   keptRowText,
-  outdatedControllerAttachWarning,
   removalNoticeText,
   removeQuestionText,
   removedText,
@@ -114,16 +113,6 @@ describe("skill sharing words", () => {
       })?.text,
     ).toBe("has 2 skills, the most it can have");
 
-    expect(outdatedControllerAttachWarning({ controller_kind: "console", controller_name: "Studio Mac" })).toBe(
-      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
-    );
-    expect(outdatedControllerAttachWarning({ controller_kind: "ec2", controller_name: "Cloud" })).toBe(
-      "Your Switch Cloud device is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.",
-    );
-    expect(outdatedControllerAttachWarning({ controller_kind: "agent_controller", controller_name: "Build Box" })).toBe(
-      "The agent controller on Build Box is too old to deliver skills. It'll be attached now and starts working once it's updated.",
-    );
-    expect(outdatedControllerAttachWarning({})).toContain("on its device");
     expect(
       attachSuccessNotice([
         {
@@ -160,6 +149,17 @@ describe("skill sharing words", () => {
     });
     expect(removeQuestionText("Triage", 0, 0).body).toBe(
       "It will be deleted for its owner. No agents have it. This can't be undone.",
+    );
+    // On rooms too: said first, by count alone.
+    expect(removeQuestionText("Triage", 5, 3, 2).body).toBe(
+      "Attached to 5 agents and 2 rooms. It will be deleted for its owner and taken off 5 agents belonging to 3 people, including any frozen copies. This can't be undone.",
+    );
+    // On rooms and no agent: neither "0 agents" nor "No agents have it".
+    expect(removeQuestionText("Triage", 0, 0, 2).body).toBe(
+      "Attached to 2 rooms. It will be deleted for its owner and taken off those rooms. This can't be undone.",
+    );
+    expect(removeQuestionText("Triage", 0, 0, 1).body).toBe(
+      "Attached to 1 room. It will be deleted for its owner and taken off that room. This can't be undone.",
     );
   });
 

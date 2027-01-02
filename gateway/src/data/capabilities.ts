@@ -122,7 +122,7 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
 export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
 export const skills = feature(SKILLS, "Skills aren't");
-export const plugins = feature(PLUGINS, "Plug-ins aren't");
+export const plugins = feature(PLUGINS, "Apps aren't");
 
 /** Allowed when any rule allows; otherwise the first rule's refusal. */
 export function anyOf(first: Rule, ...rest: Rule[]): Rule {

@@ -95,23 +95,31 @@ class AgentAdmission:
         if line is None:
             line = self._callers[caller] = _Line(self.per_caller)
         try:
-            if not await line.take(WAIT_S):
-                await self._turn_away(scope, receive, send, caller, "caller")
-                return
-            try:
-                left = WAIT_S - (time.monotonic() - started)
-                if not await self._process.take(left):
-                    await self._turn_away(scope, receive, send, caller, "process")
-                    return
+            took_caller = await line.take(WAIT_S)
+        except BaseException:
+            self._drop_if_idle(caller, line)
+            raise
+        if not took_caller:
+            self._drop_if_idle(caller, line)
+            await self._turn_away(scope, receive, send, caller, "caller")
+            return
+        try:
+            left = WAIT_S - (time.monotonic() - started)
+            took_process = await self._process.take(left)
+            if took_process:
                 try:
                     await self.app(scope, receive, send)
                 finally:
                     self._process.give_back()
-            finally:
-                line.give_back()
         finally:
-            if line.idle and self._callers.get(caller) is line:
-                del self._callers[caller]
+            line.give_back()
+            self._drop_if_idle(caller, line)
+        if not took_process:
+            await self._turn_away(scope, receive, send, caller, "process")
+
+    def _drop_if_idle(self, caller: str, line: _Line) -> None:
+        if line.idle and self._callers.get(caller) is line:
+            del self._callers[caller]
 
     async def _turn_away(
         self, scope: Scope, receive: Receive, send: Send, caller: str, reason: str

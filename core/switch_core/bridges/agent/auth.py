@@ -61,6 +61,7 @@ from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
 from switch_core.open_gate import refuse_busy
+from switch_core.plugins.apps_address import HOSTED_PREFIX
 from switch_core.plugins.notices import PUBLIC_PATH_PREFIX as PLUGIN_PATH_PREFIX
 from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
@@ -94,6 +95,8 @@ class WorkspaceArchivedError(Exception):
         self.tenant_id = tenant_id
 
 
+HOSTED_APPS_PREFIX = HOSTED_PREFIX.rstrip("/")
+
 # Path prefixes that bypass the Bearer middleware entirely. These are either
 # public (health, OAuth flow, external webhooks) or use their own auth scheme
 # (gateway uses cookie-based JWT).
@@ -113,8 +116,12 @@ PUBLIC_PATH_PREFIXES: tuple[str, ...] = (
     # A plugin's change notices: proved by the signature made with the secret
     # the plugin shares with Switch (`plugins/notices.py`). And agents'
     # requests to a plug-in's store through the relay, each carrying a pass
-    # Switch signed (`plugins/relay.py`).
+    # Switch signed (`plugins/relay.py`), or to a store Switch keeps itself
+    # (`plugins/kept_store.py`).
     PLUGIN_PATH_PREFIX,
+    # The screens of plug-ins Switch hosts, loaded by browsers and answered
+    # only on the apps address (`plugins/hosted.py`).
+    HOSTED_APPS_PREFIX,
 )
 
 

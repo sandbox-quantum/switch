@@ -21,13 +21,13 @@ import pytest
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.definitions import read_context
 from switch_core.bridges.agent.protocol.agent_connections import (
     PROTOCOL_VERSION,

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,7 @@ from switch_core.db.stores.plugin_store import PluginStore, RoomItemStore
 from switch_core.db.tenant_lookup import tenant_of_plugin, tenant_of_room_item
 from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
 from switch_core.messages.row import message_row, new_event_id
+from switch_core.plugins.apps_address import apps_url_unset, kept_url
 from switch_core.plugins.manifest import (
     ItemType,
     PluginError,
@@ -63,6 +65,9 @@ class KnownPlugin:
     relay_url: str
     open_paths: tuple[str, ...]
     self_checked_paths: tuple[str, ...]
+    # Switch keeps its items itself (`kept_store.py`): `base_url` and
+    # `relay_url` are then no addresses, and the relay forwards nothing.
+    kept: bool
 
     def item_type(self, name: str) -> ItemType | None:
         return next((t for t in self.item_types if t.name == name), None)
@@ -137,6 +142,17 @@ def agent_item_types(pairs: list[tuple[RoomItem, Plugin]]) -> list[dict[str, Any
     return out
 
 
+def store_url_for_people(plugin: Plugin, apps_url: str | None) -> str:
+    """Where a person's browser reaches the plug-in's store: its own address,
+    or, for one Switch keeps, the kept store on the apps address."""
+    if not plugin.kept:
+        assert plugin.base_url is not None, "a pass is to an item of a store"
+        return plugin.base_url
+    if apps_url is None:
+        raise apps_url_unset(f"Opening an item of plug-in {plugin.slug!r}")
+    return kept_url(apps_url, plugin.id)
+
+
 def issue_pass(
     keyring: Keyring,
     item: RoomItem,
@@ -145,9 +161,11 @@ def issue_pass(
     access: str,
     subject: str,
     subject_kind: SubjectKind,
+    url: Callable[[Plugin], str],
 ) -> IssuedPass:
     """A pass to `item` for `subject`, who the caller has checked is in the
-    item's room. `access` must be one the item's type lists."""
+    item's room. `access` must be one the item's type lists. `url` says where
+    the subject reaches the plug-in's store, asked once the pass may be had."""
     item_type = item_type_of(plugin, item.type)
     if item_type is None or plugin.base_url is None or plugin.encrypted_secret is None:
         raise PluginError(
@@ -183,7 +201,7 @@ def issue_pass(
     )
     return IssuedPass(
         token=token,
-        url=plugin.base_url,
+        url=url(plugin),
         expires_at=datetime.fromtimestamp(expires, UTC),
     )
 
@@ -199,10 +217,12 @@ class RoomItems:
         session_factory: async_sessionmaker[AsyncSession],
         router: MessageRouter,
         keyring: Keyring,
+        apps_url: str | None,
     ) -> None:
         self.session_factory = session_factory
         self._router = router
         self._keyring = keyring
+        self._apps_url = apps_url
         self._plugins = PluginStore()
         self._items = RoomItemStore()
         self._clients = ClientStore()
@@ -223,6 +243,7 @@ class RoomItems:
             relay_url=plugin.relay_url or plugin.base_url,
             open_paths=tuple(plugin.open_paths),
             self_checked_paths=tuple(plugin.self_checked_paths),
+            kept=plugin.kept,
         )
 
     # ── A room's items ──────────────────────────────────────────────────────
@@ -332,6 +353,7 @@ class RoomItems:
             access=access,
             subject=subject,
             subject_kind=subject_kind,
+            url=lambda plugin: store_url_for_people(plugin, self._apps_url),
         )
 
     # ── Change notices ──────────────────────────────────────────────────────
@@ -380,27 +402,51 @@ class RoomItems:
         if title is not None:
             title = require_title(title)
         async with tenant_session(self.session_factory, plugin.tenant_id) as session:
-            item = await self._items.apply_change(
+            routed = await self.change_in(
                 session,
-                plugin_id=plugin.id,
+                plugin,
                 item_id=item_id,
                 revision=revision,
                 summary=summary,
                 title=title,
             )
-            if item is None:
-                found = await self._items.get(session, item_id)
-                if found is None or found[1].id != plugin.id:
-                    raise not_kept_by_plugin()
+            if routed is None:
                 return False
-            room = await session.get(Room, item.room_id)
-            assert room is not None, "room_items.room_id is a foreign key"
-            routed = await self._tell_room(
-                session, plugin.tenant_id, room, item.id, item.revision, removed=False
-            )
             await session.commit()
         routed.committed()
         return True
+
+    async def change_in(
+        self,
+        session: AsyncSession,
+        plugin: KnownPlugin,
+        *,
+        item_id: str,
+        revision: int,
+        summary: dict[str, Any] | None,
+        title: str | None,
+    ) -> Routed | None:
+        """`apply_change` within the caller's transaction, in the plug-in's
+        workspace: the caller commits, then calls `committed()` on what this
+        answers. None, changing nothing, when `revision` is not newer."""
+        item = await self._items.apply_change(
+            session,
+            plugin_id=plugin.id,
+            item_id=item_id,
+            revision=revision,
+            summary=summary,
+            title=title,
+        )
+        if item is None:
+            found = await self._items.get(session, item_id)
+            if found is None or found[1].id != plugin.id:
+                raise not_kept_by_plugin()
+            return None
+        room = await session.get(Room, item.room_id)
+        assert room is not None, "room_items.room_id is a foreign key"
+        return await self._tell_room(
+            session, plugin.tenant_id, room, item.id, item.revision, removed=False
+        )
 
     # ── Telling the room ────────────────────────────────────────────────────
 

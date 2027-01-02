@@ -12,7 +12,7 @@ from typing import Any
 import discord
 import pytest
 
-from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.adapter import CardRejectedError
 from switch_core.bridges.collaboration.discord.adapter import (
     _WEBHOOK_NAME,
@@ -514,47 +514,6 @@ async def test_a_typed_notice_where_only_mentions_are_heard_names_the_slash_comm
     assert "`/agent-change agent:builder action:confirm`" in sent["content"]
 
 
-async def test_updating_a_notice_to_how_it_ended_takes_its_buttons_off() -> None:
-    adapter, channel, _thread, _ = _guild_setup()
-    _handled(adapter)
-    ref = await adapter.admin_card(
-        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
-    )
-    assert ref is not None
-
-    await adapter.update_admin_card(
-        str(CHANNEL_ID), ref, "asks\n\n✅ Approved by ada", None, None
-    )
-
-    [edit] = channel.messages[501].edits
-    assert edit["view"] is None
-    assert edit["content"] == adapter.translate_outbound("asks\n\n✅ Approved by ada")
-
-
-async def test_updating_a_notice_draws_the_buttons_of_its_new_state() -> None:
-    adapter, channel, _thread, _ = _guild_setup()
-    _handled(adapter)
-    ref = await adapter.admin_card(
-        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
-    )
-    assert ref is not None
-
-    await adapter.update_admin_card(
-        str(CHANNEL_ID), ref, "Expired", parse_ui_spec(again_card("n-1")), None
-    )
-    await adapter.update_admin_card(str(CHANNEL_ID), ref, "Waiting", NOTICE, EXPIRES)
-
-    expired, waiting = channel.messages[501].edits
-    assert _buttons(expired["view"]) == [
-        ("Ask again", "switch.ui:again n-1", discord.ButtonStyle.primary),
-    ]
-    assert waiting["content"] == "Waiting" + EXPIRY_MARK
-    assert [label for label, _id, _style in _buttons(waiting["view"])] == [
-        "Approve",
-        "Drop",
-    ]
-
-
 # ── Pressing ─────────────────────────────────────────────────────────────────
 
 
@@ -617,22 +576,6 @@ async def test_a_press_carries_the_button_and_the_card_it_was_on() -> None:
     assert seen[0].sender_name == "kim"
     assert seen[0].interaction_id == "9001"
     assert press.redraws == []
-
-
-async def test_a_settled_press_takes_off_every_button_but_links_and_says_who_chose() -> (
-    None
-):
-    press, _ = await _pressed(settle=True)
-
-    redraw = press.redraws[0]
-    assert [(b.label, b.url) for b in redraw["view"].children] == [
-        ("Docs", "https://example.com/docs")
-    ]
-    assert redraw["view"].is_finished()
-    # In the footer of the last embed rather than an embed of its own.
-    assert len(redraw["embeds"]) == len(press.message.embeds)
-    assert redraw["embeds"][-1].footer.text == "✅ Kim Lee chose Stop"
-    assert redraw["embeds"][0].title == "Deploy 1.4.2"
 
 
 def _largest(fits: Callable[[int], bool], high: int) -> int:

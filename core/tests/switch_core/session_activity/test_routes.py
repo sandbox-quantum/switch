@@ -300,6 +300,39 @@ async def test_an_error_kind_anywhere_but_a_failed_turn_or_unknown_is_a_422(
     assert response.status_code == status
 
 
+async def test_an_ended_turn_reports_how_full_it_left_the_context(client):
+    response = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_ended_turn(
+            context={"used_tokens": 82_000, "window_tokens": 200_000},
+            compactions=[
+                {"trigger": "auto", "tokens_before": 190_000, "tokens_after": None}
+            ],
+        ),
+    )
+    assert response.json() == {"recorded": True}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _activity(context={"used_tokens": 1, "window_tokens": None}),
+        _ended_turn(context={"used_tokens": -1, "window_tokens": None}),
+        _ended_turn(context={"used_tokens": 1, "window_tokens": 0}),
+        _ended_turn(
+            compactions=[
+                {"trigger": "whenever", "tokens_before": None, "tokens_after": None}
+            ]
+        ),
+    ],
+)
+async def test_context_figures_anywhere_but_an_ended_turn_or_malformed_are_a_422(
+    client, body
+):
+    response = await client.post(f"/agent-sessions/{SESSION}/activity", json=body)
+    assert response.status_code == 422
+
+
 async def test_a_questions_request_over_http(client, service, people):
     opened = await client.post(
         f"/agent-sessions/{SESSION}/approvals",

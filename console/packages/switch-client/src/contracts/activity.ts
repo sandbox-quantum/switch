@@ -68,6 +68,12 @@ export const chatActivityItemSchema = z.object({
    */
   delivery: z.enum(['steered', 'queued']).nullish(),
   /**
+   * On a Switch posting tool call: the target room id passed by the agent
+   * (empty string: a failed cross-room call to a room the agent isn't in).
+   * Absent for in-room posts and from a server that predates it.
+   */
+  targetRoomId: z.string().nullish(),
+  /**
    * On a turn's own row, why it ended when Switch ended it: `device_update`
    * when its cloud device was updated mid-reply. Absent from a server that
    * predates it.

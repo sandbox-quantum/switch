@@ -2,10 +2,14 @@ import { mkdir, statfs } from 'node:fs/promises';
 import { arch, freemem, platform, release, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
+  boxLoginRefusal,
   execProvider,
+  expiryWords,
   findOnPath,
+  givenLoginExpiry,
   keepsSignInFiles,
   modelProviderLabel,
+  PROVIDER_RUNTIMES,
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
@@ -19,10 +23,12 @@ import type { BoxModelLogins } from './box/box-model-logins';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
+import { isConfigProblemDetail } from './config-problems';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { ReasonedError } from './errors';
 import { errorMessage, type Logger } from './log';
 import { loginChecker } from './model-logins';
+import type { ConfigPart } from './reconcile';
 import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
@@ -45,6 +51,7 @@ import {
   type UpdatedBy,
 } from './schemas';
 import type { GivenLogin, LoginProblem, SealedLogins } from './sealed-logins';
+import type { SkillsProblem } from './skill-delivery';
 import type { AgentRow, ControllerStore } from './store';
 
 export const PROVIDER_TTL_MS = 10 * 60 * 1000;
@@ -364,21 +371,35 @@ function due(entry: ProviderEntry | undefined, now: number): boolean {
 
 /**
  * Why a given login can't be used on this machine, and what to give instead, in
- * words main's Console shows as they are. Nothing of the login itself.
+ * words main's Console shows as they are. Nothing of the login's secret: what
+ * it holds is read only to name a model or region the box can't call.
  */
-export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'>): string {
+export function unusableLoginMessage(
+  login: Pick<GivenLogin, 'provider' | 'kind' | 'credential'>
+): string {
+  const refusal = boxLoginRefusal(
+    PROVIDER_RUNTIMES.find((runtime) => runtime.id === login.provider) ?? null,
+    login
+  );
+  if (refusal) return refusal;
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
     return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
+  if ((login.provider === 'pi' || login.provider === 'cline') && login.kind === 'auth-json')
+    return `Switch Cloud uses a sign-in for ${login.provider === 'pi' ? 'Pi' : 'Cline'} only when it holds a ChatGPT sign-in. Sign it in with the browser again, or give it a model provider key.`;
   if (login.provider === 'antigravity' && login.kind === 'vertex')
     return 'Antigravity on Switch Cloud runs on Vertex AI only at location global. Give it a Vertex AI login at global, or sign it in with Google.';
+  if (login.provider === 'antigravity' && login.kind === 'api-key')
+    return "Switch Cloud can't use a Gemini API key for Antigravity here: this server doesn't offer it. Give it a Vertex AI login at global, or sign it in with Google.";
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   if (login.kind === 'model-key')
     return `Switch Cloud can't run ${login.provider} on this model provider login: on Switch Cloud it takes only the model providers its Sign in lists, with no endpoint of its own, and Bedrock only in a region the gateway calls. Give it one of those instead.`;
   if (login.provider === 'claude' && login.kind === 'bedrock')
     return "Switch Cloud can't use Amazon Bedrock for Claude Code here: its region isn't one the box's gateway calls, or this server doesn't offer it. Give it a Claude setup token or API key instead.";
+  if (login.provider === 'cursor' && login.kind === 'api-key')
+    return "This server doesn't offer Cursor API keys on Switch Cloud. Sign Cursor in with the browser instead.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
@@ -389,10 +410,16 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
  */
 export function loginRejected(
   provider: Provider,
-  verdict: 'rejected' | 'unsubscribed',
+  verdict: 'rejected' | 'unsubscribed' | 'no_model',
   checker: string | null = null
 ): string {
-  if (provider === 'opencode')
+  if (verdict === 'no_model')
+    return `The model this login runs on isn't served in this login's region, so ${checker ?? 'the model provider'} couldn't try the key on it. Name a model it serves there.`;
+  // An OpenCode Go key, OpenCode's or Pi's: only OpenCode Go says `unsubscribed`.
+  if (
+    checker === 'OpenCode Go' ||
+    (checker === null && (provider === 'opencode' || verdict === 'unsubscribed'))
+  )
     return verdict === 'unsubscribed'
       ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
       : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
@@ -401,6 +428,32 @@ export function loginRejected(
   if (checker && checker !== 'Google')
     return `${checker} didn't accept this key. Check it's copied in full, still active, and can use the model it names.`;
   return "Google didn't accept this key.";
+}
+
+/**
+ * When a given login stops working by itself, and what to say of it: where
+ * the login says (a short-term Bedrock API key), else where its check
+ * learned it (`learned`: a GitHub token's expiry, which GitHub names).
+ */
+export function givenLoginExpiryWords(
+  login: Pick<GivenLogin, 'kind' | 'credential'>,
+  learned: string | undefined
+): { at: number; expired: string; expiring: string } | null {
+  const fromKey = givenLoginExpiry(login);
+  const at = fromKey ?? (learned ? new Date(learned) : null);
+  if (!at || Number.isNaN(at.getTime())) return null;
+  const when = expiryWords(at);
+  return fromKey
+    ? {
+        at: at.getTime(),
+        expired: `its short-term Bedrock API key stopped working by ${when}. Give it a new key, or a long-term one.`,
+        expiring: `This short-term Bedrock API key stops working by ${when}, or sooner with the AWS session it was made from. Give a long-term key so agents keep working after that.`,
+      }
+    : {
+        at: at.getTime(),
+        expired: `it expired at ${when}. Give it a new one.`,
+        expiring: `This login expires at ${when}.`,
+      };
 }
 
 /**
@@ -433,7 +486,7 @@ function givenLoginWords(
 }
 
 function loginNotChecked(provider: Provider, checker: string | null): string {
-  if (provider === 'opencode')
+  if (checker === 'OpenCode Go' || (checker === null && provider === 'opencode'))
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
   if (provider === 'codex')
     return "Couldn't reach OpenAI to check this key. It will be checked again.";
@@ -853,8 +906,16 @@ export class ProviderStatuses {
         // The test this login failed when it was given or rechecked stands:
         // a periodic check sends none, and the CLI's own check takes a key as given.
         signedIn = heldTest.verdict;
+      const tested = this.givenTests.get(provider);
+      const expiry = givenLoginExpiryWords(
+        given.login,
+        signedIn?.expiresAt ??
+          (tested?.revision === given.login.revision ? tested.verdict.expiresAt : undefined)
+      );
+      // One past its expiry is not tried: it would only be refused.
+      const lapsed = expiry !== null && expiry.at <= this.deps.now();
       let verdict: LoginVerdict = 'ok';
-      if (this.deps.box && signedIn?.status === 'authenticated') {
+      if (this.deps.box && signedIn?.status === 'authenticated' && !lapsed) {
         verdict = await this.loginVerdict(provider, given.login, options.verify === true);
         if (verdict === 'unreachable')
           // Nothing is known about the key: handled as a check that didn't run.
@@ -863,7 +924,7 @@ export class ProviderStatuses {
       // Expired only once it has worked here: a login that never signed in
       // was not accepted, which the person who gave it is told as such.
       const workedBefore = this.accepted.get(provider) === given.login.revision;
-      if (verdict === 'rejected' || verdict === 'unsubscribed') {
+      if (verdict === 'rejected' || verdict === 'unsubscribed' || verdict === 'no_model') {
         const rejected = loginRejected(provider, verdict, loginChecker(given.login));
         problem = { code: 'login_rejected', message: rejected };
         status = workedBefore
@@ -875,18 +936,32 @@ export class ProviderStatuses {
               auth_problem: rejected,
             }
           : notAccepted(status, rejected);
+      } else if (lapsed && signedIn !== null && signedIn.status !== 'unknown') {
+        // Past its expiry it reads expired, saying when, whatever its check said.
+        problem = {
+          code: 'provider_login_expired',
+          message: givenLoginWords(provider, given.login, 'has expired', expiry.expired),
+        };
+        status = {
+          ...status,
+          auth: 'expired',
+          auth_source: 'sealed',
+          reason: 'provider_login_expired',
+          auth_problem: problem.message.slice(0, 300),
+        };
       } else if (signedIn?.status === 'authenticated') {
         login = given.login;
         this.accepted.set(provider, given.login.revision);
         // What the machine's own check said is not about the login agents
         // use now; what the check with that login warns of is (a login kept
         // on the machine that wins over the given key, say).
+        const said = [signedIn.warning, expiry?.expiring].filter(Boolean).join(' ');
         status = {
           ...status,
           auth: 'ok',
           auth_source: 'sealed',
           reason: undefined,
-          auth_problem: signedIn.warning?.slice(0, 300),
+          auth_problem: said ? said.slice(0, 300) : undefined,
         };
       } else if (this.deps.box && (signedIn === null || signedIn.status === 'unknown')) {
         // The sign-in check did not run: on a split box, the agents
@@ -1129,7 +1204,7 @@ export class ProviderStatuses {
       }
       if (verdict !== 'unreachable') this.chosenVerdicts.set(key, verdict);
     }
-    if (verdict === 'rejected' || verdict === 'unsubscribed')
+    if (verdict === 'rejected' || verdict === 'unsubscribed' || verdict === 'no_model')
       return failed(loginRejected(provider, verdict, loginChecker(login)));
     return verdict === 'ok' ? { login } : null;
   }
@@ -1483,7 +1558,15 @@ export function mapAgentProcess(input: {
   const { assignment, row, observation } = input;
   // A failure recorded at this revision wins over resting and waking, so a
   // host that will not start always shows as failed.
-  if (row?.failure && row.failure.revision === assignment.revision)
+  // Running on its last settings because its new ones are too large: running,
+  // and why its newest changes haven't reached it.
+  // Or left as it is under a config only a newer Switch reads: running, and why.
+  const stuck =
+    row?.failure?.revision === assignment.revision &&
+    (row.failure.reason === 'config_too_large' || isConfigProblemDetail(row.failure.detail))
+      ? { reason: row.failure.reason, detail: truncate(row.failure.detail) }
+      : null;
+  if (row?.failure && row.failure.revision === assignment.revision && !(stuck && observation.alive))
     return {
       process: 'failed',
       attached: false,
@@ -1499,9 +1582,16 @@ export function mapAgentProcess(input: {
   if (observation.alive) {
     if (desiredStopped || observation.flags?.enabled === false)
       return { process: 'stopping', attached: false };
-    if (!health) return { process: 'starting', attached: false };
+    if (!health) return { process: 'starting', attached: false, ...stuck };
     switch (health.state) {
       case 'connected':
+        if (stuck)
+          return {
+            process: 'running',
+            attached: input.relayAttached,
+            since: health.since,
+            ...stuck,
+          };
         // Running, but a session of its own could not start: why, for its owner.
         if (health.startFailure)
           return {
@@ -1513,7 +1603,7 @@ export function mapAgentProcess(input: {
           };
         return { process: 'running', attached: input.relayAttached, since: health.since };
       case 'connecting':
-        return { process: 'starting', attached: false, since: health.since };
+        return { process: 'starting', attached: false, since: health.since, ...stuck };
       case 'disconnected':
         return {
           process: 'running',
@@ -1587,6 +1677,10 @@ export class StatusCollector {
     private readonly deps: {
       store: ControllerStore;
       runtime: AgentRuntime;
+      /** Skills that didn't reach an agent, by name (`SkillDelivery.problemsOf`). */
+      skillsProblems?: (agentId: string) => SkillsProblem[];
+      /** The largest part of an agent's config too large to write (`ReconcileDeps.configTooLarge`). */
+      configTooLarge?: (agentId: string) => ConfigPart | undefined;
       providers: ProviderStatuses;
       /** The tools sessions are set up with (`toolStatuses`). */
       tools: () => Promise<ToolStatus[]>;
@@ -1752,6 +1846,25 @@ export class StatusCollector {
         since,
         ...(mapped.reason ? { reason: mapped.reason } : {}),
         ...(detail ? { detail: truncate(detail) } : {}),
+        ...skillsProblemField([
+          ...(this.deps.skillsProblems?.(entry.agent_id) ?? []),
+          // An index it can't read, or none at all for a running agent this
+          // runtime gives pieces to and that has skills assigned, leaves it
+          // without its skills. Read from disk and the assignment, so a
+          // controller that restarted says it too.
+          ...(observation.skillIndex === 'damaged' ||
+          (observation.skillIndex === 'missing' &&
+            observation.alive &&
+            !observation.outdated &&
+            (row?.appliedRevision ?? null) === entry.revision &&
+            assignedSkills(entry) &&
+            Boolean(this.deps.runtime.skillStore?.(entry.agent_id)))
+            ? [{ code: 'unreadable' as const, names: [] }]
+            : []),
+        ]),
+        ...(mapped.reason === 'config_too_large' && this.deps.configTooLarge?.(entry.agent_id)
+          ? { config_too_large_part: this.deps.configTooLarge(entry.agent_id) }
+          : {}),
       });
     }
     for (const agentId of this.previous.keys())
@@ -1973,4 +2086,22 @@ function gatewayCountsOf(counts: GatewayCounts | null): {
 } {
   if (!counts) return {};
   return { gateway_agents: counts.agents, gateway_refused: counts.refused };
+}
+
+/** What an agent's status says about skills that didn't reach it: absent when nothing. */
+/** Whether the agent is assigned any skill, by index or inline. */
+function assignedSkills(entry: AgentAssignment): boolean {
+  return (entry.definition.skill_index?.skills.length ?? entry.definition.skills?.length ?? 0) > 0;
+}
+
+function skillsProblemField(problems: SkillsProblem[]): { skills_problem?: SkillsProblem[] } {
+  return problems.length > 0
+    ? {
+        skills_problem: problems.map((p) => ({
+          code: p.code,
+          names: p.names.slice(0, 64),
+          ...(p.previous ? { previous: true as const } : {}),
+        })),
+      }
+    : {};
 }

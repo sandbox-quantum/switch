@@ -75,3 +75,69 @@ it.each(['Cancel', 'Create'])(
     expect(document.querySelector('[role="listbox"]')).toBeNull();
   }
 );
+
+it('closes the suggestions when focus moves away programmatically (not via click or Tab)', async () => {
+  container = document.createElement('div');
+  container.style.width = '400px';
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ParticipantPicker
+          candidates={candidates}
+          picked={[]}
+          onChange={() => {}}
+          serverId={null}
+          loading={false}
+          inputId="participants"
+          autoFocus={false}
+          busy={false}
+        />
+        <button type="button">Other</button>
+      </QueryClientProvider>
+    )
+  );
+  const input = container.querySelector('input')!;
+  await userEvent.click(input);
+  expect(document.querySelector('[role="listbox"]')).not.toBeNull();
+
+  const other = container.querySelector('button')!;
+  await act(async () => {
+    other.focus();
+  });
+  expect(document.activeElement).toBe(other);
+  await expect.poll(() => document.querySelector('[role="listbox"]')).toBeNull();
+});
+
+it('restores focus to the input when removing a picked chip', async () => {
+  container = document.createElement('div');
+  container.style.width = '400px';
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const picked = [candidates[0]];
+  const onChange = vi.fn();
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ParticipantPicker
+          candidates={candidates}
+          picked={picked}
+          onChange={onChange}
+          serverId={null}
+          loading={false}
+          inputId="participants"
+          autoFocus={false}
+          busy={false}
+        />
+      </QueryClientProvider>
+    )
+  );
+  const input = container.querySelector('input')!;
+  const removeBtn = container.querySelector<HTMLButtonElement>(
+    `button[aria-label="Remove ${candidates[0].name}"]`
+  )!;
+  await userEvent.click(removeBtn);
+  expect(onChange).toHaveBeenCalledWith([]);
+  expect(document.activeElement).toBe(input);
+});

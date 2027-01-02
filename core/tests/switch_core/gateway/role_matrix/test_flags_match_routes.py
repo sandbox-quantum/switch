@@ -10,21 +10,38 @@ error above all, fails it either way.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+import pytest_asyncio
 
+from switch_core import box_cluster
 from tests.switch_core.gateway.role_matrix.access import OK
 from tests.switch_core.gateway.role_matrix.harness import (
+    MatrixEnv,
     Persona,
-    build_gateway,
     client,
-    seed_people,
+    open_matrix_env,
+    uses_persona_placeholder,
 )
 from tests.switch_core.gateway.role_matrix.routes import Ask
 from tests.switch_core.gateway.role_matrix.world import World
+
+_MODULE_ASYNC = pytest.mark.asyncio(loop_scope="module")
+
+
+@pytest.fixture(autouse=True)
+def _no_box_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def matrix_env(postgres_schema: str) -> AsyncIterator[MatrixEnv]:
+    async with open_matrix_env(postgres_schema) as env:
+        yield env
+
 
 G = "/gateway"
 REFUSED = frozenset({403, 404, 410})
@@ -767,18 +784,44 @@ def _claim(thing: dict[str, Any], owner_id: str) -> dict[str, Any]:
     return next(claim for claim in thing["claimed_by"] if claim["user_id"] == owner_id)
 
 
+@_MODULE_ASYNC
 @pytest.mark.parametrize("name", sorted(CHECKS))
 async def test_a_flag_says_what_its_route_does(
-    session_factory: async_sessionmaker[AsyncSession], name: str
+    matrix_env: MatrixEnv, name: str
 ) -> None:
     check = CHECKS[name]
-    gateway = build_gateway(session_factory)
-    people = await seed_people(session_factory)
+    read_only = (
+        check.act.method == "GET"
+        and not uses_persona_placeholder(check.read)
+        and not uses_persona_placeholder(check.act)
+    )
+    people = await matrix_env.ready_people(read_only=read_only)
     wrong: list[str] = []
     told: dict[bool, int] = {True: 0, False: 0}
-    async with client(gateway) as http:
+    async with client(matrix_env.gateway) as http:
+        shared_world = (
+            World(
+                matrix_env.session_factory,
+                people,
+                matrix_env.next_tag(),
+                http,
+                matrix_env.gateway,
+            )
+            if read_only
+            else None
+        )
         for persona in Persona:
-            world = World(session_factory, people, persona.value, http, gateway)
+            world = (
+                shared_world
+                if shared_world is not None
+                else World(
+                    matrix_env.session_factory,
+                    people,
+                    persona.value,
+                    http,
+                    matrix_env.gateway,
+                )
+            )
             # Made before it is read about, so the list holds it.
             wanted = (
                 None

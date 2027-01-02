@@ -25,37 +25,19 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.stores import skill_store as skill_store_module
-from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
     SkillStore,
 )
-from switch_core.skill_object_client import InMemoryObjectClient
-from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.test_skills_sharing_races import _waiting_for_a_lock
+from tests.switch_core.skill_storage_harness import skill_storage_mode  # noqa: F401
+
+# Every test here stores a skill's files.
+pytestmark = pytest.mark.usefixtures("skill_storage_mode")
 
 _STORE = SkillStore()
-
-
-@pytest.fixture(autouse=True, params=["database", "s3"])
-def _skill_storage_mode(request: pytest.FixtureRequest) -> object:
-    if request.param == "s3":
-        set_skill_blob_store(
-            DefaultSkillBlobStore(
-                write_mode="s3",
-                object_client=InMemoryObjectClient(),
-                key_prefix="test-sharing",
-                cache_max_bytes=4 * 1024 * 1024,
-            )
-        )
-    else:
-        reset_skill_blob_store()
-    try:
-        yield request.param
-    finally:
-        reset_skill_blob_store()
 
 
 _TEXT_V1 = "# Postmortem\n\nWrite down what happened.\n"

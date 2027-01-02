@@ -509,6 +509,8 @@ class ChatService:
         private room exists. A caller who may see the room but not do what
         they asked is refused after this, naming why."""
         room = await self._room(session, tenant_id, room_id)
+        if user.sandbox_id is not None and room.sandbox_id != user.sandbox_id:
+            raise ChatError(403, "NOT_A_MEMBER", "You are not a member of this chat.")
         if user.role == "admin":
             return room
         # Administering the workspace adds nothing to what a person may read.
@@ -544,6 +546,8 @@ class ChatService:
         """
         room = await self._visible_room(session, tenant_id, user, room_id)
         refusal = ChatError(403, "NOT_A_MEMBER", "You are not a member of this chat.")
+        if user.sandbox_id is not None and room.sandbox_id != user.sandbox_id:
+            raise refusal
         if not await self.has_tenant_role(session, tenant_id, user.id):
             raise refusal
         client = await self.member_client(session, user.id)
@@ -1022,12 +1026,17 @@ class ChatService:
         client = await self.member_client(session, user_id)
         if client is None:
             return []
+        sandbox_id = await session.scalar(
+            select(User.sandbox_id).where(User.id == user_id)
+        )
         query = (
             select(Room, _is_chat())
             .join(ClientRoom, ClientRoom.room_id == Room.id)
             .where(ClientRoom.client_id == client.id, _of_kind(room_kind))
             .order_by(Room.created_at)
         )
+        if sandbox_id is not None:
+            query = query.where(Room.sandbox_id == sandbox_id)
         if among is not None:
             query = query.where(any_of(Room.id, among))
         result = await session.execute(query)
@@ -1184,13 +1193,27 @@ class ChatService:
         return set(result.scalars().all())
 
     async def page(
-        self, session: AsyncSession, room_id: str, before_seq: int | None, limit: int
+        self,
+        session: AsyncSession,
+        room_id: str,
+        before_seq: int | None,
+        limit: int,
+        *,
+        roots_only: bool = False,
     ) -> tuple[list[Message], int, bool]:
         """Messages before `before_seq` (newest first, returned oldest first),
-        the room's head position, and whether older messages remain."""
-        return await self._paged(
-            session, room_id, Message.room_id == room_id, before_seq, limit
+        the room's head position, and whether older messages remain.
+
+        When `roots_only` is true, only top-level messages (not thread replies)
+        are paged; each returned root still carries its thread reply count and
+        latest reply sequence.
+        """
+        where: ColumnElement[bool] = (
+            and_(Message.room_id == room_id, Message.thread_root_event_id.is_(None))
+            if roots_only
+            else Message.room_id == room_id
         )
+        return await self._paged(session, room_id, where, before_seq, limit)
 
     async def _paged(
         self,

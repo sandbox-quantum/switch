@@ -48,6 +48,13 @@ Your owner granted this agent their Linear connection. Its tools are on the
   comment, a project, a document) needs the user to have asked for that
   specific item in this conversation. Marking an issue Done or Canceled
   counts as closing it.
+- **Changes that reach past one item** need the user to have asked for that
+  change in this conversation, and you confirm the details before making
+  it: adding or removing team members or changing their roles, changing who
+  a document is shared with or what others can do with it, creating,
+  editing or running an automation, merging or retiring labels, updating
+  many issues at once, and changing a team's or the workspace's settings,
+  resources or review criteria. Say what will change and who it affects.
 - Change one thing at a time when several issues are involved, and say what
   you changed when you are done.
 

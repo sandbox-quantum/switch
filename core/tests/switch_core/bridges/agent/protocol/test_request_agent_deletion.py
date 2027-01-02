@@ -8,17 +8,31 @@ nothing, and that the ask is visible in the room and in the audit log.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.callctx import CallContext, CallerSession, call_context
 from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.protocol.agent_core import AgentRenameRefused
 from switch_core.clients.actor import SystemActor
+from switch_core.clients.admin_messages import APPROVER_MENTION_KEY
 from switch_core.clients.agent_admin import AgentRequests
-from switch_core.db.models import Agent, AuditEvent, Room, User
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    Agent,
+    AgentSessionActivityItem,
+    AuditEvent,
+    Client,
+    CollaborationBridge,
+    ExternalUser,
+    ExternalUserClaim,
+    Room,
+    User,
+)
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
 from tests.switch_core.bridges.agent.protocol.registration_harness import (
@@ -33,10 +47,13 @@ class _Lifecycle(FakeClientLifecycle):
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         super().__init__(session_factory)
         self.posted: list[tuple[str, str]] = []
+        # What rode with each post: its thread and extra content.
+        self.posted_with: list[dict[str, Any]] = []
         admin = object.__new__(SystemActor)
 
-        async def send_admin(room_id: str, body: str, **_kw: Any) -> None:
+        async def send_admin(room_id: str, body: str, **kw: Any) -> None:
             self.posted.append((room_id, body))
+            self.posted_with.append(kw)
 
         admin.send_admin = send_admin  # type: ignore[method-assign]
         self._admin = admin
@@ -70,6 +87,135 @@ async def _set(
     async with session_factory() as session:
         await AgentStore().update(session, agent_id, **columns)
         await session.commit()
+
+
+async def _bridged_with_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    room_id: str,
+    owner_id: str,
+    handle: str,
+) -> None:
+    """The room bridged to a platform where the owner has claimed `handle`."""
+    async with session_factory() as session:
+        bridge_client = Client(
+            transport_user_id="@mm-bridge:test", display_name="mm", type="bridge"
+        )
+        person = Client(
+            transport_user_id="@mm-owner:test", display_name=handle, type="user"
+        )
+        session.add_all([bridge_client, person])
+        await session.flush()
+        bridge = CollaborationBridge(
+            type="mattermost",
+            display_name="MM",
+            client_id=bridge_client.id,
+            status="active",
+        )
+        session.add(bridge)
+        await session.flush()
+        account = ExternalUser(
+            bridge_id=bridge.id,
+            external_user_id="U-owner",
+            external_username=handle,
+            client_id=person.id,
+        )
+        session.add(account)
+        await session.flush()
+        session.add(
+            ExternalUserClaim(
+                external_user_id=account.id,
+                user_id=owner_id,
+                verified_at=datetime.now(UTC),
+            )
+        )
+        await session.execute(
+            update(Room).where(Room.id == room_id).values(bridge_id=bridge.id)
+        )
+        await session.commit()
+
+
+async def _turn(
+    session_factory: async_sessionmaker[AsyncSession],
+    agent_id: str,
+    room_id: str,
+    *,
+    message_id: str,
+    thread_id: str,
+) -> None:
+    async with session_factory() as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=agent_id,
+                session_id="s-1",
+                turn_id="turn-1",
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status="running",
+                title="",
+                text="",
+                room_id=room_id,
+                thread_id=thread_id,
+                message_id=message_id,
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+
+
+def _as(agent_id: str, room_id: str) -> CallContext:
+    return CallContext(
+        agent_id=agent_id,
+        session_key="s-1",
+        session=CallerSession(
+            id="s-1", host_id="", epoch="", room_id=room_id, placed_by_controller=False
+        ),
+    )
+
+
+class TestWhereAndWhom:
+    async def test_asked_from_a_thread_it_is_posted_there_tagging_the_owner(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        svc, lifecycle, owner, caller, target, room_id = await _setup(session_factory)
+        await _bridged_with_claim(session_factory, room_id, owner, "owner.mm")
+        await _turn(
+            session_factory, caller, room_id, message_id="$reply", thread_id="$asked"
+        )
+
+        with call_context(_as(caller, room_id)):
+            await svc.request_agent_deletion(
+                caller_agent_id=caller, target_agent_id=target, room_id=room_id
+            )
+
+        [(_room, body)] = lifecycle.posted
+        [posted] = lifecycle.posted_with
+        assert posted["thread_root_id"] == "$asked"
+        assert "@owner.mm, its owner, or a workspace admin can confirm" in body
+        assert posted["extra_content"] == {
+            APPROVER_MENTION_KEY: {"handle": "owner.mm", "name": "owner"}
+        }
+
+    async def test_asked_at_the_root_it_names_an_owner_with_no_account_there(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        svc, lifecycle, _owner, caller, target, room_id = await _setup(session_factory)
+        await _turn(
+            session_factory, caller, room_id, message_id="$asked", thread_id="$asked"
+        )
+
+        with call_context(_as(caller, room_id)):
+            await svc.request_agent_deletion(
+                caller_agent_id=caller, target_agent_id=target, room_id=room_id
+            )
+
+        [(_room, body)] = lifecycle.posted
+        [posted] = lifecycle.posted_with
+        assert posted["thread_root_id"] is None
+        assert "owner, its owner, or a workspace admin can confirm" in body
+        assert "@" not in body
+        assert not posted["extra_content"]
 
 
 class TestAsking:

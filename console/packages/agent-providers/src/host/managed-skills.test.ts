@@ -48,6 +48,17 @@ describe('managed-skills', () => {
     expect(isSafeSkillFilePath('templates/checklist.md')).toBe(true);
     expect(isSafeSkillFilePath('notes.txt')).toBe(true);
     expect(isSafeSkillFilePath('../escape.md')).toBe(false);
+    expect(isSafeSkillFilePath('.. /.. /.. /evil.txt')).toBe(false);
+    expect(isSafeSkillFilePath('foo/.. /evil.txt')).toBe(false);
+    expect(isSafeSkillFilePath('.. ./evil.txt')).toBe(false);
+    expect(isSafeSkillFilePath('.../evil.txt')).toBe(false);
+    expect(isSafeSkillFilePath('. /evil.txt')).toBe(false);
+    expect(isSafeSkillFilePath('templates/checklist.md ')).toBe(false);
+    expect(isSafeSkillFilePath('templates/checklist.md.')).toBe(false);
+    expect(isSafeSkillFilePath('SKILL.md ')).toBe(false);
+    expect(isSafeSkillFilePath('SKILL.md.')).toBe(false);
+    expect(isSafeSkillFilePath('skill.md /x.md')).toBe(false);
+    expect(isSafeSkillFilePath('skill.md./x.md')).toBe(false);
     expect(isSafeSkillFilePath('/etc/passwd')).toBe(false);
     expect(isSafeSkillFilePath('a\\b.md')).toBe(false);
     expect(isSafeSkillFilePath('SKILL.md')).toBe(false);
@@ -112,7 +123,12 @@ describe('managed-skills', () => {
       {
         name: 'release-checklist',
         content: '---\nname: release-checklist\ndescription: Release steps\n---\n# Steps\n',
-        files: { 'templates/note.md': 'Template body\n', '../evil.txt': 'nope' },
+        files: {
+          'templates/note.md': 'Template body\n',
+          '../evil.txt': 'nope',
+          '.. /evil.txt': 'nope',
+          'templates/.. /evil.txt': 'nope',
+        },
       },
       {
         name: 'triage',
@@ -143,6 +159,13 @@ describe('managed-skills', () => {
     await expect(lstat(join(pluginDir!, 'skills', 'evil.txt'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
+    expect((await readdir(join(pluginDir!, 'skills', 'release-checklist'))).sort()).toEqual([
+      'SKILL.md',
+      'templates',
+    ]);
+    expect(await readdir(join(pluginDir!, 'skills', 'release-checklist', 'templates'))).toEqual([
+      'note.md',
+    ]);
 
     // Removing a skill prunes it; passing empty removes the plugin directory.
     await prepareClaudeSkillsPlugin(root, 'sess-1', [{ name: 'triage', content: '# Updated\n' }]);

@@ -10,6 +10,11 @@ plug-in written through this process forgets it at once (`forget`); one written
 through another replica is seen here once the union is older than
 `TTL_SECONDS`, when the next question reads it again. With plug-ins off
 (the `plugins` feature flag) there are none.
+
+A server with an apps address (`apps_address.py`) serves every hosted
+plug-in's screens under one path of it, and that path is among the URLs
+whatever is installed: a first version, looked at before its plug-in is
+installed, calls the gateway from there like any other.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.plugin_store import PluginStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.gateway.origin_check import normalise_origin
+from switch_core.plugins.apps_address import HOSTED_PREFIX
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -41,11 +47,13 @@ class InstalledAppUrls:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         enabled: bool,
+        apps_url: str | None,
         ttl_seconds: float,
         clock: Callable[[], float],
     ) -> None:
         self._session_factory = session_factory
         self._enabled = enabled
+        self._hosted = (f"{apps_url}{HOSTED_PREFIX}",) if apps_url is not None else ()
         self._ttl = ttl_seconds
         self._clock = clock
         self._store = PluginStore()
@@ -93,12 +101,20 @@ class InstalledAppUrls:
         for tenant_id in await all_tenant_ids(self._session_factory):
             async with tenant_session(self._session_factory, tenant_id) as session:
                 found.update(await self._store.urls(session))
-        return tuple(sorted(found))
+        return tuple(sorted(found.union(self._hosted)))
 
 
 def installed_app_urls(
-    session_factory: async_sessionmaker[AsyncSession], *, enabled: bool
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    enabled: bool,
+    apps_url: str | None,
 ) -> InstalledAppUrls:
+    """`apps_url` is the apps address, None for a server with none."""
     return InstalledAppUrls(
-        session_factory, enabled=enabled, ttl_seconds=TTL_SECONDS, clock=time.monotonic
+        session_factory,
+        enabled=enabled,
+        apps_url=apps_url,
+        ttl_seconds=TTL_SECONDS,
+        clock=time.monotonic,
     )

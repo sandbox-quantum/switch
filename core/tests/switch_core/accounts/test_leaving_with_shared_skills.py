@@ -64,7 +64,7 @@ async def _attach(
 
 
 async def _on_agent(session: AsyncSession, agent: Agent, user: User) -> SkillSummary:
-    [skill] = await list_agent_skills(agent.id, user, session, _AGENTS, _STORE)
+    [skill] = await list_agent_skills(agent.id, user, session, _STORE)
     return skill
 
 

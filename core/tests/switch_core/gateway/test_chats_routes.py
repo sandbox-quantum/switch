@@ -32,6 +32,7 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    APPROVER_MENTION_KEY,
     SECRET_REQUEST_KEY,
     SECRET_REQUEST_STATE_KEY,
 )
@@ -2655,6 +2656,52 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
     }
     assert shown_look_alike["sender"]["kind"] == "human"
     assert shown_look_alike["agentChange"] is None
+
+
+async def test_an_approver_tagged_on_a_platform_reads_back_by_name(
+    chats: _Harness,
+) -> None:
+    """A request tags its approver by their account on the room's platform;
+    the chat shows the person's name in its place, in the body and in the
+    notice drawn with buttons, and leaves a word that only starts the same."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    sent = await chats.send(chats.alice, room_id, "s1", "notice")
+    assert sent.status_code == 200, sent.text
+    notice_id = sent.json()["messages"][0]["messageId"]
+    async with chats.factory() as session:
+        notice = await session.scalar(
+            select(Message).where(Message.transport_event_id == notice_id)
+        )
+        assert notice is not None
+        notice.sender_client_id = None
+        notice.body = (
+            "🛠️ helper wants to change builder\n\n@alice.mm can reply "
+            "`!agent-change builder confirm` (cc @alice.mmx)"
+        )
+        notice.content = {
+            ADMIN_MARKER: {"type": "agent_lifecycle"},
+            AGENT_CHANGE_KEY: {
+                "agent": "builder",
+                "nonce": "n-1",
+                "owner_id": chats.alice.id,
+                "owner": "alice",
+                "text": "🛠️ helper wants to change builder\n\nOnly @alice.mm can approve",
+                "expires_at": 1_800_000_600,
+            },
+            APPROVER_MENTION_KEY: {"handle": "alice.mm", "name": "Alice Smith"},
+        }
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    [shown] = [m for m in page.json()["messages"] if m["messageId"] == notice_id]
+    assert shown["body"] == (
+        "🛠️ helper wants to change builder\n\nAlice Smith can reply "
+        "`!agent-change builder confirm` (cc @alice.mmx)"
+    )
+    assert shown["agentChange"]["text"].endswith("Only Alice Smith can approve")
 
 
 async def test_a_secret_request_and_its_answer_read_back_for_the_form(

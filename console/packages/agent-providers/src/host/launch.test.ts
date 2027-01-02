@@ -16,7 +16,8 @@ import {
 import { killProcessTree } from './process-fence';
 import { SessionLinks } from './session-channel';
 import { owedSessionStart, type HostStartSource } from './session-start';
-import type { SharedHostConfig } from './shared-config';
+import { sharedConfigSchema, type SharedHostConfig } from './shared-config';
+import { SKILL_INDEX_FILE, withSkillIndexFile, writeSkillIndexFile } from './skill-index-file';
 
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
 
@@ -189,6 +190,29 @@ it('refreshes renamed agent configuration without changing the saved session', a
   expect(saved.start.input.agentName).toBe('new-name');
   expect(saved.session.hostId).toBe('host');
   expect(saved.roomConnection).toEqual({ connectionId: 'new-connection' });
+});
+
+it("marks a session folder with whose it is, so removing the agent needn't read its config", async () => {
+  const input = await fixture();
+  input.restart = false;
+  input.config.execution = {
+    credentialsPath: '/data/agents/agent/credentials.json',
+    inheritEnv: [],
+    codexConfig: '',
+    skill: '',
+    context: '',
+  };
+  await writeFile(join(input.root, 'config.json'), JSON.stringify(input.config));
+  await mkdir(join(input.root, 'supervisor'));
+  await writeFile(
+    join(input.root, 'supervisor', 'owner.json'),
+    JSON.stringify({ pid: process.pid, build: input.supervision.build })
+  );
+  await ensureSharedProcess(input);
+  expect(JSON.parse(await readFile(join(input.root, 'owner.json'), 'utf8'))).toEqual({
+    agentId: 'agent',
+    credentialsPath: '/data/agents/agent/credentials.json',
+  });
 });
 
 it('gives a controller the connection it was asked for rather than the one on disk', async () => {
@@ -415,3 +439,144 @@ it('kills a host that will not stop for its replacement, with the session hosts 
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+describe('skills by digest on disk', () => {
+  const digest = (n: number) => String(n).repeat(64).slice(0, 64);
+  // What a reader from before skill indexes takes: the same strict shape
+  // without the two keys, so a config naming either is refused, as main's is.
+  const olderReader = sharedConfigSchema.extend({
+    execution: sharedConfigSchema.shape.execution
+      .unwrap()
+      .omit({ skillIndex: true, skillRefs: true })
+      .optional(),
+  });
+
+  async function written(skills: 'index' | 'refs' | 'none', watcher: boolean) {
+    const input = await fixture();
+    input.restart = false;
+    input.resuming = false;
+    input.watcher = watcher;
+    input.config.execution = {
+      credentialsPath: '/data/agents/agent/credentials.json',
+      inheritEnv: [],
+      codexConfig: '',
+      skill: '',
+      context: '',
+      ...(skills === 'index'
+        ? { skillIndex: { skills: [{ name: 'runbook', digest: digest(1) }], own: [0] } }
+        : {}),
+      ...(skills === 'refs' ? { skillRefs: [{ name: 'runbook', digest: digest(1) }] } : {}),
+    };
+    await mkdir(join(input.root, 'supervisor'));
+    await writeFile(
+      join(input.root, 'supervisor', 'owner.json'),
+      JSON.stringify({ pid: process.pid, build: input.supervision.build })
+    );
+    await ensureSharedProcess(input);
+    return input;
+  }
+
+  it.each([
+    ['an agent with skills', 'index', true],
+    ['a session with skills', 'refs', false],
+    ['an agent without skills', 'none', true],
+  ] as const)(
+    'writes %s a config.json an older reader takes, its skills beside it',
+    async (_, skills, watcher) => {
+      const input = await written(skills, watcher);
+      const config = JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8'));
+      expect(olderReader.safeParse(config).success).toBe(true);
+      const back = await withSkillIndexFile(input.root, sharedConfigSchema.parse(config));
+      expect(back.execution?.skillIndex).toEqual(input.config.execution?.skillIndex);
+      expect(back.execution?.skillRefs).toEqual(input.config.execution?.skillRefs);
+    }
+  );
+
+  it('removes a damaged index once, rather than reading it on every check', async () => {
+    const input = await written('none', true);
+    const read = async () =>
+      withSkillIndexFile(
+        input.root,
+        sharedConfigSchema.parse(
+          JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8'))
+        )
+      );
+    await writeFile(join(input.root, SKILL_INDEX_FILE), '{"refs":[{"na');
+    expect((await read()).execution?.skillRefs).toBeUndefined();
+    await expect(stat(join(input.root, SKILL_INDEX_FILE))).rejects.toThrow();
+    // A folder where it goes, which nothing could write over, goes too.
+    await mkdir(join(input.root, SKILL_INDEX_FILE));
+    await read();
+    await expect(stat(join(input.root, SKILL_INDEX_FILE))).rejects.toThrow();
+  });
+
+  it('leaves no temp file behind when its index can’t be written', async () => {
+    const input = await written('none', true);
+    await mkdir(join(input.root, SKILL_INDEX_FILE, 'in-the-way'), { recursive: true });
+    await expect(
+      writeSkillIndexFile(input.root, { refs: [{ name: 'runbook', digest: digest(1) }] })
+    ).rejects.toThrow();
+    expect(
+      (await readdir(input.root)).filter((name) => name.startsWith(`${SKILL_INDEX_FILE}.`))
+    ).toEqual([]);
+  });
+
+  it('changes the index only with its config: a launch refused before the config commits leaves the old pair', async () => {
+    const input = await written('index', true);
+    const before = await readFile(join(input.root, SKILL_INDEX_FILE), 'utf8');
+    const config = await readFile(join(input.root, 'config.json'), 'utf8');
+    // Another identity: refused once the saved config is read, before it is replaced.
+    input.config.start.input.cwd = join(input.root, 'elsewhere');
+    input.config.execution!.skillIndex = {
+      skills: [{ name: 'other', digest: digest(2) }],
+      own: [0],
+    };
+    await expect(ensureSharedProcess(input)).rejects.toThrow('differs from the requested session');
+    expect(await readFile(join(input.root, SKILL_INDEX_FILE), 'utf8')).toBe(before);
+    expect(await readFile(join(input.root, 'config.json'), 'utf8')).toBe(config);
+    expect((await readdir(input.root)).filter((name) => name.includes('.json.'))).toEqual([]);
+  });
+
+  it('heals a config written without its index: the next launch puts the pair in step', async () => {
+    const input = await written('index', true);
+    // The index can't be put in place after the config commits (a crash would leave the same).
+    await rm(join(input.root, SKILL_INDEX_FILE));
+    await mkdir(join(input.root, SKILL_INDEX_FILE, 'in-the-way'), { recursive: true });
+    input.config.execution!.instructions = 'Be brief.';
+    input.config.execution!.skillIndex = {
+      skills: [{ name: 'runbook', digest: digest(2) }],
+      own: [0],
+    };
+    await expect(ensureSharedProcess(input)).rejects.toThrow();
+    // In the window: the new config, and no index of its own yet. A reader
+    // sees the config with the skills it had (here none), never a set mixed
+    // from two configs.
+    const between = await withSkillIndexFile(
+      input.root,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8')))
+    );
+    expect(between.execution?.instructions).toBe('Be brief.');
+    // The next launch of the same config (the controller's next pass, as the
+    // revision was never recorded applied) writes the pair.
+    await rm(join(input.root, SKILL_INDEX_FILE), { recursive: true, force: true });
+    await ensureSharedProcess(input);
+    const after = await withSkillIndexFile(
+      input.root,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8')))
+    );
+    expect(after.execution?.skillIndex).toEqual(input.config.execution!.skillIndex);
+  });
+
+  it('drops a stale index when the config no longer names skills by digest', async () => {
+    const input = await written('index', true);
+    delete input.config.execution!.skillIndex;
+    input.config.execution!.skills = [{ name: 'runbook', content: '# Runbook\n' }];
+    await ensureSharedProcess(input);
+    await expect(stat(join(input.root, SKILL_INDEX_FILE))).rejects.toThrow();
+    const back = await withSkillIndexFile(
+      input.root,
+      sharedConfigSchema.parse(JSON.parse(await readFile(join(input.root, 'config.json'), 'utf8')))
+    );
+    expect(back.execution?.skillIndex).toBeUndefined();
+  });
+});

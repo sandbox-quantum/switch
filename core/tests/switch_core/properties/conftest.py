@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, settings
+from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.switch_core.properties.shards import REACHED_DIR, SHARDS, Shard
 
@@ -36,7 +37,12 @@ _common = {
 
 settings.register_profile("ci", max_examples=25, stateful_step_count=20, **_common)
 settings.register_profile(
-    "nightly", max_examples=1000, stateful_step_count=30, **_common
+    "nightly",
+    max_examples=1000,
+    stateful_step_count=30,
+    derandomize=False,
+    database=DirectoryBasedExampleDatabase(".hypothesis/examples"),
+    **_common,
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 

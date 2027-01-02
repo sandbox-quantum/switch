@@ -46,8 +46,21 @@ def box_raw_id(machine_id: str, generation: int) -> str:
     return f"{machine_id}:migration-attempt:{generation}"
 
 
+#: Keyed ids worked out already, by key (the object), machine id and
+#: generation: the box update checks name every box every few seconds during
+#: a critical update. Cleared whole past `_KEYED_CACHE_MAX`.
+_keyed: dict[tuple[KeyedIdKey, str, int], str] = {}
+_KEYED_CACHE_MAX = 200_000
+
+
 def box_keyed_id_at(key: KeyedIdKey, machine_id: str, generation: int) -> str:
-    return key.keyed_id(KeyedIdKind.BOX, box_raw_id(machine_id, generation))
+    found = _keyed.get((key, machine_id, generation))
+    if found is None:
+        found = key.keyed_id(KeyedIdKind.BOX, box_raw_id(machine_id, generation))
+        if len(_keyed) >= _KEYED_CACHE_MAX:
+            _keyed.clear()
+        _keyed[(key, machine_id, generation)] = found
+    return found
 
 
 def box_keyed_id(key: KeyedIdKey, machine: _Machine) -> str:

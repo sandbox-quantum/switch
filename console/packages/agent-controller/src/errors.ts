@@ -32,3 +32,15 @@ export class UsageError extends ConfigurationError {
     this.name = 'UsageError';
   }
 }
+
+/**
+ * A launch the launcher didn't answer (timed out, or the link lost): it may
+ * still be done there. Not a failure: the next launch, with a newer id, waits
+ * for it on the launcher and lands over it (the split box's `Launcher.launchOne`).
+ */
+export class LaunchOutcomeUnknown extends Error {
+  constructor(readonly code: 'timed_out' | 'launcher_lost') {
+    super(`The launcher didn't answer the launch (${code}); it may still finish it.`);
+    this.name = 'LaunchOutcomeUnknown';
+  }
+}

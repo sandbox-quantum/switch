@@ -741,8 +741,11 @@ def test_the_dead_code_restart_reads_the_box_again_first():
 # ---- the operator's update pass ----
 
 
-def settings_for(canary: int) -> RolloutSettings:
-    return RolloutSettings(image=NEW, allowed=frozenset({OLD}), canary=frozenset({ns(canary)}))
+def settings_for(asleep: int) -> RolloutSettings:
+    """The update to NEW. No canary stage (#2775): `asleep` names the box the test leaves asleep on OLD, the one
+    the pass moves."""
+    del asleep
+    return RolloutSettings(image=NEW, allowed=frozenset({OLD}))
 
 
 def images(server: ApiServer) -> BoxImageKubeApi:
@@ -817,8 +820,9 @@ def test_a_box_woken_between_the_list_and_the_write_is_never_patched():
     server.after_list = woken
     state = rollout_pass(images(server), sorted(boxes), settings_for(1), Rollout(), 0.0)
     assert ("get", ns(1)) in server.calls  # read again by name, and found awake
-    assert not state.moved
-    assert not [c for c in server.calls if c[0] == "patch"]
+    # No canary stage: the other two asleep boxes move; the woken one is never patched.
+    assert set(state.moved) == {ns(0), ns(2)}
+    assert ("patch", ns(1)) not in server.calls
 
 
 def test_a_box_the_update_list_lacks_is_read_by_name_and_non_boxes_are_never_touched():
@@ -916,9 +920,9 @@ def test_the_first_update_pass_after_a_restart_waits_for_its_list_and_isnt_skipp
         server.box(ns(i))["spec"]["template"]["spec"]["containers"][0]["image"] == NEW
         for i in range(5)
     )
-    assert [kind for kind, _ in server.by_name()].count(
-        "get"
-    ) <= 1  # the box it moved, read again before its write
+    # Each box it moved (all five are asleep: no canary stage) read again before its write, and nothing else.
+    gets = [n for k, n in server.by_name() if k == "get"]
+    assert gets == [n for k, n in server.by_name() if k == "patch"]
 
 
 def test_a_first_list_slower_than_the_bound_skips_only_that_pass_and_later_passes_never_wait():

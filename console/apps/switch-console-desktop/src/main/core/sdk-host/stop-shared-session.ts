@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionHostFailedError } from '@switch-console/agent-providers';
+import { localAppsService } from '@main/core/local-apps/service';
 import { JournalUnavailableError } from './host-journal';
 import {
   CommandNotRecordedError,
@@ -21,10 +22,17 @@ export async function stopSharedSession(agentId: string, sessionId: string): Pro
   try {
     snapshot = await currentSnapshot(agentId, sessionId);
   } catch (error) {
-    if (error instanceof JournalUnavailableError || error instanceof SessionHostFailedError) return;
+    if (error instanceof JournalUnavailableError || error instanceof SessionHostFailedError) {
+      await localAppsService.releaseSessionMcpServers(sessionId);
+      return;
+    }
     throw error;
   }
-  if (snapshot.session.status === 'stopped' || snapshot.session.connectivity !== 'online') return;
+  if (snapshot.session.status === 'stopped') {
+    await localAppsService.releaseSessionMcpServers(sessionId);
+    return;
+  }
+  if (snapshot.session.connectivity !== 'online') return;
   const commandId = `stop-${snapshot.session.epoch}`;
   await submitSessionCommand(agentId, {
     contractVersion: 1,
@@ -36,7 +44,10 @@ export async function stopSharedSession(agentId: string, sessionId: string): Pro
   for (let attempt = 0; attempt < 60; attempt++) {
     try {
       const receipt = await sessionCommandStatus(agentId, sessionId, commandId);
-      if (receipt.status === 'applied') return;
+      if (receipt.status === 'applied') {
+        await localAppsService.releaseSessionMcpServers(sessionId);
+        return;
+      }
       if (receipt.status === 'unknown' || receipt.status === 'rejected')
         throw new Error(receipt.message ?? `Stop ${receipt.status}.`);
     } catch (error) {

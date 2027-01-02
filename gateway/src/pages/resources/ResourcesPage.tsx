@@ -126,7 +126,7 @@ export default function ResourcesPage() {
         variant="scrollable"
         scrollButtons="auto"
         allowScrollButtonsMobile
-        sx={{ mb: 2, borderBottom: 1, borderColor: "divider" }}
+        sx={{ mb: 2, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}
       >
         {tabs.map((t) => (
           <Tab key={t.value} label={t.label} value={t.value} />

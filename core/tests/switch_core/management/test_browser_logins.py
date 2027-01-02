@@ -264,12 +264,15 @@ class TestBrowserSignIn:
                     "antigravity",
                     "opencode",
                     "pi",
+                    "cline",
+                    "goose",
                 )
             }
 
         # Every provider the box image carries but OpenCode, which takes an
-        # OpenCode Go key there; any other still takes a key.
-        assert answered.pop("pi").status_code == 422
+        # OpenCode Go key there; Pi and Cline sign in to ChatGPT there alone.
+        # Any other still takes a key.
+        assert answered.pop("goose").status_code == 422
         assert answered.pop("opencode").status_code == 422
         for provider, response in answered.items():
             assert response.status_code == 200, (provider, response.text)

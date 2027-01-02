@@ -11,9 +11,9 @@ from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import BinaryExpression, BooleanClauseList
 from sqlalchemy.sql.functions import FunctionElement
 
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations import rule_links
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.rule_links import (
     _Named,
     _people,

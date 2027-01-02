@@ -27,13 +27,17 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.auth import ControllerPrincipal, get_agent_from_scope
-from switch_core.bridges.agent.dependencies import get_protocol, get_session_factory
-from switch_core.bridges.agent.operations import all_operations, get_operation
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
     switch_url_of,
+)
+from switch_core.bridges.agent.dependencies import get_protocol, get_session_factory
+from switch_core.bridges.agent.operations import all_operations, get_operation
+from switch_core.bridges.agent.operations.context import (
+    bound_rooms,
+    classify_posting_room,
 )
 from switch_core.bridges.agent.operations.workspace_invites import (
     InvitationLimitReached,
@@ -45,6 +49,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentClientNotRunning,
     AgentCore,
+)
+from switch_core.bridges.agent.sandbox_isolation import (
+    enforce_sandbox_before_operation,
+    filter_sandbox_result,
+    resolve_agent_sandbox_scope,
 )
 from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import BridgeOperationError
@@ -59,6 +68,7 @@ from switch_core.observability.catalogue import (
 )
 from switch_core.observability.metrics import metrics
 from switch_core.room_service import MembershipFixed
+from switch_core.transport.content import cross_room_post_content
 from switch_core.trust.client import GuardrailBlockedError
 
 logger = logging.getLogger(__name__)
@@ -134,6 +144,9 @@ async def call_operation(
     session: CallerSession | None,
     client_txn_id: str | None = None,
     switch_url: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    tenant_id: str | None = None,
+    active_room_id: str | None = None,
 ) -> Any:
     """Run one operation on behalf of an agent.
 
@@ -169,6 +182,30 @@ async def call_operation(
     ]
     if missing:
         raise BadArgumentsError(f"{operation} requires: {', '.join(missing)}")
+
+    sandbox_scope = None
+    if session_factory is not None and tenant_id is not None:
+        effective_room_id = active_room_id or (
+            session.room_id if session is not None else None
+        )
+        target_room_arg = call_args.get("room_id")
+        sandbox_scope = await resolve_agent_sandbox_scope(
+            session_factory=session_factory,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            active_room_id=effective_room_id,
+            target_room_id=target_room_arg
+            if isinstance(target_room_arg, str)
+            else None,
+        )
+        if sandbox_scope is not None:
+            await enforce_sandbox_before_operation(
+                session_factory=session_factory,
+                tenant_id=tenant_id,
+                scope=sandbox_scope,
+                operation=operation,
+                arguments=call_args,
+            )
 
     # The agent bridge's side of `switch.bridge.*`: every operation an agent
     # calls is an event in, timed as a call, and counted as an error when it
@@ -207,6 +244,10 @@ async def call_operation(
         {"bridge": "agent", "platform": "switch", "kind": operation},
         (time.perf_counter() - started) * 1000.0,
     )
+    if sandbox_scope is not None:
+        result = filter_sandbox_result(
+            scope=sandbox_scope, operation=operation, result=result
+        )
     return result
 
 
@@ -354,6 +395,65 @@ async def resolve_controller_caller(
     )
 
 
+async def media_cross_room_content(
+    *,
+    request: Request,
+    agent_id: str,
+    room_id: str,
+    protocol: AgentCore,
+    connection_id: str | None,
+    session_id: str | None,
+    host_id: str | None,
+    epoch: str | None,
+    caller_room_id: str | None,
+) -> dict[str, object] | None:
+    """Resolve the calling session on `/media` the same way `post_operation`
+    does, and return the cross-room marker when the upload is from outside
+    `room_id`. A stale or dead connection header must not refuse the upload:
+    if resolving the caller fails, post anyway without the marker."""
+    is_controller = isinstance(request.scope.get("controller"), ControllerPrincipal)
+    session_key: str | None
+    caller: CallerSession | None
+    if is_controller:
+        if caller_room_id is None:
+            # Controller agent on an older host with sessions in several rooms
+            # (unknown origin): don't mark every upload as cross-room.
+            return None
+        try:
+            session_key, caller = await resolve_controller_caller(
+                agent_id=agent_id, protocol=protocol, room_id=caller_room_id
+            )
+        except HTTPException:
+            return None
+    elif connection_id is not None or session_id is not None:
+        try:
+            session_key, caller = await resolve_caller(
+                agent_id=agent_id,
+                protocol=protocol,
+                factory=protocol.session_factory,
+                connection_id=connection_id,
+                session_id=session_id,
+                host_id=host_id,
+                epoch=epoch,
+            )
+        except HTTPException:
+            return None
+    else:
+        # No caller headers (direct REST or older Console): mark cross-room
+        # only when the agent has no live connection/session in this room.
+        await protocol.connections.refresh(agent_id)
+        if protocol.connections.live_in_room(agent_id, room_id):
+            return None
+        return cross_room_post_content(None)
+
+    with call_context(
+        CallContext(agent_id=agent_id, session_key=session_key, session=caller)
+    ):
+        connected = await bound_rooms(protocol)
+    target = classify_posting_room(room_id, connected)
+    return cross_room_post_content(target.origin_room_id) if target.cross_room else None
+
+
 router = APIRouter(prefix="/agents", tags=["operations"])
 
 
@@ -417,7 +517,26 @@ async def post_operation(
             host_id=host_id,
             epoch=epoch,
         )
+        if room_id is not None:
+            if (
+                caller is not None
+                and caller.room_id is not None
+                and caller.room_id != room_id
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="X-Switch-Room-Id does not match the calling session's room.",
+                )
+            try:
+                await protocol.require_room_member(agent.id, room_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+    effective_room_id = (
+        caller.room_id if caller is not None and caller.room_id is not None else room_id
+    )
     try:
         result = await call_operation(
             operation=operation,
@@ -427,6 +546,9 @@ async def post_operation(
             session=caller,
             client_txn_id=key,
             switch_url=switch_url_of(request.url.scheme, request.url.netloc),
+            session_factory=factory,
+            tenant_id=agent.tenant_id,
+            active_room_id=effective_room_id,
         )
     except Exception as exc:
         status = refusal_status(exc)

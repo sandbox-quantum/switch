@@ -118,6 +118,7 @@ function machine(patch: Partial<MachineDetail> & { id: string; name: string }): 
       disconnectReason: null,
     },
     release: { wanted: '1.9.7', running: '1.9.7', current: true },
+    releaseWithheld: null,
     updatedBy: 'self',
     update: null,
     resources: {
@@ -292,7 +293,9 @@ it("draws a device's page: notices, details, its agents and what can be done to 
   expect(el.textContent).toContain('build-box');
   expect(el.textContent).toContain('Ada Lovelace · The CI runner');
   expect(el.textContent).toContain('Standalone machine');
-  expect(el.textContent).toContain('Controller: behind');
+  // A device that updates itself says it is behind on its Controller updates card.
+  expect(el.textContent).toContain('Controller updatesBehind');
+  expect(el.textContent).toContain('Server release1.9.8');
   expect(el.textContent).toContain('A provider cannot run agents');
   expect(el.textContent).toContain('Console sign-ins');
   expect(el.textContent).toContain('Agents · 2');

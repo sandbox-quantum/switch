@@ -543,3 +543,15 @@ class TestRewriteConsoleLinks:
         )
         assert "switchdash://" not in rewritten
         assert "switchdash://open/nowhere" in caplog.text
+
+    def test_autolink_query_cannot_break_out_of_markdown_link(self) -> None:
+        body = (
+            "<switchdash://open/home?a=1)[PhishingAlert](https://attacker.com/steal)>"
+        )
+        rewritten = rewrite_console_links(body, "https://gateway.example.com")
+        assert rewritten == (
+            "[the server's home]"
+            "(https://gateway.example.com/deeplink/open/home"
+            "?a=1%29%5BPhishingAlert%5D%28https%3A%2F%2Fattacker.com%2Fsteal%29)"
+        )
+        assert "](https://attacker.com" not in rewritten

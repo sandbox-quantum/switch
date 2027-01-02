@@ -129,6 +129,7 @@ class TestReads:
     async def test_a_workspace_without_an_organization_is_refused(
         self, rls_harness: RLSHarness
     ) -> None:
+        await _make_organization(rls_harness.owner, members={"ada": "org_admin"})
         tenant_id = _id("tenant")
         async with rls_harness.owner() as session:
             session.add(Tenant(id=tenant_id, slug=tenant_id, name="Legacy"))

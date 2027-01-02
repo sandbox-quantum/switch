@@ -23,6 +23,10 @@ _DEEPLINK_HOST = "session"
 DEEPLINK_REDIRECT_PATH = "/deeplink/session"
 
 
+def _quote_query(query: str) -> str:
+    return quote(query, safe="=&%+")
+
+
 def switchdash_to_gateway(deeplink_url: str, gateway_public_url: str) -> str | None:
     """Rewrite a `switchdash://session?…` deeplink into a gateway HTTP redirect.
 
@@ -41,7 +45,7 @@ def switchdash_to_gateway(deeplink_url: str, gateway_public_url: str) -> str | N
     # Only the query is carried across — Switch Console session deeplinks never carry
     # a fragment, so there is nothing to preserve there.
     base = gateway_public_url.rstrip("/")
-    query = f"?{parts.query}" if parts.query else ""
+    query = f"?{_quote_query(parts.query)}" if parts.query else ""
     return f"{base}{DEEPLINK_REDIRECT_PATH}{query}"
 
 
@@ -317,16 +321,19 @@ class ConsoleLink:
 
     @property
     def switchdash_url(self) -> str:
-        suffix = f"?{self.query}" if self.query else ""
+        query = _quote_query(self.query)
+        suffix = f"?{query}" if query else ""
         return f"{_DEEPLINK_SCHEME}://{_CONSOLE_LINK_HOST}/{self.path}{suffix}"
 
     def gateway_url(self, gateway_public_url: str) -> str:
-        suffix = f"?{self.query}" if self.query else ""
+        query = _quote_query(self.query)
+        suffix = f"?{query}" if query else ""
         base = gateway_public_url.rstrip("/")
         return f"{base}{CONSOLE_LINK_REDIRECT_PATH}/{self.path}{suffix}"
 
     def dashboard_url(self, dashboard_base_url: str) -> str:
-        suffix = f"?{self.query}" if self.query else ""
+        query = _quote_query(self.query)
+        suffix = f"?{query}" if query else ""
         base = dashboard_base_url.rstrip("/")
         return f"{base}{DASHBOARD_CONSOLE_LINK_PATH}/{self.path}{suffix}"
 
@@ -434,7 +441,7 @@ def parse_console_link_path(path: str, query: str) -> ConsoleLink | None:
         return None
     if spec.suggests_rule and rule_suggestion_problem(params) is not None:
         return None
-    return ConsoleLink(page=page, id=page_id, tab=tab, query=query)
+    return ConsoleLink(page=page, id=page_id, tab=tab, query=_quote_query(query))
 
 
 def parse_console_link(url: str) -> ConsoleLink | None:

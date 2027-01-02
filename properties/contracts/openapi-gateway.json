@@ -484,6 +484,38 @@
         ]
       }
     },
+    "/agents/{agent_id}/room-skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/sandbox-isolation": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/agents/{agent_id}/service-grants": {
       "GET": {
         "has_request_body": false,
@@ -1512,6 +1544,11 @@
             "in": "query",
             "name": "limit",
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "rootsOnly",
+            "required": false
           }
         ],
         "responses": [
@@ -1640,6 +1677,36 @@
       }
     },
     "/collaborations/setup/slack/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/account": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/server": {
       "POST": {
         "has_request_body": true,
         "parameters": [],
@@ -2686,6 +2753,16 @@
         ]
       }
     },
+    "/hosted-provisioner/rollout/health": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/invitations/accept": {
       "POST": {
         "has_request_body": true,
@@ -2852,6 +2929,15 @@
         ]
       }
     },
+    "/management/controller-release": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
     "/management/controllers": {
       "GET": {
         "has_request_body": false,
@@ -2957,7 +3043,7 @@
     },
     "/management/controllers/{controller_id}/provider-logins/{provider}/browser": {
       "POST": {
-        "has_request_body": false,
+        "has_request_body": true,
         "parameters": [
           {
             "in": "path",
@@ -4026,6 +4112,24 @@
         ]
       }
     },
+    "/plugins/drafts": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/plugins/packages": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201"
+        ]
+      }
+    },
     "/plugins/{slug}": {
       "DELETE": {
         "has_request_body": false,
@@ -4052,6 +4156,20 @@
         ],
         "responses": [
           "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
           "422"
         ]
       },
@@ -4091,9 +4209,99 @@
         ]
       }
     },
+    "/plugins/{slug}/cover": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/export": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/plugins/{slug}/manifest": {
       "GET": {
         "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/public": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
         "parameters": [
           {
             "in": "path",
@@ -4114,6 +4322,101 @@
           {
             "in": "path",
             "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/setup": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}/export": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/plugins/{slug}/versions/{version}/live": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "version",
             "required": true
           }
         ],
@@ -4235,6 +4538,57 @@
         "responses": [
           "200",
           "422"
+        ]
+      }
+    },
+    "/public/apps/{tenant_id}/{slug}/config": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/public/apps/{tenant_id}/{slug}/session": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/public/sandboxes/current": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
         ]
       }
     },
@@ -5254,6 +5608,62 @@
         ]
       }
     },
+    "/rooms/{room_id}/skills": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/rooms/{room_id}/skills/{skill_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
     "/rooms/{room_id}/sync-name": {
       "POST": {
         "has_request_body": false,
@@ -5366,6 +5776,11 @@
           {
             "in": "query",
             "name": "roles",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "skills",
             "required": false
           },
           {
@@ -6033,6 +6448,22 @@
     },
     "/skills/{skill_id}/remove-from-workspace": {
       "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/room-candidates": {
+      "GET": {
         "has_request_body": false,
         "parameters": [
           {
@@ -6951,5 +7382,5 @@
       }
     }
   },
-  "route_count": 471
+  "route_count": 499
 }

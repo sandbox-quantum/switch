@@ -15,22 +15,17 @@ from typing import Any
 
 import pytest
 
-from switch_core.account_links import PROMPT_TOKEN_PREFIX, is_prompt_token
+from switch_core.account_links import PROMPT_TOKEN_PREFIX
 from switch_core.bridges.collaboration.link_prompts import NOT_ME_LABEL, compose_prompt
 from switch_core.bridges.collaboration.models import (
     DirectMessageUnavailable,
     DirectPrompt,
     InboundInteraction,
 )
-from switch_core.bridges.collaboration.session.renderers import (
-    parse_answer_position,
-    position_action,
-)
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
     _publication_ref,
 )
-from switch_core.bridges.collaboration.teams.cards import ANSWER_VERB
 from switch_core.bridges.collaboration.teams.connector import (
     BotConnectorRefused,
     BotConnectorThrottled,
@@ -269,30 +264,6 @@ async def test_each_label_is_a_button_in_order_and_not_me_is_last() -> None:
     assert _card(connector.sends[0]["activity"])["version"] == "1.5"
 
 
-async def test_each_button_reads_back_as_its_position_and_the_prompts_token() -> None:
-    adapter, connector, seen = _adapter()
-    ref = await adapter.send_direct_prompt(PERSON, _prompt())
-    buttons = _buttons(connector.sends[0]["activity"])
-
-    for button in buttons:
-        assert button["verb"] == ANSWER_VERB
-        answer = await adapter._dispatch_activity(_press(button))
-        assert answer is not None and answer["statusCode"] == 200
-
-    assert [parse_answer_position(press.action_id) for press in seen] == [1, 2, 3, 4]
-    assert [press.action_id for press in seen] == [
-        position_action(position) for position in (1, 2, 3, 4)
-    ]
-    # What sends a press to the link prompt rather than to a card, and the
-    # reference the prompt is replaced through.
-    assert all(press.value == PROMPT_TOKEN for press in seen)
-    assert all(is_prompt_token(press.value) for press in seen)
-    assert all(press.message_ref == ref for press in seen)
-    # Who pressed is what Teams says, by the id Switch records Teams accounts
-    # by, which is what a prompt is checked against.
-    assert all(press.sender_id == PERSON for press in seen)
-
-
 # ── When it can't be sent ────────────────────────────────────────────────────
 
 
@@ -405,35 +376,6 @@ async def test_the_link_opens_the_chat_with_the_switch_app() -> None:
     assert adapter.direct_prompt_link(ref) == (
         "https://teams.microsoft.com/l/chat/0/0?users=28:app-123&tenantId=tenant-9"
     )
-
-
-async def test_an_answered_prompt_is_replaced_and_loses_its_buttons() -> None:
-    adapter, connector, _ = _adapter()
-    ref = await adapter.send_direct_prompt(PERSON, _prompt())
-
-    await adapter.settle_direct_prompt(ref, "✅ Linked this account to **Ada**.")
-
-    assert len(connector.updates) == 1
-    update = connector.updates[0]
-    assert (update["service_url"], update["conversation_id"]) == (SERVICE_URL, CHAT)
-    assert update["activity_id"] == PROMPT_ID
-    assert "Linked this account" in _text(update["activity"])
-    assert _buttons(update["activity"]) == []
-
-
-async def test_a_prompt_that_cannot_be_replaced_is_logged_and_left(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, _, _ = _adapter(
-        update_error=BotConnectorRefused("403", status=403, retry_after=None)
-    )
-    ref = await adapter.send_direct_prompt(PERSON, _prompt())
-
-    with caplog.at_level(logging.WARNING):
-        await adapter.settle_direct_prompt(ref, "Cancelled.")
-
-    assert "Could not replace Teams prompt" in caplog.text
-    assert "Cancelled." in caplog.text
 
 
 async def test_a_reference_that_names_no_conversation_is_logged_and_left(

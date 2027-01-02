@@ -1120,6 +1120,11 @@ class LevelAccess(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     scopes: list[str] | None = None
     permissions: dict[str, AccessLevel] | None = None
+    # App permissions a token asks for only where the App's installation
+    # has accepted them, at no more than it accepted: one added to the App
+    # later reaches each installation once its owner accepts it, and an
+    # installation that has not still gets `permissions`.
+    optional_permissions: dict[str, AccessLevel] | None = None
     # The scopes a token answer must name for the sign-in to reach this
     # level, where the vendor answers a scope in its own words: Snowflake
     # answers session:role:all with the role it signed in under.
@@ -1131,6 +1136,17 @@ class LevelAccess(BaseModel):
             raise ValueError("an access level holds scopes or permissions, not both")
         if self.permissions == {}:
             raise ValueError("an access level needs at least one scope or permission")
+        if self.optional_permissions is not None:
+            if self.permissions is None:
+                raise ValueError("optional_permissions needs permissions")
+            if not self.optional_permissions:
+                raise ValueError("optional_permissions needs at least one permission")
+            if set(self.optional_permissions) & set(self.permissions):
+                raise ValueError(
+                    "a permission is either required or optional, not both"
+                )
+            if "workflows" in self.optional_permissions:
+                raise ValueError("workflows cannot be granted")
         if self.granted_scopes is not None:
             if self.scopes is None:
                 raise ValueError("granted_scopes needs scopes")

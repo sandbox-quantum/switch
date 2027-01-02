@@ -7,6 +7,7 @@
   "object": {
     "apiVersion": "v1",
     "data": {
+      "progress": "{\"image\":\"\"}",
       "state": "{\"image\":\"\"}"
     },
     "kind": "ConfigMap",
@@ -20,6 +21,7 @@
     "body": {
       "apiVersion": "v1",
       "data": {
+        "progress": "{\"image\":\"\"}",
         "state": "{\"image\":\"\"}"
       },
       "kind": "ConfigMap",

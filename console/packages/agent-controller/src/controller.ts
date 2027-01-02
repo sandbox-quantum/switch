@@ -25,6 +25,7 @@ import {
   isRevoked,
   isUpgradeRequired,
   type OpenWebSocket,
+  SkillPieceError,
 } from './api';
 import type { BoxController, BoxControllerDeps } from './box/controller-box';
 import {
@@ -35,12 +36,14 @@ import {
 import { consentNeeds, type DefinitionContext, type DevicePolicySource } from './device-policy';
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
+import { LOCAL_APPS_MCP_FILE_ENV, readLocalAppMcpServers } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
 import { boxModelProvidersFor, modelProviderOf } from './model-logins';
 import { type OperationDeps, processPendingOperations } from './operations';
 import type { ProviderRechecks } from './provider-rechecks';
 import { additionalProvidersOffered, offeredOnBox, providersFor } from './providers';
 import {
+  type ConfigPart,
   type CredentialChange,
   definitionProblem,
   reconcile,
@@ -66,7 +69,9 @@ import {
 import { type GivenLogin, registerSealingKey, SealedLogins, sealingKeys } from './sealed-logins';
 import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
+import { SKILL_RETRY_DELAYS_MS, SkillDelivery } from './skill-delivery';
 import { SocketCalls } from './socket-calls';
+import type { Confirmation } from './start-guard';
 import {
   ChosenBoxLoginRefused,
   noSessionMidTurn,
@@ -199,6 +204,13 @@ export type ControllerDeps = {
    * Console updates it instead.
    */
   selfUpdate: SelfUpdater | null;
+  /**
+   * Called on status answers from Switch, before anything an answer offers is
+   * looked at, until it says other than `reverting`: tells the start guard
+   * the switch to this release worked (`confirmPendingUpdate`). While it says
+   * `reverting`, no release Switch names is taken.
+   */
+  confirmUpdate?: () => Promise<Confirmation>;
   /** Whether ending with `restarting` starts this controller again: a service, or Switch Console. */
   supervised: boolean;
   /** Box mode (`--box` on a box image): only the box's providers are offered (`providersFor`). */
@@ -711,7 +723,11 @@ export async function runController(
   });
   providers.seed(deps.providerSeed);
   boxed?.setProviders(providers);
+  /** Per agent whose newest config is too large to write, its largest part (`ReconcileDeps`). */
+  const configTooLarge = new Map<string, ConfigPart>();
   const collector = new StatusCollector({
+    skillsProblems: (agentId) => skills.problemsOf(agentId),
+    configTooLarge: (agentId) => configTooLarge.get(agentId),
     store,
     runtime,
     providers,
@@ -730,9 +746,20 @@ export async function runController(
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });
+  const skills = new SkillDelivery({
+    fetch: (agentId, ref) => client.skillPiece(agentId, ref),
+    classify: (error) => (error instanceof SkillPieceError ? error.code : 'fetch_failed'),
+    refreshAssignment: () => {
+      etag = null;
+    },
+    now: deps.now,
+    log,
+  });
   const reconcileDeps: ReconcileDeps = {
     store,
     runtime,
+    skills,
+    configTooLarge,
     context: definitionContext,
     ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
@@ -753,6 +780,7 @@ export async function runController(
         }
       ),
     givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
+    localAppMcp: (agentId) => readLocalAppMcpServers(process.env[LOCAL_APPS_MCP_FILE_ENV], agentId),
     forgetAgent: (agentId) => {
       boxed?.forgetAgent(agentId);
       relay.unregister(agentId);
@@ -806,6 +834,8 @@ export async function runController(
   };
 
   let syncQueued = false;
+  /** Whether the last assignment pull failed (Switch unreachable): a skill retry doesn't wake to pull then. */
+  let lastPullFailed = false;
   const sync = (why: string): Promise<void> => {
     if (syncQueued) return Promise.resolve();
     syncQueued = true;
@@ -813,12 +843,23 @@ export async function runController(
       syncQueued = false;
       if (stop.signal.aborted) return;
       try {
-        const pulled = await (boxed
-          ? client.assignment(etag).catch((error: unknown) => {
-              boxed.fetchFailed();
-              throw error;
-            })
-          : client.assignment(etag));
+        const pulled = await (
+          boxed
+            ? client.assignment(etag).catch((error: unknown) => {
+                boxed.fetchFailed();
+                throw error;
+              })
+            : client.assignment(etag)
+        ).then(
+          (answer) => {
+            lastPullFailed = false;
+            return answer;
+          },
+          (error: unknown) => {
+            lastPullFailed = true;
+            throw error;
+          }
+        );
         boxed?.pulled(assignment, pulled.kind === 'changed' ? pulled.assignment : null);
         if (pulled.kind === 'changed') {
           // Still refused for anything else, so it keeps every agent stopped,
@@ -1040,9 +1081,10 @@ export async function runController(
           takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           offered: (provider) => offered().includes(provider),
           modelLogins: modelLoginOperations(),
-          signInWithBrowser: async (operationId, provider) =>
+          signInWithBrowser: async (operationId, provider, options) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
+              ...options,
               client,
               keys,
               controllerId: identity.controllerId,
@@ -1087,8 +1129,13 @@ export async function runController(
     );
   /** What the last status response named; looked at again while an update waits for idle. */
   let offeredRelease: unknown = null;
+  /**
+   * Until a status answer has been checked against the start guard's marker,
+   * and while the guard is undoing an update here, no offer is taken.
+   */
+  let unconfirmed = deps.confirmUpdate !== undefined;
   const offerRelease = () => {
-    if (deps.selfUpdate && !stop.signal.aborted)
+    if (deps.selfUpdate && !stop.signal.aborted && !unconfirmed)
       void deps.selfUpdate.offer(offeredRelease, { idle, restart, signal: stop.signal });
   };
   reporter = new StatusReporter({
@@ -1105,6 +1152,16 @@ export async function runController(
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
       serverFlags = answer.feature_flags;
+      // Tried again on the next answer when it throws: until it has run, the
+      // guard would undo this release at its deadline.
+      if (unconfirmed && deps.confirmUpdate)
+        unconfirmed = await deps.confirmUpdate().then(
+          (confirmation) => confirmation === 'reverting',
+          (error: unknown) => {
+            failed('Confirming the update to this release', error);
+            return true;
+          }
+        );
       offerRelease();
       if (setGrokBuildEnabled(grokBuildFrom(answer.feature_flags))) {
         log.info('The cursor provider follows grok_build, as Switch says', {
@@ -1371,7 +1428,23 @@ export async function runController(
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
+  /** When a skill retry last pulled the assignment: at most once per shortest backoff. */
+  let skillsRetriedAt = -Infinity;
   const poll = setInterval(() => {
+    // A skill that couldn't be got is due again, for an agent reconcile
+    // would start: its backoff is over, and the assignment is pulled afresh
+    // (a stored file may be readable again). Not while the last pull failed:
+    // the stream's reconnect and the periodic resync pull then.
+    if (
+      !suspended &&
+      !lastPullFailed &&
+      assignment !== null &&
+      deps.now() - skillsRetriedAt >= SKILL_RETRY_DELAYS_MS[0]! &&
+      skills.wakeDue().size > 0
+    ) {
+      skillsRetriedAt = deps.now();
+      void sync('a skill is due another try');
+    }
     // Checks only what has expired: a CLI not found is looked for again within
     // about a minute, so one installed meanwhile is reported without a restart.
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));

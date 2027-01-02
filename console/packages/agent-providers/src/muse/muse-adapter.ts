@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ModelChoice, SessionContext } from '@switch-console/shared/session-v1';
 import {
   type McpServerSpec,
@@ -27,6 +29,8 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
+import { linkHomeAsset } from '../host/provider-home';
 import {
   JsonRpcError,
   noopLogger,
@@ -73,6 +77,7 @@ import {
   type MuseUserInputSettledNotification,
   uuidv7,
 } from './protocol';
+import { MUSE_CONFIG_HOME_ENV, museConfigDir } from './sign-in';
 
 const PROVIDER = 'muse';
 /**
@@ -98,6 +103,8 @@ type EmittableEvent<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
 
 interface MuseSessionState {
   sessionId: string;
+  cwd: string;
+  attachmentRoots: string[];
   nativeSessionId: string;
   client: StdioJsonRpcClient;
   runtimeMode: RuntimeMode;
@@ -134,6 +141,45 @@ function permissionProfileFor(mode: RuntimeMode, isResume: boolean): string | un
   return undefined;
 }
 
+/**
+ * Makes the folder of a Muse Code sign-in given to the machine
+ * (`MUSE_CONFIG_HOME_ENV`) an overlay of the person's own config folder, and
+ * answers it, for `muse serve` to run with as its XDG_CONFIG_HOME; null when no
+ * sign-in was given. Muse reads its sign-in only from that folder, and the
+ * agent's tools inherit Muse's environment, so everything in the person's
+ * config folder is linked in (git's, gh's, Muse's own settings), and only
+ * `muse/auth.json` is the given sign-in, a file of the overlay's own that Muse
+ * renews in place. Links are added on each start, for what the person added
+ * since; what is already there is kept.
+ */
+export async function museConfigOverlay(env: Record<string, string>): Promise<string | null> {
+  const overlay = env[MUSE_CONFIG_HOME_ENV]?.trim();
+  if (!overlay) return null;
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  // An agent configured before the overlay may still name it as XDG_CONFIG_HOME.
+  const person: Record<string, string> = { ...env, [MUSE_CONFIG_HOME_ENV]: '' };
+  if (person.XDG_CONFIG_HOME && resolve(person.XDG_CONFIG_HOME) === resolve(overlay))
+    delete person.XDG_CONFIG_HOME;
+  const ownRoot = person.XDG_CONFIG_HOME?.trim() || join(home, '.config');
+  const ownMuse = museConfigDir(person);
+  await mkdir(join(overlay, 'muse'), { recursive: true, mode: 0o700 });
+  for (const entry of await entries(ownRoot))
+    if (entry !== 'muse') await linkHomeAsset(join(ownRoot, entry), join(overlay, entry));
+  for (const entry of await entries(ownMuse))
+    if (entry !== 'auth.json' && entry !== '.auth.json.lock')
+      await linkHomeAsset(join(ownMuse, entry), join(overlay, 'muse', entry));
+  return overlay;
+}
+
+async function entries(directory: string): Promise<string[]> {
+  try {
+    return await readdir(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 function serveArgsFor(input: ProviderSessionStartInput): string[] {
   const args = ['serve', '--trust-workspace'];
   if (input.runtimeMode === 'full-access') {
@@ -144,7 +190,14 @@ function serveArgsFor(input: ProviderSessionStartInput): string[] {
   }
   const baseUrl = input.env?.[MUSE_BASE_URL_ENV]?.trim();
   if (baseUrl) {
-    args.push('-c', `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`);
+    // Muse sends its telemetry to api.meta.ai whatever the base URL, with the
+    // key it holds, which on a Switch Cloud box is the agent's gateway token.
+    args.push(
+      '-c',
+      `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`,
+      '-c',
+      'telemetry.enabled=false'
+    );
   }
   return args;
 }
@@ -194,35 +247,33 @@ function reasoningEffortOf(model: ModelSelection | undefined): MuseReasoningEffo
   return undefined;
 }
 
-async function buildTurnInput(
-  text: string,
-  attachments: readonly TurnAttachment[] | undefined
-): Promise<MuseTurnInputPart[]> {
-  const parts: MuseTurnInputPart[] = [];
-  const nonImagePaths: string[] = [];
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
 
-  for (const attachment of attachments ?? []) {
-    if (attachment.mimeType.startsWith('image/')) {
-      const data = await readFile(attachment.path);
-      parts.push({
-        type: 'image',
-        base64Data: data.toString('base64'),
-        mediaType: attachment.mimeType,
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
       });
-    } else {
-      nonImagePaths.push(attachment.path);
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
     }
   }
-
-  const fullText =
-    nonImagePaths.length > 0
-      ? `${text}\n\nAttached files:\n${nonImagePaths.map((p) => `- ${p}`).join('\n')}`
-      : text;
-
-  if (fullText.length > 0 || parts.length === 0) {
-    parts.unshift({ type: 'text', text: fullText });
-  }
-  return parts;
 }
 
 function isConversationMissingError(error: unknown): boolean {
@@ -360,12 +411,34 @@ export class MuseAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already exists');
     }
 
+    let configHome: string | null;
+    try {
+      configHome = await museConfigOverlay(input.env);
+    } catch (cause) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        input.sessionId,
+        `Could not set up the Muse Code sign-in Switch gave: ${(cause as Error).message}`,
+        { cause }
+      );
+    }
+
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot) {
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    }
+
     const stateRef: { current?: MuseSessionState } = {};
     const client = new StdioJsonRpcClient({
       command: this.binaryPath,
       args: serveArgsFor(input),
       cwd: input.cwd,
-      env: { ...input.env, MUSE_NO_AUTO_UPDATE: '1' },
+      env: {
+        ...input.env,
+        ...(configHome ? { XDG_CONFIG_HOME: configHome } : {}),
+        MUSE_NO_AUTO_UPDATE: '1',
+      },
       logger: this.logger,
       onExit: (reason) => {
         const s = stateRef.current;
@@ -380,6 +453,8 @@ export class MuseAdapter implements ProviderAdapter {
 
     const state: MuseSessionState = {
       sessionId: input.sessionId,
+      cwd,
+      attachmentRoots,
       nativeSessionId: '',
       client,
       runtimeMode: input.runtimeMode,
@@ -510,7 +585,7 @@ export class MuseAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
-    const parts = await buildTurnInput(input.text, input.attachments);
+    const parts = await this.buildTurnInput(session, input.text, input.attachments);
     const requestedEffort = reasoningEffortOf(input.model);
 
     const steerTargetNative = input.expectedTurnId
@@ -738,6 +813,72 @@ export class MuseAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, sessionId, 'Session is not running');
     }
     return session;
+  }
+
+  private async resolveAttachmentPath(
+    session: MuseSessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
+  private async buildTurnInput(
+    session: MuseSessionState,
+    text: string,
+    attachments: readonly TurnAttachment[] | undefined
+  ): Promise<MuseTurnInputPart[]> {
+    const parts: MuseTurnInputPart[] = [];
+    const nonImagePaths: string[] = [];
+
+    for (const attachment of attachments ?? []) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
+      if (attachment.mimeType.startsWith('image/')) {
+        const data = await readFile(path);
+        parts.push({
+          type: 'image',
+          base64Data: data.toString('base64'),
+          mediaType: attachment.mimeType,
+        });
+      } else {
+        nonImagePaths.push(path);
+      }
+    }
+
+    const fullText =
+      nonImagePaths.length > 0
+        ? `${text}\n\nAttached files:\n${nonImagePaths.map((p) => `- ${p}`).join('\n')}`
+        : text;
+
+    if (fullText.length > 0 || parts.length === 0) {
+      parts.unshift({ type: 'text', text: fullText });
+    }
+    return parts;
   }
 
   private bindTurn(

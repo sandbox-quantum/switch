@@ -12,11 +12,10 @@ secret it shares with Switch.
     {"item": <room item id>, "revision": <int>,
      "summary": {...} (optional), "title": <str> (optional)}
 
-`X-Switch-Plugin` names the plugin by its id, or by its slug, which is how a
-plugin declared in configuration (`plugins/declared.py`) is known in every
-workspace at once: a value that is no plugin's id is taken as a slug, and the
-plugin is then the one with that slug in the workspace of the item the body
-names, whose secret must have signed it.
+`X-Switch-Plugin` names the plugin by its id, or by its slug, which names a
+plugin in every workspace that has one by that name: a value that is no
+plugin's id is taken as a slug, and the plugin is then the one with that slug
+in the workspace of the item the body names, whose secret must have signed it.
 
 A missing or wrong signature, or a timestamp more than `SKEW_SECONDS` away
 from Switch's clock, is a 401; an unknown plugin a 404, and so is an item the

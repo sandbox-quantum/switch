@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as agentHostBedrock from '../../../agent-providers/src/bedrock-login';
 import * as agentHost from '../../../agent-providers/src/model-key-login';
 import { defaultModel } from '../../../agent-providers/src/providers/default-models';
+import { qwenMantleModel } from '../../../agent-providers/src/providers/support';
 import { bedrockLoginCredential } from './bedrock-login';
 import {
   bedrockDefaultModel,
@@ -168,15 +169,33 @@ describe('the model a Bedrock login with no model runs on', () => {
     for (const region of [
       'eu-west-1',
       'us-east-2',
+      'ap-northeast-1',
+      'ap-northeast-3',
       'ap-southeast-2',
+      'ap-southeast-4',
+      'ap-south-1',
+      'ap-southeast-1',
       'ca-central-1',
       'us-gov-west-1',
     ])
       expect(bedrockDefaultModel(region)).toBe(defaultModel('amazon-bedrock', region));
   });
 
+  it('names the geography Pi and Cline list in Asia-Pacific: jp., au., else global.', () => {
+    expect(bedrockDefaultModel('ap-northeast-1')).toBe('jp.anthropic.claude-opus-5-5');
+    expect(bedrockDefaultModel('ap-southeast-2')).toBe('au.anthropic.claude-opus-5-5');
+    expect(bedrockDefaultModel('ap-southeast-4')).toBe('au.anthropic.claude-opus-5-5');
+    expect(bedrockDefaultModel('ap-south-1')).toBe('global.anthropic.claude-opus-5-5');
+  });
+
   it('is not said before the region is an AWS region', () => {
     expect(bedrockDefaultModel('')).toBeNull();
     expect(bedrockDefaultModel('eu-west')).toBeNull();
+    expect(bedrockDefaultModel('eu-west', 'qwen')).toBeNull();
+  });
+
+  it("names Qwen Code's own, a model Bedrock's Mantle API serves, as Qwen gets it", () => {
+    expect(bedrockDefaultModel('eu-west-1', 'qwen')).toBe(qwenMantleModel(undefined));
+    expect(bedrockDefaultModel('eu-west-1', 'pi')).toBe('eu.anthropic.claude-opus-5-5');
   });
 });

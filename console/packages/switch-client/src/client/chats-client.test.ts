@@ -104,7 +104,12 @@ describe('ChatsClient items and routing', () => {
     const item = {
       itemId: 'i1',
       roomId: 'r1',
-      plugin: { slug: 'design-store', name: 'Design store', baseUrl: 'http://store' },
+      plugin: {
+        slug: 'design-store',
+        name: 'Design store',
+        baseUrl: 'http://store',
+        kept: false,
+      },
       type: 'design',
       ref: 'ref1',
       title: 'Landing',

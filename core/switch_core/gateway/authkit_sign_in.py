@@ -84,7 +84,7 @@ async def with_invited_organization(
     if token is None or "organization_id" in forwarded:
         return forwarded
     try:
-        organization_id = await _authkit_of(request).invitation_organization(token)
+        organization_id = await authkit_of(request).invitation_organization(token)
     except AuthKitError as error:
         logger.warning(
             "Could not read which organization a WorkOS invitation is to, so "
@@ -133,7 +133,7 @@ _SEALED = "h."
 _SEALED_TTL_SECONDS = 3600
 
 
-def _authkit_of(request: Request) -> AuthKit:
+def authkit_of(request: Request) -> AuthKit:
     found = getattr(request.app.state, "authkit", None)
     if not isinstance(found, AuthKit):
         raise RuntimeError(
@@ -212,7 +212,7 @@ def authkit_login(
     newest = sorted(sign_ins.items(), key=lambda item: item[1]["at"])[-_PENDING_LIMIT:]
     request.session[_AUTHKIT_SESSION_KEY] = dict(newest)
     return RedirectResponse(
-        url=_authkit_of(request).authorize_url(
+        url=authkit_of(request).authorize_url(
             redirect_uri=redirect_uri,
             state=state,
             challenge=challenge_of(verifier),
@@ -314,7 +314,7 @@ async def authkit_identity(
             url=_restart_url(request, kept.pending), status_code=303
         )
     try:
-        signed_in = await _authkit_of(request).authenticate(
+        signed_in = await authkit_of(request).authenticate(
             code=code,
             verifier=kept.verifier,
             ip_address=client_ip(request),
@@ -348,4 +348,27 @@ async def authkit_identity(
             refresh_token=signed_in.refresh_token,
         ),
         workos_organization_id=signed_in.organization_id,
+        switch_user_id=signed_in.switch_user_id,
+    )
+
+
+async def record_switch_user_id(
+    authkit: AuthKit, workos_user_id: str, switch_user_id: str
+) -> None:
+    """Write the account a sign-in signed in to onto its WorkOS user, so a
+    person looked up in WorkOS is found in switch-core's logs. Run after the
+    sign-in has answered: a write WorkOS refuses is logged and tried again at
+    their next sign-in."""
+    try:
+        await authkit.record_switch_user_id(workos_user_id, switch_user_id)
+    except AuthKitError as error:
+        logger.warning(
+            "Could not write Switch user %s onto WorkOS user %s: %s",
+            switch_user_id,
+            workos_user_id,
+            error.message,
+        )
+        return
+    logger.info(
+        "Wrote Switch user %s onto WorkOS user %s", switch_user_id, workos_user_id
     )

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { pluginRegistry } from '../registry';
 import { CLINE_VERSION } from './cline';
@@ -14,6 +16,7 @@ import {
   kiroManifestVersion,
 } from './kiro';
 import { MISTRAL_VIBE_VERSION } from './mistral-vibe';
+import { MUSE_BUILDS, MUSE_INSTALL_COMMAND, MUSE_VERSION } from './muse';
 import { PI_VERSION } from './pi';
 import { QWEN_VERSION } from './qwen';
 
@@ -94,6 +97,32 @@ describe.each(Object.entries(PINS))('%s install', (id, { pin, platforms }) => {
     // Kiro and Junie read their vendor's own feed.
     const hasResolver = plugin?.behavior.hostDependency?.resolveLatestVersion !== undefined;
     expect(hasSource || hasResolver).toBe(true);
+  });
+});
+
+describe('Muse install', () => {
+  it('puts the tested release’s binary for the machine on macOS and Linux, checked against its SHA-256', () => {
+    for (const platform of ['macos', 'linux'] as const) {
+      const option = recommended('muse', platform);
+      expect(option?.command).toBe(MUSE_INSTALL_COMMAND);
+      expect(option?.installedAt).toEqual(['.local/bin/muse']);
+    }
+    expect(MUSE_INSTALL_COMMAND).toContain(`version=${MUSE_VERSION}&file=$f`);
+    for (const build of Object.values(MUSE_BUILDS)) {
+      expect(MUSE_INSTALL_COMMAND).toContain(`f=${build.file}; s=${build.sha256};;`);
+    }
+    // Meta's launcher would install the newest release and keep updating it.
+    expect(MUSE_INSTALL_COMMAND).not.toContain('dev.meta.ai/install.sh');
+  });
+
+  it('installs the Linux builds the box image does', () => {
+    const dockerfile = readFileSync(
+      join(__dirname, '../../../../../../deploy/hosted/box/image/Dockerfile'),
+      'utf8'
+    );
+    expect(dockerfile).toContain(`ARG MUSE_VERSION=${MUSE_VERSION}\n`);
+    expect(dockerfile).toContain(`ARG MUSE_SHA256_AMD64=${MUSE_BUILDS['Linux:x86_64']!.sha256}\n`);
+    expect(dockerfile).toContain(`ARG MUSE_SHA256_ARM64=${MUSE_BUILDS['Linux:aarch64']!.sha256}\n`);
   });
 });
 

@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { sharedSessionRoot } from '@switch-console/agent-providers';
 import { getAgentLocation } from '@main/core/agents/agent-location';
 import { getAgentById } from '@main/core/agents/getAgentById';
+import { localAppsService } from '@main/core/local-apps/service';
 import { log } from '@main/lib/logger';
 import { localWatcherControl, stopLocalSession } from './local-host';
 import { withSidecar } from './sidecar-control';
@@ -15,6 +16,7 @@ import { withSidecar } from './sidecar-control';
  * its state, so a room's next message starts a new session.
  */
 export async function forgetSession(agentId: string, sessionId: string): Promise<void> {
+  await localAppsService.releaseSessionMcpServers(sessionId);
   const agent = await getAgentById(agentId);
   if (!agent?.switchAgentId) return;
   if (!(await getAgentLocation(agent)).sshHost) {

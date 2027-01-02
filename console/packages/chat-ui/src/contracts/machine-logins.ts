@@ -1,4 +1,10 @@
+import type {
+  BrowserSignInOptions,
+  KiroSignInChoice,
+} from '@switch-console/switch-client/contracts/management';
 import type { ModelProvider } from '../model/model-key-login';
+
+export type { BrowserSignInOptions, KiroSignInChoice };
 
 /**
  * A provider login to give a machine: a key or token typed in (or a sign-in
@@ -49,7 +55,7 @@ export type BrowserSignInState =
  */
 export type BrowserSignInHost = {
   /** Starts it; answers the operation the machine runs it as. */
-  start: () => Promise<string>;
+  start: (options?: BrowserSignInOptions) => Promise<string>;
   read: (operationId: string) => Promise<BrowserSignInState>;
   sendCode: (operationId: string, code: string) => Promise<void>;
   /**

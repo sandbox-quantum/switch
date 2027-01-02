@@ -20,10 +20,10 @@ describe("a Qwen Code agent's saved memory", () => {
     expect(Object.keys(env)).toEqual(['QWEN_CODE_MEMORY_BASE_DIR']);
   });
 
-  it('is the only thing any provider keeps per agent this way', () => {
+  it('is, beside Hermes’ own profile, the only thing any provider keeps per agent this way', () => {
     expect(
       PROVIDER_RUNTIMES.filter((runtime) => runtime.agentEnvironment).map((runtime) => runtime.id)
-    ).toEqual(['qwen']);
+    ).toEqual(['qwen', 'hermes']);
     expect(providerAgentEnvironment('claude', '/data/watchers/agent-1')).toEqual({});
   });
 });

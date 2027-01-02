@@ -219,6 +219,42 @@ def report_skill_detached(
     )
 
 
+def report_skill_attached_to_room(
+    session: AsyncSession,
+    telemetry: TelemetryService | None,
+    *,
+    skill: Skill,
+    attached_by: str,
+    attached_by_kind: Literal["user", "agent"],
+) -> None:
+    """Report a skill attached to a room after commit. `attached_by` is the
+    person who did it, or whose agent did."""
+    emit_after_commit(
+        session,
+        telemetry,
+        "skill_attached_to_room",
+        {
+            "attached_by_kind": attached_by_kind,
+            "skill_owner": "self" if skill.owner_id == attached_by else "other",
+        },
+    )
+
+
+def report_skill_detached_from_room(
+    session: AsyncSession,
+    telemetry: TelemetryService | None,
+    *,
+    detached_by_kind: Literal["user", "agent"],
+) -> None:
+    """Report a skill taken off a room after commit."""
+    emit_after_commit(
+        session,
+        telemetry,
+        "skill_detached_from_room",
+        {"detached_by_kind": detached_by_kind},
+    )
+
+
 def report_skill_removed_by_admin(
     session: AsyncSession,
     telemetry: TelemetryService | None,

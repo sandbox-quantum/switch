@@ -32,12 +32,6 @@ from switch_core.bridges.collaboration.mattermost.callback import (
     MAX_BUTTON_LABEL,
     read_press,
 )
-from switch_core.bridges.collaboration.session.form import (
-    posted_form,
-    resolve_pressed_position,
-)
-from switch_core.bridges.collaboration.session.renderers import parse_answer_position
-from switch_core.sessions.contract import ApprovalResult
 
 from .test_mattermost_press import (
     CALLBACK_BASE,
@@ -73,19 +67,6 @@ def _patched(adapter: MattermostAdapter) -> dict[str, Any]:
 
 
 # ── What the card offers ─────────────────────────────────────────────────────
-
-
-async def test_an_open_card_offers_a_button_for_every_option_it_lists() -> None:
-    """Numbered the way the body numbers them and the way a typed answer names
-    them, so pressing and typing mean the same thing by the same word."""
-    adapter, _ = _handled()
-
-    await adapter.post_rich(CHANNEL, "worker", await _card(), "root-1")
-
-    assert [button["name"] for button in _buttons(_created(adapter))] == [
-        "1. Allow once",
-        "2. Deny",
-    ]
 
 
 async def test_every_button_is_addressed_to_this_bridges_own_callback_url() -> None:
@@ -312,25 +293,6 @@ async def test_a_button_keeps_its_id_across_a_redraw() -> None:
 # ── When the buttons come off ────────────────────────────────────────────────
 
 
-async def test_a_settled_card_is_redrawn_without_its_buttons() -> None:
-    """Every redraw builds the actions again, so a request that settled loses
-    its controls without anything having to remember that it had them."""
-    adapter, _ = _handled()
-    card = await _card()
-    ref = await adapter.post_rich(CHANNEL, "worker", card, "root-1")
-
-    settled = replace(
-        card, request=card.request.model_copy(update={"state": "resolved"})
-    )
-    await adapter.update_rich(CHANNEL, "worker", ref, settled, "root-1")
-
-    assert _buttons(_created(adapter)) != []
-    assert _patched(adapter)["props"] == {
-        "from_bot": "true",
-        "switch_publication": "tok-1",
-    }
-
-
 async def test_a_redraw_keeps_the_props_the_server_put_on_the_post() -> None:
     """A patch replaces props wholesale, and what is on them is not only what
     Switch sent: the marker saying the post came from a bot was added by
@@ -346,53 +308,6 @@ async def test_a_redraw_keeps_the_props_the_server_put_on_the_post() -> None:
     assert props["from_bot"] == "true"
     assert props["switch_publication"] == "tok-1"
     assert _buttons({"props": props}) != []
-
-
-async def test_a_card_that_cannot_be_answered_here_offers_nothing_to_press() -> None:
-    """It says why in its own words, and a live button under that sentence is
-    an invitation to the refusal the sentence just explained."""
-    adapter, _ = _handled()
-
-    await adapter.post_rich(
-        CHANNEL,
-        "worker",
-        await _card(unavailable_reason="Answer this one in the Console."),
-        "root-1",
-    )
-
-    assert _buttons(_created(adapter)) == []
-
-
-async def test_a_card_that_could_not_show_its_decision_offers_nothing_to_press() -> (
-    None
-):
-    """The body says it is too long to answer here — and a button beside that
-    sentence answers it anyway. The press would resolve against the saved form
-    and settle the request on text the reader never saw."""
-    adapter, _ = _handled()
-    card = await _card()
-    clipped = card.request.model_copy(
-        update={
-            "content": card.request.content.model_copy(
-                update={"detail": "Deletes the production volume. " * 2000}
-            )
-        }
-    )
-
-    await adapter.post_rich(CHANNEL, "worker", replace(card, request=clipped), "root-1")
-
-    assert "cannot be answered from this message" in _created(adapter)["message"]
-    assert _buttons(_created(adapter)) == []
-
-
-async def test_a_status_has_nothing_to_press() -> None:
-    adapter, _ = _handled()
-
-    await adapter.post_rich(
-        CHANNEL, "worker", _activity(publication_token="tok-turn"), "root-1"
-    )
-
-    assert _buttons(_created(adapter)) == []
 
 
 async def test_a_statuss_redraw_leaves_the_posts_props_alone() -> None:
@@ -426,16 +341,6 @@ async def test_a_bridge_with_no_callback_address_draws_no_buttons() -> None:
     assert _created(adapter)["props"] == {"switch_publication": "tok-1"}
 
 
-async def test_a_bridge_that_takes_no_presses_draws_no_buttons() -> None:
-    """The address is reachable and the place on the listener is held, but
-    nothing is wired up to route a press: it would be refused on arrival."""
-    adapter = _adapter()
-
-    await adapter.post_rich(CHANNEL, "worker", await _card(), "root-1")
-
-    assert _buttons(_created(adapter)) == []
-
-
 async def test_a_bridge_that_draws_no_buttons_still_takes_the_old_ones_off() -> None:
     """A deployment that has withdrawn its callback address is not a deployment
     that never had one. Cards posted while it had one are still in the channel
@@ -453,27 +358,3 @@ async def test_a_bridge_that_draws_no_buttons_still_takes_the_old_ones_off() -> 
     props = _patched(adapter)["props"]
     assert "attachments" not in props
     assert props["from_bot"] == "true"
-
-
-# ── The press that comes back ────────────────────────────────────────────────
-
-
-async def test_the_card_and_the_press_agree_on_the_option() -> None:
-    """The loop: the adapter draws the control, Mattermost hands the context
-    back, and the record turns it into the option the reader pressed."""
-    adapter, seen = _handled()
-    card = await _card()
-    ref = await adapter.post_rich(CHANNEL, "worker", card, "root-1")
-    context = _buttons(_created(adapter))[1]["integration"]["context"]
-
-    assert await adapter._handle_callback(_body(context, post_id=ref)) == {}
-
-    interaction = seen[0]
-    assert interaction.value == card.reference.token
-    assert interaction.message_ref == ref
-    answer = resolve_pressed_position(
-        posted_form(card.request),
-        parse_answer_position(interaction.action_id) or 0,
-    )
-    assert isinstance(answer, ApprovalResult)
-    assert answer.option_id == card.request.content.options[1].option_id

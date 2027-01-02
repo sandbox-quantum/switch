@@ -46,18 +46,39 @@ describe('ControllerStore', () => {
   it('keeps the last update attempt across reopening, and forgets it', () => {
     const store = ControllerStore.open(path);
     expect(store.updateAttempt()).toBeNull();
-    store.saveUpdateAttempt({ target: '0.31.0', at: 42, problem: null });
+    const attempt = {
+      target: '0.31.0',
+      sha256: 'a'.repeat(64),
+      at: 42,
+      problem: 'did not start',
+      hold: 'day' as const,
+    };
+    store.saveUpdateAttempt(attempt);
     store.close();
     const again = ControllerStore.open(path);
-    expect(again.updateAttempt()).toEqual({ target: '0.31.0', at: 42, problem: null });
-    again.saveUpdateAttempt({ target: '0.31.0', at: 43, problem: 'npm install failed' });
-    expect(again.updateAttempt()).toEqual({
-      target: '0.31.0',
-      at: 43,
-      problem: 'npm install failed',
-    });
+    expect(again.updateAttempt()).toEqual(attempt);
     again.saveUpdateAttempt(null);
     expect(again.updateAttempt()).toBeNull();
+    again.close();
+  });
+
+  it('reads an attempt an older controller saved as holding its version for an hour, whatever its hash', () => {
+    const store = ControllerStore.open(path);
+    store.close();
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof Sqlite;
+    const db = new DatabaseSync(path);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('update_attempt', ?)").run(
+      JSON.stringify({ target: '0.31.0', at: 42, problem: null })
+    );
+    db.close();
+    const again = ControllerStore.open(path);
+    expect(again.updateAttempt()).toEqual({
+      target: '0.31.0',
+      sha256: null,
+      at: 42,
+      problem: null,
+      hold: 'hour',
+    });
     again.close();
   });
 

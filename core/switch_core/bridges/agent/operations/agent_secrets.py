@@ -8,6 +8,7 @@ from typing import Any
 from switch_core.agent_display_name import agent_label_with_identifier
 from switch_core.agent_secrets.requests import (
     ask_request,
+    note_thread,
     post_notice,
     requested_text,
 )
@@ -16,12 +17,14 @@ from switch_core.agent_secrets.schemas import (
     SECRETS_OFF,
     secret_name_problem,
 )
+from switch_core.approver_mention import approver_in
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
     get_protocol,
     require_connected_room,
 )
 from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.turn_asker import turn_thread
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
@@ -184,18 +187,23 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
                 "room_id": room_id,
             },
         )
+        thread_root_id = await turn_thread(session, agent, room_id)
+        approver = await approver_in(session, owner.id, owner.name, room.bridge_id)
         # Posted before the commit, so a request the room was never told of is not kept.
-        await post_notice(
+        notice_id = await post_notice(
             protocol.client_lifecycle,
             room.transport_room_id,
             requested_text(
                 agent_label_with_identifier(agent.display_name, agent.name),
-                owner.name,
+                approver.tagged,
             ),
+            thread_root_id=thread_root_id,
             addressed_to=None,
             asking=request.request_id,
             state=request.state("asked"),
+            extra_content=approver.content(),
         )
+        await note_thread(session, request, thread_root_id or notice_id)
         await session.commit()
     return _pending(request.request_id)
 

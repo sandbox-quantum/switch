@@ -78,6 +78,8 @@ export type {
   AttachmentRef,
   CommandPayload,
   MessagePayload,
+  RoomContext,
+  RoomContextMessage,
   RoomJoinPayload,
   SwitchCredentials,
 } from './types';

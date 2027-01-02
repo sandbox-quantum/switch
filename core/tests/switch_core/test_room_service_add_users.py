@@ -15,6 +15,7 @@ from typing import Any
 
 from switch_core.bridges.collaboration.models import ChannelType
 from switch_core.room_service import RoomService
+from switch_core.tenant_context import tenant_scope
 
 
 class _FakeAdapter:
@@ -216,6 +217,7 @@ async def test_a_platform_refusing_the_creator_is_reported() -> None:
             "error": "the platform would not add you to the channel",
         }
     ]
+    assert core.in_room == []
 
 
 async def test_a_creator_made_owner_is_not_added_to_the_channel_again() -> None:
@@ -252,3 +254,144 @@ async def test_no_creator_means_nothing_to_do() -> None:
         == []
     )
     assert core.adapter.calls == []
+
+
+class _RoomJoinCore(_FakeCollaborationCore):
+    def __init__(self, *, known: dict[str, str], failing_ids: list[str]) -> None:
+        super().__init__(known=known, failing_ids=failing_ids)
+        self.adapter.private_channel_needs_owner = False  # type: ignore[attr-defined]
+        self.ensured_names: list[list[str]] = []
+
+    async def ensure_users_in_room(
+        self, room_id: str, transport_room_id: str, user_names: list[str]
+    ) -> None:
+        self.ensured_names.append(list(user_names))
+
+
+class _FakeSessionCM:
+    async def __aenter__(self) -> _FakeSessionCM:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+def _room_service_for_add(core: _RoomJoinCore) -> RoomService:
+    room = SimpleNamespace(
+        id="bridged-private-room",
+        tenant_id="tenant-1",
+        bridge_id="bridge-1",
+        external_channel_id="chan-1",
+        transport_room_id="!room:test",
+    )
+    room_store = SimpleNamespace(
+        get=lambda _session, _room_id: _async_return(room),
+    )
+    svc = object.__new__(RoomService)
+    svc._session_factory = lambda: _FakeSessionCM()  # type: ignore[assignment]
+    svc._room_store = room_store  # type: ignore[assignment]
+    svc._collab_lifecycle = SimpleNamespace(get=lambda _bridge_id: core)  # type: ignore[assignment]
+    svc._telemetry = None
+    return svc
+
+
+async def _async_return(value: Any) -> Any:
+    return value
+
+
+async def test_add_users_to_room_excludes_platform_refused_users_from_room_join() -> (
+    None
+):
+    core = _RoomJoinCore(
+        known={"alice": "U1", "restricted_bob": "U2"},
+        failing_ids=["U2"],
+    )
+    svc = _room_service_for_add(core)
+
+    with tenant_scope("tenant-1"):
+        unresolved = await svc.add_users_to_room(
+            "bridged-private-room", ["alice", "restricted_bob", "unknown_carol"]
+        )
+
+    assert unresolved == ["unknown_carol", "restricted_bob"]
+    assert core.ensured_names == [["alice"]]
+
+
+async def test_add_users_to_room_joins_all_accepted_users() -> None:
+    core = _RoomJoinCore(
+        known={"alice": "U1", "bob": "U2"},
+        failing_ids=[],
+    )
+    svc = _room_service_for_add(core)
+
+    with tenant_scope("tenant-1"):
+        unresolved = await svc.add_users_to_room(
+            "bridged-private-room", ["alice", "bob"]
+        )
+
+    assert unresolved == []
+    assert core.ensured_names == [["alice", "bob"]]
+
+
+async def test_add_people_to_new_channel_excludes_platform_refused_users() -> None:
+    for creator_is_fallback in (False, True):
+        core = _RoomJoinCore(
+            known={"alice": "U1", "restricted_bob": "U2"},
+            failing_ids=["U2"],
+        )
+        failures = await RoomService._add_people_to_new_channel(
+            core,  # type: ignore[arg-type]
+            "room-1",
+            "!room:test",
+            "chan-1",
+            None,
+            "channel_private",
+            ["alice", "restricted_bob"],
+            creator_is_fallback=creator_is_fallback,
+        )
+
+        assert [f["id"] for f in failures] == ["restricted_bob"]
+        assert core.ensured_names == [["alice"]]
+
+
+async def test_add_people_to_new_channel_excludes_aliased_refused_user() -> None:
+    core = _RoomJoinCore(
+        known={"alice": "U1", "bob": "U2", "bob@example.com": "U2"},
+        failing_ids=["U2"],
+    )
+    failures = await RoomService._add_people_to_new_channel(
+        core,  # type: ignore[arg-type]
+        "room-1",
+        "!room:test",
+        "chan-1",
+        None,
+        "channel_private",
+        ["alice", "bob", "bob@example.com"],
+        creator_is_fallback=False,
+    )
+
+    assert [f["id"] for f in failures] == ["bob", "bob@example.com"]
+    assert core.ensured_names == [["alice"]]
+
+
+async def test_add_people_to_new_channel_does_not_join_refused_creator_via_user_names() -> (
+    None
+):
+    core = _RoomJoinCore(
+        known={"ada": "ext-a", "ada@example.com": "ext-a", "alice": "U1"},
+        failing_ids=["ext-a"],
+    )
+    creator = SimpleNamespace(external_user_id="ext-a", external_username="ada")
+    failures = await RoomService._add_people_to_new_channel(
+        core,  # type: ignore[arg-type]
+        "room-1",
+        "!room:test",
+        "chan-1",
+        creator,  # type: ignore[arg-type]
+        "channel_private",
+        ["ada", "ada@example.com", "alice"],
+        creator_is_fallback=False,
+    )
+
+    assert [f["id"] for f in failures] == ["ada", "ada@example.com"]
+    assert core.ensured_names == [["alice"]]

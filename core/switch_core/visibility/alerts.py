@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -124,6 +125,25 @@ class Condition(StrEnum):
     # An owner's update whose move didn't happen (`update_failed`) or can't be
     # confirmed (`move_unconfirmed`): the device is fine, so a warning.
     BOX_UPDATE_NOT_MOVED = "box_update_not_moved"  # A19
+    # A box behind on a critical box image update was woken on its old image:
+    # its wake was held for the box operator to move it first, and it wasn't
+    # moved in time. Raised and cleared by the box update sweep only
+    # (`critical_wake`); its target is the box's keyed id.
+    BOX_WOKEN_ON_OLD_IMAGE = "box_woken_on_old_image"  # A20
+    # The box image rollout's automatic rollback (`box_rollback`), each raised
+    # and cleared by it only. Per target (the update's short digest), with a
+    # count and the boxes on the Alerts tab: boxes moved back that didn't come
+    # ready on their old image either (A23), and boxes moved back from a
+    # critical update, open until each runs it or a newer one (A24). The
+    # rollout held while boxes it moved wait for room (A25, the capacity
+    # pause). Per box: Core's retries of a start with no room ran out (A26),
+    # and a box stuck on the target left for a person, not moved back (A27:
+    # it came ready there first, or there's nothing to move it back to).
+    BOX_ROLLBACK_FAILED = "box_rollback_failed"  # A23
+    BOX_HELD_BACK_ON_CRITICAL = "box_held_back_on_critical"  # A24
+    ROLLOUT_CAPACITY_PAUSE = "rollout_capacity_pause"  # A25
+    BOX_NO_ROOM_GAVE_UP = "box_no_room_gave_up"  # A26
+    BOX_STUCK_LEFT_FOR_A_PERSON = "box_stuck_left_for_a_person"  # A27
 
 
 class TargetType(StrEnum):
@@ -135,6 +155,7 @@ class TargetType(StrEnum):
     CAP = "cap"  # a provisioning cap: one of CAP_TARGETS
     MEMBER = "member"  # a user in one workspace: "<user keyed id>:<workspace keyed id>"
     CLOUD_MACHINE = "cloud_machine"  # a cloud machine's keyed id
+    IMAGE = "image"  # a box image update's target: its digest's first 12 hex characters
 
 
 SEVERITY: Mapping[Condition, str] = {
@@ -157,6 +178,12 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_UPDATE_MOVED_BACK: "critical",
     Condition.BOX_UPDATE_STUCK: "critical",
     Condition.BOX_UPDATE_NOT_MOVED: "warning",
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: "critical",
+    Condition.BOX_ROLLBACK_FAILED: "critical",
+    Condition.BOX_HELD_BACK_ON_CRITICAL: "critical",
+    Condition.ROLLOUT_CAPACITY_PAUSE: "critical",
+    Condition.BOX_NO_ROOM_GAVE_UP: "warning",
+    Condition.BOX_STUCK_LEFT_FOR_A_PERSON: "warning",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -179,6 +206,12 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_UPDATE_MOVED_BACK: TargetType.BOX,
     Condition.BOX_UPDATE_STUCK: TargetType.BOX,
     Condition.BOX_UPDATE_NOT_MOVED: TargetType.BOX,
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: TargetType.BOX,
+    Condition.BOX_ROLLBACK_FAILED: TargetType.IMAGE,
+    Condition.BOX_HELD_BACK_ON_CRITICAL: TargetType.IMAGE,
+    Condition.ROLLOUT_CAPACITY_PAUSE: TargetType.IMAGE,
+    Condition.BOX_NO_ROOM_GAVE_UP: TargetType.BOX,
+    Condition.BOX_STUCK_LEFT_FOR_A_PERSON: TargetType.BOX,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -192,6 +225,9 @@ CLUSTER_CONDITIONS = frozenset(
 CAP_TARGETS = frozenset({"rate", "ceiling"})
 # A14's two targets: the operator's live boxes at 80% and at 95% of its ceiling.
 BOX_MAP_TARGETS = frozenset({"box_map_80", "box_map_95"})
+
+# A23 to A25's target: a box image update's short digest.
+IMAGE_TARGET_RE = re.compile(r"[0-9a-f]{12}")
 
 # The one target A7 has: the operator's cluster report as a whole.
 CLUSTER_REPORT_TARGET = "cluster-report"
@@ -264,6 +300,8 @@ def _valid_target(condition: Condition, target_id: str) -> bool:
         return NODE_NAME_RE.fullmatch(target_id) is not None
     if kind is TargetType.SERVICE:
         return target_id in SHARED_SERVICES
+    if kind is TargetType.IMAGE:
+        return IMAGE_TARGET_RE.fullmatch(target_id) is not None
     return target_id == CLUSTER_REPORT_TARGET
 
 
@@ -639,6 +677,18 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
             return f"Box {t} wasn't moved to its new version at its owner's update"
         case Condition.BOX_UPDATE_STUCK:
             return f"Box {t} didn't start on its new version or its old one after its owner's update"
+        case Condition.BOX_WOKEN_ON_OLD_IMAGE:
+            return f"Box {t} woke on its old image: a critical update didn't reach it in time"
+        case Condition.BOX_ROLLBACK_FAILED:
+            return f"{n} box(es) moved back from update {t} didn't start on their old version either"
+        case Condition.BOX_HELD_BACK_ON_CRITICAL:
+            return f"{n} box(es) were moved back from critical update {t} and still run an older version"
+        case Condition.ROLLOUT_CAPACITY_PAUSE:
+            return f"The box image update to {t} is paused: {n} box(es) it moved are waiting for room"
+        case Condition.BOX_NO_ROOM_GAVE_UP:
+            return f"Box {t} found no room to start for a day; Switch stopped retrying"
+        case Condition.BOX_STUCK_LEFT_FOR_A_PERSON:
+            return f"Box {t} is stuck on its new version and wasn't moved back automatically"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -668,6 +718,12 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_UPDATE_MOVED_BACK: "Its agents run on the old version again. The new version may not start for others either: check the box's logs before more owners update.",
     Condition.BOX_UPDATE_NOT_MOVED: "It runs where it was. Check the box operator's logs for why the move was refused or not answered; the owner can try again.",
     Condition.BOX_UPDATE_STUCK: "The owner's agents are down and they were told we're looking at it. Check the box's StatefulSet and logs, and move it to a version that starts.",
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: "Its wake was held 2 minutes for the box operator to move it, and it wasn't moved. Check the operator's logs; the box moves at its next sleep, and the alert clears then.",
+    Condition.BOX_ROLLBACK_FAILED: "Each listed box never came ready on the new version, was moved back, and didn't come ready on the old one either. Its owner sees an error with Retry. Check the boxes' logs; each leaves the list once it comes ready.",
+    Condition.BOX_HELD_BACK_ON_CRITICAL: "The listed boxes never came ready on a critical (security) update and were moved back to their old version. Fix the image or the cluster, then publish a newer target or resume the rollout; each leaves the list once it runs the update or a newer one.",
+    Condition.ROLLOUT_CAPACITY_PAUSE: "The cluster has no room to start boxes the update moved, so it moves no more. Core retries those starts on the new version (after 10, 30 and 60 minutes, then hourly). Add nodes; the pause ends by itself once the starts go through.",
+    Condition.BOX_NO_ROOM_GAVE_UP: "Core retried its start for a day and the cluster never had room. Its owner sees plain words and Retry. Add room, then retry it.",
+    Condition.BOX_STUCK_LEFT_FOR_A_PERSON: "It came ready on the new version before failing, so the new version may have changed its disk, or there was no previous version to go back to. It isn't moved back automatically: check its logs, then move it with the operator's tools.",
 }
 
 
@@ -677,6 +733,7 @@ async def overview_alerts(
     window: timedelta = timedelta(hours=24),
     *,
     live_figures: Mapping[tuple[str, str], float] | None = None,
+    live_boxes: Mapping[tuple[str, str], list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """The alerts for Console's `/shared-cloud/overview` contract: every open
     alert, and every one cleared within `window`, newest first, as
@@ -684,7 +741,9 @@ async def overview_alerts(
 
     `live_figures`, by `(condition, target id)`, replaces an open alert's
     figure with a current one: the audit log is append-only, so a raised
-    alert's own row keeps the figure it was raised with (A11's count)."""
+    alert's own row keeps the figure it was raised with (A11's count).
+    `live_boxes`, the same way, adds the boxes an open per-target alert names
+    now (`boxes`, keyed ids): A23 and A24's lists."""
     moment = now or datetime.now(UTC)
     since = moment - window
     rows = (
@@ -702,6 +761,7 @@ async def overview_alerts(
     raises: dict[str, dict[str, Any]] = {}
     last_raise_of: dict[tuple[str, str, str], str] = {}
     live = live_figures or {}
+    listed = live_boxes or {}
     for alert in still_open:
         raises[alert.event_id] = _overview_item(
             alert.event_id,
@@ -710,6 +770,9 @@ async def overview_alerts(
             live.get((alert.condition.value, alert.target_id), alert.figure),
             alert.raised_at,
         )
+        boxes = listed.get((alert.condition.value, alert.target_id))
+        if boxes is not None:
+            raises[alert.event_id]["boxes"] = list(boxes)
     for row in rows:
         details = row.details or {}
         try:

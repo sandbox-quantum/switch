@@ -162,6 +162,7 @@ EXPORTED: dict[str, Scope] = {
     "room_documents": "workspace",
     "room_packages": "workspace",
     "room_references": "workspace",
+    "room_user_skills": "workspace",
     "room_items": "workspace",
     "room_skills": "workspace",
     "clients": "workspace",
@@ -210,6 +211,15 @@ EXPORTED: dict[str, Scope] = {
     "service_connections": "workspace",
     "custom_connectors": "workspace",
     "plugins": "workspace",
+    # The packages of plug-ins Switch hosts and the items it keeps for them:
+    # each version, its files, and the files' bytes (base64 in the row).
+    "plugin_versions": "workspace",
+    "plugin_looks": "workspace",
+    "plugin_files": "workspace",
+    "plugin_blobs": "workspace",
+    "plugin_item_files": "workspace",
+    "plugin_uploads": "workspace",
+    "plugin_object_deletions": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",
@@ -297,6 +307,10 @@ EXCLUDED_TABLES: dict[str, str] = {
     "box_update_requests": (
         "When a person pressed Update on their hosted box and how it went: "
         "global, as cloud_machines is, and operational."
+    ),
+    "box_update_targets": (
+        "The box image updates Core has seen (a digest, an urgency, two "
+        "times): global and operational, nothing of a person or workspace."
     ),
     "hosted_operator_reports": "The hosted box operator's report about itself.",
     "hosted_pool_boxes": "Warm-pool boxes that belong to no one yet.",
@@ -492,6 +506,8 @@ NOT_SECRET: dict[str, dict[str, str]] = {
     },
     "session_activity_items": {
         "output_tokens": "How many tokens the agent wrote in a turn: a count.",
+        "context_used_tokens": "How many model tokens a turn left in context.",
+        "context_window_tokens": "How many model tokens the context holds.",
     },
 }
 

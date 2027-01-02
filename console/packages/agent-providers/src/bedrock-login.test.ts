@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { bedrockLoginCredential, parseBedrockLogin } from './bedrock-login';
+import {
+  bedrockLoginCredential,
+  bedrockModelBoxRefusal,
+  isApplicationProfileArn,
+  parseBedrockLogin,
+} from './bedrock-login';
 import { providerLoginSchema } from './sealed-login';
 
 /** A placeholder key: no real one is ever in a fixture. */
@@ -37,6 +42,36 @@ describe('a Bedrock API key login (`bedrock`)', () => {
       parseBedrockLogin(JSON.stringify({ v: 1, key: KEY, region: 'nowhere' }));
     } catch (error) {
       expect(String(error)).not.toContain(KEY);
+    }
+  });
+});
+
+describe('a Bedrock model on a Switch Cloud box', () => {
+  const ARN = 'arn:aws:bedrock:eu-west-1:111122223333:application-inference-profile/abc123';
+
+  it('takes a model id, or an application inference profile ARN in the key’s region', () => {
+    for (const model of [undefined, 'eu.anthropic.claude-opus-5-5', 'anthropic.claude-v2:1', ARN])
+      expect(bedrockModelBoxRefusal(model, 'eu-west-1'), model).toBeNull();
+    expect(isApplicationProfileArn(ARN, 'eu-west-1')).toBe(true);
+    expect(isApplicationProfileArn(ARN, 'eu-central-1')).toBe(false);
+  });
+
+  it('refuses any other ARN, saying what to give instead', () => {
+    expect(bedrockModelBoxRefusal(ARN, 'eu-central-1')).toMatch(
+      /in eu-west-1, but the Bedrock API key is for eu-central-1/
+    );
+    for (const model of [
+      'arn:aws:bedrock:eu-west-1:111122223333:inference-profile/eu.anthropic.claude-opus-5-5',
+      'arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-opus-5-5',
+      'arn:aws:bedrock:eu-west-1:111122223333:provisioned-model/abc',
+      'arn:aws-cn:bedrock:eu-west-1:111122223333:application-inference-profile/abc123',
+      'arn:aws:bedrock:eu-west-1:1111:application-inference-profile/abc123',
+      `${ARN}/x`,
+    ]) {
+      expect(bedrockModelBoxRefusal(model, 'eu-west-1'), model).toMatch(
+        /must be an application inference profile's/
+      );
+      expect(isApplicationProfileArn(model, 'eu-west-1'), model).toBe(false);
     }
   });
 });

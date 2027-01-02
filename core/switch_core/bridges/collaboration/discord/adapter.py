@@ -15,6 +15,7 @@ from collections.abc import (
     Coroutine,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextvars import ContextVar
 from dataclasses import replace
@@ -1184,6 +1185,7 @@ class DiscordAdapter(PlatformAdapter):
         # it — closing it would drop every other tenant's Discord traffic too.
         self._owns_connection = config.event_delivery == "own_connection"
         self._connection: DiscordConnection | None = None
+        self._attached_generation: int | None = None
         if self._owns_connection:
             assert config.bot_token is not None  # guaranteed by the validator
             self._connection = DiscordConnection(
@@ -1359,6 +1361,7 @@ class DiscordAdapter(PlatformAdapter):
                 await self._connection.close()
         else:
             self._connection = None
+            self._attached_generation = None
         self._webhooks.clear()
         self._owned_webhooks.clear()
         self._member_changes.close()
@@ -1387,12 +1390,21 @@ class DiscordAdapter(PlatformAdapter):
         backstop. An attach after start fires `_on_attached`, which re-runs the
         start-time work that needed the connection (agent identities,
         connection notices, member sync).
-        Idempotent and set-once: an own-connection bridge already has one and
-        is left alone, and repeated calls after the first are no-ops.
+        Idempotent per connection generation: an own-connection bridge already
+        has one and is left alone, and repeated calls for the same generation
+        are no-ops. A new generation (after a shared-connection reconnect or
+        hand-over) re-fires `_on_attached` so start-time work interrupted by
+        the close runs again.
         """
-        if self._connection is not None:
+        if self._owns_connection:
+            return
+        generation = getattr(connection, "generation", 0)
+        if self._connection is connection and self._attached_generation == generation:
+            return
+        if self._connection is not None and self._connection is not connection:
             return
         self._connection = connection
+        self._attached_generation = generation
         if self._on_attached is not None:
             self._on_attached()
 
@@ -4594,11 +4606,47 @@ class DiscordAdapter(PlatformAdapter):
         self._agent_labels[agent.name] = agent.display_name or agent.name
         if not self._agent_roles_available():
             return
-        agent_name = agent.name
-        if agent_name.casefold() in self._agent_role_ids:
+        if agent.name.casefold() in self._agent_role_ids:
             return
 
         guild = await self._get_guild()
+        await self._provision_agent_role(guild, agent)
+
+    async def sync_agent_identities(
+        self, agents: Sequence[AgentIdentity]
+    ) -> list[tuple[str, BaseException]]:
+        """Fetch the guild once and provision every missing agent role against it."""
+        for agent in agents:
+            self._agent_labels[agent.name] = agent.display_name or agent.name
+        if not self._agent_roles_available():
+            return []
+        pending = [
+            agent
+            for agent in agents
+            if agent.name.casefold() not in self._agent_role_ids
+        ]
+        if not pending:
+            return []
+        try:
+            guild = await self._get_guild()
+        except Exception as exc:
+            return [(agent.name, exc) for agent in pending]
+        failures: list[tuple[str, BaseException]] = []
+        for agent in pending:
+            if not self._agent_roles_available():
+                break
+            try:
+                await self._provision_agent_role(guild, agent)
+            except Exception as exc:
+                failures.append((agent.name, exc))
+        return failures
+
+    async def _provision_agent_role(self, guild: Any, agent: AgentIdentity) -> None:
+        if not self._agent_roles_available():
+            return
+        agent_name = agent.name
+        if agent_name.casefold() in self._agent_role_ids:
+            return
         if not self._listening:
             # The process listening for the bridge makes the role. Two making
             # it at once would make two, so this copy only learns it, for

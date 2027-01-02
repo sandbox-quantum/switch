@@ -1,5 +1,5 @@
 """An asleep box moved at its owner's press (`update` actions): only this machine's live box, only while asleep, only
-to the rollout's own target once its canaries are proven (Core names no image), or back to an image still allowed;
+to the rollout's own target once it has run on it (Core names no image), or back to an image still allowed;
 and the claim report that tells Core when a press is offered and what each image is called."""
 
 from __future__ import annotations
@@ -38,9 +38,6 @@ OLD_DIGEST = "sha256:" + "b" * 64
 TARGET_DIGEST = "sha256:" + "a" * 64
 OTHER = "registry.example/hosted-agents-box@sha256:" + "c" * 64
 OTHER_TARGET = "registry.example/hosted-agents-box@sha256:" + "e" * 64
-# A canary box already awake and ready on the target, so the canaries are proven unless a test says otherwise.
-CANARY = "agents-user-k1-cccccccccccccccc"
-MACHINE_C = "33333333-2222-4333-8444-555555555555"
 
 
 def update_action(**over):  # type: ignore[no-untyped-def]
@@ -64,14 +61,7 @@ def operator_with(core: FakeCore, rollout_kube: RolloutKube, clock: Clock, **con
     kube = FakeKube()
     kube.boxes = {MACHINE_A: BOX_A, MACHINE_B: BOX_B}
     rollout = dict(config.pop("rollout", {}))
-    if "canary" not in rollout:
-        rollout["canary"] = [CANARY]
-        kube.boxes[MACHINE_C] = CANARY
-        rollout_kube.sts[CANARY] = {
-            "metadata": {"resourceVersion": "1"},
-            "spec": {"replicas": 1, "template": {"spec": {"containers": [{"image": TARGET}]}}},
-            "status": {"readyReplicas": 1},
-        }
+    rollout.setdefault("soak_s", 0)
     config["rollout"] = rollout
     return BoxOperator(
         core,
@@ -84,7 +74,7 @@ def operator_with(core: FakeCore, rollout_kube: RolloutKube, clock: Clock, **con
 
 
 def _open(op: BoxOperator) -> None:
-    """One update pass, so the operator knows its canaries are proven on this target."""
+    """One update pass, so the operator has run on this target and takes presses."""
     op.rollout_once()
 
 
@@ -187,7 +177,7 @@ def test_a_box_woken_between_the_read_and_the_write_is_not_moved():
     core = FakeCore([update_action()])
     op = operator_with(core, rollout_kube, clock)
     op._rollout.image = TARGET
-    op._rollout.canaries_passed = True
+    op._rollout.update_open = True
     assert _refused(op, core) == "update_box_changed"
 
 
@@ -213,7 +203,7 @@ def test_a_retired_box_is_never_moved():
     op._kube.read_list("box-removals")
     op._kube.lists["box-removals"] = {BOX_A: MACHINE_A}
     op._rollout.image = TARGET
-    op._rollout.canaries_passed = True
+    op._rollout.update_open = True
     assert _refused(op, core) == "update_not_mapped"
 
 
@@ -225,34 +215,6 @@ def test_nothing_moves_forward_while_the_rollout_is_paused():
     _open(op)
     assert _refused(op, core) == "update_rollout_closed"
     assert rollout_kube.written == []
-
-
-def test_nothing_moves_forward_until_the_canaries_have_run_the_target():
-    rollout_kube = RolloutKube([BOX_A, BOX_B])
-    clock = Clock()
-    core = FakeCore([update_action()])
-    # BOX_B is the canary: the first pass moves it, but it hasn't come ready yet.
-    op = operator_with(core, rollout_kube, clock, rollout={"canary": [BOX_B]})
-    _open(op)
-    assert not op._rollout.canaries_passed
-    rollout_kube.written.clear()
-    assert _refused(op, core) == "update_rollout_closed"
-    assert rollout_kube.written == []
-
-
-def test_nothing_moves_forward_even_critical_until_the_canaries_have_run_the_target():
-    rollout_kube = RolloutKube([BOX_B])
-    rollout_kube.sts[BOX_B]["spec"]["replicas"] = (
-        1  # the canary awake: a critical pass can't move it
-    )
-    clock = Clock()
-    core = FakeCore([update_action()])
-    op = operator_with(
-        core, rollout_kube, clock, rollout={"canary": [BOX_B], "urgency": "critical"}
-    )
-    _open(op)
-    assert not op._rollout.canaries_passed
-    assert _refused(op, core) == "update_rollout_closed"
 
 
 def test_nothing_moves_forward_once_the_rollout_has_stopped():
@@ -270,7 +232,7 @@ def test_nothing_moves_forward_before_a_pass_on_the_current_target():
     clock = Clock()
     core = FakeCore([update_action()])
     op = operator_with(core, rollout_kube, clock)
-    op._rollout = Rollout(image=OLD, canaries_passed=True)  # the last pass was on the target before
+    op._rollout = Rollout(image=OLD, update_open=True)  # the last pass was on the target before
     assert _refused(op, core) == "update_rollout_closed"
 
 
@@ -285,7 +247,7 @@ def test_back_moves_to_an_allowed_previous_image_and_alerts_without_stopping_the
     op.run_once()
     assert rollout_kube.written == [(BOX_A, OLD)]
     assert core.calls == [("result", "u1", "done", BOX_A, None)]
-    assert op._rollout.stopped is None  # one press failing doesn't stop the fleet's rollout
+    assert op._rollout.stopped is None  # one press failing is below the threshold
     assert BOX_A not in op._rollout.moved
     assert op.report()[CANARIES_KEY] is True
     assert (
@@ -320,7 +282,7 @@ def test_the_result_codes_are_ones_the_core_client_sends():
 # ── the claim report ────────────────────────────────────────────────────────
 
 
-def test_the_report_offers_update_with_the_canaries_and_the_release_names():
+def test_the_report_offers_update_and_the_release_names():
     rollout_kube = RolloutKube([BOX_A])
     clock = Clock()
     core = FakeCore()
@@ -341,7 +303,8 @@ def test_without_an_update_pass_update_is_not_offered():
 
 
 def test_a_core_from_before_gets_the_claim_without_the_new_keys():
-    """Deploying the operator before Core: the canaries and names go with the movable list, and are dropped with it."""
+    """Deploying the operator before Core: the press word and names go with the movable list, and are dropped with
+    it."""
 
     class OldCore(FakeCore):
         def claim(self, report=None):  # type: ignore[no-untyped-def]
@@ -409,42 +372,47 @@ def test_a_configuration_from_before_still_reads():
     )
 
 
-# ── the canaries ────────────────────────────────────────────────────────────
+# ── when a press is taken ───────────────────────────────────────────────────
 
 
-def test_canaries_pass_once_one_has_come_ready_on_the_target():
-    kube = RolloutKube([BOX_A, BOX_B])
-    settings = RolloutSettings(
-        image=TARGET, allowed=frozenset({TARGET, OLD}), canary=frozenset({BOX_A})
-    )
-    state = rollout_pass(kube, [BOX_A, BOX_B], settings, Rollout(), 0.0)
-    assert not state.canaries_passed  # moved, not yet woken ready
-    kube.sts[BOX_A]["spec"]["replicas"] = 1
-    kube.sts[BOX_A]["status"] = {"readyReplicas": 1}
-    state = rollout_pass(kube, [BOX_A, BOX_B], settings, state, 60.0)
-    assert state.canaries_passed
-
-
-def test_with_no_canaries_nothing_is_proven_though_the_rollout_goes_ahead():
+def test_presses_open_with_the_first_pass_on_a_target_and_close_while_held():
     kube = RolloutKube([BOX_A])
     settings = RolloutSettings(image=TARGET, allowed=frozenset({TARGET, OLD}))
     state = rollout_pass(kube, [BOX_A], settings, Rollout(), 0.0)
-    assert not state.canaries_passed
-    assert kube.written == [(BOX_A, TARGET)]  # the automatic rollout still moves it
+    assert state.update_open
+    assert kube.written == [(BOX_A, TARGET)]  # the automatic rollout moves it too
+    paused = RolloutSettings(image=TARGET, allowed=frozenset({TARGET, OLD}), paused=True)
+    state = rollout_pass(kube, [BOX_A], paused, state, 60.0)
+    assert not state.update_open
 
 
-def test_with_no_canaries_configured_no_press_is_offered_or_taken():
+def test_update_now_is_offered_and_taken_from_the_first_pass_with_no_canaries():
+    """No canary boxes: an owner's press is offered (the claim report says so) and taken as soon as a pass has run
+    on the published target. A configuration that still names canaries changes nothing."""
+    for rollout in ({}, {"canary": ["agents-user-k1-9999999999999999"]}):
+        rollout_kube = RolloutKube([BOX_A])
+        clock = Clock()
+        core = FakeCore([update_action()])
+        op = operator_with(core, rollout_kube, clock, rollout=rollout)
+        _open(op)
+        rollout_kube.written.clear()
+        rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = OLD
+        op._rollout_checked = clock.now
+        op.run_once()
+        assert rollout_kube.written == [(BOX_A, TARGET)], rollout
+        assert core.calls == [("result", "u1", "done", BOX_A, None)]
+        report = core.reports[-1]
+        assert (report[CANARIES_KEY], report[CANARIES_CONFIGURED_KEY]) == (True, True)
+
+
+def test_update_now_waits_for_a_pass_on_the_published_target():
     rollout_kube = RolloutKube([BOX_A])
     clock = Clock()
     core = FakeCore([update_action()])
-    op = operator_with(core, rollout_kube, clock, rollout={"canary": []})
-    _open(op)
-    rollout_kube.written.clear()
-    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = OLD
-    assert _refused(op, core) == "update_rollout_closed"
+    op = operator_with(core, rollout_kube, clock)
+    assert op.report().get(CANARIES_KEY) is not True
+    assert _refused(op, core) == "update_rollout_closed"  # no pass yet on this target
     assert rollout_kube.written == []
-    report = core.reports[-1]
-    assert (report[CANARIES_KEY], report[CANARIES_CONFIGURED_KEY]) == (False, False)
 
 
 def test_forward_finishes_on_the_version_pressed_for_after_the_target_moves_on():
@@ -465,14 +433,12 @@ def test_forward_finishes_on_the_version_pressed_for_after_the_target_moves_on()
     assert BOX_A not in op._rollout.moved
 
 
-@pytest.mark.parametrize("closed", ["paused", "stopped", "no_canaries"])
+@pytest.mark.parametrize("closed", ["paused", "stopped"])
 def test_forward_to_the_version_pressed_for_is_refused_while_the_rollout_is_closed(closed):  # type: ignore[no-untyped-def]
     rollout_kube = RolloutKube([BOX_A])
     clock = Clock()
     core = FakeCore([update_action(target_image="sha256:" + "b" * 12)])
     config = {"rollout": {"paused": True}} if closed == "paused" else {}
-    if closed == "no_canaries":
-        config = {"rollout": {"canary": []}}
     op = operator_with(core, rollout_kube, clock, **config)
     _open(op)
     if closed == "stopped":
@@ -498,64 +464,6 @@ def test_forward_naming_the_current_target_moves_as_before():
     assert parsed.target_image == "sha256:" + "a" * 12
     with pytest.raises(ActionError):
         ProvisionAction.parse(update_action(target_image="sha256:" + "a" * 64))
-
-
-def test_a_pass_cut_short_by_a_failed_read_leaves_the_canaries_as_they_were():
-    """One StatefulSet read failing mid-pass never closes owners' presses: the flag is only published by a pass that
-    completes."""
-    kube = RolloutKube(
-        [
-            BOX_A,
-            BOX_B,
-            "agents-user-k1-1111111111111111",
-            "agents-user-k1-2222222222222222",
-            "agents-user-k1-3333333333333333",
-        ]
-    )
-    canary = "agents-user-k1-1111111111111111"
-    kube.sts[canary]["spec"]["replicas"] = 1
-    kube.sts[canary]["status"] = {"readyReplicas": 1}
-    kube.sts[canary]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
-    settings = RolloutSettings(
-        image=TARGET, allowed=frozenset({TARGET, OLD}), canary=frozenset({canary})
-    )
-    boxes = sorted(kube.sts)
-    state = rollout_pass(kube, boxes, settings, Rollout(), 0.0)
-    assert state.canaries_passed
-
-    reads = {"n": 0}
-    read = kube.statefulset
-
-    def flaky(namespace):  # type: ignore[no-untyped-def]
-        reads["n"] += 1
-        if reads["n"] == 5:
-            raise OSError("the API server dropped the connection")
-        return read(namespace)
-
-    kube.statefulset = flaky  # type: ignore[method-assign]
-    with pytest.raises(OSError):
-        rollout_pass(kube, boxes, settings, state, 60.0)
-    assert state.canaries_passed
-
-
-def test_canaries_never_proven_for_a_day_page_the_team(caplog):  # type: ignore[no-untyped-def]
-    """A canary box deleted or never woken would leave Update unavailable to everyone, silently: after
-    CANARY_ALERT_S unproven the operator logs a paging ALERT, once."""
-    from switch_hosted_controller.box_image_rollout import CANARY_ALERT_S
-
-    kube = RolloutKube([BOX_A])
-    settings = RolloutSettings(
-        image=TARGET,
-        allowed=frozenset({TARGET, OLD}),
-        canary=frozenset({"agents-user-k1-9999999999999999"}),
-    )
-    state = rollout_pass(kube, [BOX_A], settings, Rollout(), 0.0)
-    assert "canary" not in caplog.text.lower()
-    state = rollout_pass(kube, [BOX_A], settings, state, CANARY_ALERT_S + 1)
-    assert "Box operator ALERT: no canary box has proven the update target" in caplog.text
-    caplog.clear()
-    rollout_pass(kube, [BOX_A], settings, state, CANARY_ALERT_S + 120)
-    assert "ALERT" not in caplog.text
 
 
 def test_releases_past_what_core_takes_are_dropped_with_an_alert(monkeypatch, caplog):  # type: ignore[no-untyped-def]
@@ -595,8 +503,8 @@ def test_a_box_the_rollout_moved_then_pressed_never_stops_the_rollout():
 def test_a_box_moved_back_at_a_press_is_left_alone_by_the_rollout_until_a_new_target():
     """Found on a local cluster: the operator moved a box back after its owner's update didn't start, and the
     automatic rollout moved it straight back onto the broken target, which then stopped the fleet. A box a press moved
-    back for target T is known-bad for T: the rollout leaves it on its old image, it never stops the rollout, presses
-    stay open, and a new target makes it eligible again."""
+    back for target T is known-bad for T: the rollout leaves it on its old image, below the threshold presses stay
+    open, and a new target makes it eligible again."""
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
     clock = Clock()
@@ -623,7 +531,29 @@ def test_a_box_moved_back_at_a_press_is_left_alone_by_the_rollout_until_a_new_ta
     fresh.rollout_once()
     assert BOX_A in fresh._rollout.press_held
     # A new target: eligible again.
-    op._config = cfg(allowed_images=[OLD, TARGET], image=OTHER_TARGET, rollout={"canary": [CANARY]})
+    op._config = cfg(allowed_images=[OLD, TARGET], image=OTHER_TARGET)
     op._rollout_checked = None
     op.rollout_once()
     assert BOX_A not in op._rollout.press_held
+
+
+def test_a_failed_press_counts_towards_the_stop_and_closes_update_now(caplog):  # type: ignore[no-untyped-def]
+    """P1 criterion 33: a press Core moved back counts towards the rollout's threshold stop, and once the stop trips
+    Update now is no longer offered (a press is refused as the rollout closed)."""
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    clock = Clock()
+    core = FakeCore([update_action(direction="back", image_digest=OLD_DIGEST)])
+    op = operator_with(core, rollout_kube, clock, rollout={"stop_after_failures": 1})
+    _open(op)
+    assert op._update_open()
+    op._rollout_checked = clock.now
+    op.run_once()
+    assert rollout_kube.written[-1] == (BOX_A, OLD)
+    assert op._rollout.stopped == BOX_A and op._rollout.failures == 1
+    assert not op._update_open()
+    assert "rollout stopped: namespace=" + BOX_A in caplog.text
+    # The next press is refused: the rollout is stopped.
+    core.actions = [update_action(action_id="u2", machine_id=MACHINE_B, namespace=BOX_B)]
+    core.calls.clear()
+    assert _refused(op, core) == "update_rollout_closed"

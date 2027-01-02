@@ -101,6 +101,9 @@ export interface AcpSessionUpdate extends Omit<AcpToolCall, 'content' | 'toolCal
   configOptions?: AcpConfigOption[];
   /** The message a chunk belongs to, where the agent says. */
   messageId?: string;
+  /** On a `usage_update`: the tokens in the context now, and the window's size. */
+  used?: number;
+  size?: number;
   _meta?: Record<string, unknown>;
 }
 

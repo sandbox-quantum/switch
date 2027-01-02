@@ -47,8 +47,10 @@ from switch_core.gateway.auth import (
 from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
     authkit_login,
+    authkit_of,
     authorize_provider,
     forwarded_from,
+    record_switch_user_id,
     take_authkit_sign_in,
     with_invited_organization,
 )
@@ -730,6 +732,7 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
         match_legacy=True,
         provider_session=None,
         workos_organization_id=None,
+        switch_user_id=None,
     )
 
 
@@ -918,6 +921,10 @@ async def oidc_callback(
             tenant_id=None,
         )
         return _sign_in_failed(config, error, pending)
+    if kept is not None and identity.switch_user_id != user.id:
+        background.add_task(
+            record_switch_user_id, authkit_of(request), identity.sub, user.id
+        )
     referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
     # A sign-in Switch Console started is Console's, though the provider sent
     # it back through the browser.

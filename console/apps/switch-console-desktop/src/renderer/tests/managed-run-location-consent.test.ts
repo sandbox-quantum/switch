@@ -7,7 +7,7 @@ import type { NewAgentMachine } from '@shared/core/agent-migration/agent-migrati
 
 const rpc = vi.hoisted(() => ({
   embeddedController: { enable: vi.fn() },
-  hostControllers: { enable: vi.fn() },
+  hostControllers: { enable: vi.fn(), setupOffer: vi.fn() },
 }));
 vi.mock('@renderer/lib/ipc', () => ({ rpc, events: { on: () => () => {} } }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
@@ -40,6 +40,7 @@ let root: Root;
 beforeEach(() => {
   rpc.embeddedController.enable.mockReset().mockResolvedValue(undefined);
   rpc.hostControllers.enable.mockReset().mockResolvedValue(undefined);
+  rpc.hostControllers.setupOffer.mockReset().mockResolvedValue({ release: null, devBuild: false });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -68,6 +69,11 @@ async function render(sshHost: string | null, onEnabled = vi.fn()) {
       )
     )
   );
+}
+
+/** Lets the prompt's question to the server (its release on offer) answer. */
+async function settle() {
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
 function button(text: string): HTMLButtonElement {
@@ -107,6 +113,7 @@ describe('turning a machine on from the new agent form', () => {
     await render('box');
     expect(rpc.hostControllers.enable).not.toHaveBeenCalled();
     await act(async () => button('Make box a machine').click());
+    await settle();
     await act(async () => button('Turn on').click());
     expect(rpc.hostControllers.enable).toHaveBeenCalledWith({
       sshHost: 'box',
@@ -114,6 +121,56 @@ describe('turning a machine on from the new agent form', () => {
       workspaceId: 'workspace-1',
     });
     expect(rpc.embeddedController.enable).not.toHaveBeenCalled();
+  });
+
+  it('offers this Console’s controller when the server names a release, and sends the choice', async () => {
+    rpc.hostControllers.setupOffer.mockResolvedValue({
+      release: { version: '0.33.4' },
+      devBuild: false,
+    });
+    await render('box');
+    await act(async () => button('Make box a machine').click());
+    await settle();
+    expect(container.textContent).toContain('Otherwise box gets the server’s release (0.33.4)');
+    const box = container.querySelector<HTMLButtonElement>('[role="checkbox"]');
+    await act(async () => box?.click());
+    await act(async () => button('Turn on').click());
+    expect(rpc.hostControllers.enable).toHaveBeenCalledWith({
+      sshHost: 'box',
+      serverId: 'server-1',
+      workspaceId: 'workspace-1',
+      useConsoleController: true,
+    });
+  });
+
+  it('still turns the host on when the server can’t be asked for its release, offering no choice', async () => {
+    rpc.hostControllers.setupOffer.mockRejectedValue(new Error('offline'));
+    await render('box');
+    await act(async () => button('Make box a machine').click());
+    await settle();
+    expect(container.querySelector('[role="checkbox"]')).toBeNull();
+    expect(button('Turn on').disabled).toBe(false);
+    await act(async () => button('Turn on').click());
+    expect(rpc.hostControllers.enable).toHaveBeenCalledWith({
+      sshHost: 'box',
+      serverId: 'server-1',
+      workspaceId: 'workspace-1',
+    });
+  });
+});
+
+describe('a refused turn-on', () => {
+  it('keeps the steps in view for that host, and not for another one picked after', async () => {
+    rpc.hostControllers.enable.mockRejectedValue(
+      new Error('box already runs controller X. To use this host: 1. Stop it.')
+    );
+    await render('box');
+    await act(async () => button('Make box a machine').click());
+    await settle();
+    await act(async () => button('Turn on').click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('To use this host');
+    await render('other-box');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });
 

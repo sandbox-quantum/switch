@@ -74,6 +74,13 @@ export const sessionRequestSchema = z.discriminatedUnion('type', [
       event: z.unknown(),
     }),
   }),
+  /**
+   * A room message nobody asked the agent, passed to it as context because it
+   * works in that room, a room whose people read its threads as one
+   * conversation: offered to the turn running now, and dropped otherwise.
+   * Answered `{ taken }`. A host that predates it does not take it.
+   */
+  z.object({ type: z.literal('context'), roomId: z.string().min(1), event: z.unknown() }),
   /** The session as the host holds it now. */
   z.object({ type: z.literal('snapshot') }),
   /** Switch has an answer to one of this session's approval requests. */
@@ -135,8 +142,10 @@ export const hostAskSchema = z.discriminatedUnion('type', [
     restartTurnId: z.string().min(1).max(200).optional(),
   }),
   /**
-   * The room's own instructions, answered with `{ instructions }` ('' for a
-   * room with none). Refused unless the session still attends `roomId`.
+   * The room's own instructions and its skills for this agent, answered with
+   * `{ instructions, skills }` ('' for a room with no instructions; `skills`
+   * null where the server has skills off). Refused unless the session still
+   * attends `roomId`.
    */
   z.object({
     type: z.literal('room-instructions'),
@@ -146,11 +155,16 @@ export const hostAskSchema = z.discriminatedUnion('type', [
    * A token for one of the agent's granted services, answered with a
    * `ServiceTokenAnswer`. `rejected` is a token the service refused (Git
    * erasing it, or `gh` told 401): the parent stops handing it out.
+   * `insufficient` is one the service said cannot do what was asked (`gh`
+   * told "Resource not accessible by integration"): the parent asks for
+   * another if it was made without a permission its grant asks for.
    */
   z.object({
     type: z.literal('service-token'),
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     rejected: z.string().nullable(),
+    // Absent from a session host from before it.
+    insufficient: z.string().nullable().default(null),
   }),
   /**
    * The agent's secrets for this session, as it starts, answered with an
@@ -759,15 +773,21 @@ function killHostGroup(child: ChildProcess): void {
   }
 }
 
-/** Requests only a box's agent host sends (`park`, `restart-replies`); a host without a handler refuses them. */
-type BoxSessionRequest = 'park' | 'restart-replies';
+/**
+ * Requests a host may not take: those only a box's agent host sends (`park`,
+ * `restart-replies`), and room context, which a host that serves no rooms
+ * has no turn to offer to. A host without a handler refuses them.
+ */
+type OptionalSessionRequest = 'park' | 'restart-replies' | 'context';
 
 export type SessionRequestHandlers = {
-  [K in Exclude<SessionRequest['type'], BoxSessionRequest>]: (
+  [K in Exclude<SessionRequest['type'], OptionalSessionRequest>]: (
     request: Extract<SessionRequest, { type: K }>
   ) => Promise<unknown>;
 } & {
-  [K in BoxSessionRequest]?: (request: Extract<SessionRequest, { type: K }>) => Promise<unknown>;
+  [K in OptionalSessionRequest]?: (
+    request: Extract<SessionRequest, { type: K }>
+  ) => Promise<unknown>;
 };
 
 /** What the host needs of its own process to talk to its parent: `process` itself. */
@@ -793,7 +813,9 @@ export type ParentChannel = {
    * Hear each Switch tool call the parent answered, with its result, before
    * the caller does. Returns the unsubscribe.
    */
-  onToolAnswered: (listener: (name: string, result: unknown) => void) => () => void;
+  onToolAnswered: (
+    listener: (name: string, result: unknown, args?: Record<string, unknown>) => void
+  ) => () => void;
   /** Say whether the session is busy, and why; `barrier` answers a `busyBarrier`. */
   busy: (state: BusyState, barrier: number | null) => void;
   /** Say a turn failed because the provider refused its sign-in. */
@@ -844,7 +866,9 @@ export function connectParent(port: ParentPort): ParentChannel {
   const sharedEarly: string[] = [];
   let serving = true;
   let nextAsk = 0;
-  const toolListeners = new Set<(name: string, result: unknown) => void>();
+  const toolListeners = new Set<
+    (name: string, result: unknown, args?: Record<string, unknown>) => void
+  >();
   const asks = new Map<
     number,
     {
@@ -951,7 +975,7 @@ export function connectParent(port: ParentPort): ParentChannel {
           if (ask.type === 'tool')
             for (const listener of toolListeners) {
               try {
-                listener(ask.name, value);
+                listener(ask.name, value, ask.arguments);
               } catch (error) {
                 console.error(`A tool-call listener failed: ${String(error)}`);
               }

@@ -66,6 +66,7 @@ def _client(
     session_factory: async_sessionmaker[AsyncSession],
     vendor: FakeOAuthServer,
     ports: list[int] = PORTS,
+    scopes: list[str] = SCOPES,
 ) -> RegisteredClient:
     return RegisteredClient(
         service="example",
@@ -75,7 +76,7 @@ def _client(
         http=vendor.client(),
         client_name="Switch (switch.example.com)",
         redirect_uris=[loopback_redirect(port) for port in ports],
-        scopes=SCOPES,
+        scopes=scopes,
     )
 
 
@@ -145,6 +146,44 @@ async def test_registers_once_and_keeps_the_client_encrypted(
     restarted = _adapter(_client(session_factory, vendor), vendor)
     assert await restarted._client.credentials(endpoints, "") == first
     assert len(vendor.registrations) == 1
+
+
+async def test_a_client_asking_for_no_scope_registers_without_one(
+    session_factory, vendor
+) -> None:
+    adapter = _adapter(_client(session_factory, vendor, scopes=[]), vendor)
+    endpoints = await adapter.endpoints({})
+    first = await adapter._client.credentials(endpoints, "")
+    [registration] = vendor.registrations
+    assert "scope" not in registration
+
+    restarted = _adapter(_client(session_factory, vendor, scopes=[]), vendor)
+    assert await restarted._client.credentials(endpoints, "") == first
+    assert len(vendor.registrations) == 1
+
+
+async def test_a_refused_registration_says_the_vendors_reason(
+    session_factory, vendor
+) -> None:
+    adapter = _adapter(_client(session_factory, vendor), vendor)
+    endpoints = await adapter.endpoints({})
+    vendor.fail[f"{ISSUER}/register"] = (
+        400,
+        {"error": "invalid_scope", "error_description": "Invalid scope"},
+    )
+    with pytest.raises(ServiceAdapterError) as refused:
+        await adapter._client.credentials(endpoints, "")
+    assert str(refused.value) == (
+        "Example refused to register Switch as a client (HTTP 400: Invalid scope)."
+    )
+    vendor.fail[f"{ISSUER}/register"] = (400, {"error": "invalid_client_metadata"})
+    with pytest.raises(ServiceAdapterError) as refused:
+        await adapter._client.credentials(endpoints, "")
+    assert str(refused.value) == (
+        "Example refused to register Switch as a client "
+        "(HTTP 400: invalid_client_metadata)."
+    )
+    assert await _rows(session_factory) == []
 
 
 async def test_two_replicas_connecting_at_once_register_one_client(

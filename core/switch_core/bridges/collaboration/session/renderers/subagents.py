@@ -56,10 +56,11 @@ def background_jobs(items: list[Item], turn: TurnUpsert) -> list[tuple[str, str]
         return []
     if turn.background is not None:
         return [
-            (task.kind, " ".join(task.description.split())) for task in turn.background
+            (task.kind, " ".join((task.description or "").split()))
+            for task in turn.background
         ]
     return [
-        ("subagent", " ".join((item.description or item.title).split()))
+        ("subagent", " ".join((item.description or item.title or "").split()))
         for item in background_subagents(items, turn)
     ]
 
@@ -94,7 +95,7 @@ def subagent_lines(items: list[Item], *, fit: Callable[[str, int], str]) -> list
     children.sort(key=lambda item: item.status != "in-progress")
     lines = [f"Subagents ({len(children)}):"]
     for child in children[:MAX_SHOWN]:
-        title = " ".join(child.title.split()) or "Subagent"
+        title = " ".join((child.title or "").split()) or "Subagent"
         lines.append(f"• {fit(title, 160)} — {subagent_state(child)}")
     if len(children) > MAX_SHOWN:
         lines.append(f"…{len(children) - MAX_SHOWN} more not shown.")

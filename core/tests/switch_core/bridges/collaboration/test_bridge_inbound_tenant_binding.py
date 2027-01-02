@@ -35,6 +35,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
     MEMBERSHIP_EVENTS_AT_ONCE,
     CollaborationCore,
 )
+from switch_core.bridges.collaboration.models import InboundAgentJoin
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 BRIDGE_TENANT = "tenant-bridge"
@@ -265,6 +266,29 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
 
         assert seen == [BRIDGE_TENANT]
 
+    async def test_the_registered_agent_check_binds_it(self) -> None:
+        """Whether a username is one of this bridge's agents is a question about
+        the bridge's tenant, so an agent of the same name in another tenant does
+        not cause a person's message or join here to be dropped as an echo."""
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+
+        class _ScopedAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                agents = {
+                    (BRIDGE_TENANT, "worker"): SimpleNamespace(name="worker"),
+                    ("tenant-other", "alice"): SimpleNamespace(name="alice"),
+                }
+                return agents.get((current_tenant_id(), name))
+
+        bridge._agent_store = _ScopedAgentStore()  # type: ignore[assignment]
+
+        with tenant_scope("tenant-other"):
+            assert await bridge._is_registered_agent("alice") is False
+            assert await bridge._is_registered_agent("worker") is True
+
+        assert seen == [BRIDGE_TENANT, BRIDGE_TENANT]
+
     async def test_the_identity_task_unbinds_and_then_binds_it(self) -> None:
         """The provisioning task is spawned from `CollaborationCore.start`; it must
         not keep whatever created it, and the read it does must still be the
@@ -295,4 +319,134 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
             await bridge._run_agent_identities()
 
         assert inside == [None], "the identity task kept its creator's tenant"
+        assert seen == [BRIDGE_TENANT]
+
+    async def test_the_agent_join_handler_binds_it(self) -> None:
+        """An inbound agent join looks up the agent in this bridge's tenant so
+        an agent of the same name in another tenant is ignored rather than
+        added to a room or triggering room creation on this bridge."""
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+        bridge._channel_to_room = {"C1": ("room-1", "!one:test")}
+        added: list[tuple[str, list[str]]] = []
+
+        class _ScopedAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                agents = {
+                    (BRIDGE_TENANT, "worker"): SimpleNamespace(name="worker"),
+                    ("tenant-other", "finance-bot"): SimpleNamespace(
+                        name="finance-bot"
+                    ),
+                }
+                return agents.get((current_tenant_id(), name))
+
+        async def add_agents_to_room(
+            room_id: str, *, agent_names: list[str], added_by_kind: str
+        ) -> None:
+            added.append((room_id, agent_names))
+
+        bridge._agent_store = _ScopedAgentStore()  # type: ignore[assignment]
+        bridge._room_service = SimpleNamespace(  # type: ignore[assignment]
+            add_agents_to_room=add_agents_to_room
+        )
+
+        with tenant_scope("tenant-other"):
+            await bridge._handle_agent_joined_channel_locked(
+                InboundAgentJoin(
+                    channel_id="C1",
+                    channel_type="channel_public",
+                    agent_name="finance-bot",
+                    adder_unknown=False,
+                )
+            )
+            assert added == []
+
+            await bridge._handle_agent_joined_channel_locked(
+                InboundAgentJoin(
+                    channel_id="C1",
+                    channel_type="channel_public",
+                    agent_name="worker",
+                    adder_unknown=False,
+                )
+            )
+            assert added == [("room-1", ["worker"])]
+
+        assert seen == [BRIDGE_TENANT, BRIDGE_TENANT]
+
+    async def test_resolve_agents_for_channel_binds_bridge_tenant_and_excludes_other_tenants(
+        self,
+    ) -> None:
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+
+        class _MixedAgentStore:
+            async def get_all(self, session: Any) -> list[Any]:
+                tenant = current_tenant_id()
+                return [
+                    agent
+                    for agent in [
+                        SimpleNamespace(
+                            id="agent-own", name="shared-bot", tenant_id=BRIDGE_TENANT
+                        ),
+                        SimpleNamespace(
+                            id="agent-foreign",
+                            name="foreign-bot",
+                            tenant_id="tenant-other",
+                        ),
+                    ]
+                    if agent.tenant_id == tenant
+                ]
+
+        class _Adapter:
+            def __init__(self, names: list[str]) -> None:
+                self._names = names
+
+            async def get_channel_agent_names(self, channel_id: str) -> list[str]:
+                return self._names
+
+        bridge._agent_store = _MixedAgentStore()  # type: ignore[assignment]
+        bridge._adapter = _Adapter([])  # type: ignore[assignment]
+
+        lobby_agents = await bridge._resolve_agents_for_channel("D1", "lobby")
+        assert lobby_agents == ["agent-own"]
+        assert seen == [BRIDGE_TENANT]
+
+        seen.clear()
+        bridge._adapter = _Adapter(["shared-bot", "foreign-bot"])  # type: ignore[assignment]
+        named_agents = await bridge._resolve_agents_for_channel("C1", "channel_public")
+        assert named_agents == ["agent-own"]
+        assert seen == [BRIDGE_TENANT]
+
+    async def test_is_registered_agent_binds_bridge_tenant_and_excludes_other_tenants(
+        self,
+    ) -> None:
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+
+        class _TenantAwareAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                tenant = current_tenant_id()
+                if name == "own-bot" and tenant == BRIDGE_TENANT:
+                    return SimpleNamespace(
+                        id="agent-own", name="own-bot", tenant_id=BRIDGE_TENANT
+                    )
+                if name == "foreign-bot" and tenant == "tenant-other":
+                    return SimpleNamespace(
+                        id="agent-foreign",
+                        name="foreign-bot",
+                        tenant_id="tenant-other",
+                    )
+                return None
+
+        bridge._agent_store = _TenantAwareAgentStore()  # type: ignore[assignment]
+
+        assert await bridge._is_registered_agent("own-bot") is True
+        assert seen == [BRIDGE_TENANT]
+
+        seen.clear()
+        assert await bridge._is_registered_agent("foreign-bot") is False
+        assert seen == [BRIDGE_TENANT]
+
+        seen.clear()
+        assert await bridge._is_registered_agent("human-alice") is False
         assert seen == [BRIDGE_TENANT]

@@ -144,4 +144,66 @@ describe('opening a secret over the hub', () => {
     await vi.waitFor(() => expect(openSecret(GRANT)).rejects.toThrow(/hub is not connected/));
     expect(hub.asks).toEqual([]);
   });
+
+  it('refuses a server that sends null before proof, and drops null frames after proof without crashing', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    cleanups.push(() => {
+      for (const client of server.clients) client.terminate();
+      server.close();
+    });
+    let attempt = 0;
+    server.on('connection', (socket, req) => {
+      attempt++;
+      if (attempt === 1) {
+        socket.send('null');
+        return;
+      }
+      const signed = parseRelayAuthorization(req.headers.authorization ?? '')!;
+      socket.send(
+        JSON.stringify({ type: 'relay_proof', proof: relayProof(relayKey(TOKEN), signed.nonce) })
+      );
+      socket.on('message', (raw) => {
+        const message = JSON.parse(String(raw)) as { type: string; id?: number };
+        if (message.type === 'hello') {
+          socket.send('null');
+          socket.send(JSON.stringify({ type: 'connected' }));
+        }
+        if (message.type === 'open_secret') {
+          socket.send('null');
+          socket.send(JSON.stringify({ type: 'secret', id: message.id, value: 'after-null' }));
+        }
+      });
+    });
+    const { port } = server.address() as AddressInfo;
+    const errors: string[] = [];
+    const stop = new AbortController();
+    cleanups.push(() => stop.abort());
+    let connected!: () => void;
+    const ready = new Promise<void>((resolve) => (connected = resolve));
+    const openStream = openHubStream(`ws://127.0.0.1:${port}/hub`, undefined, {
+      controllerId: 'controller-1',
+    });
+    openStream({
+      creds: { agentId: 'agent-1', apiEndpoint: '', token: TOKEN },
+      connectionId: 'host-connection',
+      scope: 'all',
+      filter: 'addressed',
+      rooms: [],
+      onEvent: async () => {},
+      onGap: async () => {},
+      onEvicted: () => {},
+      onConnected: () => connected(),
+      log: { ...quiet, error: (msg: string) => void errors.push(msg) },
+      signal: stop.signal,
+    }).start();
+    await ready;
+    expect(await openStream.openSecret!(GRANT)).toBe('after-null');
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/first message that is not JSON/),
+        'Dropped a message from the agent controller hub that is not JSON',
+      ])
+    );
+  });
 });

@@ -23,6 +23,7 @@ export const CONSOLE_FEATURE_FLAGS = [
   'custom_connectors',
   'skills',
   'agent_secrets',
+  'local_apps',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];

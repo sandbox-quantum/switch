@@ -112,6 +112,36 @@ describe('mapCodexItem', () => {
     });
   });
 
+  it('extracts room_id only for switch MCP server calls', () => {
+    const switchCall = mapCodexItem(
+      {
+        type: 'mcpToolCall',
+        id: 'mcp-switch',
+        server: 'switch',
+        tool: 'post_message',
+        arguments: { room_id: 'room-b', body: 'hi' },
+        status: 'completed',
+        error: null,
+      },
+      'completed'
+    );
+    expect(switchCall.payload).toEqual({ server: 'switch', room_id: 'room-b' });
+
+    const slackCall = mapCodexItem(
+      {
+        type: 'mcpToolCall',
+        id: 'mcp-slack',
+        server: 'slack',
+        tool: 'post_message',
+        arguments: { room_id: 'C123', body: 'hi' },
+        status: 'completed',
+        error: null,
+      },
+      'completed'
+    );
+    expect(slackCall.payload).toEqual({ server: 'slack' });
+  });
+
   it('includes the skill name and optional path for read_skill MCP tool calls', () => {
     expect(
       mapCodexItem(

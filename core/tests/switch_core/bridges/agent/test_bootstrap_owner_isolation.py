@@ -27,15 +27,15 @@ from switch_core.bridges.agent.api.schemas import (
     RegisterKnownAgentRequest,
 )
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
+from switch_core.bridges.agent.callctx import (
+    CallContext,
+    reset_call_context,
+    set_call_context,
+)
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
     Permitted,
     management_permission,
-)
-from switch_core.bridges.agent.operations.callctx import (
-    CallContext,
-    reset_call_context,
-    set_call_context,
 )
 from switch_core.bridges.agent.operations.my_context import get_my_context
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError

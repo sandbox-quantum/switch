@@ -231,17 +231,13 @@ def test_the_only_calls_across_every_namespace_on_box_objects_are_the_statefulse
             "switch-hosted-provisioner",
             "Box operator ALERT: the box image update progress (%s) can't be read",
         ),
-        (
-            "switch-hosted-provisioner",
-            "Box operator ALERT: the box image update progress doesn't fit",
-        ),
     ],
 )
 def test_f4_every_service_reading_a_list_and_the_rollout_progress_alerts_page(
     service: str, words: str
 ) -> None:
     """Each service that reads a list logs `List shards ALERT` (`list_shards.py`), and the operator's saved
-    rollout progress alerts when it can't be read or doesn't fit: each must page for its own service."""
+    rollout progress alerts when it can't be read: each must page for its own service."""
     assert any(
         line["service"] == service
         and words.startswith(line["words"])
@@ -249,3 +245,13 @@ def test_f4_every_service_reading_a_list_and_the_rollout_progress_alerts_page(
         and not line.get("only_with_any_of")
         for line in contract.LOG_LINES
     )
+
+
+def test_an_entry_matching_only_some_lines_never_hides_the_others(monkeypatch):
+    """The catch-all `Box operator ALERT` entry matches only lines that carry `removal` or `retired`
+    (`only_with_any_of`): a rollback alert line left out of the catalogue must still be caught."""
+    gone = "Box operator ALERT: boxes moved back from the target didn't come ready on their old image either"
+    monkeypatch.setattr(
+        contract, "LOG_LINES", [line for line in contract.LOG_LINES if line["words"] != gone]
+    )
+    assert any(gone[:40] in p for p in contract.log_lines_problems(SRC))

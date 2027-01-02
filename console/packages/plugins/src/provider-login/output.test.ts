@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  labelledCodeIn,
   asksForCode,
   callsBackHere,
   deviceCodeIn,
   linesOf,
   linksIn,
+  musePaymentRequired,
   setupTokenIn,
   signInSnag,
   terminalText,
@@ -163,6 +165,18 @@ describe('a device sign-in run without a terminal', () => {
     expect(asksForCode(lines)).toBe(false);
   });
 
+  it("reads the code Kiro's social device sign-in (3.10.0) labels, whatever its shape", () => {
+    const lines = linesOf(
+      'Starting social device flow login for GitHub\nTo sign in with GitHub, visit:\n' +
+        'https://app.kiro.dev/signin/device\nAnd confirm the code: K7Q2M9\n'
+    );
+    expect(linksIn(lines)).toEqual(['https://app.kiro.dev/signin/device']);
+    expect(deviceCodeIn(lines)).toBeNull();
+    expect(labelledCodeIn(lines)).toBe('K7Q2M9');
+    expect(labelledCodeIn(linesOf('Code: WXYZ-ABCD\n'))).toBe('WXYZ-ABCD');
+    expect(labelledCodeIn(linesOf('No code here\nhttps://example.com/x\n'))).toBeNull();
+  });
+
   it("reads Grok Build's `grok login --device-code` (1.0.106)", () => {
     const lines = linesOf(
       'https://accounts.x.ai/oauth2/device?user_code=QRST-UVWX\n' +
@@ -230,5 +244,20 @@ describe('what a sign-in said went wrong', () => {
         )
       )
     ).toBeNull();
+  });
+});
+
+describe('musePaymentRequired', () => {
+  it('says in short why Meta turned down a Muse sign-in for an account with no payment method', () => {
+    const lines = linesOf(
+      'Logged in.\nMuse Code requires a payment method — subscribe at https://accountscenter.meta.com/muse_code/?ep=no_payg, then log in again\n'
+    );
+    expect(musePaymentRequired(lines)).toBe(
+      'Meta needs a payment method on this account for Muse Code. Add one at https://accountscenter.meta.com/muse_code/?ep=no_payg, then sign in again.'
+    );
+    expect(musePaymentRequired(linesOf('Muse Code requires a payment method\n'))).toBe(
+      'Meta needs a payment method on this account for Muse Code. Add one in your Meta account, then sign in again.'
+    );
+    expect(musePaymentRequired(linesOf('Logged in as someone.\n'))).toBeNull();
   });
 });

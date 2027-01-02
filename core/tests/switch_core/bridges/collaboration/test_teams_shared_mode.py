@@ -996,7 +996,7 @@ async def test_removing_a_shared_bridge_stops_listening_and_leaves_its_teams() -
     )
     adapter._graph = graph  # type: ignore[assignment]
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
 
     assert sorted(graph.deleted) == ["SUB-KNOWN", "SUB-UNADOPTED"]
     # Every team the app is in, including one whose join the bridge never saw.
@@ -1025,7 +1025,7 @@ async def test_removing_a_bring_your_own_bridge_leaves_the_operators_app_in_plac
     graph = _WithdrawGraph(listed=[], installations=["INST-1"])
     adapter._graph = graph  # type: ignore[assignment]
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
 
     assert graph.deleted == ["SUB-1"]
     assert graph.uninstalled == []
@@ -1042,7 +1042,7 @@ async def test_what_could_not_be_withdrawn_is_said() -> None:
     adapter._graph = _Failing(listed=[], installations=[])  # type: ignore[assignment]
 
     with pytest.raises(BridgeOperationError, match="SUB-1"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
 
 async def test_withdrawing_before_a_graph_client_ever_existed_is_a_no_op() -> None:
@@ -1051,7 +1051,7 @@ async def test_withdrawing_before_a_graph_client_ever_existed_is_a_no_op() -> No
     adapter = _shared_adapter()
     assert adapter._graph is None
 
-    await adapter.withdraw()  # must not raise
+    await adapter.withdraw([])  # must not raise
 
 
 async def test_a_withdrawal_that_cannot_even_list_subscriptions_still_says_so() -> None:
@@ -1064,7 +1064,7 @@ async def test_a_withdrawal_that_cannot_even_list_subscriptions_still_says_so() 
     adapter._graph = _Unreachable(listed=[], installations=[])  # type: ignore[assignment]
 
     with pytest.raises(BridgeOperationError, match="listing subscriptions failed"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
 
 async def test_a_team_the_app_cannot_be_removed_from_is_named_in_what_is_left_behind() -> (
@@ -1081,7 +1081,7 @@ async def test_a_team_the_app_cannot_be_removed_from_is_named_in_what_is_left_be
     )
 
     with pytest.raises(BridgeOperationError, match="the app in team team-1"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
 
 # ── From the deployment's public route ───────────────────────────────────────
@@ -1279,7 +1279,7 @@ async def test_removing_a_shared_bridge_lets_go_of_its_organisations_tokens() ->
     app.org_tokens(ORG)
     adapter._graph = _WithdrawGraph(listed=[], installations=[])  # type: ignore[assignment]
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
 
     assert ORG not in app._org_tokens
 
@@ -1625,7 +1625,7 @@ async def test_nothing_is_subscribed_once_the_bridge_is_withdrawing() -> None:
     adapter._adopted = True
     adapter._subscriptions = {CHANNEL: "SUB-1"}
 
-    await adapter.withdraw()
+    await adapter.withdraw([])
     await adapter._recreate_removed_subscription("SUB-1")
     adapter._subscriptions = {}
     await adapter._ensure_channel_subscription(CHANNEL)
@@ -1642,7 +1642,7 @@ async def test_a_subscription_being_made_as_withdrawal_starts_is_deleted() -> No
 
     making = asyncio.create_task(adapter._ensure_channel_subscription(CHANNEL))
     await graph.create_started.wait()
-    withdrawing = asyncio.create_task(adapter.withdraw())
+    withdrawing = asyncio.create_task(adapter.withdraw([]))
     await asyncio.sleep(0)
     graph.let_create_finish.set()
     await making
@@ -2494,6 +2494,6 @@ async def test_one_subscription_that_cannot_be_deleted_does_not_keep_the_rest() 
     adapter._graph = graph  # type: ignore[assignment]
 
     with pytest.raises(BridgeOperationError, match="SUB-A"):
-        await adapter.withdraw()
+        await adapter.withdraw([])
 
     assert graph.deleted == ["SUB-B"]

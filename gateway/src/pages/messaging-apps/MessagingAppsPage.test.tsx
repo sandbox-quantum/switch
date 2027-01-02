@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BridgeDetail, InstalledApp } from "@switch-console/switch-client/contracts/messaging";
+import type { BridgeDetail, BridgeTypeInfo, InstalledApp } from "@switch-console/switch-client/contracts/messaging";
+import { ApiError } from "../../data/gatewayCall";
 import { useAuth } from "../../data/AuthContext";
 import { ALL_OFF } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
@@ -57,7 +58,7 @@ vi.mock("../../data/hooks", () => ({
   useInstallablePlatforms: vi.fn(),
   useInstalledApps: vi.fn(),
 }));
-vi.mock("../../data/clients", () => ({ messagingClient: { updateBridge: vi.fn(), deleteBridge: vi.fn(), restartBridge: vi.fn(), disconnectApp: vi.fn(), beginAppInstall: vi.fn(), unconfirmedLinks: vi.fn(), requireLinkConfirmation: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn(), bridges: vi.fn(), teamPlacements: vi.fn() } }));
+vi.mock("../../data/clients", () => ({ messagingClient: { updateBridge: vi.fn(), deleteBridge: vi.fn(), restartBridge: vi.fn(), disconnectApp: vi.fn(), beginAppInstall: vi.fn(), unconfirmedLinks: vi.fn(), requireLinkConfirmation: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn(), bridges: vi.fn(), teamPlacements: vi.fn(), setZulipAgentBotsOwner: vi.fn(), replaceBridgeTokens: vi.fn(), checkSlackTokens: vi.fn() } }));
 
 function signIn(isAdmin: boolean, standsHere = true) {
   const workspace = {
@@ -114,12 +115,20 @@ function setup({
   standsHere = true,
   bridges = [bridgeDetail()],
   installs = [],
-}: { isAdmin?: boolean; standsHere?: boolean; bridges?: BridgeDetail[]; installs?: InstalledApp[] } = {}) {
+  types = [],
+}: {
+  isAdmin?: boolean;
+  standsHere?: boolean;
+  bridges?: BridgeDetail[];
+  /** Null while they are not known. */
+  installs?: InstalledApp[] | null;
+  types?: BridgeTypeInfo[];
+} = {}) {
   signIn(isAdmin, standsHere);
   vi.mocked(hooks.useBridges).mockReturnValue(
     queryResult(isAdmin ? bridges : bridges.map((b) => ({ ...b, can_manage: false, can_delete: false }))),
   );
-  vi.mocked(hooks.useBridgeTypes).mockReturnValue(queryResult([]));
+  vi.mocked(hooks.useBridgeTypes).mockReturnValue(queryResult(types));
   vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
     queryResult(Object.assign([] as string[], { claimable: [] })),
   );
@@ -406,6 +415,194 @@ describe("MessagingAppsPage", () => {
     if (actions === null) return;
     fireEvent.click(actions);
     expect(within(screen.getByRole("menu")).queryByText("Restart")).toBeNull();
+  });
+
+  describe("agent bots on a Zulip app", () => {
+    /** Not a real key. */
+    const OWNER_KEY = "NotARealOwnerKey0123456789abcdef";
+    const OWNER_ZULIPRC = `[api]\nemail=grace@zulip.example.com\nkey=${OWNER_KEY}\nsite=https://zulip.example.com\n`;
+    const zulip = bridgeDetail({
+      display_name: "Example Zulip",
+      bridge_type: "zulip",
+      home_url: "https://zulip.example.com",
+      agent_bots_owner: "ada@zulip.example.com",
+    });
+
+    async function openAgentBots() {
+      setup({ bridges: [zulip] });
+      render(<MessagingAppsPage />);
+      openMenu("Example Zulip");
+      await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByText("Agent bots…")));
+      return screen.findByLabelText("The account's zuliprc");
+    }
+
+    it("is offered on a Zulip app, and on no other", () => {
+      setup({ bridges: [zulip, bridgeDetail({ bridge_id: "b2", display_name: "Acme Slack", bridge_type: "slack" })] });
+      render(<MessagingAppsPage />);
+
+      openMenu("Example Zulip");
+      expect(within(screen.getByRole("menu")).getByText("Agent bots…")).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      openMenu("Acme Slack");
+      expect(within(screen.getAllByRole("menu").at(-1)!).queryByText("Agent bots…")).toBeNull();
+    });
+
+    it("is not offered to someone who cannot manage the app", () => {
+      setup({ isAdmin: false, bridges: [zulip] });
+      render(<MessagingAppsPage />);
+
+      const actions = screen.queryByRole("button", { name: "Actions for Example Zulip" });
+      if (actions !== null) fireEvent.click(actions);
+      expect(screen.queryByText("Agent bots…")).toBeNull();
+    });
+
+    it("says whose account Switch makes the bots with now", async () => {
+      await openAgentBots();
+
+      expect(screen.getByText("ada@zulip.example.com")).toBeTruthy();
+      expect(screen.getByText(/An account given here takes its place\./)).toBeTruthy();
+    });
+
+    it("saves the account a zuliprc gives, and says Switch makes the bots with it", async () => {
+      vi.mocked(messagingClient.setZulipAgentBotsOwner).mockResolvedValue(zulip);
+      const box = await openAgentBots();
+
+      fireEvent.change(box, { target: { value: OWNER_ZULIPRC } });
+      expect(document.body.textContent).not.toContain(OWNER_KEY);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+
+      expect(messagingClient.setZulipAgentBotsOwner).toHaveBeenCalledWith("b1", {
+        email: "grace@zulip.example.com",
+        apiKey: OWNER_KEY,
+      });
+      expect(
+        await screen.findByText("Switch makes the agents' bots on Example Zulip with grace@zulip.example.com now."),
+      ).toBeTruthy();
+      expect(screen.queryByLabelText("The account's zuliprc")).toBeNull();
+    });
+
+    it("shows Switch's refusal of the account as it is, and stays open", async () => {
+      const refusal =
+        "Grace Hopper doesn't own the Switch bot and isn't an organization admin. Use the zuliprc of the person who owns the Switch bot, or of an organization admin.";
+      vi.mocked(messagingClient.setZulipAgentBotsOwner).mockRejectedValue(new ApiError(400, refusal, refusal));
+      const box = await openAgentBots();
+
+      fireEvent.change(box, { target: { value: OWNER_ZULIPRC } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+
+      expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+      expect(screen.getByLabelText("The account's zuliprc")).toBeTruthy();
+      expect(document.body.textContent).not.toContain(OWNER_KEY);
+    });
+
+    it("refuses a zuliprc from another organization without sending it", async () => {
+      const box = await openAgentBots();
+
+      fireEvent.change(box, {
+        target: { value: OWNER_ZULIPRC.replace("https://zulip.example.com", "https://other.example.com") },
+      });
+
+      expect(screen.getByText(/This zuliprc is for https:\/\/other.example.com/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+      expect(messagingClient.setZulipAgentBotsOwner).not.toHaveBeenCalled();
+    });
+
+    it("turns agent bots off after asking", async () => {
+      vi.mocked(messagingClient.setZulipAgentBotsOwner).mockResolvedValue(zulip);
+      await openAgentBots();
+
+      fireEvent.click(screen.getByRole("button", { name: "Turn off agent bots…" }));
+      expect(messagingClient.setZulipAgentBotsOwner).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Turn off agent bots" })));
+
+      expect(messagingClient.setZulipAgentBotsOwner).toHaveBeenCalledWith("b1", null);
+      expect(
+        await screen.findByText("Agent bots are off on Example Zulip. Agents post through the Switch bot now."),
+      ).toBeTruthy();
+    });
+  });
+
+  describe("replacing a token", () => {
+    /** Not a real key. */
+    const NEW_KEY = "NotARealBotKey0123456789abcdef00";
+    const zulipType = {
+      key: "zulip",
+      display_name: "Zulip",
+      config_schema: {
+        properties: {
+          server_url: { title: "Server URL", type: "string" },
+          bot_email: { title: "Bot email", type: "string" },
+          api_key: { title: "API key", type: "string", format: "password" },
+          owner_email: { title: "Owner email", type: "string" },
+          owner_api_key: { title: "Owner API key", type: "string", format: "password" },
+        },
+        required: ["server_url", "bot_email", "api_key"],
+      },
+      channel_creation_supported: true,
+      receives_webhooks: false,
+    } as unknown as BridgeTypeInfo;
+    const zulip = bridgeDetail({ display_name: "Example Zulip", bridge_type: "zulip" });
+
+    const menuItem = () => within(screen.getByRole("menu")).queryByText("Replace token…");
+
+    it("is offered on an app on the workspace's own bot, and asks for its token alone", async () => {
+      vi.mocked(messagingClient.replaceBridgeTokens).mockResolvedValue(zulip);
+      setup({ bridges: [zulip], types: [zulipType] });
+      render(<MessagingAppsPage />);
+
+      openMenu("Example Zulip");
+      await act(async () => fireEvent.click(menuItem()!));
+      const field = await screen.findByLabelText("API key");
+      expect(screen.queryByLabelText("Owner API key")).toBeNull();
+      fireEvent.change(field, { target: { value: ` ${NEW_KEY} ` } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Replace token" })));
+
+      expect(messagingClient.replaceBridgeTokens).toHaveBeenCalledWith("b1", { api_key: NEW_KEY });
+      expect(
+        await screen.findByText("Replaced the Zulip token. Example Zulip restarted with the new token."),
+      ).toBeTruthy();
+      expect(document.body.textContent).not.toContain(NEW_KEY);
+    });
+
+    it("shows Switch's refusal of the token as it is, and stays open", async () => {
+      const refusal = "Zulip didn't accept the bot's API key. Copy it again from the bot's settings.";
+      vi.mocked(messagingClient.replaceBridgeTokens).mockRejectedValue(new ApiError(400, refusal, refusal));
+      setup({ bridges: [zulip], types: [zulipType] });
+      render(<MessagingAppsPage />);
+
+      openMenu("Example Zulip");
+      await act(async () => fireEvent.click(menuItem()!));
+      fireEvent.change(await screen.findByLabelText("API key"), { target: { value: NEW_KEY } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Replace token" })));
+
+      expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+      expect(screen.getByLabelText("API key")).toBeTruthy();
+    });
+
+    it("is not offered while the installs are not known, or where Switch's own app is installed", () => {
+      setup({ bridges: [zulip], types: [zulipType], installs: null });
+      render(<MessagingAppsPage />);
+      openMenu("Example Zulip");
+      expect(menuItem()).toBeNull();
+      cleanup();
+
+      setup({ bridges: [zulip], types: [zulipType], installs: [install({ platform: "zulip" })] });
+      render(<MessagingAppsPage />);
+      openMenu("Example Zulip");
+      expect(menuItem()).toBeNull();
+    });
+
+    it("is not offered on Switch's own Teams app, or to someone who cannot manage the app", () => {
+      setup({ bridges: [{ ...zulip, team_placement_supported: true }], types: [zulipType] });
+      render(<MessagingAppsPage />);
+      openMenu("Example Zulip");
+      expect(menuItem()).toBeNull();
+      cleanup();
+
+      setup({ isAdmin: false, bridges: [zulip], types: [zulipType] });
+      render(<MessagingAppsPage />);
+      expect(screen.queryByText("Replace token…")).toBeNull();
+    });
   });
 
   describe("a Teams app Switch is in no team on", () => {

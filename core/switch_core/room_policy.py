@@ -25,8 +25,10 @@ Four tiers, from narrowest to widest:
 An agent acts with its owner's rights: the surface builds the `RoomCaller`
 from the owner, never from the agent, so an agent of a room admin acts as a
 room admin. An agent that takes requests from people other than its owner gets
-the "in the room" tier at most: whoever may address it could otherwise change
-the room with its owner's rights.
+the "in the room" tier at most, except for changing the room's settings when
+the surface can tell the request is its owner's alone (`OWNER_ASKED_ACTIONS`):
+whoever may address it could otherwise change the room with its owner's
+rights.
 
 Two cross-cutting exceptions sit on top of the table:
 
@@ -119,6 +121,7 @@ RoomAction = Literal[
     "delete_document",
     "set_alias",
     "agent_settings",
+    "skills",
 ]
 
 # What each action needs. This is the matrix the room permissions proposal
@@ -149,6 +152,10 @@ RULES: dict[RoomAction, Tier] = {
     "set_alias": Tier.ROOM_ADMIN,
     # An agent's settings in this room, such as whether it hears joins.
     "agent_settings": Tier.ROOM_ADMIN,
+    # Library skills on the room: loaded into every agent in it, so room
+    # configuration like its instructions, not a resource anyone in the room
+    # attaches. A skill's owner in the room may take their own skill off.
+    "skills": Tier.ROOM_ADMIN,
 }
 
 # Actions where owning the thing acted on is enough on its own.
@@ -157,7 +164,7 @@ _OWN_THING_SUFFICES: frozenset[RoomAction] = frozenset(
 )
 
 # Actions where owning the thing acted on is enough if you are in the room.
-_OWN_THING_IN_ROOM_SUFFICES: frozenset[RoomAction] = frozenset({"unlink"})
+_OWN_THING_IN_ROOM_SUFFICES: frozenset[RoomAction] = frozenset({"unlink", "skills"})
 
 _MEMBERSHIP_ACTIONS: frozenset[RoomAction] = frozenset(
     {"add_agent", "add_person", "remove_member", "remove_owner"}
@@ -180,6 +187,7 @@ _VERBS: dict[RoomAction, str] = {
     "delete_document": "delete this room's documents",
     "set_alias": "set or remove aliases in this room",
     "agent_settings": "change an agent's settings in this room",
+    "skills": "add or remove skills in this room",
 }
 
 _OWN_THING_HINT: dict[RoomAction, str] = {
@@ -188,6 +196,7 @@ _OWN_THING_HINT: dict[RoomAction, str] = {
     "agent_settings": ", or the agent's own owner for their agent",
     "delete_document": ", or the document's creator",
     "unlink": ", or the resource's owner if they are in the room",
+    "skills": ", or the skill's owner to remove their own skill",
 }
 
 
@@ -221,8 +230,11 @@ class RoomCaller:
     (`RoomAdmin`), which only counts while they are in the room.
 
     `owner_rights` is False for an agent that takes requests from people
-    other than its owner: it then gets the "in the room" tier at most, even
-    when its owner owns the room, is a room admin, or is the operator.
+    other than its owner, unless the action is in `OWNER_ASKED_ACTIONS` and
+    this request is its owner's alone (`turn_asker.acts_with_owner_rights`):
+    it then gets the "in the room"
+    tier at most, even when its owner owns the room, is a room admin, or is
+    the operator.
     """
 
     principal: Principal
@@ -271,10 +283,25 @@ def _meets(caller: RoomCaller, room: RoomFacts, tier: Tier) -> bool:
 
 _ALLOWED = RoomDecision(True, None)
 
+#: What an agent that takes requests from people other than its owner may do
+#: with its owner's rights when the request is its owner's alone
+#: (`turn_asker.acts_with_owner_rights`). Only changing the room's settings:
+#: who asked is told from the messages that started the turn, which does not
+#: show what else the agent read, so removing people and the rest wait for a
+#: confirmation of their own.
+OWNER_ASKED_ACTIONS: frozenset[RoomAction] = frozenset({"configure"})
+
 _OPEN_AGENT_REFUSAL = (
     "This agent takes requests from people other than its owner, so it can't "
     "use its owner's rights to change this room. Ask the room's owner, or "
     "change it yourself."
+)
+
+_OPEN_AGENT_SETTINGS_REFUSAL = (
+    "This agent takes requests from people other than its owner, so it uses "
+    "its owner's rights to change this room only when its owner alone asked, "
+    "in a message of their own. Ask the owner to ask for it themselves, or to "
+    "change it in Switch."
 )
 
 
@@ -319,7 +346,12 @@ def decide(
         is_room_owner(caller.principal, room)
         or (tier is not Tier.OWNER and _is_room_admin(caller))
     ):
-        return RoomDecision(False, _OPEN_AGENT_REFUSAL)
+        return RoomDecision(
+            False,
+            _OPEN_AGENT_SETTINGS_REFUSAL
+            if action in OWNER_ASKED_ACTIONS
+            else _OPEN_AGENT_REFUSAL,
+        )
     return RoomDecision(False, _refusal(tier, action))
 
 

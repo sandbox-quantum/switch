@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readlink, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
@@ -30,11 +30,12 @@ export function managedCodexSandbox(runtimeMode: RuntimeMode): CodexSandboxMode 
 
 /**
  * Native rollouts remain in the persistent session directory on the execution
- * host. `keyringLogin` is set when the source home has no auth.json to copy:
- * the machine's login, if Codex has one, is then in the OS keyring, and a
- * session with no login of its own is handed it as it starts
- * (`CodexKeyringLogin`). A copy the session already has is left alone, since
- * Codex may still read it.
+ * host. The session signs in with the source home's own auth.json, linked
+ * rather than copied (`shareCodexLogin`). `keyringLogin` is set when the
+ * source home has no auth.json: the machine's login, if Codex has one, is then
+ * in the OS keyring, and a session with no login of its own is handed it as it
+ * starts (`CodexKeyringLogin`). A login the session already has is left alone,
+ * since Codex may still read it.
  *
  * The session's `sandbox_mode` is the host configuration's when it names one,
  * then the agent's, then `defaultSandbox` (null leaves Codex's own default).
@@ -64,7 +65,7 @@ export async function prepareCodexSessionHome(input: {
   await mkdir(input.root, { recursive: true, mode: dirMode(0o700) });
   const home = await realDirectoryUnder(input.root, [key]);
   const keyringLogin = !(await hasCodexAuthFile(input.sourceHome));
-  if (!keyringLogin) await copyCodexAuthenticationOnce(home, input.sourceHome);
+  if (!keyringLogin) await shareCodexLogin(home, input.sourceHome);
   const sourceConfig = await optionalText(join(input.sourceHome, 'config.toml'));
   const hostConfig = sourceConfig ? parse(sourceConfig) : {};
   const config = { ...hostConfig, ...parse(input.config) };
@@ -170,7 +171,7 @@ export function codexSourceHome(env: Readonly<Record<string, string | undefined>
   return configured || join(homedir(), '.codex');
 }
 
-/** Whether a Codex home keeps its login in auth.json, the only form a session copies. */
+/** Whether a Codex home keeps its login in auth.json, the only form a session shares. */
 export async function hasCodexAuthFile(home: string): Promise<boolean> {
   try {
     return (await stat(join(home, 'auth.json'))).isFile();
@@ -180,41 +181,28 @@ export async function hasCodexAuthFile(home: string): Promise<boolean> {
   }
 }
 
-/** A resumed session keeps its refreshed login; new sessions copy only auth. */
-async function copyCodexAuthenticationOnce(home: string, sourceHome: string): Promise<void> {
-  try {
-    await readFile(join(home, 'auth.json'));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    try {
-      await writeFileReplacing(
-        join(home, 'auth.json'),
-        await readFile(join(sourceHome, 'auth.json'))
-      );
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw new Error('Could not load the execution-host Codex login.', { cause });
-    }
-  }
-}
-
 /**
- * Keeps a native token refresh until the source login changes, then replaces
- * the session's login with the new one.
+ * Makes `home`'s auth.json a link to `sourceHome`'s, so a session uses the
+ * login there and not a copy of it. A ChatGPT login renews with a refresh
+ * token that works once. Codex writes the renewed login back into the file it
+ * read, through the link, and reads that file again before it renews, so one
+ * renewal serves every Codex on the login: each session, and the person's own
+ * in a terminal. A copy renews on its own and signs the others out. Whatever
+ * else is at the name, a copy an earlier build made included, is replaced.
+ * Where Windows refuses a file symlink, `linkHomeAsset` hard-links it instead.
  */
-export async function refreshCodexAuthentication(home: string, sourceHome: string): Promise<void> {
-  const authPath = join(home, 'auth.json');
-  const sourceAuth = await optionalText(join(sourceHome, 'auth.json'));
-  if (sourceAuth === null) return;
-  const fingerprint = createHash('sha256').update(sourceAuth).digest('hex');
-  const marker = join(home, '.switch-auth-source');
-  const previous = await optionalText(marker);
-  const auth = await lstat(authPath).catch((error: NodeJS.ErrnoException) => {
+export async function shareCodexLogin(home: string, sourceHome: string): Promise<void> {
+  const path = join(home, 'auth.json');
+  const source = join(sourceHome, 'auth.json');
+  const current = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (auth && !auth.isFile()) throw new Error('Codex auth.json must be a regular file.');
-  if (!auth || (previous !== null && previous !== fingerprint))
-    await writeFileReplacing(authPath, sourceAuth);
-  await writeFileReplacing(marker, fingerprint);
+  if (current?.isSymbolicLink() && (await readlink(path)) === source) return;
+  try {
+    if (current) await rm(path, { force: true });
+    await linkHomeAsset(source, path);
+  } catch (cause) {
+    throw new Error('Could not load the execution-host Codex login.', { cause });
+  }
 }

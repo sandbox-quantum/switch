@@ -24,8 +24,8 @@ What is checked, after every step, for the process not holding the connection:
 - A read of the database (the rows' `held`, the controller's state) says
   online exactly while the connection is open and its holder holds its lease,
   or, for a controller, while its holder has shut down less than `MOVE_GRACE`
-  ago: the machine is reattaching elsewhere (`placement.reattaching`). Nothing
-  here moves a stop back, so a stopped holder's controller stays in its grace.
+  ago: the machine is reattaching elsewhere (`placement.reattaching`). Once
+  `stopped_at` is moved back past `MOVE_GRACE`, the controller reads offline.
 - A copy may be out of date only until the process has caught up with what
   changed: a connection opened or closed, once its signal is heard; a lease
   that lapsed or was stopped, once the process checks the leases; anything,
@@ -68,7 +68,7 @@ from switch_core.db.stores.agent_connection_store import AgentConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
 from switch_core.management.placement import controller_state
-from switch_core.process_lease import LEASE_TTL, read_leases
+from switch_core.process_lease import LEASE_TTL, MOVE_GRACE, read_leases
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import empty_the_database
 from tests.db_buffer import seed_agent
@@ -102,6 +102,7 @@ SHOULD_REACH = (
     "agent read online again on a re-read after a renewal",
     "controller read online again on a re-read after a renewal",
     "a stopped lease read offline",
+    "controller offline after move grace",
 )
 
 
@@ -428,11 +429,21 @@ class LeasePresence(RuleBasedStateMachine):
 
     # ── Steps: leases ────────────────────────────────────────────────────────
 
-    @precondition(lambda self: any(p.lease != "stopped" for p in self.processes))
+    @precondition(
+        lambda self: any(
+            p.lease not in ("stopped", "stopped_expired") for p in self.processes
+        )
+    )
     @rule(data=st.data(), and_reread=st.booleans())
     def renew(self, data: st.DataObject, and_reread: bool = False) -> None:
         process = data.draw(
-            st.sampled_from([p for p in self.processes if p.lease != "stopped"]),
+            st.sampled_from(
+                [
+                    p
+                    for p in self.processes
+                    if p.lease not in ("stopped", "stopped_expired")
+                ]
+            ),
             label="process",
         )
         was = process.lease
@@ -474,13 +485,23 @@ class LeasePresence(RuleBasedStateMachine):
         self._leases_changed(process.number, LEASE_DOWN)
         self._judge()
 
-    @precondition(lambda self: sum(p.lease == "stopped" for p in self.processes) == 0)
+    @precondition(
+        lambda self: (
+            sum(p.lease in ("stopped", "stopped_expired") for p in self.processes) == 0
+        )
+    )
     @rule(data=st.data())
     def stop(self, data: st.DataObject) -> None:
         """The process shuts down: its lease is marked stopped, while its
         sockets have not gone yet."""
         process = data.draw(
-            st.sampled_from([p for p in self.processes if p.lease != "stopped"]),
+            st.sampled_from(
+                [
+                    p
+                    for p in self.processes
+                    if p.lease not in ("stopped", "stopped_expired")
+                ]
+            ),
             label="process",
         )
         was = process.lease
@@ -494,6 +515,45 @@ class LeasePresence(RuleBasedStateMachine):
                 controller.owe(LEASE_UP)
         if any(t.open and t.holder == process.number for t in self.targets.values()):
             COVERAGE["a stopped lease read offline"] += 1
+        self._judge()
+
+    @precondition(lambda self: any(p.lease == "stopped" for p in self.processes))
+    @rule(data=st.data())
+    def expire_move_grace(self, data: st.DataObject) -> None:
+        """The stopped process's `MOVE_GRACE` elapses in database time, so any
+        controller still attributed to it now reads offline everywhere."""
+        process = data.draw(
+            st.sampled_from([p for p in self.processes if p.lease == "stopped"]),
+            label="process",
+        )
+
+        async def go() -> None:
+            async with self.session_factory() as session:
+                await session.execute(
+                    update(SwitchCoreProcess)
+                    .where(SwitchCoreProcess.id == process.process_id)
+                    .values(
+                        stopped_at=SwitchCoreProcess.stopped_at
+                        - MOVE_GRACE
+                        - timedelta(seconds=1)
+                    )
+                )
+                await session.commit()
+
+        self.run(go())
+        process.lease = "stopped_expired"
+        self._leases_changed(process.number, LEASE_DOWN)
+        controller = self.targets["controller"]
+        if controller.open and controller.holder == process.number:
+            for other in self.processes:
+                if other.number == process.number:
+                    continue
+                presence = other.registry.controllers
+                timer = presence._move_timers.pop(self.controller.controller_id, None)
+                if timer is not None:
+                    timer.cancel()
+                    presence._move_over(self.controller.controller_id)
+            COVERAGE["controller offline after move grace"] += 1
         self._judge()
 
     # ── Steps: catching up ───────────────────────────────────────────────────

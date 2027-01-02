@@ -408,10 +408,13 @@ export class LocalRelay {
     socket: Duplex,
     head: Buffer
   ): Promise<void> {
-    const path = new URL(req.url ?? '/', 'http://relay.invalid').pathname;
+    const raw = req.url ?? '/';
     const refuse = (status: number, reason: string) => {
       socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
+    if (!raw.startsWith('/') || raw.startsWith('//') || /[\x00-\x1f\\]/.test(raw))
+      return refuse(404, 'Not Found');
+    const path = new URL(raw, 'http://relay.invalid').pathname;
     if (path !== HUB_PATH) return refuse(404, 'Not Found');
     const authenticated = await this.authenticate(req);
     if (socket.destroyed) return;
@@ -437,7 +440,7 @@ export class LocalRelay {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const raw = req.url ?? '';
-    if (!raw.startsWith('/') || raw.startsWith('//'))
+    if (!raw.startsWith('/') || raw.startsWith('//') || /[\x00-\x1f\\]/.test(raw))
       return this.send(res, 400, { detail: 'The relay serves origin-form paths only.' }, {});
     const url = new URL(raw, 'http://relay.invalid');
     const authenticated = await this.authenticate(req);

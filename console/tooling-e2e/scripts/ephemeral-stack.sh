@@ -183,6 +183,11 @@ if [ "$LANE" = browser ]; then
 elif [ "$NEEDS_CONTROLLER" = 0 ]; then
   # A follow-up window short enough for a scenario to wait out.
   printf 'FOLLOW_THE_CONVERSATION_WINDOW_SECONDS=%s\n' "$FOLLOW_WINDOW_SECONDS" >>"$ENV_FILE"
+  # Zulip offered, for the scenario that checks its guided setup against a
+  # stand-in Zulip on localhost (src/fast/zulip-setup.ts), which the outbound
+  # policy from .env.example lets the server reach.
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=zulip_messaging|" "$ENV_FILE"
+  rm -f "$ENV_FILE.bak"
 else
   # Mentions only on the controller lanes: there an agentic scenario's
   # unaddressed setup message would otherwise become a follow-up.

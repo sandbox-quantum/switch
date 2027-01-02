@@ -75,8 +75,13 @@ export function useDeviceActions(
 
   return {
     renamable: live && !machine.cloud,
-    removable: live && !machine.cloud && machine.local === null && placed.kind !== 'loading',
-    restartable: live && local !== null,
+    // A failed set-up's device is Console's to clean up, but the person may remove it first.
+    removable:
+      live &&
+      !machine.cloud &&
+      (local === null || (local.kind === 'ssh-host' && local.cleanup === true)) &&
+      placed.kind !== 'loading',
+    restartable: live && local !== null && !(local.kind === 'ssh-host' && local.cleanup),
     restarting,
     restartRefusal: null,
     rename,

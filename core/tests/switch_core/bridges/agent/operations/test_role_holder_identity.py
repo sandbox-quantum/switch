@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,

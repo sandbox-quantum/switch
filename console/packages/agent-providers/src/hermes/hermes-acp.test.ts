@@ -1,4 +1,7 @@
 import type * as fs from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { McpServerSpec, RuntimeMode } from '../adapter';
@@ -44,15 +47,24 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createHermesAdapter, hermesAcp, hermesSessionMode, hermesMcpServer } =
-  await import('./hermes-acp');
-beforeEach(() => {
+const {
+  createHermesAdapter,
+  hermesAcp,
+  hermesSessionMode,
+  hermesMcpServer,
+  hermesSignIn,
+  runningHermesGateway,
+} = await import('./hermes-acp');
+let home: string;
+beforeEach(async () => {
   servers.length = 0;
   hermes.provider = 'custom';
   hermes.modes = HERMES_MODES;
+  home = await mkdtemp(join(tmpdir(), 'hermes-acp-test-'));
 });
-afterEach(() => {
+afterEach(async () => {
   for (const server of servers) server.kill();
+  await rm(home, { recursive: true, force: true });
 });
 const httpSwitch: Record<string, McpServerSpec> = {
   switch: {
@@ -86,7 +98,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const offering = (...ids: string[]) => ({ availableModes: ids.map((id) => ({ id })) });
 
 it('answers sign-in from the provider initialize lists, never sending authenticate', async () => {
-  const input = { binaryPath: 'hermes', cwd: '/work', env: {} };
+  const input = { binaryPath: 'hermes', cwd: '/work', env: { HERMES_HOME: home } };
   const signedIn = await checkAcpSignIn(hermesAcp, input);
   expect(signedIn.status).toBe('authenticated');
   expect(signedIn.message).toContain('custom');
@@ -96,6 +108,42 @@ it('answers sign-in from the provider initialize lists, never sending authentica
   expect(signedOut.message).toContain('hermes model');
   for (const server of servers)
     expect(server.received.map((m) => m.method)).toEqual(['initialize']);
+});
+
+it("says turns run on an already running gateway's setup, which the viewer's answer may not match", async () => {
+  // As Hermes 1.0.0 writes it while its gateway runs: this test's own process stands in for it.
+  await writeFile(
+    join(home, 'gateway.pid'),
+    JSON.stringify({ pid: process.pid, kind: 'hermes-gateway', start_time: 1 })
+  );
+  const input = { binaryPath: 'hermes', cwd: '/work', env: { HERMES_HOME: home } };
+  const signedIn = await checkAcpSignIn(hermesAcp, input);
+  expect(signedIn.status).toBe('authenticated');
+  expect(signedIn.message).toContain(`already running (process ${process.pid})`);
+  // No provider in the viewer is not a sign-out while the gateway that runs turns has its own.
+  hermes.provider = null;
+  const viewerHasNone = await checkAcpSignIn(hermesAcp, input);
+  expect(viewerHasNone.status).toBe('unconfirmed');
+  expect(viewerHasNone.message).toContain('hermes model');
+  // The check starts no gateway: it only lists the viewer's methods.
+  for (const server of servers)
+    expect(server.received.map((m) => m.method)).toEqual(['initialize']);
+});
+
+it('reads the running gateway from its pid record, and none from a dead or unreadable one', async () => {
+  const record = join(home, 'gateway.pid');
+  await expect(runningHermesGateway(home)).resolves.toBeNull();
+  await writeFile(record, JSON.stringify({ pid: 4242 }));
+  await expect(runningHermesGateway(home, (pid) => pid === 4242)).resolves.toBe(4242);
+  await expect(runningHermesGateway(home, () => false)).resolves.toBeNull();
+  await writeFile(record, '4242\n');
+  await expect(runningHermesGateway(home, () => true)).resolves.toBe(4242);
+  for (const unreadable of ['{', '{"pid":"x"}', '-3', '']) {
+    await writeFile(record, unreadable);
+    await expect(runningHermesGateway(home, () => true)).resolves.toBeNull();
+  }
+  const viewer = { status: 'authenticated' as const, message: 'Signed in.', models: [] };
+  expect(hermesSignIn(viewer, null)).toBe(viewer);
 });
 
 it('launches `hermes acp`', async () => {

@@ -229,7 +229,7 @@ export function providerReport(report: ProviderStatus) {
 export function browserSignInHost(device: Controller, provider: string): BrowserSignInHost {
   const name = deviceName(device);
   return {
-    start: async () => (await managementClient.startBrowserSignIn(device.id, provider)).id,
+    start: async (options) => (await managementClient.startBrowserSignIn(device.id, provider, options)).id,
     read: (operationId) =>
       browserSignIn(device.id, operationId, {
         expired: `${name} did not finish the sign-in in time. Start it again.`,
@@ -245,9 +245,9 @@ export function browserSignInHost(device: Controller, provider: string): Browser
 function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
   return {
     ...host,
-    start: async () => {
+    start: async (options) => {
       await ready();
-      return host.start();
+      return host.start(options);
     },
   };
 }

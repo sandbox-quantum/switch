@@ -26,10 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
+from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.adapter import LOBBY_DEPRECATION_NOTICE
 from switch_core.bridges.collaboration.collaboration_core import (
     BUDDY_CHAT_REFUSAL,
     BUDDY_CHAT_REFUSED_COMMANDS,
+    LOBBY_COMMANDS_PER_MINUTE,
     CollaborationCore,
 )
 from switch_core.bridges.collaboration.models import InboundCommand
@@ -48,6 +50,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.delivery.send_limits import STOP_COMMANDS
 from switch_core.ui_spec import UI_ACTION_PREFIX
 from tests.buddy_chat_rooms import BuddyChatBridges, room_service
 
@@ -209,6 +212,7 @@ async def _core(
     core._mapping_stamped = {}
     core._reloaded_stamp = 0
     core._pending_message_maps = {}
+    core._lobby_commands = {}
 
     async def remember_nobody(sender_id: str, sender_name: str) -> None:
         return None
@@ -248,6 +252,18 @@ def _commands_run(human: _HumanActor) -> list[str]:
         str(content["command"])
         for _room_id, event_type, content in human.rows
         if event_type == "com.switch.command"
+    ]
+
+
+def _told_to_slow_down(adapter: _Adapter) -> list[str]:
+    """The commands whose answer said they were not run for coming past the
+    limit, and to wait a minute."""
+    return [
+        cmd.command
+        for cmd, text in adapter.answers
+        if text.startswith(f"🚫 Your `{cmd.command}` command was not run.")
+        and f"limited to {LOBBY_COMMANDS_PER_MINUTE} a minute" in text
+        and "Wait a minute" in text
     ]
 
 
@@ -515,3 +531,120 @@ async def test_an_agent_change_press_in_the_buddy_chat_runs_there(
     assert _commands_run(human) == [CONFIRM_COMMAND]
     assert human.rows[0][2]["args"] == f"helper confirm {nonce}"
     assert adapter.notices == []
+
+
+class TestCommandsArePacedPerSender:
+    """Every answer is a call against the bot's budget at its platform, so one
+    person typing on in the app's direct chat is not answered at every
+    command: past `LOBBY_COMMANDS_PER_MINUTE` in a minute the rest are not
+    run, the first of them is answered once with why, and the next minute
+    starts afresh. Stopping an agent in one's own buddy room always works."""
+
+    async def test_past_the_limit_a_command_is_not_run_and_only_the_first_is_told(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: now[0])
+        core, adapter, human, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 2):
+            await core._handle_inbound_command(_command("help"))
+
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE
+        assert _told_to_slow_down(adapter) == ["help"]
+        assert len(adapter.answers) == 1
+        assert human.rows == []
+
+        now[0] += 61.0
+        await core._handle_inbound_command(_command("help"))
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE + 1
+
+    async def test_someone_typing_on_steadily_is_told_once(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A command every nine seconds is just past the limit: the ones not
+        run keep the minute full, so nothing more runs, and the sender is
+        told once rather than at every command. Once they wait a minute it
+        runs again, and the next run past the limit is told again."""
+        now = [1000.0]
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: now[0])
+        core, adapter, _, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 14):
+            await core._handle_inbound_command(_command("help"))
+            now[0] += 9.0
+
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE
+        assert _told_to_slow_down(adapter) == ["help"]
+        assert len(adapter.answers) == 1
+
+        now[0] += 61.0
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 1):
+            await core._handle_inbound_command(_command("help"))
+
+        assert len(adapter.notices) == 2 * LOBBY_COMMANDS_PER_MINUTE
+        assert _told_to_slow_down(adapter) == ["help", "help"]
+        assert len(adapter.answers) == 2
+
+    async def test_an_account_command_counts_too(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, _, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 2):
+            await core._handle_inbound_command(
+                _command("link-account", "000000", sender="U-stranger")
+            )
+
+        assert len(adapter.answers) == LOBBY_COMMANDS_PER_MINUTE + 1
+        assert _told_to_slow_down(adapter) == ["link-account"]
+
+    @pytest.mark.parametrize("stop", sorted(STOP_COMMANDS))
+    async def test_the_owner_can_still_stop_their_buddy(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch, stop: str
+    ) -> None:
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, human, _ = await _core(world, await _room(world, world.ada))
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 1):
+            await core._handle_inbound_command(_command("help"))
+        for _ in range(2):
+            await core._handle_inbound_command(_command(stop))
+
+        assert _commands_run(human) == ["help"] * LOBBY_COMMANDS_PER_MINUTE + [stop] * 2
+        assert _told_to_slow_down(adapter) == ["help"]
+        assert len(adapter.answers) == 1
+
+    async def test_someone_else_typing_stop_on_is_still_paced(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stop command from someone who does not own the room is answered
+        with the lobby notice, a call against the bot's budget like any
+        other answer, so it is held to the limit like any other command."""
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, human, _ = await _core(world, await _room(world, world.ada))
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 3):
+            await core._handle_inbound_command(
+                _command("interrupt", sender="U-stranger")
+            )
+
+        assert human.rows == []
+        assert [n[1] for n in adapter.notices] == (
+            [LOBBY_DEPRECATION_NOTICE] * LOBBY_COMMANDS_PER_MINUTE
+        )
+        assert _told_to_slow_down(adapter) == ["interrupt"]
+        assert len(adapter.answers) == 1
+
+    async def test_one_sender_does_not_spend_another_senders_allowance(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, _, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 1):
+            await core._handle_inbound_command(_command("help", sender="U-bob"))
+        await core._handle_inbound_command(_command("help"))
+
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE + 1

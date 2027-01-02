@@ -20,7 +20,12 @@ from switch_core.session_activity.service import (
     SwitchUser,
     TokenSpend,
 )
-from switch_core.sessions.contract import Answer, QuestionsResult
+from switch_core.sessions.contract import (
+    Answer,
+    QuestionsResult,
+    TurnCompaction,
+    TurnContext,
+)
 from switch_core.sessions.errors import SessionError
 
 from .conftest import AGENT, make_agent, make_person, make_room, pick
@@ -266,6 +271,66 @@ async def test_usage_on_a_turn_that_has_not_ended_is_refused(service):
     with pytest.raises(SessionError, match="ended turn"):
         await service.report_item(
             AGENT, SESSION, **_turn("turn-1", 1, "running", [_spend("big", 1)])
+        )
+
+
+async def test_an_ended_turn_keeps_how_full_it_left_the_context(
+    service, session_factory
+):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn("turn-1", 1, "completed"),
+        context=TurnContext(used_tokens=82_000, window_tokens=200_000),
+        compactions=[
+            TurnCompaction(trigger="auto", tokens_before=190_000, tokens_after=31_000)
+        ],
+    )
+    async with session_factory() as db:
+        row = await db.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.turn_id == "turn-1"
+            )
+        )
+    assert row is not None
+    assert (row.context_used_tokens, row.context_window_tokens) == (82_000, 200_000)
+    assert row.compactions == [
+        {"trigger": "auto", "tokens_before": 190_000, "tokens_after": 31_000}
+    ]
+
+
+async def test_a_turn_without_context_figures_keeps_none(service, session_factory):
+    await service.report_item(AGENT, SESSION, **_turn("turn-1", 1, "completed"))
+    async with session_factory() as db:
+        row = await db.scalar(
+            select(AgentSessionActivityItem).where(
+                AgentSessionActivityItem.turn_id == "turn-1"
+            )
+        )
+    assert row is not None
+    assert (row.context_used_tokens, row.context_window_tokens, row.compactions) == (
+        None,
+        None,
+        None,
+    )
+
+
+async def test_context_figures_on_a_turn_that_has_not_ended_are_refused(service):
+    with pytest.raises(SessionError, match="ended turn"):
+        await service.report_item(
+            AGENT,
+            SESSION,
+            **_turn("turn-1", 1, "running"),
+            context=TurnContext(used_tokens=1, window_tokens=None),
+        )
+    with pytest.raises(SessionError, match="ended turn"):
+        await service.report_item(
+            AGENT,
+            SESSION,
+            **_step(item_id="m-1", kind="assistant-message", status="completed"),
+            compactions=[
+                TurnCompaction(trigger="auto", tokens_before=None, tokens_after=None)
+            ],
         )
 
 

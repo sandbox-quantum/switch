@@ -205,7 +205,7 @@ async def list_deliveries(
     user: CurrentUser,
     session: Session,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
 ) -> dict[str, Any]:
     """Which of the caller's secrets machines delivered into which agent
     sessions, newest first."""

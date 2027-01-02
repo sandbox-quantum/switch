@@ -1,4 +1,6 @@
 import type {
+  AgentRoomSkills,
+  RoomSkill,
   SkillCreateInput,
   SkillDetail,
   SkillImportConfirmation,
@@ -8,6 +10,7 @@ import type {
   SkillRemovalNotice,
   SkillRemovalPreview,
   SkillRemovalResult,
+  SkillRoomCandidate,
   SkillSharingSetting,
   SkillSummary,
   SkillUpdateInput,
@@ -16,6 +19,8 @@ import type {
 import type { ChatsClientDeps, ChatsRequest } from './chats-client';
 
 const skillPath = (id: string) => `/skills/${encodeURIComponent(id)}`;
+const roomSkillsPath = (roomId: string, skillId?: string) =>
+  `/rooms/${encodeURIComponent(roomId)}/skills${skillId === undefined ? '' : `/${encodeURIComponent(skillId)}`}`;
 const agentSkillPath = (agentId: string, skillId: string) =>
   `/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillId)}`;
 
@@ -180,5 +185,28 @@ export class SkillsClient {
 
   async detachFromAgent(agentId: string, skillId: string): Promise<void> {
     await this.deps.call(agentSkillPath(agentId, skillId), { method: 'DELETE' });
+  }
+
+  /** The room's skills the person may use, with what each agent in it is sent. */
+  async roomSkills(roomId: string): Promise<RoomSkill[]> {
+    return this.json(roomSkillsPath(roomId));
+  }
+
+  async attachToRoom(roomId: string, skillId: string): Promise<RoomSkill> {
+    return this.json(roomSkillsPath(roomId, skillId), { method: 'POST' });
+  }
+
+  async detachFromRoom(roomId: string, skillId: string): Promise<void> {
+    await this.deps.call(roomSkillsPath(roomId, skillId), { method: 'DELETE' });
+  }
+
+  /** For the agent's owner: what each of its rooms gives it, by room. */
+  async agentRoomSkills(agentId: string): Promise<AgentRoomSkills[]> {
+    return this.json(`/agents/${encodeURIComponent(agentId)}/room-skills`);
+  }
+
+  /** The rooms the person may put a skill on, with what would stop each. */
+  async roomCandidates(skillId: string): Promise<SkillRoomCandidate[]> {
+    return this.json(`${skillPath(skillId)}/room-candidates`);
   }
 }

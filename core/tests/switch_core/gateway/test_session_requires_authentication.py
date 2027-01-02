@@ -236,6 +236,9 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("POST", "/hosted-provisioner/removals/{machine_id}/gone"),
     ("GET", "/hosted-provisioner/removals/{machine_id}"),
     ("POST", "/hosted-provisioner/removals/listed"),
+    # The box operator's health question about its image update, on the
+    # provisioner's bearer: box namespaces and a short digest, on global tables.
+    ("POST", "/hosted-provisioner/rollout/health"),
     # The box cluster's egress reporter, on its own bearer (`network_session`):
     # per-box connection counts, logged and never stored.
     ("POST", "/hosted-network/report"),

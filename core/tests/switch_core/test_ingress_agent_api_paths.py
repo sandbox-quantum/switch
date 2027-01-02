@@ -32,7 +32,7 @@ _NOT_PUBLISHED = {"/docs", "/openapi.json", "/redoc", "/docs/oauth2-redirect"}
 # Added to the agent bridge app in `main.run` rather than in
 # `create_agent_bridge_app`. `/gateway` is absent on purpose: it is reached
 # through the gateway, which proxies it to switch-core.
-_ADDED_IN_MAIN = {"/health", "/messaging", "/plugins"}
+_ADDED_IN_MAIN = {"/health", "/messaging", "/plugins", "/apps"}
 
 # Mounted on the agent bridge app in `main.run`, and public to the bearer
 # middleware because the gateway runs its own cookie auth.
@@ -53,6 +53,7 @@ def _config() -> Any:
         upload_max_bytes = 64 * 1024 * 1024
         plugin_relay_max_bytes = 50 * 1024 * 1024
         skill_limits = DEFAULT_SKILL_LIMITS
+        skill_piece_digest_cache_entries = 20_000
         skill_storage_settings = SkillStorageSettings()
         feature_flags: dict[str, bool] = {}
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)

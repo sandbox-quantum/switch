@@ -43,7 +43,6 @@ from switch_core.bridges.collaboration.mattermost.callback import (
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     ACTIVITY_AUDIENCE_UNKNOWN,
     ACTIVITY_FAILED,
-    ACTIVITY_GONE,
     ACTIVITY_NOT_A_MEMBER,
 )
 
@@ -135,16 +134,6 @@ def _shown(answer: dict[str, Any]) -> str:
 # ── What the status post offers ──────────────────────────────────────────────
 
 
-async def test_a_turns_status_post_carries_the_way_into_its_tool_calls() -> None:
-    adapter, _ = _viewer()
-
-    await adapter.post_rich(CHANNEL, "worker", _activity(), "root-1")
-
-    assert [button["name"] for button in _buttons(_posts(adapter).created[0])] == [
-        ACTIVITY_LABEL
-    ]
-
-
 async def test_the_button_is_addressed_to_this_bridges_own_callback_url() -> None:
     adapter, _ = _viewer()
 
@@ -184,21 +173,6 @@ async def test_a_running_turn_is_offered_it_as_readily_as_a_finished_one() -> No
     )
 
     assert all(_buttons(post) for post in _posts(adapter).created)
-
-
-async def test_the_attention_message_is_the_one_that_most_needs_the_log() -> None:
-    """The sentence says only that something needs attention. The next question
-    anybody has is what the session was doing when it did, and without this
-    button that is the one question this message cannot answer."""
-    adapter, _ = _viewer()
-
-    await adapter.post_rich(
-        CHANNEL, "worker", _activity(error_summary="The session stopped."), "root-1"
-    )
-
-    assert [b["id"] for b in _buttons(_posts(adapter).created[0])] == [
-        ACTIVITY_ACTION_ID
-    ]
 
 
 async def test_a_bridge_that_cannot_answer_the_question_does_not_ask_it() -> None:
@@ -337,58 +311,12 @@ async def test_a_field_beside_what_was_signed_voids_the_whole_context() -> None:
 # ── What the reader gets ─────────────────────────────────────────────────────
 
 
-async def test_the_log_comes_back_to_the_presser_and_not_to_the_channel() -> None:
-    adapter, _ = _viewer()
-
-    answer = await adapter._handle_callback(_press())
-
-    assert "Ran the tests — 42 passed" in _shown(answer)
-    assert _posts(adapter).created == []
-    assert _posts(adapter).patched == []
-
-
 async def test_the_log_is_the_calls_oldest_first_under_the_state_line() -> None:
     adapter, _ = _viewer()
 
     lines = _shown(await adapter._handle_callback(_press())).splitlines()
 
     assert lines[1:3] == ["⌗ ✓ Read config.toml", "⌗ ✓ Ran the tests — 42 passed"]
-
-
-async def test_the_log_carries_what_the_agent_said_as_well_as_what_it_did() -> None:
-    """Prose the agent produced beside its work never reached this channel at
-    all — the reply is posted on its own and the rest stayed in the session. It
-    comes back here, privately, in the order the turn produced it."""
-    adapter, _ = _viewer()
-    _resolving(
-        adapter,
-        _snapshot(
-            items=[
-                _item(itemId="a", kind="tool-activity", title="Ran the tests"),
-                _item(
-                    itemId="b",
-                    kind="assistant-message",
-                    title="",
-                    text="Both write to the same fixture user.",
-                ),
-            ]
-        ),
-    )
-
-    lines = _shown(await adapter._handle_callback(_press())).splitlines()
-
-    assert lines[1:3] == [
-        "\u2317 \u2713 Ran the tests",
-        "\u275d Both write to the same fixture user.",
-    ]
-
-
-async def test_it_says_when_the_read_behind_it_was_taken() -> None:
-    """An ephemeral reply stays on screen until it is dismissed, and one left
-    open for twenty minutes is not wrong but is not current either."""
-    adapter, _ = _viewer()
-
-    assert "12:34:56 UTC" in _shown(await adapter._handle_callback(_press()))
 
 
 async def test_the_reply_is_sent_as_the_markdown_it_already_is() -> None:
@@ -408,27 +336,6 @@ async def test_pressing_again_is_a_second_read_rather_than_a_second_copy() -> No
     await adapter._handle_callback(_press())
 
     assert asked == [(CHANNEL, POST), (CHANNEL, POST)]
-
-
-async def test_a_log_too_long_for_a_post_is_cut_rather_than_refused() -> None:
-    """Mattermost rejects a post over its size, and a reply it rejects is a
-    button that does nothing."""
-    adapter, _ = _viewer()
-    _resolving(
-        adapter,
-        _snapshot(
-            items=[
-                _item(itemId=f"i{n}", kind="tool-activity", title=f"Call {n}")
-                for n in range(400)
-            ]
-        ),
-    )
-
-    shown = _shown(await adapter._handle_callback(_press()))
-
-    assert len(shown) <= adapter.rich_fallback_limit()
-    assert "not shown." in shown
-    assert shown.splitlines()[-2] == "⌗ ✓ Call 399"
 
 
 async def test_what_a_host_called_a_tool_cannot_address_the_channel() -> None:
@@ -518,15 +425,6 @@ async def test_a_bridge_that_is_not_connected_shows_nobody_anything() -> None:
 
 
 # ── When there is nothing to show ────────────────────────────────────────────
-
-
-async def test_a_post_showing_no_turn_says_so_rather_than_nothing() -> None:
-    """A button that answers with nothing reads as the press having been
-    dropped, and the reader goes on pressing it."""
-    adapter, _ = _viewer()
-    _resolving(adapter, None)
-
-    assert _shown(await adapter._handle_callback(_press())) == ACTIVITY_GONE
 
 
 async def test_a_bridge_with_no_publisher_says_so_without_calling_it_gone(

@@ -211,6 +211,26 @@ class ExternalUserStore:
         )
         return list(result.scalars().all())
 
+    async def get_verified_by_user(
+        self, session: AsyncSession, switch_user_id: str
+    ) -> list[ExternalUser]:
+        """The platform identities this Switch user has confirmed are theirs,
+        across bridges. Unlike `get_by_user`, a claim never confirmed is left
+        out: for anything that reaches the person through the account, such
+        as mentioning them so the platform notifies it."""
+        result = await session.execute(
+            select(ExternalUser)
+            .join(
+                ExternalUserClaim,
+                ExternalUserClaim.external_user_id == ExternalUser.id,
+            )
+            .where(
+                ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.verified_at.is_not(None),
+            )
+        )
+        return list(result.scalars().all())
+
     async def verified_claimant_ids(
         self, session: AsyncSession, external_user_id: str
     ) -> list[str]:
@@ -694,6 +714,46 @@ class ExternalUserStore:
                 ExternalUser.id == ExternalUserLinkRequest.external_user_id,
             )
             .where(ExternalUserLinkRequest.prompt_token == token)
+            .with_for_update(of=ExternalUserLinkRequest)
+            .execution_options(populate_existing=True)
+        )
+        row = result.first()
+        if row is None:
+            return None
+        request, account, live = row
+        return request, account, bool(live)
+
+    async def lock_link_request_by_offer(
+        self,
+        session: AsyncSession,
+        *,
+        bridge_id: str,
+        external_user_id: str,
+        choices: list[int],
+    ) -> tuple[ExternalUserLinkRequest, ExternalUser, bool] | None:
+        """The request a prompt that carries no token names, locked as
+        `lock_link_request_by_prompt` locks it: the one for this account on
+        this connection whose prompt offered `choices`, in that order. None
+        when none did: answered, cancelled, or replaced by a newer code, whose
+        prompt offers new numbers."""
+        result = await session.execute(
+            select(
+                ExternalUserLinkRequest,
+                ExternalUser,
+                ExternalUserLinkRequest.code_expires_at > func.now(),
+            )
+            .join(
+                ExternalUser,
+                ExternalUser.id == ExternalUserLinkRequest.external_user_id,
+            )
+            .where(
+                ExternalUser.bridge_id == bridge_id,
+                ExternalUser.external_user_id == external_user_id,
+                ExternalUserLinkRequest.prompt_token.is_not(None),
+                ExternalUserLinkRequest.prompt_choices == choices,
+            )
+            .order_by(ExternalUserLinkRequest.created_at.desc())
+            .limit(1)
             .with_for_update(of=ExternalUserLinkRequest)
             .execution_options(populate_existing=True)
         )

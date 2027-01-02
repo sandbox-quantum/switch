@@ -29,6 +29,7 @@ import type { FastScenario } from "./scenario.ts";
 import { serviceTokenAccess } from "./service-tokens.ts";
 import { sessionSteeringAndApprovals } from "./session-steering.ts";
 import { workspaceInvites } from "./workspace-invites.ts";
+import { zulipSetupChecks } from "./zulip-setup.ts";
 
 /** Every fast-lane scenario. A scenario not listed here does not run. */
 export const FAST_SCENARIOS: readonly FastScenario[] = [
@@ -55,6 +56,7 @@ export const FAST_SCENARIOS: readonly FastScenario[] = [
   roomScheduleTools,
   privateChannelRooms,
   workspaceInvites,
+  zulipSetupChecks,
   serviceTokenAccess,
   chatMembershipReadAuthority,
   sessionSteeringAndApprovals,

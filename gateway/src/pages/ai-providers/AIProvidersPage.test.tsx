@@ -430,7 +430,7 @@ describe("AIProvidersPage", () => {
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
 
-  it("gives a flagged provider its own key on Switch Cloud, by its own name and hint, with no browser sign-in", async () => {
+  it("gives a flagged provider its own key on Switch Cloud, by its own name and hint, beside Copilot's device sign-in", async () => {
     const key = await sealingKey();
     const calls = answer({
       "GET /management/controllers": [
@@ -447,6 +447,9 @@ describe("AIProvidersPage", () => {
       () => fireEvent.click(within(providerRow("GitHub Copilot")).getByRole("button", { name: /^Sign in$/ })),
       { timeout: 5000 },
     );
+    // GitHub's device sign-in is offered first on a box too; its token is given like a pasted one.
+    expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "GitHub token" }));
     expect(screen.queryByRole("button", { name: "Start sign-in" })).toBeNull();
     expect(screen.getByText(/Copilot Requests permission/)).toBeTruthy();
     const form = screen.getByRole("group", { name: "" });
@@ -798,7 +801,7 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     );
   });
 
-  it("offers Antigravity a Vertex AI login at global only on a box that runs it on one, and none on another", async () => {
+  it("offers Antigravity a Vertex AI login at global only on a box that runs it on one, and none on another, and never a sign-in file", async () => {
     for (const antigravity_vertex of [true, false]) {
       answer({
         "GET /management/controllers": [
@@ -816,6 +819,9 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
         { timeout: 5000 },
       );
       const vertex = screen.queryByLabelText("Vertex AI", { selector: "button" });
+      // agy reads no sign-in file, so a box is never given one.
+      expect(screen.queryByLabelText("Sign-in file", { selector: "button" })).toBeNull();
+      expect(screen.queryByText(/acp_token\.json/)).toBeNull();
       if (antigravity_vertex) {
         expect(vertex).toBeTruthy();
         fireEvent.click(vertex!);

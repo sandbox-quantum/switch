@@ -26,6 +26,12 @@ export const providerReadinessSchema = z.object({
    * KIRO_API_KEY it was given. Shown beside "signed in", never instead of it.
    */
   warning: z.string().optional(),
+  /**
+   * When the login checked stops working by itself, where the check learned
+   * it (an ISO time): GitHub names a fine-grained token's expiry in its
+   * answers. Absent where nothing says.
+   */
+  expiresAt: z.string().optional(),
 });
 export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
 

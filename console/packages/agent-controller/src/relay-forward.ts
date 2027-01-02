@@ -81,7 +81,8 @@ export class UpstreamForwarder implements Forwarder {
     res: ServerResponse,
     target: { agentId: string; roomId: string | null; path: string }
   ): Promise<void> {
-    const url = new URL(`${this.deps.server}${target.path}`);
+    const url = targetUrl(this.deps.server, target.path);
+    if (url === null) return refuse(res, 400, 'The relay serves origin-form paths only.');
     const method = req.method ?? 'GET';
     const length = req.headers['content-length'];
     const size = length === undefined ? null : Number(length);
@@ -208,6 +209,34 @@ export class UpstreamForwarder implements Forwarder {
     if (answer.status === 401 && code === 'controller_revoked') this.deps.auth.revoked();
     return answer;
   }
+}
+
+function targetUrl(server: string, path: string): URL | null {
+  if (!path.startsWith('/') || path.startsWith('//') || /[\x00-\x1f\\#]/.test(path)) return null;
+  const rawPath = path.split('?')[0]!;
+  if (/(?:^|\/)\.\.?(?:\/|$)|%2e|%2f|%5c/i.test(rawPath)) return null;
+  let base: URL;
+  let parsed: URL;
+  try {
+    base = new URL(server);
+    parsed = new URL(path, 'http://relay.invalid');
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== 'http://relay.invalid' || parsed.pathname.startsWith('//')) return null;
+  const basePath = base.pathname.replace(/\/+$/, '');
+  const url = new URL(base.origin);
+  url.pathname = `${basePath}${parsed.pathname}`;
+  url.search = parsed.search;
+  if (
+    url.origin !== base.origin ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.pathname.startsWith('//') ||
+    url.hash !== ''
+  )
+    return null;
+  return url;
 }
 
 function forwardedHeaders(

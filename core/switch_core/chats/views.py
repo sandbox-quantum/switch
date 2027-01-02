@@ -23,11 +23,13 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    APPROVER_MENTION_KEY,
     SECRET_REQUEST_KEY,
     SECRET_REQUEST_STATE_KEY,
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
+from switch_core.clients.mentions import mention_regex
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
@@ -560,6 +562,8 @@ async def chat_messages(
         format_ = message.content.get("format")
         thread = threads.get(message.transport_event_id)
         body = message.body or _command_text(message)
+        if kind == "system":
+            body = _approver_named(body, message)
         kickoff = kickoffs.get(message.id) if kind == "system" else None
         if kickoff is not None and kickoff.agent_note is not None:
             body = body.split(TRACE_OPENING, 1)[0].rstrip()
@@ -715,10 +719,23 @@ def _agent_change(message: Message) -> ChatAgentChange | None:
     return ChatAgentChange(
         agent_name=agent_name,
         nonce=nonce,
-        text=text,
+        text=_approver_named(text, message),
         owner_name=owner,
         expires_at=expires_at,
     )
+
+
+def _approver_named(text: str, message: Message) -> str:
+    """`text` with the approver a request tags by their account on the room's
+    platform (`APPROVER_MENTION_KEY`) named as they are in Switch: the chat
+    shows the person, not a handle on another platform."""
+    mention = (message.content or {}).get(APPROVER_MENTION_KEY)
+    if not isinstance(mention, dict):
+        return text
+    handle, name = mention.get("handle"), mention.get("name")
+    if not isinstance(handle, str) or not handle or not isinstance(name, str):
+        return text
+    return mention_regex(handle).sub(lambda _match: name, text)
 
 
 def _agent_change_settled(message: Message) -> ChatAgentChangeSettled | None:

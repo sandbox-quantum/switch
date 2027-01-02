@@ -12,7 +12,11 @@ const agentMigration = vi.hoisted(() => ({
   getOverview: vi.fn<() => Promise<MigrationOverview>>(),
   runNow: vi.fn(async () => {}),
 }));
-const hostControllers = vi.hoisted(() => ({ enable: vi.fn(async () => {}) }));
+const hostControllers = vi.hoisted(() => ({
+  enable: vi.fn(async () => {}),
+  // The server names no release: the prompt offers no choice of controller.
+  setupOffer: vi.fn(async () => ({ release: null, devBuild: false })),
+}));
 const embeddedController = vi.hoisted(() => ({ enable: vi.fn(async () => {}) }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -166,6 +170,8 @@ it('makes a computer a machine only once the person confirms, then moves its age
   expect(el.textContent).toContain('Make dev-vm a machine?');
   expect(el.textContent).toContain('Switch Pilot (pilot.example.com) can then start');
 
+  // Enabled once the server has said which release it offers.
+  await vi.waitFor(() => expect(buttonNamed('Turn on')!.disabled).toBe(false));
   await act(async () => buttonNamed('Turn on')!.click());
   await vi.waitFor(() => expect(agentMigration.runNow).toHaveBeenCalled());
   expect(hostControllers.enable).toHaveBeenCalledWith({

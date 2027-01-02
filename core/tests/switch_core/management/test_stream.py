@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 import pytest
-from sqlalchemy import true
+from sqlalchemy import true, update
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -26,7 +26,8 @@ from switch_core.bridges.agent.protocol.presence import (
     rooms_occupied,
 )
 from switch_core.bridges.agent.protocol.types import AgentEvent, MessagePayload
-from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.db.models import TENANT_ZERO_ID, Room
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
@@ -42,7 +43,7 @@ from switch_core.management.notifier import (
 from switch_core.observability.catalogue import DB_QUERY_DURATION
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.observability.query import instrument_queries
-from tests.db_buffer import age_events, say
+from tests.db_buffer import age_events, say, seed_bridge
 from tests.session_counting import CountingSessionFactory
 from tests.switch_core.management.harness import (
     Harness,
@@ -69,7 +70,9 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
 
 
-def _message(room_id: str, body: str, *, message_id: str) -> AgentEvent:
+def _message(
+    room_id: str, body: str, *, message_id: str, platform: str | None
+) -> AgentEvent:
     return AgentEvent(
         type="message",
         room_id=room_id,
@@ -80,11 +83,19 @@ def _message(room_id: str, body: str, *, message_id: str) -> AgentEvent:
             message_id=message_id,
             body=body,
             timestamp=0,
+            platform=platform,
         ),
     )
 
 
-async def _ask(harness: Harness, agent_id: str, room_id: str, body: str) -> int:
+async def _ask(
+    harness: Harness,
+    agent_id: str,
+    room_id: str,
+    body: str,
+    *,
+    platform: str | None = None,
+) -> int:
     """A message addressed to the agent, as its consumer keeps it: the row in
     the room's log, and the agent's own event for that row. The event's number
     in the agent's own events, which is what the controller is sent."""
@@ -95,7 +106,7 @@ async def _ask(harness: Harness, agent_id: str, room_id: str, body: str) -> int:
         TENANT_ZERO_ID,
         agent_id,
         room_id,
-        _message(room_id, body, message_id=row.transport_event_id),
+        _message(room_id, body, message_id=row.transport_event_id, platform=platform),
         room_seq=row.seq,
         message_key=row.transport_event_id,
     )
@@ -232,6 +243,69 @@ class TestOpening:
         assert name == "agent.event"
         assert data["event"]["payload"]["body"] == "@you"
         assert data["event"]["missed"] == {"count": 2, "reason": None}
+
+    async def test_on_zulip_a_question_carries_the_room_and_context_rides_unannotated(
+        self, harness: Harness
+    ) -> None:
+        """In a room whose threads are one conversation, a message the agent
+        is asked carries the room's messages since it was last asked there,
+        and a message passed to it as context while it works is sent with no
+        count and no room of its own."""
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            agent_id = await place_agent(client, controller, name="reviewer")
+            room_id = await add_room(harness.session_factory, agent_id)
+            opened = await open_connection(client, controller)
+        bridge_id = await seed_bridge(harness.session_factory, "zulip")
+        async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+            await session.execute(
+                update(Room).where(Room.id == room_id).values(bridge_id=bridge_id)
+            )
+            await session.commit()
+
+        stream = await open_stream(harness, controller, opened)
+        await take(stream, 2)
+        await _ask(harness, agent_id, room_id, "@you first", platform="Zulip")
+        await say(
+            harness.session_factory, room_id, "in another topic", sender="@bo:test"
+        )
+        passed = await say(
+            harness.session_factory, room_id, "while you work", sender="@bo:test"
+        )
+        await harness.protocol.event_buffer.enqueue(
+            TENANT_ZERO_ID,
+            agent_id,
+            room_id,
+            AgentEvent(
+                type="message",
+                room_id=room_id,
+                payload=MessagePayload(
+                    addressed=False,
+                    context=True,
+                    sender="@bo:test",
+                    sender_name="Bo",
+                    message_id=passed.transport_event_id,
+                    body="while you work",
+                    timestamp=0,
+                ),
+            ),
+            room_seq=passed.seq,
+            message_key=None,
+        )
+        await _ask(harness, agent_id, room_id, "@you second", platform="Zulip")
+        frames = await take(stream, 3)
+        await stream.aclose()
+
+        first, context, second = (data["event"] for _, data in frames)
+        assert [m["body"] for m in second["room_context"]["messages"]] == [
+            "in another topic",
+            "while you work",
+        ]
+        assert second["missed"] == {"count": 2, "reason": None}
+        assert context["payload"]["context"] is True
+        assert "missed" not in context and "room_context" not in context
+        assert first["room_context"]["messages"] == []
 
     async def test_an_agents_pass_reads_in_one_session(
         self, harness: Harness, monkeypatch: pytest.MonkeyPatch
@@ -1102,7 +1176,7 @@ async def test_an_event_never_told_is_found_after_the_idle_interval(
         TENANT_ZERO_ID,
         agent_id,
         room_id,
-        _message(room_id, "@you", message_id=row.transport_event_id),
+        _message(room_id, "@you", message_id=row.transport_event_id, platform=None),
         row.seq,
         row.transport_event_id,
     )

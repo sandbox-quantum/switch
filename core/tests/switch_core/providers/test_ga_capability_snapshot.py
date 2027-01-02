@@ -39,6 +39,13 @@ def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:
         "cursor",
         "antigravity",
         "muse",
+        # Its device sign-in ends in a token given like a pasted one, not kept on the box.
+        "copilot",
+        # Its subscription sign-in, on a box only.
+        "qwen",
+        # Flagged since: their ChatGPT sign-in, through Codex's, on a box alone.
+        "pi",
+        "cline",
     }
 
 
@@ -47,6 +54,7 @@ def test_the_providers_whose_login_a_box_keeps_itself() -> None:
         "cursor",
         "antigravity",
         "muse",
+        "qwen",
     }
 
 

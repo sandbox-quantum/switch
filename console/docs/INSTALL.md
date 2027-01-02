@@ -160,6 +160,18 @@ has not been exercised end to end yet; please report what happens if you try it.
 Windows support is new and less exercised than the other platforms; please report
 anything that misbehaves.
 
+## SSH hosts that run managed agents
+
+**Settings → Remote hosts** lists the SSH hosts Console can reach, and making one
+a machine installs an agent controller there for the server (see the agent
+controller README, "Installed by Switch Console on an SSH host"). If Console's
+record of a host it set up is lost, its controller keeps running but Console
+can't restart it: set the host up again, and Console takes the controller back
+(same device, same agents) when Switch lists it as yours. A host whose
+controller came from the install script or from another Console gets a second
+device instead; the README's "A host whose controller Console didn't install"
+says how to move its agents over and remove the old one.
+
 ## Updating
 
 Switch Console checks this repo's Releases for new versions in-app and offers the

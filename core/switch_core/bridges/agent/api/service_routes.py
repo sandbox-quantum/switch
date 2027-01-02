@@ -121,6 +121,13 @@ async def service_token(
 
     `missing_repositories` names, with why, each repository the grant chose
     that the token does not reach now (GitHub's, where the App doesn't).
+    `withheld_permissions` names each optional permission of the grant's
+    level the token was made with less of, {permission, level, given,
+    missing_from, account, url}: GitHub's, where the App does not ask for it
+    (`missing_from` "app": `account` owns the App, `url` is its settings
+    page) or its installation on `account` has not accepted it
+    ("installation": `url` is the installation's settings page); all three
+    null where Switch could not read what the App asks for.
     """
     response.headers.update(NO_STORE)
     _require_path_agent(agent, agent_id)
@@ -146,6 +153,7 @@ async def service_token(
         "resources": token.resources,
         "grant_revision": token.grant_revision,
         "missing_repositories": token.missing_repositories,
+        "withheld_permissions": token.withheld_permissions,
     }
 
 

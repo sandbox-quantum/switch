@@ -1,6 +1,6 @@
 from collections.abc import Collection
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import CollaborationBridge, require_tenant_id
@@ -241,6 +241,26 @@ class CollaborationBridgeStore:
             "service_url": service_url,
         }
         await session.flush()
+
+    async def set_adapter_state(
+        self, session: AsyncSession, bridge_id: str, state: dict[str, object]
+    ) -> None:
+        """Replace what the bridge's adapter keeps between runs
+        (`adapter_state`). One statement, so the row is locked for the rest of
+        the transaction and the write cannot interleave with another. Only the
+        lifecycle's adapter-state persister calls this. Raises when the bridge
+        is gone."""
+        written = await session.execute(
+            update(CollaborationBridge)
+            .where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+            .values(adapter_state=dict(state))
+            .returning(CollaborationBridge.id)
+        )
+        if written.scalar_one_or_none() is None:
+            raise ValueError(f"Bridge not found: {bridge_id}")
 
     async def set_channel_team(
         self, session: AsyncSession, bridge_id: str, channel_id: str, team_id: str

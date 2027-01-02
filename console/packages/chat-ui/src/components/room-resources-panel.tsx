@@ -19,6 +19,7 @@ import {
 } from '../primitives/dialog';
 import { InfoTooltip } from '../primitives/info-tooltip';
 import { Input } from '../primitives/input';
+import { RoomSkillsSection } from './room-skills-section';
 import { LOCKED_ROW_HINT, LockedMark, OpensMark } from './row-access';
 
 const KIND_LABEL: Record<
@@ -64,9 +65,16 @@ export function RoomResources({
   permissions,
   viewer,
   host,
+  skills,
+  skillsError,
 }: {
   roomId: string;
   permissions: Pick<RoomPermissions, 'canWrite' | 'canAttach' | 'canUnlink'>;
+  /** The room's skills, where the server has skills on rooms (its room
+   * detail says `canAttachSkills`); absent hides the section. */
+  skills?: { canAttach: boolean; roomName: string; readOnly: boolean };
+  /** The room couldn't be read to tell whether it takes skills: said, with a retry, in the section's place. */
+  skillsError?: { message: string; retry: () => void };
   /** Who is looking, to tell which attached items their Resources page opens for. */
   viewer: { id: string | null; isAdmin: boolean };
   host: RoomSettingsHost;
@@ -74,7 +82,30 @@ export function RoomResources({
   const { canWrite, canAttach, canUnlink } = permissions;
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-8 px-10 py-8">
+      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-8 px-4 py-5 sm:px-10 sm:py-8">
+        {!skills && skillsError && host.roomSkills && (
+          <section aria-label="Skills" className="flex flex-col gap-3">
+            <h2 className="text-sm font-semibold text-foreground">Skills</h2>
+            <div role="alert" className="flex items-center gap-2">
+              <p className="m-0 text-xs text-destructive">{skillsError.message}</p>
+              <Button variant="outline" size="sm" onClick={skillsError.retry}>
+                Retry
+              </Button>
+            </div>
+          </section>
+        )}
+        {skills && host.roomSkills && (
+          <RoomSkillsSection
+            scope={host.scope}
+            roomId={roomId}
+            roomName={skills.roomName}
+            canAttach={skills.canAttach}
+            readOnly={skills.readOnly}
+            viewerId={viewer.id}
+            skills={host.roomSkills}
+            describe={host.roomSkills.describe ?? host.describe}
+          />
+        )}
         {(['references', 'documents', 'packages'] as const).map((kind) => (
           <ResourceSection
             key={kind}

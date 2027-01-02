@@ -18,7 +18,7 @@ from aiohttp import web
 from mattermostdriver import Driver
 from mattermostdriver.exceptions import ResourceNotFound
 
-from switch_core.bridges.collaboration import mattermost
+from switch_core.bridges.collaboration import agent_icons
 from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
@@ -284,7 +284,7 @@ class TestTheMattermostIconFetch:
     async def test_an_icon_over_the_ceiling_is_dropped(
         self, icon_server: int, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(mattermost.adapter, "_MAX_BOT_ICON_BYTES", 1024)
+        monkeypatch.setattr(agent_icons, "MAX_AGENT_ICON_BYTES", 1024)
         adapter = _mattermost_adapter(OutboundPolicy.parse("127.0.0.1/32"))
         data = await adapter._fetch_icon(
             f"http://127.0.0.1:{icon_server}/icon.png?size=100000"

@@ -56,6 +56,8 @@ class Identity:
     # The WorkOS organization the sign-in was for, the one an invitation was
     # to or the person picked on AuthKit's page (WorkOS AuthKit only).
     workos_organization_id: str | None
+    # The Switch account id the provider's user carried (WorkOS AuthKit only).
+    switch_user_id: str | None
 
 
 def challenge_of(verifier: str) -> str:

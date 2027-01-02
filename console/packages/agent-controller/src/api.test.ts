@@ -1,3 +1,4 @@
+import { pieceOf, pieceSize } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AccessTokens,
@@ -10,6 +11,7 @@ import {
   isUpgradeRequired,
   normalizeServerUrl,
   PROTOCOL_HEADER,
+  SkillPieceError,
 } from './api';
 import { ConfigurationError } from './errors';
 import { silentLogger } from './log';
@@ -553,3 +555,40 @@ function statusReport() {
     agents: [],
   };
 }
+
+describe('downloading a skill piece', () => {
+  const piece = pieceOf({ name: 'runbook', content: '# Runbook\n', files: { 'a.md': 'a' } });
+  const ref = { name: piece.name, digest: piece.digest, bytes: pieceSize(piece) };
+  const body = (files: Map<string, Buffer>) =>
+    JSON.stringify({
+      name: piece.name,
+      digest: piece.digest,
+      files: [...files].map(([path, data]) => ({ path, bytes: data.toString('base64') })),
+    });
+
+  it('takes the piece its digest names', async () => {
+    core.skillPieces.set(piece.digest, { body: body(new Map(piece.files)) });
+    const got = await client().client.skillPiece('agent-1', ref);
+    expect(got).toEqual({ name: piece.name, digest: piece.digest, files: piece.files });
+  });
+
+  it('reports a piece that came back as something else, or malformed, as a fetch failure', async () => {
+    const other = new Map(piece.files);
+    other.set('a.md', Buffer.from('b'));
+    core.skillPieces.set(piece.digest, { body: body(other) });
+    await expect(client().client.skillPiece('agent-1', ref)).rejects.toMatchObject({
+      code: 'fetch_failed',
+    });
+    core.skillPieces.set(piece.digest, { body: '{"name": ' });
+    await expect(client().client.skillPiece('agent-1', ref)).rejects.toMatchObject({
+      code: 'fetch_failed',
+    });
+  });
+
+  it('stops reading a body with no length once it passes what its index allows', async () => {
+    core.skillPieces.set(piece.digest, { body: 'x'.repeat(200 * 1024), chunked: true });
+    const refused = client().client.skillPiece('agent-1', ref);
+    await expect(refused).rejects.toBeInstanceOf(SkillPieceError);
+    await expect(refused).rejects.toMatchObject({ code: 'too_large' });
+  });
+});

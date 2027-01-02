@@ -237,15 +237,32 @@ def test_telegram_code_keeps_its_text_exactly(body: str, expected: str) -> None:
         "<!everyone>",
         "<!channel|channel>",
         "<!group>",
-        # The Markdown translation writes Slack syntax itself: a link to
-        # `!channel` comes out of it as `<!channel|x>`.
-        "[x](!channel)",
     ],
 )
 def test_slacks_own_syntax_cannot_page_the_channel(body: str) -> None:
     rendered = _slack().translate_outbound(body)
     assert "<!" not in rendered
     assert "&lt;!" in rendered
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[x](!channel)",
+        "[x](!here)",
+        "[x](!everyone)",
+        "[x](!subteam^S0123456)",
+        "![x](!subteam^S0123456)",
+        "[x](@U0123456)",
+        "![x](@U0123456)",
+    ],
+)
+def test_markdown_link_with_non_url_destination_cannot_write_slack_markup(
+    body: str,
+) -> None:
+    rendered = _slack().translate_outbound(body)
+    assert "<" not in rendered
+    assert rendered == body
 
 
 def test_slacks_own_mentions_still_resolve() -> None:

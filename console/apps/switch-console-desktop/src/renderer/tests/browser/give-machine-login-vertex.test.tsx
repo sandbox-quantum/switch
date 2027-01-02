@@ -165,9 +165,15 @@ describe('giving a machine a Claude login through Vertex AI', () => {
   });
 
   it('offers Vertex AI to Antigravity beside this computer’s sign-in', () => {
+    // A Gemini API key follows only where the server's additional_agent_providers is on.
+    expect(
+      providerLoginKinds(supportWithFlag(providerSupport('antigravity'), false), true).map(
+        (kind) => kind.label
+      )
+    ).toEqual(["This computer's sign-in", 'Vertex AI']);
     expect(
       providerLoginKinds(providerSupport('antigravity'), true).map((kind) => kind.label)
-    ).toEqual(["This computer's sign-in", 'Vertex AI']);
+    ).toEqual(["This computer's sign-in", 'Vertex AI', 'Gemini API key']);
   });
 
   it('recommends a service account key, and sends a pasted one with the project and region', async () => {

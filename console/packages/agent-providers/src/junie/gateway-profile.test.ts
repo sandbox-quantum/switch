@@ -31,6 +31,24 @@ describe("Junie's model profile at the provider gateway", () => {
     dir = null;
   });
 
+  it('blanks a service account and inline proxies a machine has, so only the gateway signs Junie in', () => {
+    for (const provider of ['openai', 'amazon-bedrock', 'vertex'] as const)
+      expect(
+        junieGatewayEnvironment({
+          provider,
+          endpoint: ENDPOINT,
+          token: TOKEN,
+          region: 'us-east-1',
+          project: 'example-project',
+        })
+      ).toMatchObject({
+        JUNIE_API_KEY: '',
+        JUNIE_SERVICE_ACCOUNT_ID: '',
+        JUNIE_SERVICE_ACCOUNT_SECRET: '',
+        JUNIE_PROXY_CONFIG: '',
+      });
+  });
+
   it('runs every model provider on a profile, a faster model beside the one asked for', () => {
     const profile = (provider: string, model?: string) =>
       JSON.parse(

@@ -66,6 +66,7 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "interrupt-all-agents": "Stop every agent's current turn here",
     "list-agents": "List the agents here",
     "agents-status": "Show each agent's status",
+    "usage": "Show how full an agent's context is",
     "roles": "List roles and who holds them",
     "list-documents": "List the room's documents",
     "list-references": "List the room's references",

@@ -6,10 +6,11 @@ Checks:
    (`admin` > `suspended` > `paused` > `migration` > `turned_off` > `owner`/`idle`)
    so a lower-precedence stop never weakens a higher-precedence hold.
 2. `CloudMachineStore.start` always refuses (`CloudMachineConflict`) boxes held
-   by `admin`, `suspended`, `paused`, or `migration`.
+   by `admin`, `suspended`, `paused`, `migration`, or `turned_off`.
 3. `wake_controller_machine` against Postgres wakes an `idle`-sleeping box on
    every trigger, and never wakes an `owner`-stopped, `admin`-stopped,
-   `paused`, `suspended`, `migration`, `retained`, or `deleted` box.
+   `paused`, `turned_off`, `suspended`, `migration`, `retained`, or `deleted`
+   box.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ STOP_RANK: dict[StopReason, int] = {
 }
 
 START_BLOCKED: frozenset[StopReason] = frozenset(
-    {"admin", "suspended", "paused", "migration"}
+    {"admin", "suspended", "paused", "migration", "turned_off"}
 )
 
 
@@ -113,7 +114,8 @@ def test_stop_reason_precedence_never_weakens_a_hold(
 @given(reason=st.sampled_from(STOP_REASONS))
 def test_start_refuses_every_non_owner_hold(reason: StopReason) -> None:
     """`CloudMachineStore.start` raises `CloudMachineConflict` for `admin`,
-    `suspended`, `paused`, and `migration` holds, leaving the hold intact."""
+    `suspended`, `paused`, `migration`, and `turned_off` holds, leaving the
+    hold intact."""
     store = CloudMachineStore()
     machine = _fake_machine(
         desired_state="stopped", stop_reason=reason, state="stopped"
@@ -139,6 +141,7 @@ def test_start_refuses_every_non_owner_hold(reason: StopReason) -> None:
         ("stopped", "owner", False),
         ("stopped", "admin", False),
         ("stopped", "paused", False),
+        ("stopped", "turned_off", False),
         ("stopped", "suspended", False),
         ("stopped", "migration", False),
         ("retained", "idle", False),

@@ -249,8 +249,9 @@ class TestPerEmail:
         assert (await world.sign_in(ADA, PASSWORD)).status_code == 200
 
     async def test_after_three_free_failures_each_makes_the_next_wait_twice_as_long(
-        self, world: World
+        self, world: World, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(login_limits, "datetime", _stopped_clock())
         for _ in range(4):
             assert (await world.sign_in(ADA, "a wrong guess")).status_code == 401
         waits = []

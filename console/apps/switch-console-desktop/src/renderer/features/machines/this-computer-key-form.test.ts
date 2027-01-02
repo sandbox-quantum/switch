@@ -29,7 +29,7 @@ describe('the key form on this computer', () => {
     expect(offersKeyForm('codex', on)).toBe(true);
     expect(offersKeyForm('pi', on)).toBe(true);
     expect(offersKeyForm('copilot', on)).toBe(true);
-    // Antigravity takes a sign-in file or Vertex AI, never a key typed in.
-    expect(offersKeyForm('antigravity', on)).toBe(false);
+    // Antigravity takes a Gemini API key with the flag on.
+    expect(offersKeyForm('antigravity', on)).toBe(true);
   });
 });

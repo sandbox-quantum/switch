@@ -10,11 +10,11 @@
     },
     {
       "path": "admission/bad/add-only-a-removal-shard-entry-removed.json",
-      "sha256": "79741d10a96231e70ea4417e589267a2c90a130b717c465e977ea5cce3b7a257"
+      "sha256": "f5ac7c013c2c0e6b1000038bdcb3c05ce600ee96581415471b0ac0fe4db3619a"
     },
     {
       "path": "admission/bad/add-only-a-removal-shard-entry-value-changed.json",
-      "sha256": "cebbe4268574f73a0c958b7697e99be49a3344a156be94195f963cbf15128ea0"
+      "sha256": "8519d1c3e3256d0fdccb2210d631ac701c78c131b894345fd401b6c83ac62e60"
     },
     {
       "path": "admission/bad/cordon-a-status-change.json",
@@ -498,11 +498,11 @@
     },
     {
       "path": "admission/bad/p5-box-map-shard-entry-removed.json",
-      "sha256": "2025902d792610ffbd8ef0e3b50bc05187fd149e6a0cb76657d53c960360da9d"
+      "sha256": "c23e648a586fbe5db015d37f1d3e445b4dd7c211a83063977cae443d75c15659"
     },
     {
       "path": "admission/bad/p5-box-map-shard-entry-value-changed.json",
-      "sha256": "f08c133e79f82a5dd8904f6871bf4f15b4ee972e809a0d3e964d9bc1218839a7"
+      "sha256": "1ab0d4278b35440092c8b45bb0df7591f121e4eeb9fae4f8da3641394622f751"
     },
     {
       "path": "admission/bad/p5-box-owners-deleted.json",
@@ -526,11 +526,11 @@
     },
     {
       "path": "admission/bad/p5-box-owners-shard-entry-removed.json",
-      "sha256": "08235d6251c459b4f08e587c429073105b59f87e690b5c049e9a62a746615535"
+      "sha256": "e9da3dacce6985b1972635962e379ad2db553854b7ef8e4af6d7266c55f1bd55"
     },
     {
       "path": "admission/bad/p5-box-owners-shard-entry-value-changed.json",
-      "sha256": "69c03b9b012af70ff65299349565bf540aed9260d5e91daafdbee3cc7b184b9c"
+      "sha256": "df622a9dd1cff560eed95a9dab8f0f804ef501434be4140798fcdb9c78890f2d"
     },
     {
       "path": "admission/bad/p5-pool-map-deleted.json",
@@ -554,27 +554,27 @@
     },
     {
       "path": "admission/bad/p5-pool-map-shard-deleted.json",
-      "sha256": "ebdffd0267b709338b0bd9358b08a3a7cb114911d691681ca72edf7e5cf00fa2"
+      "sha256": "95174935209cc9e40a9fdd0a0306a2337f81486fff2399df855c2c33853aff66"
     },
     {
       "path": "admission/bad/p5-pool-map-shard-entry-out-of-form.json",
-      "sha256": "b62582f294f45bf14fde39706875b78807e198426493c24d8bbe1ef790491fd5"
+      "sha256": "5bbd8e3944e7ba142b628bba7fdaa3eb73deaaa3d95f816618a30fb06e46d4eb"
     },
     {
       "path": "admission/bad/p5-pool-map-shard-entry-removed.json",
-      "sha256": "b9c1dbbd4da043cd137ad21409df02e46cb9d95e34c24723a007ee50a8d050b3"
+      "sha256": "6d54cca8df3f33b50a3a3fde5627b2f403ed6b02e450a36d9295ec8169870935"
     },
     {
       "path": "admission/bad/p5-pool-map-shard-entry-value-changed.json",
-      "sha256": "16a8a4576b65840cb31649955556f2c3b1bb4b3fcbc124a9fea05523e38882d4"
+      "sha256": "00ceabc55f39526c3173955631c5aa54b61bf41648a34fbe3a180ed2fb134e81"
     },
     {
       "path": "admission/bad/p5-pool-map-shard-given-a-service-account-annotation.json",
-      "sha256": "fd7b075cceba8e7951bd1b9772322be7e023cc1153ba4f894091fb8805453493"
+      "sha256": "ad5704712416752fe59168779a39e11c3c235e580fc897f730f80334f6c3f9d9"
     },
     {
       "path": "admission/bad/p5-pool-map-shard-label-changed.json",
-      "sha256": "bec57e5766df1c27bf09e3e140583f056b1f7433b135f225e1b095fdb1d707ca"
+      "sha256": "8ad16d23a8bb482e8990da15111fce2191109634b2517e0666dea0f52e0d522d"
     },
     {
       "path": "admission/bad/p5-re-map-of-a-live-entry.json",
@@ -594,91 +594,91 @@
     },
     {
       "path": "admission/bad/p5s-a-box-map-shard-given-an-annotation.json",
-      "sha256": "6b4901bf7a9bc95bc58ceb419035ec8a196e9a41c3d727318e770133b92e6e8b"
+      "sha256": "3b43f432da1617f70072d956ace4220027e5b7ab519b78264eaa1d61f0c91440"
     },
     {
       "path": "admission/bad/p5s-a-box-map-shard-made-with-an-entry-out-of-form.json",
-      "sha256": "1f37228f618ac59a5c8d7afbd2980752589141aa47bf5847451c42b60dd46bfe"
+      "sha256": "190be1567c97c593df4c74ba1b48f55212d120dc4cf305362d1aaeff0f10803a"
     },
     {
       "path": "admission/bad/p5s-a-box-owners-shard-given-an-annotation.json",
-      "sha256": "ab2977ba12902f30c13e3dc1013afea01af558c6b96ae5e0b6599cc3799d5175"
+      "sha256": "542c09908e328578f7b690bbaf775119d52fc08eb35cf5b44d0a572789d40137"
     },
     {
       "path": "admission/bad/p5s-a-box-owners-shard-made-with-an-entry-out-of-form.json",
-      "sha256": "f78ac7b6a8e2757a7b3580caa138cb8e34714da882fe6dfdfeeccd905a8d4bb5"
+      "sha256": "9da8f4d230e558e7e6f7e948576fa3f39fe7eb69c5033782a729d0b0dd218a30"
     },
     {
       "path": "admission/bad/p5s-a-box-removals-shard-given-an-annotation.json",
-      "sha256": "1f4daea406f2ff80feda0cea57f53a95ab64d079c71947da78bad5ac44374542"
+      "sha256": "934f872ce9efb09d0f027182b1b94bd4c3c1a5845debfa95e6122170773341bf"
     },
     {
       "path": "admission/bad/p5s-a-pool-map-shard-given-an-annotation.json",
-      "sha256": "801d9fb95f1d4c787a6f57feea9e7928511de368d3605492bd95f94cb64b24a6"
+      "sha256": "fe4ec9c102c12ed6ca031832ae2108a99e9a25fe2214714b39a9b6da12bb510a"
     },
     {
       "path": "admission/bad/p5s-a-pool-map-shard-made-with-an-entry-out-of-form.json",
-      "sha256": "8c6d0a90a32dd98c84ba4c93ee21db3d5cfb9d5123408ccb0870a34db02e3990"
+      "sha256": "a36a98431f957567d7f58765fd98c643035829d329907b0933ff59003c03288a"
     },
     {
       "path": "admission/bad/p5s-a-shard-given-a-finalizer.json",
-      "sha256": "6baac98d6fde4b5e771c3b3c4c0503f19f076b3cd00e76caee2f93dcc2eafcb2"
+      "sha256": "cb4944e367e57d0fa2edb5f164b09a60034c4c97e8fcda1ce57d0cba49ef8cbd"
     },
     {
       "path": "admission/bad/p5s-a-shard-given-an-id-the-base-holds.json",
-      "sha256": "f2e36269db982c1b7c6347b909673c7d5ca5523372b1983f15440e9e2d34e3dd"
+      "sha256": "0c37b4387c138fd2c3170122ed7cfa8259e2fbcfc6bbb879c23a2c175caf7f7f"
     },
     {
       "path": "admission/bad/p5s-a-shard-given-an-owner.json",
-      "sha256": "758b725ca58e76cb8db3eb3d383db67b5a9e10777d0460acf0570fb71e012054"
+      "sha256": "68a22b63940bbead5aedacee23f1481a2cca94d331de3f70b9342bc72f0fe8c2"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-as-a-service-account-token.json",
-      "sha256": "48916887c59e9b106546b4b12b818cd761c470c89262d4c0642266fa7182638a"
+      "sha256": "942ca47638173646fe0b2040c0bf495ab6756edf5f48e24d7cecdf9bf8e9a17e"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-as-a-token-for-an-account.json",
-      "sha256": "4bc7bd4f08f2e6935eaf513f376dc15218f65424aefa820711ac5b84eafc4040"
+      "sha256": "dbfda51dc5232ae7ad19561a020061b91ede40a475b0ddea50a27c04278c45cc"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-before-the-one-before-it.json",
-      "sha256": "2da3b3f5461695f88bcf50a2b5444baad3d419aa4a51a4d4bdfdbb75c6d200e3"
+      "sha256": "8e0c7dbebae892ee20518df28cc370c56567eb9a995a0ea20dd6d40b029fde9e"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-empty.json",
-      "sha256": "42dfc2bed636906d48d29980b200cf1841c1ced67161468c980409a36c1b4ed3"
+      "sha256": "6ef2ea853b9dd4fbbb78e4d6bc188cb6fb6b02625829afa39ab26c42aca21b7a"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-immutable.json",
-      "sha256": "cb263a6209a47d14ccd43a2e068510ba407780080f73c1b71eb8d64f97e4ef92"
+      "sha256": "f725f9d20d97ba2f65850e3bc8ef4f5d51942ab5f4e95666d2a6e6e0a485393c"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-unlabelled.json",
-      "sha256": "74a31875967bbd32020d056a2ef6a8af351f8217b8a59e47c6f0aed82db70c8e"
+      "sha256": "561c3b40990c8c2024f76a0d48eac95a7a0e784996821abc85e31f50e6ae055a"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-a-finalizer.json",
-      "sha256": "780242d09f8a14774c41d53f952e3d1ad91ea7a19b4e7a08725d25656a8b53a1"
+      "sha256": "ba0d6975bbbcf10a1097e395fc7ed9c43cc0ee503683f7064fe987ba26107f84"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-a-service-account-annotation.json",
-      "sha256": "21a1e41014ca26a1226d4e00a7dfe8dd486de55f6856a0103fe2ab6f803fc13e"
+      "sha256": "edbc5eee72dde93fac162edc8991afc37b5adcef618d63294895820dd5646e1f"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-an-id-the-base-holds.json",
-      "sha256": "7b93c5f78258ecd2ea893128ab3171a63309840a1c83cbc37417a956324b8037"
+      "sha256": "162c659e4895bc7cfac1fff4c1e255fb3502a1ec1a3c28a1477d82a8fb01ea0a"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-an-owner.json",
-      "sha256": "cfbdfc160a8ccb5310dee9d3222ab45fac892bb9be7a5866ba6a67906d36060f"
+      "sha256": "f133f6d9e208ec7dece7b2f8e650cf7864add35ebc0c75df97363ab93095edb1"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-another-annotation.json",
-      "sha256": "5af54bdee75205f29fbe957d8f2a08961de57fbed9a879c7c27a0e4fec1a9f97"
+      "sha256": "e18959069e3a77b8e4f3c008237586cefa355d624ada9a3038c70ad602e41e4f"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-two-entries.json",
-      "sha256": "597a8fc1e38fbe8d2710529a4a7841fd0f853a2aa5e3a1c12142cf585277a718"
+      "sha256": "bd52ecd8e32b2f8294845470dfd38dba73e73a7de0c93c9caf33f48da60bd9e7"
     },
     {
       "path": "admission/bad/p6-a-configmap-outside-a-box.json",
@@ -686,15 +686,15 @@
     },
     {
       "path": "admission/bad/p6-a-shard-named-out-of-form.json",
-      "sha256": "e1a42f9d78b27a56d7fae9f837a1323d138a0334f6a4a91a9d5ee3cd96f77751"
+      "sha256": "7b8fd3ca148e6d31488e1112eb8d052794d00bc9463a8af43994011bba1ddd05"
     },
     {
       "path": "admission/bad/p6-a-shard-past-the-last.json",
-      "sha256": "4b363517dfb105b2add9847dffa1f3fd8c4c231b319e806e476e3a6d6c88912a"
+      "sha256": "5a261880391e756be54cbf6f5409dfe5e7bd0820cccddfaa56aed76a2de0db11"
     },
     {
       "path": "admission/bad/p6-another-secret-in-the-home-namespace.json",
-      "sha256": "85fa07f2906fae2a5dfff974301079f4770a29d99243d09a907457f034834936"
+      "sha256": "4ff15dd909aed10fe65abcef6d9e5d35ce72919bce06a05a30fd9a46a201b102"
     },
     {
       "path": "admission/bad/p7-a-write-in-an-unlabelled-namespace.json",
@@ -810,11 +810,11 @@
     },
     {
       "path": "admission/bad/reaper-makes-a-list-shard.json",
-      "sha256": "8549bd5244e69d8478c0624399be77e58a80d9ebdbbbea0f4efe122afc4b6a90"
+      "sha256": "bcf932e898ad93fe9ad70d5f81432a7ff08ad2f3eb406d78be38a300cc0d1f64"
     },
     {
       "path": "admission/bad/remover-a-box-in-no-shard.json",
-      "sha256": "c17d491ee132218de73495120ea0cf2db536cf7092d29e300762545d6545d8b7"
+      "sha256": "f97f91200f6c1d7e1c5fdd3527e47775f994ce7b92d7f77963d2ffbfd2e4b85f"
     },
     {
       "path": "admission/bad/remover-a-box-not-listed.json",
@@ -1242,11 +1242,11 @@
     },
     {
       "path": "admission/good/provisioner-a-box-made-the-lists-past-their-base-post-secret-box-map-1.json",
-      "sha256": "9c98c1ffefb43c665158825588bca611af1d4ead4db9409bd06554d06f743306"
+      "sha256": "db05080c2b0a5eab436623e82a570580500722f45d990b34c1cd3a3e20d2cb35"
     },
     {
       "path": "admission/good/provisioner-a-box-made-the-lists-past-their-base-post-secret-box-owners-1.json",
-      "sha256": "74f0c4355ec56750155c62752d5a3e4d28759f3e9a778cb0ad259e4757726b2a"
+      "sha256": "1f5506674cfac44f233d9c5a9b59f28b2a1e013216601802937534be79b093bf"
     },
     {
       "path": "admission/good/provisioner-a-box-moved-to-the-next-image-patch-statefulset-box.json",
@@ -1258,7 +1258,7 @@
     },
     {
       "path": "admission/good/provisioner-a-box-named-for-removal-the-lists-past-their-base-post-secret-box-removals-1.json",
-      "sha256": "43c41d5f1d48f3989b72e0b0b92cd64e25fe7799ccc726c05ec1ddd05593722c"
+      "sha256": "424aaa662e7e8788a8fcec6264d3244a14db8b8725d26b31968d789e13faa165"
     },
     {
       "path": "admission/good/provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json",
@@ -1402,19 +1402,19 @@
     },
     {
       "path": "admission/good/provisioner-a-pool-box-bound-the-lists-past-their-base-post-networkpolicy-agent-egress.json",
-      "sha256": "d52a2cea1f8267c46d1244bdb7476d4ffc63111490f6e4e672b93d5308b1b205"
+      "sha256": "59255d6d7015a26980d45648149fbcb34950f32858e165dd454b6b94a5a9b452"
     },
     {
       "path": "admission/good/provisioner-a-pool-box-bound-the-lists-past-their-base-put-secret-box-map-1.json",
-      "sha256": "021125a75392bab096c2ef5f9e02718f7249e28beae87701359729933dfe0084"
+      "sha256": "f4551da5e999e98d5cf306f4ba0c37c1d32e8de64ba7f9bab40a01c610ea318c"
     },
     {
       "path": "admission/good/provisioner-a-pool-box-bound-the-lists-past-their-base-put-secret-box-owners-1.json",
-      "sha256": "09f2f40913014047415362440a54d6c6e069a5f477a46322ae76cdfd78d33bee"
+      "sha256": "2f9c0f75a67ea8299a933783e79be8da2a66887143e1f9284ffae39ab74b7947"
     },
     {
       "path": "admission/good/provisioner-a-second-box-named-for-removal-the-lists-past-their-base-put-secret-box-removals-1.json",
-      "sha256": "317a6edd1677bec3ba8a5da79ec75e2c0ad234b8358faa45ee803b84d5631608"
+      "sha256": "d798ddd9070f50a90a963cf869ac0b7c45902a54fe1ac4c29522b5426c610b18"
     },
     {
       "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-configmap-claude-managed-settings.json",
@@ -1530,11 +1530,11 @@
     },
     {
       "path": "admission/good/provisioner-a-warm-pool-box-the-lists-past-their-base-post-secret-pool-map-1.json",
-      "sha256": "627f46e92db7688ecc8aeff78e59f531e3901f5578d86c548024e3ed12f69aac"
+      "sha256": "8a1cefb8faf46b04733b93ef16fd7ed2d9f11e5b4c3ba9a8f16e721c425c5bf1"
     },
     {
       "path": "admission/good/provisioner-a-warm-pool-box-the-lists-past-their-base-put-secret-pool-map-1.json",
-      "sha256": "03798d6c96e07ba194cc562b76e2ada6dd89a2201784c2b8e53019115bbb7a9b"
+      "sha256": "fb8620cec5e32e894eeabad71b10854c18e2105561d32d726672e22468fca279"
     },
     {
       "path": "admission/good/provisioner-the-box-keyed-names-check-post-namespace-box-namespace.json",
@@ -1618,15 +1618,15 @@
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-post-configmap-box-rollout.json",
-      "sha256": "2e59212db6e7cc0023c3384993b1c15eb46c9fa4008d714c6d455a1a5847d066"
+      "sha256": "09a13fb9055d25ae6e4afc47723f9d56a3840ee689d2a81b4535a7777b8298ec"
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
-      "sha256": "89a6cde2009492e6e0886af68be63aba216aca90232ab94d6e280dd6eafa9ce7"
+      "sha256": "dcfcd68e359fa07addbf5a88270639762b42f85818711941c093a90e840f68ed"
     },
     {
       "path": "admission/good/reaper-an-unclaimed-pool-box-in-a-later-shard-its-namespace-deleted-delete-namespace-box-namespace.json",
-      "sha256": "f93e3607cf8649a1fbcff2cd060d47f316e309cdbf47b15f63e485512a184ae8"
+      "sha256": "f1e40617b09503416c168f2a78a40cab2d712b56b6c7759813c6bcc9028c1be1"
     },
     {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
@@ -1634,7 +1634,7 @@
     },
     {
       "path": "admission/good/remover-a-box-listed-in-a-later-shard-its-namespace-deleted-delete-namespace-box-namespace.json",
-      "sha256": "78151ba3b2591f70b0939c69da850295df7b51190c3f3cce360b0420d56f9eff"
+      "sha256": "ede34ecaf9f7c5a4ca88b42aabec133af000f4237f93333579b3e4354cc36a2b"
     },
     {
       "path": "admission/good/remover-a-listed-box-s-namespace-deleted-delete-namespace-box-namespace.json",
@@ -1670,7 +1670,7 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "a30f60e019b04caa5bf7aa36be03ca7421fbb7a589e0a54bbe02e3807a3b87d2"
+      "sha256": "b826e6447e9336279306775f9364327e6aedfdd029fff72f8f97a48fa0ef9094"
     },
     {
       "path": "rbac.json",

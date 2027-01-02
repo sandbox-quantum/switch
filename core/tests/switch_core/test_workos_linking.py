@@ -18,12 +18,14 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.workos_authkit import AuthKitRefused
 from switch_core.workos_linking import (
     LinkingError,
     check_from_issuer,
     label_legacy_identities,
     link_accounts,
     link_organization,
+    record_user_ids,
 )
 from tests.conftest import RLSHarness
 
@@ -479,6 +481,134 @@ class TestMovingFromOneSignInToAnother:
             await check_from_issuer(
                 rls_harness.restricted, WORKOS_IDENTITY_ISSUER, WORKOS_IDENTITY_ISSUER
             )
+
+
+class _UserUpdates:
+    """Stands in for updating a WorkOS user: keeps what was written, or
+    refuses with `status`."""
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.written: list[tuple[str, str]] = []
+
+    async def record_switch_user_id(
+        self, workos_user_id: str, switch_user_id: str
+    ) -> None:
+        if self.status != 200:
+            raise AuthKitRefused("refused", self.status, None, {})
+        self.written.append((workos_user_id, switch_user_id))
+
+
+async def _signs_in_as(session_factory, user: User, issuer: str, sub: str) -> None:
+    async with session_factory() as session:
+        session.add(OidcIdentity(user_id=user.id, iss=issuer, sub=sub))
+        await session.commit()
+
+
+class TestWritingUserIdsOntoWorkOSUsers:
+    async def test_reports_without_writing_then_writes_with_apply(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner, restricted = rls_harness.owner, rls_harness.restricted
+        issuer = f"https://{_id('auth')}.example.test"
+        ada, grace, alan, mary = [await _person(owner) for _ in range(4)]
+        subs = {person.id: _id("user_workos") for person in (ada, grace, alan, mary)}
+        for person in (ada, grace, alan, mary):
+            await _signs_in_as(owner, person, issuer, subs[person.id])
+        workos = _WorkOS(
+            users={
+                "ada": [{"id": subs[ada.id]}],
+                "grace": [
+                    {"id": subs[grace.id], "metadata": {"switch_user_id": grace.id}}
+                ],
+                "alan": [
+                    {"id": subs[alan.id], "metadata": {"switch_user_id": "another"}}
+                ],
+            }
+        )
+        updates = _UserUpdates()
+
+        reported = await record_user_ids(
+            restricted,
+            workos,  # type: ignore[arg-type]
+            updates,  # type: ignore[arg-type]
+            issuer,
+            apply=False,
+        )
+        assert {record.user_id: record.outcome for record in reported} == {
+            ada.id: "would write it",
+            grace.id: "already carries it",
+            alan.id: "would write it in place of another",
+            mary.id: "this WorkOS environment has no such user",
+        }
+        assert updates.written == []
+
+        applied = await record_user_ids(
+            restricted,
+            workos,  # type: ignore[arg-type]
+            updates,  # type: ignore[arg-type]
+            issuer,
+            apply=True,
+        )
+        assert {record.user_id for record in applied if record.written} == {
+            ada.id,
+            alan.id,
+        }
+        assert sorted(updates.written) == sorted(
+            [(subs[ada.id], ada.id), (subs[alan.id], alan.id)]
+        )
+
+    async def test_identities_from_another_issuer_are_left(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner, restricted = rls_harness.owner, rls_harness.restricted
+        issuer = f"https://{_id('auth')}.example.test"
+        ada = await _person(owner)
+        await _signs_in_as(owner, ada, f"{issuer}/other", "user_ADA")
+        updates = _UserUpdates()
+        assert (
+            await record_user_ids(
+                restricted,
+                _WorkOS(users={"ada": [{"id": "user_ADA"}]}),  # type: ignore[arg-type]
+                updates,  # type: ignore[arg-type]
+                issuer,
+                apply=True,
+            )
+            == []
+        )
+        assert updates.written == []
+
+    async def test_a_key_that_may_not_update_users_stops_the_run(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner, restricted = rls_harness.owner, rls_harness.restricted
+        issuer = f"https://{_id('auth')}.example.test"
+        ada = await _person(owner)
+        await _signs_in_as(owner, ada, issuer, "user_ADA")
+        with pytest.raises(LinkingError, match="permission to update users"):
+            await record_user_ids(
+                restricted,
+                _WorkOS(users={"ada": [{"id": "user_ADA"}]}),  # type: ignore[arg-type]
+                _UserUpdates(status=403),  # type: ignore[arg-type]
+                issuer,
+                apply=True,
+            )
+
+    async def test_a_user_workos_will_not_update_is_reported_and_the_run_goes_on(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        owner, restricted = rls_harness.owner, rls_harness.restricted
+        issuer = f"https://{_id('auth')}.example.test"
+        ada = await _person(owner)
+        await _signs_in_as(owner, ada, issuer, "user_ADA")
+        [record] = await record_user_ids(
+            restricted,
+            _WorkOS(users={"ada": [{"id": "user_ADA"}]}),  # type: ignore[arg-type]
+            _UserUpdates(status=422),  # type: ignore[arg-type]
+            issuer,
+            apply=True,
+        )
+        assert (record.written, record.outcome) == (False, "not written: refused")
 
 
 class TestReplacingAnOrganizationsLink:

@@ -42,6 +42,7 @@ def _bridge(*, still_there: bool) -> Any:
         )
 
     return SimpleNamespace(
+        _bridge_tenant_id="tenant-1",
         _agent_store=SimpleNamespace(get_by_name=get_by_name),
         _session_factory=_Session,
         _channel_to_room={"chan-1": ("room-1", "sw_room_1")},
@@ -54,6 +55,7 @@ def _join() -> InboundAgentJoin:
         channel_id="chan-1",
         channel_type="channel_public",
         agent_name="helper",
+        adder_unknown=False,
         channel_name="general",
     )
 

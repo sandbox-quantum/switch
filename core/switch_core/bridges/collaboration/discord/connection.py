@@ -96,6 +96,7 @@ class DiscordConnection:
         self._tree: app_commands.CommandTree[Any] | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._bot_user_id: int = 0
+        self._generation: int = 0
         self._member_searches: deque[float] = deque()
         # Background member reads (lining rooms up with their channels) wait
         # their turn here, within the search budget above.
@@ -291,6 +292,10 @@ class DiscordConnection:
     def bot_user_id(self) -> int:
         return self._bot_user_id
 
+    @property
+    def generation(self) -> int:
+        return self._generation
+
     def take_member_search(self) -> None:
         """Spend one of this socket's member searches, or refuse at once.
 
@@ -341,6 +346,7 @@ class DiscordConnection:
         await client.login(self._bot_token)
         assert client.user is not None
         self._bot_user_id = client.user.id
+        self._generation += 1
 
     async def connect(
         self,
@@ -432,6 +438,7 @@ class DiscordConnection:
             self._command_guild_id,
         )
         await self._sync_slash_commands()
+        self._generation += 1
 
     async def _sync_slash_commands(self) -> None:
         """Publish the in-room command set as application commands.

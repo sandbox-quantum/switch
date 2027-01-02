@@ -3,9 +3,11 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import ValidationError
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from switch_core.accounts.transfer import (
     AgentTransferFacts,
@@ -48,7 +50,7 @@ from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.chats.service import ChatService
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, escalation_details, record_audit_event
-from switch_core.db.models import User, require_tenant_id
+from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.stores.agent_definition_store import (
     AgentDefinitionStore,
     PlacedDevice,
@@ -60,6 +62,7 @@ from switch_core.gateway.auth import (
     caller_principal,
     get_current_user,
     get_tenant_is_admin,
+    guest_context,
 )
 from switch_core.gateway.chats import get_chat_service
 from switch_core.gateway.dependencies import (
@@ -271,6 +274,7 @@ def _device_for(
 
 @router.get("")
 async def list_agents(
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
@@ -282,17 +286,31 @@ async def list_agents(
     cursor: Cursor = None,
 ) -> list[GatewayAgentListEntry]:
     """The workspace's agents by name, a page at a time (`gateway/paging.py`)."""
-    page, next_page = next_cursor(
-        await agent_store.page(
-            session,
-            after=decode_cursor(cursor, by_time=False) if cursor else None,
-            limit=limit,
-        ),
-        limit,
-        lambda agent: (agent.name, agent.id),
-        what="agents",
-        cursor=cursor,
-    )
+    if user.sandbox_id is not None:
+        guest = guest_context(request)
+        allowed_names = guest[2].allowed_agents if guest is not None else []
+        if not allowed_names:
+            return []
+        page = list(
+            await session.scalars(
+                select(Agent)
+                .where(Agent.name.in_(allowed_names))
+                .order_by(Agent.name, Agent.id)
+            )
+        )
+        next_page = None
+    else:
+        page, next_page = next_cursor(
+            await agent_store.page(
+                session,
+                after=decode_cursor(cursor, by_time=False) if cursor else None,
+                limit=limit,
+            ),
+            limit,
+            lambda agent: (agent.name, agent.id),
+            what="agents",
+            cursor=cursor,
+        )
     say_next(response, next_page)
     summaries = await build_agent_summaries(
         session,
@@ -899,8 +917,18 @@ async def update_agent_display_name(
         display_name = normalise_display_name(req.display_name)
     except InvalidDisplayName as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    await agent_store.update(session, agent_id, display_name=display_name)
+    # Not held across the check, which asks every bridge.
+    await session.commit()
+    try:
+        await protocol.check_display_name(agent_id, display_name)
+        await agent_store.update(session, agent_id, display_name=display_name)
+    except AgentRenameRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ValueError, StaleDataError) as exc:
+        # Deleted while the platforms were asked: found gone, or gone under the update.
+        raise HTTPException(
+            status_code=404, detail=f"Agent not found: {agent_id}"
+        ) from exc
     await session.commit()
     await session.refresh(agent)
     await protocol.update_bridge_identities(agent_id)
@@ -1175,6 +1203,54 @@ async def update_can_manage_agents(
         connections=protocol.connections,
     )
     return await _detail_for_caller(session, detail, user, is_admin)
+
+
+class UpdateAgentSandboxIsolationRequest(BaseModel):
+    enabled: bool
+
+
+class AgentSandboxIsolationResponse(BaseModel):
+    agent_id: str
+    name: str
+    sandbox_isolated: bool
+
+
+@router.put("/{agent_id}/sandbox-isolation")
+async def update_sandbox_isolation(
+    agent_id: str,
+    req: UpdateAgentSandboxIsolationRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
+    user: Annotated[User, Depends(get_current_user)],
+    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+) -> AgentSandboxIsolationResponse:
+    """Toggle server-side cross-visitor sandbox isolation for a shared agent.
+
+    Workspace admins or the agent's owner may enable or disable this flag.
+    """
+    agent = await agent_store.get(session, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+    principal = caller_principal(user, is_admin)
+    if not (is_admin or owns(principal, agent.owner_id)):
+        raise HTTPException(
+            status_code=403,
+            detail="Only a workspace admin or the agent's owner can change sandbox isolation.",
+        )
+    agent.sandbox_isolated = req.enabled
+    await session.commit()
+    await session.refresh(agent)
+    logger.info(
+        "%s sandbox isolation for agent %s by %s",
+        "Enabled" if req.enabled else "Disabled",
+        agent.name,
+        user.name,
+    )
+    return AgentSandboxIsolationResponse(
+        agent_id=agent.id,
+        name=agent.name,
+        sandbox_isolated=agent.sandbox_isolated,
+    )
 
 
 # Declared after the literal GET routes (e.g. /known-types) so those are matched

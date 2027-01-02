@@ -57,6 +57,7 @@ from switch_core.chats.views import (
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import (
+    Agent,
     AgentSessionActivityItem,
     Message,
     Room,
@@ -69,6 +70,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agent_sessions import ApprovalRequestView
 from switch_core.gateway.auth import (
     get_current_user,
+    guest_context,
     session_id_of,
     session_identity,
     session_still_enters,
@@ -285,6 +287,9 @@ class ActivityItemView(CamelModel):
     message_id: str | None
     # On a user message sent while another turn ran: "steered" or "queued".
     delivery: str | None
+    # On a Switch posting tool call: the target room_id passed by the agent
+    # (empty string: a failed cross-room call to a room the agent isn't in).
+    target_room_id: str | None = None
     occurred_at: datetime
     created_at: datetime
     updated_at: datetime
@@ -307,6 +312,7 @@ class ActivityItemView(CamelModel):
             thread_id=row.thread_id,
             message_id=row.message_id,
             delivery=row.delivery,
+            target_room_id=row.target_room_id,
             occurred_at=row.occurred_at,
             created_at=row.created_at,
             updated_at=row.updated_at,
@@ -597,12 +603,13 @@ async def list_messages(
     service: Service,
     before_seq: Annotated[int | None, Query(alias="beforeSeq")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 50,
+    roots_only: Annotated[bool, Query(alias="rootsOnly")] = False,
 ) -> MessagePage:
     tenant_id = require_tenant_id()
     async with tenant_session(service.session_factory, tenant_id) as session:
         room, _ = await service.require_member(session, tenant_id, user, room_id)
         rows, head_seq, has_more = await service.page(
-            session, room.id, before_seq, limit
+            session, room.id, before_seq, limit, roots_only=roots_only
         )
         return MessagePage(
             messages=await chat_messages(session, room, rows),
@@ -860,10 +867,27 @@ async def remove_member(
 
 @router.post("/{room_id}/agents", response_model=ChatEnvelope)
 async def add_agent(
-    room_id: str, req: AddAgentRequest, user: CurrentUser, service: Service
+    room_id: str,
+    req: AddAgentRequest,
+    request: Request,
+    user: CurrentUser,
+    service: Service,
 ) -> ChatEnvelope:
     """Manager only, and only an agent the manager may use in this room."""
     tenant_id = require_tenant_id()
+    if user.sandbox_id is not None:
+        guest = guest_context(request)
+        if guest is None:
+            raise HTTPException(
+                status_code=403, detail="Guest session cannot add agents."
+            )
+        async with tenant_session(service.session_factory, tenant_id) as session:
+            target = await session.get(Agent, req.agent_id)
+        if target is None or target.name not in guest[2].allowed_agents:
+            raise HTTPException(
+                status_code=403,
+                detail="This agent is not available in guest mode.",
+            )
     room = await service.add_agent(tenant_id, user, room_id, req.agent_id)
     async with tenant_session(service.session_factory, tenant_id) as session:
         return ChatEnvelope(

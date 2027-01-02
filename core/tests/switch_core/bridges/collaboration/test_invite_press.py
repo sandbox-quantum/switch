@@ -158,6 +158,7 @@ def _bridge(
     bridge._is_buddy_chat = lambda channel_id: CollaborationCore._is_buddy_chat(
         bridge, channel_id
     )
+    bridge._invite_resolver = lambda: CollaborationCore._invite_resolver(bridge)
     return bridge
 
 

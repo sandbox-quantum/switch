@@ -6,6 +6,7 @@ import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { administersWorkspaceById } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import { roomTitle } from './room-labels';
 import { useRoomDetail } from './room-participants';
 import { useRoomSettingsHost } from './room-settings-host';
 
@@ -42,6 +43,8 @@ export const RoomResourcesPanel = observer(function RoomResourcesPanel({
   const serverId = workspacesStore.serverIdFor(workspaceId);
   return (
     <RoomResources
+      // A room of its own each time: no pick, error or dialog carries over.
+      key={roomId}
       roomId={roomId}
       permissions={permissions}
       viewer={{
@@ -49,6 +52,23 @@ export const RoomResourcesPanel = observer(function RoomResourcesPanel({
         isAdmin: administersWorkspaceById(workspaceId),
       }}
       host={host}
+      skills={
+        room !== null && room.canAttachSkills !== undefined
+          ? {
+              canAttach: room.canAttachSkills,
+              roomName: roomTitle(room),
+              readOnly: room.archived || room.frozen === true,
+            }
+          : undefined
+      }
+      skillsError={
+        detail.isError
+          ? {
+              message: host.describe(detail.error, 'Could not read this room’s skills.'),
+              retry: () => void detail.refetch(),
+            }
+          : undefined
+      }
     />
   );
 });

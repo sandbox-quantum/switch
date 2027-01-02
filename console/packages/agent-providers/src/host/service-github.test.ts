@@ -86,7 +86,7 @@ describe('Git credential requests', () => {
       'http://127.0.0.1:5555/elsewhere',
     ])
       await expect(
-        sessionServiceToken('github', null, null, {
+        sessionServiceToken('github', null, null, null, {
           SWITCH_SERVICE_ENDPOINT: endpoint,
           SWITCH_SERVICE_BEARER: 'bearer',
         })
@@ -95,11 +95,14 @@ describe('Git credential requests', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', () => {
-  async function session(isolate: boolean, refuse = false) {
+  async function session(
+    isolate: boolean,
+    refuse = false,
+    tokens = ['synthetic-first', 'synthetic-second']
+  ) {
     const root = await mkdtemp(join(tmpdir(), "service github's "));
     roots.push(root);
     const asks: HostAsk[] = [];
-    const tokens = ['synthetic-first', 'synthetic-second'];
     const notices = new ServiceNotices();
     const shown: string[] = [];
     notices.attach(async (message) => {
@@ -188,7 +191,9 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
     expect(github.code, github.stderr).toBe(0);
     expect(github.stdout).toContain('username=x-access-token\npassword=synthetic-first');
     expect(github.stdout).not.toContain('user-password');
-    expect(s.asks).toEqual([{ type: 'service-token', service: 'github', rejected: null }]);
+    expect(s.asks).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: null },
+    ]);
 
     const other = await s.git('fill', 'protocol=https\nhost=other.invalid\n\n');
     expect(other.stdout).toContain('password=user-password');
@@ -201,6 +206,7 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
       type: 'service-token',
       service: 'github',
       rejected: 'synthetic-first',
+      insufficient: null,
     });
     await expect(readFile(join(s.root, '.git-credentials'))).rejects.toMatchObject({
       code: 'ENOENT',
@@ -315,7 +321,12 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
     );
     expect(granted.code, granted.stderr).toBe(0);
     expect(granted.stdout).toContain('username=x-access-token\npassword=synthetic-first');
-    expect(s.asks.at(-1)).toEqual({ type: 'service-token', service: 'github', rejected: null });
+    expect(s.asks.at(-1)).toEqual({
+      type: 'service-token',
+      service: 'github',
+      rejected: null,
+      insufficient: null,
+    });
 
     const other = await s.git('fill', 'protocol=https\nhost=github.com\npath=org/other.git\n\n');
     expect(other.code, other.stderr).toBe(0);
@@ -466,8 +477,48 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
     expect(ran.stderr).toContain('HTTP 401: Bad credentials');
     expect(ran.stderr).toContain('the next git or gh command has a new one');
     expect(s.asks).toEqual([
-      { type: 'service-token', service: 'github', rejected: null },
-      { type: 'service-token', service: 'github', rejected: 'synthetic-first' },
+      { type: 'service-token', service: 'github', rejected: null, insufficient: null },
+      { type: 'service-token', service: 'github', rejected: 'synthetic-first', insufficient: null },
+    ]);
+  });
+
+  const NOT_ACCESSIBLE =
+    'echo "GraphQL: Resource not accessible by integration (repository.issue)" >&2; exit 1';
+
+  it('reports a token GitHub said cannot do that, and says when Switch issued another', async () => {
+    const s = await session(false);
+    const directory = await fakeGitHubCli(s.root, NOT_ACCESSIBLE);
+    const ran = await runWrapper(s, directory, ['issue', 'view', '7', '--json', 'title']);
+    expect(ran.code).toBe(1);
+    expect(ran.stderr).toContain('Resource not accessible by integration');
+    expect(ran.stderr).toContain('Switch issued a new one, which may reach more now');
+    expect(s.asks).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: null },
+      { type: 'service-token', service: 'github', rejected: null, insufficient: 'synthetic-first' },
+    ]);
+  });
+
+  it('says nothing more when Switch has no other token to give', async () => {
+    const s = await session(false, false, ['synthetic-first']);
+    const directory = await fakeGitHubCli(s.root, NOT_ACCESSIBLE);
+    const ran = await runWrapper(s, directory, ['issue', 'list']);
+    expect(ran.code).toBe(1);
+    expect(ran.stderr).toContain('Resource not accessible by integration');
+    expect(ran.stderr).not.toContain('switch:');
+    expect(s.asks.at(-1)).toMatchObject({ insufficient: 'synthetic-first' });
+  });
+
+  it('asks for nothing when GitHub refuses for another reason', async () => {
+    const s = await session(false);
+    const directory = await fakeGitHubCli(
+      s.root,
+      'echo "HTTP 404: Not Found (https://api.github.com/repos/org/granted/issues/7)" >&2; exit 1'
+    );
+    const ran = await runWrapper(s, directory, ['api', 'repos/org/granted/issues/7']);
+    expect(ran.code).toBe(1);
+    expect(ran.stderr).not.toContain('switch:');
+    expect(s.asks).toEqual([
+      { type: 'service-token', service: 'github', rejected: null, insufficient: null },
     ]);
   });
 });

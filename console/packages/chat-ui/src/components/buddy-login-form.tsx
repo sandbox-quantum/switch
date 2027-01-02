@@ -336,7 +336,13 @@ export function BuddyLoginForm({
           />
         )}
       {modelKeyed && draft && (
-        <ModelKeyDetails support={modelKey} draft={draft} disabled={false} onChange={setDraft} />
+        <ModelKeyDetails
+          cli={provider}
+          support={modelKey}
+          draft={draft}
+          disabled={false}
+          onChange={setDraft}
+        />
       )}
       {value === 'bedrock' && (
         <div className="flex flex-wrap gap-2">

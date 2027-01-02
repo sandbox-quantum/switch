@@ -107,6 +107,11 @@ GATEWAY_ONBOARDING = "gateway_onboarding"
 # directory and no bridge of those types can be created or started.
 ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 
+# Zulip on its own: its adapter is registered with this on or with
+# ADDITIONAL_MESSAGING_PLATFORMS, so a deployment can offer Zulip without the
+# other platforms still behind that one.
+ZULIP_MESSAGING = "zulip_messaging"
+
 # Agent providers beyond Claude Code, Codex, OpenCode, Cursor and Antigravity:
 # DeepSeek Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code,
 # Factory Droid, Cline, Junie and Hermes Agent (`providers/registry.py`
@@ -173,16 +178,22 @@ def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
 # actions, agents, settings). Off, the gateway's `/plugins` and room-item
 # routes and the stores' change notices are not mounted (`gateway/app.py`,
 # `main.py`), the agent tools for plug-ins and room items are not offered
-# (`bridges/agent/app.py`), a plug-in's screens are no place for sign-in to
-# hand back to (`plugins/urls.py`), and declaring one in SWITCH_PLUGINS stops
-# the server. Nothing saved is deleted, and rooms of a plug-in's kind still
-# refuse to be made any other way.
+# (`bridges/agent/app.py`), and a plug-in's screens are no place for sign-in
+# to hand back to (`plugins/urls.py`). Nothing saved is deleted, and rooms of
+# a plug-in's kind still refuse to be made any other way.
 PLUGINS = "plugins"
 
 
 def plugins_enabled(flags: Mapping[str, bool]) -> bool:
     """Whether this deployment turned plug-ins on: every plug-in gate asks this."""
     return flags.get(PLUGINS, False)
+
+
+# Local app connectors in Switch Console (Blender, Unreal Engine): Settings →
+# Local apps, the Local Tool Broker, local/managed MCP tool provisioning, and
+# applying `local_apps:` from templates. Core has nothing of its own behind it
+# (like SWITCH_CLOUD); Switch Console reads it.
+LOCAL_APPS = "local_apps"
 
 
 # Flags a machine's agent controller acts on itself, what it looks for and
@@ -259,6 +270,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_CHATS,
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
+        ZULIP_MESSAGING,
         ADDITIONAL_AGENT_PROVIDERS,
         BETA_CONNECTORS,
         GROK_BUILD,
@@ -266,5 +278,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         SKILLS,
         AGENT_SECRETS,
         PLUGINS,
+        LOCAL_APPS,
     }
 )

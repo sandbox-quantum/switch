@@ -254,6 +254,10 @@ class SwitchNotices(Protocol):
         self, session: AsyncSession, agent_id: str
     ) -> str | None: ...
 
+    async def cross_room_reply_notice(
+        self, session: AsyncSession, agent_id: str, thread_id: str | None
+    ) -> str | None: ...
+
 
 class ClientNames(Protocol):
     """Who a member of a room is, by the id they post under: the one read an
@@ -508,10 +512,14 @@ class CloudMachineState:
     revision: int
     owner_stopped: bool
     admin_stopped: bool
-    #: Whether the machine is meant to run now: woken by this message, or already up.
+    #: Whether the machine is meant to run now: woken by this message, already up, or
+    #: its wake held for a critical update's move (it starts once moved).
     starting: bool = False
     #: A box (`backend` "box"), not a v1 machine.
     box: bool = False
+    #: Its wake is held while the box operator moves it back from an update it
+    #: was stuck on (`box_rollback`): it's back in a minute or two.
+    updating: bool = False
 
     @classmethod
     def of(cls, machine: CloudMachine) -> CloudMachineState:
@@ -519,9 +527,12 @@ class CloudMachineState:
             state=machine.state,
             revision=machine.revision,
             owner_stopped=owner_stopped(machine),
-            starting=machine.desired_state == "running",
+            # Its wake held for a critical update's move: it starts once moved.
+            starting=machine.desired_state == "running"
+            or machine.wake_held_at is not None,
             box=machine.backend == "box",
             admin_stopped=admin_stopped(machine),
+            updating=machine.stuck_at is not None and machine.wake_held_at is not None,
         )
 
 
@@ -533,6 +544,15 @@ def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
     return (
         f"My device, **{machine}**, was asleep and is starting now. I'll pick "
         f"this up as soon as it's back, {soon}."
+    )
+
+
+def _cloud_machine_updating_message(machine: str) -> str:
+    """A managed agent whose box is being moved back from an update it was
+    stuck on: Switch keeps the message until it's back."""
+    return (
+        f"My device, **{machine}**, is being updated and will be back in a minute "
+        "or two. I'll pick this up as soon as it's back."
     )
 
 
@@ -548,6 +568,8 @@ def _waking_notice_once(
     if notice in notices:
         return None
     notices.add(notice)
+    if machine.updating:
+        return _cloud_machine_updating_message(controller_name)
     return _cloud_machine_waking_message(controller_name, box=machine.box)
 
 
@@ -811,7 +833,11 @@ class AgentRecipient:
             if addressed
             else None
         )
-        notice = await self._switch_notice(session) if addressed else None
+        notice = (
+            await self._message_switch_notice(session, thread_id=thread_id)
+            if addressed
+            else None
+        )
         own_event = _message_own_event(
             meta,
             event,
@@ -892,7 +918,9 @@ class AgentRecipient:
             await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
-        notice = await self._switch_notice(session)
+        notice = await self._message_switch_notice(
+            session, thread_id=event.thread_root_id
+        )
         return Delivery(
             own_event=_message_own_event(
                 meta,
@@ -1002,7 +1030,9 @@ class AgentRecipient:
             await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
-        notice = await self._switch_notice(session)
+        notice = await self._message_switch_notice(
+            session, thread_id=event.thread_root_id
+        )
         return Delivery(
             own_event=_message_own_event(
                 meta,
@@ -1264,7 +1294,11 @@ class AgentRecipient:
             if delivered
             else None
         )
-        switch_notice = await self._switch_notice(session) if delivered else None
+        switch_notice = (
+            await self._message_switch_notice(session, thread_id=thread_id)
+            if delivered
+            else None
+        )
 
         def own_event(row: InboundEvent) -> OwnEvent:
             parts = written(row)
@@ -1291,6 +1325,7 @@ class AgentRecipient:
                 ],
                 opening_message=opening,
                 sender_role=sender_role,
+                platform=meta.platform,
                 mid_turn_delivery=self._mid_turn_delivery(),
                 switch_notice=switch_notice,
                 routed_reason=routed_reason if followed else None,
@@ -2384,6 +2419,17 @@ class AgentRecipient:
         agent reads how it differs (`get_template_status`)."""
         return await self._notices.switch_notice(session, self.agent.id)
 
+    async def _message_switch_notice(
+        self, session: AsyncSession, *, thread_id: str | None
+    ) -> str | None:
+        """Combine template revision notice with any cross-room reply notice."""
+        base = await self._switch_notice(session)
+        cross = await self._notices.cross_room_reply_notice(
+            session, self.agent.id, thread_id
+        )
+        parts = [p for p in (base, cross) if p]
+        return "\n".join(parts) if parts else None
+
     def _mid_turn_delivery(self) -> Literal["steer", "queue"]:
         """The agent's setting for messages sent while it works, sent with
         every message so a change applies to the next one."""
@@ -2526,6 +2572,7 @@ def _message_own_event(
             thread_id=thread_id,
             opening_message=opening_message_for(meta, agent_id),
             sender_role=sender_role,
+            platform=meta.platform,
             mid_turn_delivery=mid_turn_delivery,
             switch_notice=switch_notice,
             routed_reason=routed_reason,
@@ -2536,6 +2583,36 @@ def _message_own_event(
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Enqueuing event %s", agent_event.model_dump_json(indent=2))
         return OwnEvent(agent_event, room_seq=row.seq, message_key=row.event_id)
+
+    return own_event
+
+
+def context_own_event(meta: RoomMeta) -> Callable[[InboundEvent], OwnEvent]:
+    """How the own event that passes a message to an agent as context, while
+    it works in the room (`MessagePayload.context`), is built once the
+    message is written.
+
+    It stores no message key. The key names a message the agent was given,
+    which an unread count and a reader of the room's conversation leave out;
+    this one still counts as unread, and a reader of the conversation is
+    handed it from there (`event_buffer._without_context`).
+    """
+
+    def own_event(row: InboundEvent) -> OwnEvent:
+        assert isinstance(row, InboundMessage)
+        agent_event = message_event(
+            room_id=meta.room_id,
+            bridge_id=meta.bridge_id,
+            channel_type=meta.channel_type,
+            event=row,
+            addressed=False,
+            sender_name=row.sender_name or row.sender,
+            body=row.body,
+            thread_id=row.thread_root_id,
+            platform=meta.platform,
+            context=True,
+        )
+        return OwnEvent(agent_event, room_seq=row.seq, message_key=None)
 
     return own_event
 

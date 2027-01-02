@@ -271,12 +271,12 @@ def _row(**fields: Any) -> CloudMachine:
 def test_only_a_box_still_asleep_on_an_older_image_is_left_unasked(
     machine: CloudMachine | None, may_change: bool
 ) -> None:
-    assert wake_may_change(machine, TARGET) is may_change
+    assert wake_may_change(machine, TARGET, set()) is may_change
 
 
 class _NoneBehind:
     async def read(self, now: datetime) -> Pending:
-        return Pending(TARGET, [], False, {})
+        return Pending(TARGET, [], False)
 
 
 async def _no_turns(served: Any, now: datetime) -> dict:

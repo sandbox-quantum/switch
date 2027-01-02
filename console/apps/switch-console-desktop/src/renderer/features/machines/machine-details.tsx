@@ -13,6 +13,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import type { MachineDetail, ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { DevicePermissionsCard } from './device-permissions-card';
 import { deviceAgents, useDevicesHost } from './devices-host';
+import { HostControllerCard } from './host-controller-card';
 import { MachineProviders } from './machine-providers';
 
 /**
@@ -53,9 +54,16 @@ export function MachineDetails({
       }
       providers={<MachineProviders serverId={serverId} machine={machine} />}
       extra={
-        machine.local?.kind === 'this-computer' && (
+        machine.local?.kind === 'this-computer' ? (
           <DevicePermissionsCard serverId={serverId} agents={mine} />
-        )
+        ) : machine.local?.kind === 'ssh-host' ? (
+          <HostControllerCard
+            serverId={serverId}
+            workspaceId={workspacesStore.active?.id ?? null}
+            sshHost={machine.local.sshHost}
+            machine={machine}
+          />
+        ) : null
       }
     />
   );

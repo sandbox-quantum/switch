@@ -386,6 +386,11 @@ class InboundAgentJoin(BaseModel):
     channel_id: str
     channel_type: ChannelType
     agent_name: str
+    # Whether the add is judged as an invite from a chat account nobody can
+    # name: where anyone in the channel may add an agent's account and the
+    # platform doesn't say who did (Zulip). The room then takes in only an
+    # agent anyone may address, and offers to invite any other.
+    adder_unknown: bool
     channel_name: str | None = None
     # The platform account that added the agent, where the platform says.
     added_by_external_user_id: str | None = None

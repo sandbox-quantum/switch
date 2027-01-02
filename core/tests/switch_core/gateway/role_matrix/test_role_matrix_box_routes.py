@@ -179,6 +179,13 @@ MACHINE_ROUTES: dict[str, tuple[str, str, object, dict[str, str], str]] = {
         {},
         CONTROLLER_TOKEN,
     ),
+    "POST /gateway/hosted-provisioner/rollout/health": (
+        "POST",
+        f"{G}/hosted-provisioner/rollout/health",
+        {"image": "a" * 12, "check": []},
+        {},
+        PROVISIONER_TOKEN,
+    ),
 }
 TOKENS = (
     CONTROLLER_TOKEN,

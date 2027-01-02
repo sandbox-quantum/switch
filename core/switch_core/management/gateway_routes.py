@@ -55,6 +55,7 @@ from switch_core.management.schemas import (
     PatchManagedAgentRequest,
     PutManagedAgentRequest,
     SignInCodeRequest,
+    StartBrowserLoginRequest,
     UpdateControllerRequest,
     wire_time,
 )
@@ -183,6 +184,26 @@ async def create_enrollment_code(
         "expires_at": wire_time(expires_at),
         "server_url": server_url,
         "remote_devices": remote_devices(config.deployment_kind, server_url),
+    }
+
+
+@router.get("/controller-release")
+async def controller_release(
+    user: CurrentUser, management: Management
+) -> dict[str, Any]:
+    """The release Switch Console installs on an SSH host it sets up the
+    standard way, for whoever may ask for an enrollment code. Null with no
+    release configured: Console then installs as it always has."""
+    del user  # Signed in, as for an enrollment code; the release names no one.
+    release = management.settings.controller_release
+    if release is None:
+        return {"controller_release": None}
+    return {
+        "controller_release": {
+            "version": release.version,
+            "url": release.url,
+            "sha256": release.sha256,
+        }
     }
 
 
@@ -389,12 +410,19 @@ async def start_browser_login(
     session: Session,
     user: CurrentUser,
     management: Management,
+    body: StartBrowserLoginRequest | None = None,
 ) -> dict[str, Any]:
     """Have this machine sign the provider in through a browser. Returns the
     `provider.login` operation (`method: "browser"`), whose `progress` names
-    the page to open, and whose result says whether the provider signs in."""
+    the page to open, and whose result says whether the provider signs in.
+    For Kiro the body may name the account to sign in with (`kiro`)."""
     return await management.start_browser_login(
-        session, require_tenant_id(), user.id, controller_id, provider
+        session,
+        require_tenant_id(),
+        user.id,
+        controller_id,
+        provider,
+        kiro=body.kiro if body is not None else None,
     )
 
 

@@ -25,7 +25,7 @@ vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
   },
 }));
 vi.mock('@main/core/host-controllers/host-controllers', () => ({
-  hostControllerService: { recordsOn: async () => [] },
+  hostControllerService: { recordsOn: async () => [], cleanupsOn: async () => [] },
 }));
 vi.mock('./sealing-key-pins', () => ({
   sealingKeyPins: {

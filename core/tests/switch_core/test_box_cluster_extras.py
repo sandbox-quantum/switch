@@ -295,6 +295,7 @@ async def test_a_status_report_reads_the_bound_agents_and_locks(monkeypatch) -> 
         connected_at=None,
         disconnected_at=None,
         kind="local",
+        features=[],
         assignment_revision=3,
         owner_id="u",
     )

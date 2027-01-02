@@ -212,6 +212,53 @@ describe('ChatTimelineView agent change buttons', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
   });
 
+  it('sends the command into the thread of a notice posted inside one', async () => {
+    const sent: { body: string; threadRootId: string | null }[] = [];
+    const timeline = new ChatTimeline('room-1', makeApi(sent));
+    timeline.apply({ ...notice(), threadRootId: 'root-1' });
+    view(timeline);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await act(async () => {});
+
+    expect(sent).toEqual([{ body: '!agent-change builder confirm n-1', threadRootId: 'root-1' }]);
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+  });
+
+  it("gives a threaded notice's buttons back when Switch answers in its thread", async () => {
+    const timeline = new ChatTimeline('room-1', makeApi());
+    timeline.apply({ ...notice(), threadRootId: 'root-1' });
+    view(timeline);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+
+    act(() =>
+      timeline.apply({
+        ...systemNotice(2, "⚠️ Only the agent's owner can confirm a change. Nothing was changed."),
+        threadRootId: 'root-1',
+      })
+    );
+
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+  });
+
+  it('shows how a threaded notice ended once Switch answers in its thread', () => {
+    const timeline = new ChatTimeline('room-1', makeApi());
+    timeline.apply({ ...notice(), threadRootId: 'root-1' });
+    view(timeline);
+
+    act(() =>
+      timeline.apply({
+        ...answer(2, 'approved', 'planner wants to change builder\n\n✅ Approved by Raul'),
+        threadRootId: 'root-1',
+      })
+    );
+
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('structured-system-notice')).toHaveTextContent('✅ Approved by Raul');
+  });
+
   it('gives the buttons back when no answer comes', () => {
     vi.useFakeTimers();
     const timeline = new ChatTimeline('room-1', makeApi());

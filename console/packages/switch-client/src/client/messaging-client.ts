@@ -16,7 +16,24 @@ import {
   type InstallablePlatforms,
   type ChatClaim,
 } from '../contracts/messaging';
+import type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '../contracts/zulip-setup';
 import type { ChatsClientDeps, ChatsRequest } from './chats-client';
+import {
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
+  zulipAgentBotsBody,
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from './zulip-setup-wire';
 
 /** The workspace's messaging apps: connections and their setup, linking chat accounts, Microsoft Teams placements, and installing Switch's own app. */
 export class MessagingClient {
@@ -67,7 +84,8 @@ export class MessagingClient {
     return this.json('/collaborations/setup/slack');
   }
 
-  /** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. */
+  /** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. The check takes
+   * several of Slack's calls, so it waits as long as a slow request does. */
   async checkSlackTokens(
     botToken: string,
     appToken: string
@@ -78,7 +96,45 @@ export class MessagingClient {
         bot_token: botToken,
         app_token: appToken,
       },
+      slow: true,
     });
+  }
+
+  /** A Zulip organization as its server describes itself, and whether Switch works with it. A refusal says why in
+   * plain words. */
+  async checkZulipServer(serverUrl: string): Promise<ZulipServerInfo> {
+    return zulipServerInfoFromJson(
+      await this.json<unknown>('/collaborations/setup/zulip/server', {
+        method: 'POST',
+        body: zulipServerBody(serverUrl),
+        slow: true,
+      })
+    );
+  }
+
+  /** Whether a person's Zulip account can make the Switch bot, the person's name and the turn mode. A refusal says
+   * what is wrong with the account. The body carries the key: do not log it. */
+  async checkZulipAccount(account: ZulipAccountToCheck): Promise<ZulipAccountChecked> {
+    return zulipAccountCheckedFromJson(
+      await this.json<unknown>('/collaborations/setup/zulip/account', {
+        method: 'POST',
+        body: zulipAccountBody(account),
+        slow: true,
+      })
+    );
+  }
+
+  /** Whether a Zulip bot's email and key work, its owner and the turn mode, and likewise the agent bots owner where
+   * one is given. A refusal says what is wrong with the bot or the account. The body carries the keys: do not log
+   * it. */
+  async checkZulipBot(bot: ZulipBot): Promise<ZulipBotChecked> {
+    return zulipBotCheckedFromJson(
+      await this.json<unknown>('/collaborations/setup/zulip/check', {
+        method: 'POST',
+        body: zulipBotBody(bot),
+        slow: true,
+      })
+    );
   }
 
   async bridgeUsers(bridgeId: string): Promise<ExternalUserSummary[] | null> {
@@ -119,6 +175,34 @@ export class MessagingClient {
     return this.json<BridgeDetail>(`/collaborations/${bridgeId}`, {
       method: 'PATCH',
       body: update,
+    });
+  }
+
+  /** Put new tokens on a connection to the workspace's own app, after the old ones were rotated or leaked. Switch
+   * checks them with the platform before saving and restarts the connection with them; a token it won't take is
+   * refused with a sentence of its own. The body carries the tokens: do not log it. */
+  async replaceBridgeTokens(
+    bridgeId: string,
+    tokens: Record<string, string>
+  ): Promise<BridgeDetail> {
+    return this.json<BridgeDetail>(`/collaborations/${bridgeId}`, {
+      method: 'PATCH',
+      body: { connection_config: tokens },
+      slow: true,
+    });
+  }
+
+  /** Name the account that makes a Zulip connection's agent bots, or with null turn agent bots off. Switch signs in
+   * to Zulip as that account before saving, and refuses one it won't take with a sentence of its own. The body
+   * carries the key: do not log it. */
+  async setZulipAgentBotsOwner(
+    bridgeId: string,
+    owner: ZulipAccount | null
+  ): Promise<BridgeDetail> {
+    return this.json<BridgeDetail>(`/collaborations/${bridgeId}`, {
+      method: 'PATCH',
+      body: zulipAgentBotsBody(owner),
+      slow: true,
     });
   }
 

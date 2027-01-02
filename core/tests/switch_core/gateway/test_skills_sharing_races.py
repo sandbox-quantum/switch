@@ -33,7 +33,6 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import (
     KeptCopies,
     KeptReason,
@@ -53,33 +52,16 @@ from switch_core.gateway.skills import (
     share_skill,
     unshare_skill,
 )
-from switch_core.skill_object_client import InMemoryObjectClient
-from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.gateway.test_skills_sharing_routes import _member
+from tests.switch_core.skill_storage_harness import skill_storage_mode  # noqa: F401
+
+# Every test here stores a skill's files.
+pytestmark = pytest.mark.usefixtures("skill_storage_mode")
 
 _STORE = SkillStore()
 _AGENTS = AgentStore()
-
-
-@pytest.fixture(autouse=True, params=["database", "s3"])
-def _skill_storage_mode(request: pytest.FixtureRequest) -> object:
-    if request.param == "s3":
-        set_skill_blob_store(
-            DefaultSkillBlobStore(
-                write_mode="s3",
-                object_client=InMemoryObjectClient(),
-                key_prefix="test-races",
-                cache_max_bytes=4 * 1024 * 1024,
-            )
-        )
-    else:
-        reset_skill_blob_store()
-    try:
-        yield request.param
-    finally:
-        reset_skill_blob_store()
 
 
 class _HeldStore(SkillStore):

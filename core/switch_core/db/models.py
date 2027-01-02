@@ -422,6 +422,11 @@ SUSPENDER_ROLES = ("owner", "admin", "operator")
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
+        Index(
+            "ix_users_sandbox_id",
+            "sandbox_id",
+            postgresql_where=text("sandbox_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "suspended_by_role IN ('admin', 'operator')",
             name="ck_users_suspended_by_role",
@@ -547,6 +552,9 @@ class User(Base):
         nullable=False,
         server_default=text("'{}'"),
     )
+    # Non-null for ephemeral anonymous guest accounts created by a public Switch
+    # app (`PublicSandbox`). Guests are strictly jailed to this sandbox.
+    sandbox_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 # Changing a password or losing the server-admin role ends every session. As
@@ -831,6 +839,17 @@ class HostedOperatorReport(Base):
     rollout_target_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # When a report last carried the boxes its rollout would move now
+    # (`rollout["movable"]`): Core holds update stops while an operator that
+    # has named them before goes quiet or reports without them.
+    rollout_movable_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    # The operator's hold-and-resume count for its target (by short digest,
+    # `rollout_generation_image`): each resume of a stopped or paused
+    # rollout makes every box's turn and notice start again.
+    rollout_generation: Mapped[int | None] = mapped_column(Integer)
+    rollout_generation_image: Mapped[str | None] = mapped_column(Text)
 
 
 class CloudMachine(Base):
@@ -878,6 +897,21 @@ class CloudMachine(Base):
             "owner_id",
             unique=True,
             postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
+        ),
+        # The few boxes whose wake is held for a critical update's move.
+        Index(
+            "ix_cloud_machines_wake_held_at",
+            "wake_held_at",
+            postgresql_where=text("wake_held_at IS NOT NULL"),
+        ),
+        # The few boxes stuck, moved back or waiting for room (`box_rollback`).
+        *(
+            Index(
+                f"ix_cloud_machines_{name}",
+                name,
+                postgresql_where=text(f"{name} IS NOT NULL"),
+            )
+            for name in ("stuck_at", "rolled_back_at", "no_room_retry_at")
         ),
     )
 
@@ -927,6 +961,30 @@ class CloudMachine(Base):
     #: When the machine first became ready, at any revision. Telemetry tells a
     #: new machine from one starting again by it.
     first_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When Core held a wake of this box, asleep and behind on a critical box
+    #: image update, so it's moved first and never starts on the old image
+    #: (`visibility.box_updates.hold_for_critical`). Null: no wake held.
+    wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a held wake ran out and the box was woken on its old image anyway:
+    #: the update sweep leaves it awake for `CUT_IN` from then, so the message
+    #: that woke it gets its reply before the box is stopped for the update.
+    woken_old_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the box operator said this box is stuck on its update's target (it
+    #: never came ready there): its wakes are held until it's moved back
+    #: (`visibility.box_rollback`). Null: not stuck.
+    stuck_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the operator moved it back from a target it was stuck on, and that
+    #: target's short digest: a box held back on a critical update is listed
+    #: until it runs that target or a newer one.
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rolled_back_target: Mapped[str | None] = mapped_column(Text)
+    #: Moved back, and not ready on its old image either: listed in its target's
+    #: alert (`BOX_ROLLBACK_FAILED`) until it comes ready.
+    rollback_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Core's own retries of a start the cluster had no room for, and when the
+    #: next is due (`visibility.box_rollback.retry_no_room`).
+    no_room_retries: Mapped[int | None] = mapped_column(Integer)
+    no_room_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner last claimed it, new or brought back (`claim`): the
     # onboarding grace runs from here while it has no agents yet.
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1051,6 +1109,47 @@ class BoxUpdateRecord(Base):
     stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When Core first saw the box awake behind the target with the operator
+    # naming it movable: a `low` or `high` deadline counts from then.
+    movable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The generation of the rollout (`hosted_operator_reports.
+    # rollout_generation`) `movable_at` and the notice belong to: a hold and
+    # resume since makes both count for nothing. Null: generation 0.
+    generation: Mapped[int | None] = mapped_column(Integer)
+    # When its owner was emailed about this update: at most once per box and
+    # image, however often its notice time (`notified_at`) is set again.
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BoxUpdateTarget(Base):
+    """One box image update target Core has seen, from `HOSTED_BOX_UPDATE`
+    or the operator's reported target: its short digest (`digest`, `sha256:`
+    and 12 hex characters), the image as first named, its urgency, when it
+    was published, and when Core first saw it (the order updates came in).
+    A box behind on several is handled with the highest urgency among those
+    it hasn't received (`visibility.box_updates`). Global, as the boxes it
+    is about are. Only the latest `MAX_TARGETS` are kept."""
+
+    __tablename__ = "box_update_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'low')",
+            name="ck_box_update_target_severity",
+        ),
+    )
+
+    digest: Mapped[str] = mapped_column(Text, primary_key=True)
+    image: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Who named its urgency: `config` (`HOSTED_BOX_UPDATE`, which wins),
+    # `operator` (its `rollout.urgency`), or `seen` (low, by default).
+    named_by: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class BoxUpdateRequest(Base):
@@ -1136,7 +1235,7 @@ class BoxUpdateRequest(Base):
     # starts later was never warned of, and is waited for.
     forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Since when the rollout has been reported closed to presses for no
-    # explicit reason (canaries not yet proven again, say): it ends the
+    # explicit reason (no pass yet on a new target, say): it ends the
     # request only once that has lasted, never on one report.
     closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The team's alert its end owes (`raise` or `clear`), until raised:
@@ -1638,6 +1737,12 @@ class Agent(TenantScoped, Base):
     suspended_with_owner: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # When True, every Switch operation the agent runs from a sandboxed room is
+    # strictly jailed to that room's `sandbox_id` (cannot read, message, or
+    # discover any other room or visitor sandbox).
+    sandbox_isolated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
 
 
 # ── Tools ──────────────────────────────────────────────────────────────────────
@@ -2020,6 +2125,54 @@ room_agents = Table(
 )
 
 
+# Library skills attached to a room: every agent in the room whose owner may
+# use the skill gets it in its session there (`room_skills.py`). A pointer,
+# not a grant: what an agent receives is decided per agent by its owner's
+# right to the skill. Not the legacy `room_skills` below, whose keys point at
+# the retired `skills` table.
+room_user_skills = Table(
+    "room_user_skills",
+    Base.metadata,
+    Column(
+        "tenant_id",
+        Text,
+        ForeignKey("tenants.id", name="fk_room_user_skills_tenant"),
+        nullable=False,
+        default=require_tenant_id,
+    ),
+    Column("room_id", Text, primary_key=True),
+    Column("skill_id", Text, primary_key=True),
+    Column(
+        "attached_by",
+        Text,
+        ForeignKey(
+            "users.id", name="fk_room_user_skills_attached_by", ondelete="SET NULL"
+        ),
+        nullable=True,
+    ),
+    Column(
+        "attached_at",
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "room_id"],
+        ["rooms.tenant_id", "rooms.id"],
+        name="fk_room_user_skills_room",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "skill_id"],
+        ["user_skills.tenant_id", "user_skills.id"],
+        name="fk_room_user_skills_skill",
+        ondelete="CASCADE",
+    ),
+    Index("ix_room_user_skills_tenant_id", "tenant_id"),
+    Index("ix_room_user_skills_skill_id", "skill_id"),
+)
+
+
 room_skills = Table(
     "room_skills",
     Base.metadata,
@@ -2066,6 +2219,12 @@ class Room(TenantScoped, Base):
         # A run is listed, checked and stopped by its root on every agent
         # create and every look at Recently used.
         Index("ix_rooms_run_id", "run_id"),
+        Index(
+            "ix_rooms_sandbox_id",
+            "tenant_id",
+            "sandbox_id",
+            postgresql_where=text("sandbox_id IS NOT NULL"),
+        ),
         # One room per Switch Console create request, whichever process or
         # retry gets there first.
         Index(
@@ -2201,6 +2360,9 @@ class Room(TenantScoped, Base):
     messages_purge_after: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Non-null when this room belongs to a public visitor sandbox (`PublicSandbox`).
+    # Guests and sandbox-isolated agents cannot cross sandbox boundaries.
+    sandbox_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 # ── Room Groups ─────────────────────────────────────────────────────────────────
@@ -2954,6 +3116,13 @@ class CollaborationBridge(TenantScoped, Base):
     preconfigured: Mapped[bool] = mapped_column(
         Boolean, server_default="false", nullable=False
     )
+    # What the adapter keeps between runs (a stream position, a confirmation
+    # it is waiting for), apart from the connection config an admin edits.
+    # Written only through the adapter-state persister, while the bridge's
+    # lease is still this process's (`lifecycle_service._persist_adapter_state`);
+    # read only by the lifecycle as it starts the bridge; never returned by
+    # the API, and never written by an edit.
+    adapter_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -5383,6 +5552,14 @@ class AgentSessionActivityItem(TenantScoped, Base):
             name="ck_session_activity_items_delivery",
         ),
         Index("ix_session_activity_items_updated_at", "updated_at"),
+        # The turns running in a room, which the router reads for each
+        # message in a room whose people read threads as one conversation.
+        Index(
+            "ix_session_activity_items_running_turns",
+            "tenant_id",
+            "room_id",
+            postgresql_where=text("item_id = 'turn' AND status = 'running'"),
+        ),
     )
 
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)
@@ -5411,6 +5588,10 @@ class AgentSessionActivityItem(TenantScoped, Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # On a tool call: the name of the tool the agent called.
     tool: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a Switch posting tool call: the target room_id the agent passed, when
+    # posting to another room (empty string: a failed cross-room call to a room
+    # the agent isn't in). Null for in-room posts and every other row.
+    target_room_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     # On the turn's own row: tokens the agent has written so far, where its
     # host counts them. Null where it does not, and on every other row.
     output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -5418,6 +5599,14 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # description, kind}]`, as it stands now. Null where its host does not
     # report it.
     background: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # On an ended turn's own row: how full the provider's context was as the
+    # turn ended, and the window's size, each null where the provider did not
+    # say. Null on every other row.
+    context_used_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    context_window_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # On an ended turn's own row: the compactions the provider made during it,
+    # each `{"trigger", "tokens_before", "tokens_after"}`. Null when none.
+    compactions: Mapped[list[dict] | None] = mapped_column(JSONB, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -6875,6 +7064,13 @@ class ServiceGrant(TenantScoped, Base):
     reach_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The level's optional permissions its last token was made with less of,
+    # each {permission, level, given, missing_from, account, url}: for GitHub,
+    # those the App does not ask for ("app") or its installation has not
+    # accepted ("installation"). Changing it moves no revision.
+    withheld_permissions: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
     account_id: Mapped[str] = mapped_column(Text, nullable=False)
     revision: Mapped[int] = mapped_column(
         Integer,
@@ -7144,10 +7340,23 @@ class Plugin(TenantScoped, Base):
     agents it needs, `{key, description, instructions}`, and `settings`, its
     own configuration.
 
+    `about`: how it is shown where apps are listed, `{howItWorks, color,
+    cover}`, each optional; `cover` is the path of an image among the files
+    of its hosted screens.
+
+    `kept`: Switch keeps its items itself (`plugins/kept_store.py`) rather
+    than an outside service; `base_url` then holds `KEPT_STORE`, which is no
+    address, so that a plug-in with a store is still the one with a
+    `base_url` and a secret. `hosted`: Switch serves its screens itself from
+    an uploaded package (`plugins/hosted.py`), the version `live_version`
+    (`plugin_versions`), none until one is made live; `urls` is then the one
+    address on the apps host they are served at.
+
     `slug` names it within the workspace; `id` is what its store names
     itself by when it tells Switch an item changed, and what Switch's passes
     name it by. `created_by` is the admin who installed or last changed it;
-    None for one the server's configuration installs (`SWITCH_PLUGINS`).
+    None on a row no person wrote, which an earlier release's server
+    configuration could install.
     """
 
     __tablename__ = "plugins"
@@ -7191,6 +7400,24 @@ class Plugin(TenantScoped, Base):
     agents: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
+    # What the workspace fills in for it to run, each entry naming the
+    # setting in `settings` it fills.
+    setup: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    about: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    hosted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    live_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    # Optional public guest access policy (`PublicAppConfig` JSON): allowed
+    # origins, allowed demo agents, allowed room actions, sandbox limits, TTL.
+    public_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("users.id", name="fk_plugins_created_by", ondelete="SET NULL"),
@@ -7204,6 +7431,47 @@ class Plugin(TenantScoped, Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class PublicSandbox(TenantScoped, Base):
+    """A private temporary sandbox grouping rooms and guest user(s) created for
+    an anonymous visitor to a public Switch app."""
+
+    __tablename__ = "public_sandboxes"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint("id", name="uq_public_sandboxes_id"),
+        Index("ix_public_sandboxes_tenant_slug", "tenant_id", "plugin_slug"),
+        Index("ix_public_sandboxes_expires_at", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    plugin_slug: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_public_sandboxes_created_by", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    max_rooms: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("6")
+    )
+    max_guests: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("5")
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
@@ -7255,6 +7523,241 @@ class RoomItem(TenantScoped, Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginBlob(TenantScoped, Base):
+    """The bytes of a file Switch keeps for a workspace's plug-ins, by their
+    SHA-256: one row however many files (`plugin_files`) hold the same bytes."""
+
+    __tablename__ = "plugin_blobs"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "sha256"),
+        CheckConstraint("size >= 0", name="ck_plugin_blobs_size"),
+    )
+
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginFile(TenantScoped, Base):
+    """One file of one version of what Switch keeps for a plug-in.
+
+    `owner` says whose: `ui:<plug-in slug>` for a version of a hosted
+    plug-in's screens (`plugin_versions`), `item:<room item id>` for a version
+    of an item of a kept store. Text rather than a foreign key, because a
+    version of a plug-in's screens may be uploaded before the plug-in is
+    installed; the stores delete an owner's files with the owner
+    (`db/stores/plugin_file_store.py`).
+    """
+
+    __tablename__ = "plugin_files"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "owner", "version", "path"),
+        ForeignKeyConstraint(
+            ["tenant_id", "sha256"],
+            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
+            name="fk_plugin_files_blob",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_plugin_files_blob", "tenant_id", "sha256"),
+        CheckConstraint("version >= 1", name="ck_plugin_files_version"),
+    )
+
+    owner: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class PluginItemFile(TenantScoped, Base):
+    """One file of an item of a kept store whose type is of kind `files`
+    (`plugins/item_files.py`): a path within the item, with free labels the
+    plug-in gives meaning to.
+
+    Its bytes are in `plugin_blobs`, by `sha256`, or in the object store
+    under `object_key`, never both. No foreign key to the item: an item that
+    went with its room leaves its files for the next sweep, which has their
+    objects deleted (`db/stores/plugin_item_file_store.py`).
+    """
+
+    __tablename__ = "plugin_item_files"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "item_id", "path"),
+        ForeignKeyConstraint(
+            ["tenant_id", "sha256"],
+            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
+            name="fk_plugin_item_files_blob",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_plugin_item_files_blob", "tenant_id", "sha256"),
+        CheckConstraint("size >= 0", name="ck_plugin_item_files_size"),
+        CheckConstraint(
+            "(sha256 IS NULL) <> (object_key IS NULL)",
+            name="ck_plugin_item_files_bytes",
+        ),
+    )
+
+    item_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    labels: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginUpload(TenantScoped, Base):
+    """A file on its way into an item of kind `files`: asked for, its bytes
+    not yet confirmed. `object_key` is where they are sent in the object
+    store; null where they are sent to Switch itself. Deleted when the upload
+    is completed, or by a sweep once `expires_at` has passed."""
+
+    __tablename__ = "plugin_uploads"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        Index("ix_plugin_uploads_item", "tenant_id", "item_id"),
+        CheckConstraint("size >= 0", name="ck_plugin_uploads_size"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False)
+    item_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    labels: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+    object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set once the bytes sent to Switch itself are stored.
+    sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginObjectDeletion(TenantScoped, Base):
+    """An object in the object store that nothing points at any more, to be
+    deleted there. Written in the transaction that dropped the last pointer,
+    so an object is never deleted for a change that did not commit, and never
+    forgotten by one that did."""
+
+    __tablename__ = "plugin_object_deletions"
+    __table_args__ = (PrimaryKeyConstraint("tenant_id", "object_key"),)
+
+    object_key: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginVersion(TenantScoped, Base):
+    """A version of a hosted plug-in's package, as it was uploaded: the
+    manifest it carried and a count of its screens' files, which are
+    `plugin_files` rows under `ui:<slug>`.
+
+    Keyed by slug rather than by plug-in, so a version can be uploaded and
+    looked at before the plug-in is installed. Uploading one changes nothing
+    that is live; `plugins.live_version` says which one is.
+    """
+
+    __tablename__ = "plugin_versions"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug", "version"),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_sha256"],
+            ["plugin_blobs.tenant_id", "plugin_blobs.sha256"],
+            name="fk_plugin_versions_source_blob",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_plugin_versions_source_blob", "tenant_id", "source_sha256"),
+        CheckConstraint("version >= 1", name="ck_plugin_versions_version"),
+        CheckConstraint(
+            "published_by_kind IN ('user', 'agent')",
+            name="ck_plugin_versions_published_by_kind",
+        ),
+        CheckConstraint(
+            "NOT (source_sha256 IS NOT NULL AND source_object_key IS NOT NULL)",
+            name="ck_plugin_versions_source_storage",
+        ),
+        CheckConstraint(
+            "source_bytes IS NULL OR source_bytes >= 0",
+            name="ck_plugin_versions_source_bytes",
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    # `json`, not `jsonb`: the package's `plugin.json` as written, its
+    # actions' templates in the order their params are asked.
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    files: Mapped[int] = mapped_column(Integer, nullable=False)
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Optional source archive of this version, kept in the object store under
+    # `source_object_key` when a bucket is set, or in `plugin_blobs` by
+    # `source_sha256` otherwise. Never served under `ui/`.
+    source_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    published_by_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    published_by_id: Mapped[str] = mapped_column(Text, nullable=False)
+    published_by_name: Mapped[str] = mapped_column(Text, nullable=False)
+
+    @property
+    def has_source(self) -> bool:
+        return self.source_object_key is not None or self.source_sha256 is not None
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PluginLook(TenantScoped, Base):
+    """What a workspace chose for one of its plug-ins in place of what the
+    plug-in's manifest says: how it is shown where apps are listed (a name, a
+    description, the colour of its tile and a cover image, each optional), and
+    in `setup` the settings it filled in for the plug-in to run, by key.
+
+    Keyed by slug rather than by plug-in, as `plugin_versions` is, so one not
+    installed yet has it too, and it stays as versions come and go. `cover` is
+    "own" where the workspace gave an image, kept as the `plugin_files` row
+    `look:<slug>` at `cover_version`, "none" where it took the package's away,
+    and null where the package's shows.
+    """
+
+    __tablename__ = "plugin_looks"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug"),
+        CheckConstraint("cover IN ('own', 'none')", name="ck_plugin_looks_cover"),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    color: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cover_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    setup: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 

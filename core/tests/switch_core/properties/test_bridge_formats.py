@@ -287,6 +287,11 @@ _MARKUP = st.sampled_from(
         "<!subteam^S0123456>",
         "<!subteam^S0123456|@oncall>",
         "<#C1>",
+        "[test](!subteam^S0123456)",
+        "![test](!subteam^S0123456)",
+        "[ping](@U0ADMIN1234)",
+        "![ping](@U0ADMIN1234)",
+        "[all](!channel)",
         "a<b",
         "x & y",
     ]

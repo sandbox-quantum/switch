@@ -1801,6 +1801,39 @@ it('posts nothing for a room turn in which the agent acted through a Switch tool
   expect(await roomReplyRecords(root)).toEqual([]);
 });
 
+it('still answers the asking room when a completed turn posted only to another room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('elsewhere-ok', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostedToRoom('another-room');
+  emit({ type: 'turn.completed', turnId: 'elsewhere-ok', outcome: 'completed', usage: [] });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying.',
+  });
+});
+
+it('does not echo another room refusal into the asking room', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, emit, adapter } = await startReplying(reply);
+  await host.command(roomMessage('refused-elsewhere', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  host.agentPostFailed(
+    'Targets not in room: ghost. Room participants: secret-alice, secret-bob.',
+    'another-room'
+  );
+  emit({ type: 'turn.completed', turnId: 'refused-elsewhere', outcome: 'completed', usage: [] });
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply).toHaveBeenCalledWith({
+    roomId: 'room',
+    threadId: null,
+    body: 'I finished without replying.',
+  });
+});
+
 it('tells the room a turn failed after the agent acted, when no post landed', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, emit, adapter } = await startReplying(reply);
@@ -1976,6 +2009,36 @@ it('tells the room a turn that never reached the provider failed', async () => {
   expect(reply.mock.calls[0]![0].body).toBe(
     'I finished without replying. The turn failed:\n> Error: quota exhausted'
   );
+});
+
+it('scrubs service tokens from room fallback replies', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(dir);
+  const fixture = setup('cursor');
+  const redactions = new Redactions();
+  const secret = 'secret-service-token-12345';
+  redactions.add(secret);
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const host = await startHost(
+    dir,
+    { ...fixture.config, replyToRoom: reply, redactions },
+    fixture.adapter
+  );
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+
+  await host.command(roomMessage('provider-err', 'thread'));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(1));
+  fixture.emit({
+    type: 'turn.completed',
+    turnId: 'provider-err',
+    outcome: 'error',
+    message: `401 Unauthorized: Bearer ${secret}`,
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledTimes(1));
+  expect(reply.mock.calls[0]![0].body).not.toContain(secret);
+  expect(reply.mock.calls[0]![0].body).toContain('Bearer [REDACTED]');
 });
 
 it('posts nothing for a turn no room message started', async () => {

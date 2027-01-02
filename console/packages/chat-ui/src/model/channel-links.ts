@@ -2,7 +2,7 @@
  * Translating a bridge's channel link into the forms that open it outside Switch.
  *
  * Each bridge hands out whichever link its platform prefers: an https URL
- * (Discord, Teams, Telegram) or a private scheme only the desktop app answers
+ * (Discord, Teams, Telegram, Zulip) or a private scheme only the desktop app answers
  * (Slack, Mattermost). Neither form does the whole job on its own:
  *
  * - the private scheme reaches nobody on a machine without the app, so

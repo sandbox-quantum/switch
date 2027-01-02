@@ -30,6 +30,66 @@ properties:
       (`src/fast/replica-faults.ts`), or its wake-up listener cut
       (`src/fast/replica-bus-faults.ts`), and each agent post must reach the
       channel once, and a person's post the agent once.
+  - id: bridge.zulip-heard-exactly-once
+    title: The Zulip bridge hears each message once
+    statement: >
+      Every message that reaches a Zulip bridge's bot appears in its room
+      once, across its first start, restarts, hand-overs, dropped event
+      queues and failed calls, except that an unread message older than a
+      day at the bridge's first start, or older than seven days when it
+      catches up after a dropped queue, is marked read and never appears;
+      one the bridge can never relay is given up on after a few tries rather
+      than holding up the rest, and only the process holding the bridge
+      reads Zulip's event queue.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `bridges/collaboration/zulip/adapter.py`: a queue is registered before
+      the bot's unread messages are caught up on, so whatever arrives during
+      catch-up is in the queue; the queue's position moves past an event
+      only once it is dealt with, and Zulip is told of a position only once
+      it is saved, so a new holder resuming the stored queue finds every
+      event after it (a queue Zulip dropped or pruned past the stored
+      position is made again and caught up on); a relayed message is marked
+      read, and a read mark that fails goes with the next; a message whose
+      relay failed is left unread and read again, three tries in all; the
+      first catch-up relays the last day. Checked by `zulip_machine.py` on
+      the bridge-process harness: one Zulip bridge on two processes sharing
+      Postgres, against `FakeZulip`, saving the position at most every 0.3s.
+      Before the first start someone wrote an hour ago and two days ago.
+      People post in topics and general chat, post messages the bridge
+      always fails on, and post while the bridge catches up after Zulip
+      dropped its queue; Zulip drops the queue and fails calls (a bad
+      gateway, a rate limit, a dropped connection, a refusal) at the queue,
+      catch-up, topic and channel lookups and read marks, and at the people
+      list and the bot's channels as a new holder resumes the stored queue;
+      Switch's database fails a save of the bridge's state, before it is
+      written or once it is. The bridge is handed over: plainly; right after
+      a failed relay's position was saved, before the holder reads it
+      again; while the holder catches up after a dropped queue; and while a
+      relayed message is marked read, the holder shut down, killed, or
+      stalled past its lease and taken over while it still runs. The holder
+      is also killed at any step: its work stops where it is, with no last
+      save, and the next holder resumes from the position saved before. Each
+      message must be in the room once, the hour-old one included, and a
+      poison or two-day-old one never; the bot's unread must drain
+      completely, poison messages marked read after their tries; and every
+      poll of the queue must come from the process the bridge's lease row in
+      Postgres names at that poll. Not covered: a kill while a failed read
+      mark waits for the next mark, since that mark is kept in memory, not
+      in the saved state, so the message stays unread (though in the room
+      once) until a catch-up reads it again; a database failure while a
+      message is written into its room; votes, commands and the bridge's
+      rooms; and a queue Zulip idles out, or two copies polling one queue,
+      so a poll handed back and "already pruned" after another copy's
+      acknowledgement are never reached. Acknowledging the queue ahead of
+      the saved position, or not taking Zulip's "already pruned" as a lost
+      queue, delays messages rather than losing them, since catch-up relays
+      them, so the machine misses both; unit tests in
+      `test_zulip_listener.py` pin them.
   - id: bridge.split-preserves-content
     title: A message split to fit a platform keeps what it said
     statement: >
@@ -155,3 +215,52 @@ properties:
       `bridge.slack-markup-roundtrip`; extending generative markup tests to
       Mattermost, Discord, Teams, and Telegram will promote this property to
       `checked`.
+  - id: bridge.slack-one-suggestion-per-agent
+    title: Slack suggests each agent once, and only leftovers are switched off
+    statement: >
+      Once a Slack connection has synced its agents and cleared up after
+      connections and agents that were deleted, each of the workspace's agents
+      has exactly one Switch user group carrying its id in the Slack org,
+      apart from groups other connections that still exist keep and groups
+      naming no connection, and that group is in the workspace the connection
+      keeps its groups in. No group this connection made for an agent the
+      workspace no longer has is left on. Clearing up never switches off a
+      workspace's own group, a group without an agent id or connection, a
+      group of a connection that exists as it is switched off, or another
+      connection's group of an agent that is not the workspace's; nor
+      anything once this process no longer holds the connection. A pass that
+      Slack refuses or that loses the connection partway is finished by a
+      later one.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `bridges/collaboration/slack/adapter.py` (`_sweep_agent_groups` and
+      `_sweep_verdict`, run after the first `sync_agent_identities`, hourly,
+      and on `tenant_bridge_removed`, which `lifecycle_service.py` calls on
+      the tenant's other bridges this process runs once one's row is gone;
+      other processes hear of it when they next reconcile the row, and the
+      hourly pass covers a process that never ran the removed bridge). Slack's
+      `@` menu shows the groups of every workspace in an Enterprise org, so a
+      group a deleted connection left is the agent shown twice. A connection
+      is told apart only by the first 8 characters of its id: a mark that is
+      none of the tenant's stored connections counts as gone, so in an org
+      two tenants share, one tenant's duplicate of an agent id the other also
+      has would be taken for a leftover (agent ids are UUIDs, so this does not
+      arise). Checked by `test_slack_group_sweep.py` on generated orgs (one
+      workspace, or three with a Home workspace) holding groups of every kind
+      above, before and after connections are deleted; its first pass may
+      meet a workspace or group Slack refuses, the hold lost after some
+      groups, or a connection removed, or added with a group, while a group is
+      switched off or a workspace listed. Each switch-off is checked against
+      the connections stored at that moment, and what it reached is counted
+      (`SHOULD_REACH`). Seen to fail with these planted: a live connection's
+      groups switched off, the agent's own group switched off, groups naming
+      no connection switched off, other agents' or untagged groups switched
+      off, this connection's groups of deleted agents left on outside Home
+      workspace, only Home workspace cleared, a deletion not clearing up after
+      itself, the stored connections read before a workspace is listed, a
+      refused workspace never looked at again, and (under the nightly
+      profile) no hold check between groups.

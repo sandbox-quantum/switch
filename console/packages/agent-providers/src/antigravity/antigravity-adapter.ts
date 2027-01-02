@@ -159,7 +159,8 @@ export async function verifyAntigravitySignIn(
 /**
  * One prompt of a single output token to agy's utility model, sent as agy
  * sends its calls on the gateway: what tells whether Vertex AI takes the
- * login (its roles, the project's API), which minting a token does not.
+ * login (its roles, the project's API), which minting a token does not, or
+ * whether the Gemini API takes the key.
  */
 async function tryAntigravityGateway(env: Record<string, string>): Promise<ProviderReadiness> {
   const model = ANTIGRAVITY_GATEWAY_TIERS.flashLite;
@@ -185,7 +186,7 @@ async function tryAntigravityGateway(env: Record<string, string>): Promise<Provi
   if (response.ok)
     return readiness(
       'authenticated',
-      `Signed in to Antigravity through Vertex AI, on Switch's gateway: ${model} answered.`
+      `Signed in to Antigravity on Switch's gateway: ${model} answered.`
     );
   if (response.status === 401 || response.status === 403)
     return readiness(
@@ -195,7 +196,7 @@ async function tryAntigravityGateway(env: Record<string, string>): Promise<Provi
   return loginWontHelp(
     readiness(
       'unknown',
-      `Vertex AI answered HTTP ${response.status} to a test prompt to ${model}${said ? ` (${said})` : ''}.`
+      `The model provider answered HTTP ${response.status} to a test prompt to ${model}${said ? ` (${said})` : ''}.`
     )
   );
 }

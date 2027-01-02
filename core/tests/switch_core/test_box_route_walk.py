@@ -103,6 +103,7 @@ NEW_ROUTES = {
     ("gateway", "POST", "/hosted-provisioner/pool/{pool_box_id}/gone"),
     ("gateway", "POST", "/hosted-provisioner/removals/claim"),
     ("gateway", "POST", "/hosted-provisioner/removals/listed"),
+    ("gateway", "POST", "/hosted-provisioner/rollout/health"),
     ("gateway", "GET", "/hosted-provisioner/removals/{machine_id}"),
     ("gateway", "POST", "/hosted-provisioner/removals/{machine_id}/gone"),
     ("gateway", "GET", "/shared-cloud/audit-events"),
@@ -118,9 +119,10 @@ NEW_ROUTES = {
 # Routes upstream lacks that are not box routes: the browser sign-in on a
 # machine, which a person's own machine uses with no box cluster too, and the
 # record that a person saw the Free Beta notice, and waking a person's
-# sleeping machine when they come back, which a v1 machine takes too. These
-# carry no gate.
+# sleeping machine when they come back, which a v1 machine takes too, and the
+# release Switch Console installs on an SSH host. These carry no gate.
 NOT_BOX_ROUTES = {
+    ("gateway", "GET", "/management/controller-release"),
     ("agent_bridge", "PUT", "/v1/management/operations/{operation_id}/provider-login"),
     (
         "gateway",
@@ -170,7 +172,15 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
+    ("gateway", "GET", "/agents/{agent_id}/room-skills"),
+    ("gateway", "GET", "/rooms/{room_id}/skills"),
+    ("gateway", "GET", "/skills/{skill_id}/room-candidates"),
+    ("gateway", "POST", "/rooms/{room_id}/skills/{skill_id}"),
+    ("gateway", "DELETE", "/rooms/{room_id}/skills/{skill_id}"),
     ("gateway", "POST", "/collaborations/{bridge_id}/restart"),
+    ("gateway", "POST", "/collaborations/setup/zulip/server"),
+    ("gateway", "POST", "/collaborations/setup/zulip/check"),
+    ("gateway", "POST", "/collaborations/setup/zulip/account"),
     ("gateway", "POST", "/custom-connectors"),
     ("gateway", "POST", "/custom-connectors/icon"),
     ("gateway", "POST", "/custom-connectors/inspect"),
@@ -185,14 +195,33 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/plugins"),
     ("gateway", "GET", "/plugins/{slug}"),
     ("gateway", "PUT", "/plugins/{slug}"),
+    ("gateway", "PATCH", "/plugins/{slug}"),
+    ("gateway", "GET", "/plugins/{slug}/cover"),
+    ("gateway", "PUT", "/plugins/{slug}/cover"),
+    ("gateway", "DELETE", "/plugins/{slug}/cover"),
+    ("gateway", "PUT", "/plugins/{slug}/setup"),
     ("gateway", "DELETE", "/plugins/{slug}"),
     ("gateway", "GET", "/plugins/{slug}/manifest"),
     ("gateway", "POST", "/plugins/{slug}/secret"),
     ("gateway", "POST", "/plugins/{slug}/actions/{name}"),
+    ("gateway", "GET", "/plugins/drafts"),
+    ("gateway", "POST", "/plugins/packages"),
+    ("gateway", "GET", "/plugins/{slug}/versions"),
+    ("gateway", "POST", "/plugins/{slug}/versions/{version}/live"),
+    ("gateway", "DELETE", "/plugins/{slug}/versions/{version}"),
+    ("gateway", "GET", "/plugins/{slug}/export"),
+    ("gateway", "GET", "/plugins/{slug}/versions/{version}/export"),
     ("gateway", "GET", "/chats/{room_id}/items"),
     ("gateway", "POST", "/chats/{room_id}/items"),
     ("gateway", "DELETE", "/chats/{room_id}/items/{item_id}"),
     ("gateway", "POST", "/chats/{room_id}/items/{item_id}/pass"),
+    # A controller downloads its agents' skills, one piece at a time, on every
+    # kind of machine, with or without a box cluster.
+    (
+        "agent_bridge",
+        "GET",
+        "/v1/management/controllers/{controller_id}/agents/{agent_id}/skills/{digest}",
+    ),
 }
 
 
@@ -343,6 +372,7 @@ WORKER_AUTH = {
     ("POST", "/hosted-provisioner/claim"): provisioner_session,
     ("POST", "/hosted-provisioner/removals/claim"): provisioner_session,
     ("POST", "/hosted-provisioner/removals/{machine_id}/gone"): provisioner_session,
+    ("POST", "/hosted-provisioner/rollout/health"): provisioner_session,
     ("GET", "/hosted-provisioner/pool/retiring"): reaper_session,
     ("POST", "/hosted-provisioner/pool/{pool_box_id}/gone"): reaper_session,
     ("POST", "/hosted-provisioner/removals/listed"): remover_session,

@@ -6,7 +6,7 @@ import {
   turnEndNotice,
 } from '../contracts/chats';
 import { isControlAck } from './stop-rows';
-import { switchTool } from './tool-presentation';
+import { crossRoomPostTarget, switchTool } from './tool-presentation';
 
 /**
  * Joining an agent's turns, as Switch's activity feed stores them, to the
@@ -192,14 +192,19 @@ export function placeTurns(
   const placed = new Map<string, TurnActivity[]>();
   let previous: number | null = null;
   const shown = (each: ChatMessage) => isAgentReply(each, agentId);
+  const endedWithNotice = (each: ChatMessage) =>
+    each.sender.kind === 'agent' && each.sender.agentId === agentId && turnEndNotice(each) !== null;
   messages.forEach((message, at) => {
     const turn = bound.get(message.messageId);
     if (!turn) return;
     let anchor = at;
     if (previous !== null) {
       const after = previous;
-      const reply = messages.findIndex((each, index) => index > after && shown(each));
-      anchor = Math.max(at, reply === -1 ? previous : reply);
+      const endedBefore = messages.slice(after + 1, at).some(endedWithNotice);
+      if (!endedBefore) {
+        const reply = messages.findIndex((each, index) => index > after && shown(each));
+        anchor = Math.max(at, reply === -1 ? previous : reply);
+      }
     }
     const firstStep = firstStepAt(turn);
     for (let next = anchor + 1; firstStep !== null && next < messages.length; next++) {
@@ -358,19 +363,25 @@ export function thinkingSince(turn: TurnActivity): number | null {
 }
 
 /** Tool calls whose only output is the room message the user already sees. */
-export function isHiddenTool(item: Pick<ChatActivityItem, 'title'>): boolean {
+export function isHiddenTool(
+  item: Pick<ChatActivityItem, 'title'> & {
+    status?: string;
+    roomId?: string | null;
+    targetRoomId?: string | null;
+  },
+  turnRoomId?: string | null
+): boolean {
   const tool = switchTool(item.title);
-  return (
-    tool === 'post_message' ||
-    tool === 'send_targeted_message' ||
-    /^ToolSearch(\s|$)/.test(item.title)
-  );
+  if (tool === 'post_message' || tool === 'send_targeted_message') {
+    return crossRoomPostTarget(item, turnRoomId ?? item.roomId ?? null) === null;
+  }
+  return /^ToolSearch(\s|$)/.test(item.title);
 }
 
 /** The tool calls a turn shows. Assistant text is left out: the room message is the copy shown. */
 export function turnTools(turn: TurnActivity): ChatActivityItem[] {
   return turn.items.filter(
-    (item) => item.kind === 'tool-activity' && !item.subagent && !isHiddenTool(item)
+    (item) => item.kind === 'tool-activity' && !item.subagent && !isHiddenTool(item, turn.roomId)
   );
 }
 
@@ -406,7 +417,7 @@ export function isThinking(turn: TurnActivity): boolean {
     !turn.items.some(
       (item) =>
         item.kind === 'tool-activity' &&
-        !isHiddenTool(item) &&
+        !isHiddenTool(item, turn.roomId) &&
         toolState(item, turn.status) === 'running'
     )
   );

@@ -16,6 +16,7 @@ import type {
 } from './runtime';
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
+import type { PieceStore } from './skill-delivery';
 
 /**
  * Runs each agent the way its definition asks: its host in this controller's
@@ -100,5 +101,15 @@ export class AgentRuntimes implements AgentRuntime {
   /** The same for both: moving an agent between them keeps its root. */
   agentStateRoot(agentId: string): string {
     return this.shared.agentStateRoot(agentId);
+  }
+
+  /** The same for both, in the root they share. */
+  skillStore(agentId: string): PieceStore {
+    return this.shared.skillStore(agentId);
+  }
+
+  /** The same for both, in the root they share. */
+  writtenConfig(agentId: string): Promise<SharedHostConfig | null> {
+    return this.shared.writtenConfig(agentId);
   }
 }

@@ -110,6 +110,7 @@ function service(overrides: Partial<EmbeddedControllerDeps> = {}): EmbeddedContr
     movedAgents: async () => moved,
     providerSeed: () => null,
     sealsGivenLogins: async () => true,
+    localAppsEnabled: async () => true,
     ...overrides,
   });
   services.push(created);
@@ -200,6 +201,12 @@ describe('EmbeddedControllerService', () => {
     ).toEqual(['--provider-seed', '/data/provider-precheck.json']);
   });
 
+  it('without local_apps, omits SWITCH_LOCAL_APPS_MCP_FILE from the controller environment', async () => {
+    await enabled({ localAppsEnabled: async () => false });
+    const call = calls[0]!;
+    expect(call.env).not.toHaveProperty('SWITCH_LOCAL_APPS_MCP_FILE');
+  });
+
   it('without additional_agent_providers, launches as before given logins: no keypair made or handed over', async () => {
     const service = await enabled({ sealsGivenLogins: async () => false });
     const call = calls[0]!;
@@ -261,6 +268,7 @@ describe('EmbeddedControllerService', () => {
       HOME: '/home/someone',
       ELECTRON_RUN_AS_NODE: '1',
       SWITCH_CONTROLLER_LOG_LEVEL: 'info',
+      SWITCH_LOCAL_APPS_MCP_FILE: join(base, 'local-apps-mcp.json'),
     });
     await waitFor(() => call.child.stdin.writableEnded, 'stdin closed');
     // With the keypair logins given to this computer are sealed to, kept beside the credential.

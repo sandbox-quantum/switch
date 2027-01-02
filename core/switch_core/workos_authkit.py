@@ -37,6 +37,11 @@ AUTHKIT_TIMEOUT_SECONDS = 10.0
 _PAGE = 100
 # Enough of a refusal to say what it was, not a page of it in the log.
 _DETAIL_LIMIT = 500
+# The metadata key a WorkOS user carries their Switch account's id under, so
+# whoever looks a person up in WorkOS finds the id switch-core logs them by.
+# Metadata and not `external_id`: a user has one `external_id`, unique in the
+# environment, and other products share the environment.
+SWITCH_USER_ID_KEY = "switch_user_id"
 
 
 class AuthKitError(Exception):
@@ -90,6 +95,9 @@ class AuthKitSignIn:
     organization_id: str | None
     # A WorkOS dashboard user is signing in as the person.
     impersonated: bool
+    # The Switch account id the WorkOS user carried when they signed in
+    # (`SWITCH_USER_ID_KEY`), if any.
+    switch_user_id: str | None
     # What renews the session's access, scoped to any organization the
     # person is in (`AuthKit.refresh`). A credential: never logged.
     refresh_token: str = field(repr=False)
@@ -485,6 +493,29 @@ class AuthKit:
             return
         raise self._refusal(response, path)
 
+    async def record_switch_user_id(
+        self, workos_user_id: str, switch_user_id: str
+    ) -> None:
+        """Write the Switch account's id onto the WorkOS user
+        (`SWITCH_USER_ID_KEY`). WorkOS merges metadata, so the user's other
+        keys stay as they are."""
+        path = f"/user_management/users/{quote(workos_user_id, safe='')}"
+        response = await self._request(
+            "PUT",
+            path,
+            json_body={"metadata": {SWITCH_USER_ID_KEY: switch_user_id}},
+            authorized=True,
+        )
+        if response.status_code != 200:
+            raise self._refusal(response, path)
+
+
+def switch_user_id_of(workos_user: Mapping[str, Any]) -> str | None:
+    """The Switch account id a WorkOS user carries, if any."""
+    metadata = workos_user.get("metadata")
+    carried = metadata.get(SWITCH_USER_ID_KEY) if isinstance(metadata, dict) else None
+    return carried if isinstance(carried, str) and carried else None
+
 
 def _sign_in_from(body: Mapping[str, Any]) -> AuthKitSignIn:
     unreadable = AuthKitUnavailable(
@@ -522,5 +553,6 @@ def _sign_in_from(body: Mapping[str, Any]) -> AuthKitSignIn:
         session_id=session_id,
         organization_id=organization_id if isinstance(organization_id, str) else None,
         impersonated=body.get("impersonator") is not None,
+        switch_user_id=switch_user_id_of(user),
         refresh_token=refresh_token,
     )
